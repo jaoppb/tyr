@@ -1,0 +1,86 @@
+# Declarative GitHub configuration, read by jaoppb/tools.
+# `tools repo check` compares GitHub with this file; `tools repo sync` applies it.
+
+[github.repository]
+owner = "jaoppb"
+name = "tyr"
+
+[github.repository.settings]
+allow_merge_commit = true
+allow_squash_merge = false
+allow_rebase_merge = false
+delete_branch_on_merge = true
+merge_commit_title = "PR_TITLE"
+merge_commit_message = "PR_BODY"
+
+[github.labels]
+unmanaged = "error"
+deprecated = [
+    "bug",
+    "documentation",
+    "duplicate",
+    "enhancement",
+    "good first issue",
+    "help wanted",
+    "invalid",
+    "question",
+    "wontfix",
+]
+items = [
+    { name = "type:feat", color = "1d76db", description = "New behaviour or capability" },
+    { name = "type:fix", color = "d73a4a", description = "Something is broken" },
+    { name = "type:chore", color = "8b949e", description = "Tooling, CI, housekeeping, dependencies" },
+    { name = "type:docs", color = "0075ca", description = "Documentation, guides, specifications" },
+    { name = "type:refactor", color = "5319e7", description = "Restructure without changing behaviour" },
+    { name = "type:spike", color = "fbca04", description = "Time-boxed research that answers a question" },
+    { name = "area:cli", color = "1d76db", description = "tyr CLI commands, completions, and UX" },
+    { name = "area:agent", color = "5319e7", description = "tyr-agent daemon, IPC, locking, and background sync" },
+    { name = "area:crypto", color = "b60205", description = "Bitwarden cryptography, key derivation, and cipherstrings" },
+    { name = "area:api", color = "0e8a16", description = "Bitwarden/Vaultwarden HTTP and WebSocket API client" },
+    { name = "area:ssh", color = "2ea44f", description = "SSH key vault entries and SSH agent integration" },
+    { name = "area:pinentry", color = "fbca04", description = "Pinentry protocol and master password prompting" },
+    { name = "area:tooling", color = "c5def5", description = "Flake, Nix, Just, CI, Cargo, and repository config" },
+    { name = "area:docs", color = "0075ca", description = "Documentation, changelog, and contributor guides" },
+    { name = "epic", color = "3e4b9e", description = "Parent issue that groups sub-issues" },
+    { name = "accessibility", color = "f143ab", description = "Barrier affecting people with disabilities" },
+    { name = "skip-changelog", color = "ededed", description = "Pull request that needs no CHANGELOG.md entry" },
+]
+
+[github.milestones]
+unmanaged = "error"
+items = [
+    { title = "v0.1.0", description = "Initial DDD + feature-first rewrite foundation and core parity", state = "open" },
+]
+
+[github.issue_templates]
+require_label = true
+items = [
+    { file = "feat.yml", label = "type:feat", title = "feat: " },
+    { file = "fix.yml", label = "type:fix", title = "fix: " },
+    { file = "chore.yml", label = "type:chore", title = "chore: " },
+    { file = "docs.yml", label = "type:docs", title = "docs: " },
+    { file = "refactor.yml", label = "type:refactor", title = "refactor: " },
+    { file = "spike.yml", label = "type:spike", title = "spike: " },
+]
+
+[actions]
+latest_major = true
+pin_format = "sha-with-comment"
+sha_matches_comment = true
+
+[workflow]
+extends = "builtin:tools"
+
+[release]
+tag_prefix = "v"
+
+[release.version]
+source = "builtin:cargo"
+
+[release.bump]
+branch = "chore/{issue}"
+title = "chore: bump version to {version} (#{issue})"
+verify = ["just check", "just issues-check"]
+
+[release.changelog]
+file = "CHANGELOG.md"
