@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/adapters/ipc",
+    "crates/adapters/agent-server",
+    "crates/adapters/agent-client",
+    "crates/keyring/domain",
+    "crates/keyring/app",
+    "crates/bin/tyr-agent",
+    "crates/bin/tyr",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/jaoppb/tyr"
+publish = false
+
+# Every external crate is declared here once, pinned exactly. Members opt in with
+# `workspace = true` and enable only the features they use.
+[workspace.dependencies]
+clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
+serde = { version = "=1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+thiserror = { version = "=2.0.21", default-features = false }
+tokio = { version = "=1.54.2", default-features = false }
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt"] }
+
+# The workspace's own crates.
+tyr-agent-client = { path = "crates/adapters/agent-client" }
+tyr-agent-server = { path = "crates/adapters/agent-server" }
+tyr-ipc = { path = "crates/adapters/ipc" }
+tyr-keyring = { path = "crates/keyring/app" }
+tyr-keyring-domain = { path = "crates/keyring/domain" }

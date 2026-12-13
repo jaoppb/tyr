@@ -1,0 +1,115 @@
+//! Serves the agent socket and drives Keyring use cases.
+//!
+//! Socket rules: `TM-SOCK-1` to `TM-SOCK-6` in `docs/architecture/threat-model.md`. Protocol:
+//! `docs/architecture/ipc-contract.md`.
+
+#![forbid(unsafe_code)]
+
+mod connection;
+
+use std::fs::{self, DirBuilder};
+use std::future::Future;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use thiserror::Error;
+use tokio::net::{UnixListener, UnixStream};
+use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
+use tyr_keyring::Keyring;
+
+pub use connection::peer_allowed;
+
+/// Why the agent could not start listening.
+#[derive(Debug, Error)]
+pub enum StartError {
+    #[error("unsafe socket location: {0}")]
+    Unsafe(#[from] SafetyError),
+    #[error("another agent is already listening on {}", .0.display())]
+    AlreadyRunning(PathBuf),
+    #[error("cannot set up {}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+}
+
+/// A bound agent socket, ready to serve.
+pub struct Server {
+    listener: UnixListener,
+    path: PathBuf,
+    keyring: Arc<Keyring>,
+}
+
+/// Bind the agent socket at `path`.
+///
+/// Creates the socket's directory (mode `0700`, last level only) when it is missing, refuses an
+/// unsafe directory, replaces a dead socket file and refuses a live one. The socket file is
+/// created under a restrictive umask (`0177`, which yields mode `0600`).
+pub async fn bind(path: &Path, keyring: Keyring) -> Result<Server, StartError> {
+    let io_error = |source| StartError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let dir = socket_dir(path);
+    match check_socket_dir(dir) {
+        Err(SafetyError::Missing(_)) => {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .map_err(io_error)?;
+            // The creation mode is reduced by the umask; make it exactly 0700 regardless.
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+            check_socket_dir(dir)?;
+        }
+        other => other?,
+    }
+
+    match check_socket_file(path) {
+        Ok(()) => match UnixStream::connect(path).await {
+            Ok(_) => return Err(StartError::AlreadyRunning(path.to_owned())),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                fs::remove_file(path).map_err(io_error)?;
+            }
+            Err(e) => return Err(io_error(e)),
+        },
+        Err(SafetyError::Missing(_)) => {}
+        Err(other) => return Err(other.into()),
+    }
+
+    // A socket file is created with mode 0777 minus the umask, so umask 0177 makes it 0600 from
+    // the moment it exists (TM-SOCK-2). Set after the directory step, which needs the owner bits.
+    let previous = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o177));
+    let bound = UnixListener::bind(path);
+    rustix::process::umask(previous);
+    let listener = bound.map_err(io_error)?;
+    Ok(Server {
+        listener,
+        path: path.to_owned(),
+        keyring: Arc::new(keyring),
+    })
+}
+
+impl Server {
+    /// Accept connections until `shutdown` completes, then remove the socket file.
+    pub async fn serve(self, shutdown: impl Future<Output = ()>) {
+        let own_uid = current_uid();
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                () = &mut shutdown => break,
+                accepted = self.listener.accept() => match accepted {
+                    Ok((stream, _)) => {
+                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.keyring)));
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "accept failed");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                },
+            }
+        }
+        if let Err(error) = fs::remove_file(&self.path) {
+            tracing::warn!(%error, "cannot remove the socket file");
+        }
+    }
+}
