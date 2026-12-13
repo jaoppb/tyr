@@ -14,7 +14,7 @@ fields of personal-vault login items.
 Non-goals:
 
 - bitwarden.com behaviour (client-version rejection, new-device verification, captcha), SSO,
-  API-key login and second factors other than TOTP.
+  API-key sign-in and second factors other than TOTP.
 - Organizations and collections, cards, identities, secure notes, SSH keys, attachments, sends.
 - Any vault-mutating request, beyond the short constraint list in section 14.
 - Notifications, WebSocket and background sync.
@@ -61,6 +61,11 @@ generated from throwaway local accounts (section 13).
 - A citation is written `REPO:path` (for example `VW:src/api/identity.rs`), optionally followed by
   a function or type name, and always refers to that repository at its pin from section 2.
   Every citation appears in `references.json` with the sections that rely on it.
+- Terms follow the glossary in [bounded-contexts.md](bounded-contexts.md#5-ubiquitous-language):
+  "sign-in" is the act of authenticating, and "login" names only the item type. Wire names
+  (`cipher`, `key`, `EncString`-style strings, endpoint names such as prelogin) appear here because
+  this document describes the wire; they belong inside the API adapter in code. No glossary term
+  needed to change.
 - "Observed" means observed on the local Vaultwarden `1.37.5` on 2026-12-12.
 - Field names are quoted exactly. The identity token response uses `PascalCase` keys for the
   account fields (`Key`, `Kdf`, `KdfIterations`, `PrivateKey`, ...) and `snake_case` for the OAuth
@@ -140,7 +145,7 @@ Error responses (all `400` with a JSON body):
 - Second factor required: see section 7.
 - Unsupported `scope`: `message` of the form "Scope (...) not supported".
 - Missing required field: `message` naming the field.
-- More than the server's login rate limit: `429` ("Too many login requests"). The server's
+- More than the server's sign-in rate limit: `429` ("Too many login requests"). The server's
   default limit is strict enough to trip a scripted client after about ten attempts a minute.
 
 Sources: `VW:src/api/identity.rs` (`login`, password login path), `VW:src/auth.rs`
@@ -166,7 +171,7 @@ The device identifier must be the same one used in the first attempt.
 
 A wrong code returns `400` with a `message` containing "Invalid TOTP code" plus the server time.
 The server rejects reuse of a code already accepted in the current window, so the client asks for
-a fresh code if it needs to repeat a full login. Provider numbers (provider = second-factor
+a fresh code if it needs to repeat a full sign-in. Provider numbers (provider = second-factor
 kind): authenticator 0, email 1, Duo 2, YubiKey 3, remember 5, organization Duo 6, WebAuthn 7,
 recovery code 8.
 
@@ -180,12 +185,12 @@ Sources: `VW:src/api/identity.rs` (second-factor handling),
 
 ### 7.2 Remember-device (documented, not used in `v0.1.0`)
 
-`v0.1.0` never requests or stores this token and asks for the TOTP code on every full login.
+`v0.1.0` never requests or stores this token and asks for the TOTP code on every full sign-in.
 For later milestones, observed once by hand on the local server:
 
 - Sending `twoFactorRemember=1` together with a valid TOTP code makes the success body include an
   extra `TwoFactorToken` (a long opaque string).
-- A later login presents it as `twoFactorProvider=5` and `twoFactorToken=<that token>`, with the
+- A later sign-in presents it as `twoFactorProvider=5` and `twoFactorToken=<that token>`, with the
   same `deviceIdentifier`. The success body then carries no new such token.
 - Presenting the token with a different `deviceIdentifier` returns the normal "Two factor
   required" response, so the token is bound to the device identifier.
@@ -207,7 +212,7 @@ Every refresh issues a new refresh token. Observed: older refresh tokens kept wo
 newer one was issued, but the client replaces the stored value and does not depend on that.
 
 A rejected, empty or expired refresh token returns `400` with `error: invalid_grant` and nothing
-else. `v0.1.0` reacts by treating the session as ended and requiring a full login. A `401` on any
+else. `v0.1.0` reacts by treating the session as ended and requiring a full sign-in. A `401` on any
 authenticated request means the access token expired: refresh once, retry once, then give up.
 
 Sources: `VW:src/api/identity.rs` (`login`, refresh path), `VW:src/auth.rs` (refresh claims).
