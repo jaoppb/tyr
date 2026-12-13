@@ -1,0 +1,497 @@
+# Threat model
+
+## 1. Purpose, scope, and how to cite a requirement
+
+`tyr` is an unofficial Bitwarden CLI and secret agent. A long-running agent process that holds
+vault keys ships in `v0.1.0`, so the boundaries it implements are fixed here, before any feature
+issue starts.
+
+This document is the threat model for `tyr`. It states what is protected, against whom, and
+which rules every feature must follow. It does not define a protocol, a socket path, a command
+or a crate layout; section 12 lists who owns those.
+
+### Requirements
+
+- Every normative statement is a requirement with a stable ID, written with the words MUST,
+  MUST NOT, SHOULD and MAY as defined in [RFC 2119][rfc2119] and [RFC 8174][rfc8174].
+- ID families: `TM-ASSET`, `TM-ACTOR`, `TM-MEM`, `TM-DISK`, `TM-SOCK`, `TM-LEAK`, `TM-CRYPTO`,
+  `TM-NET`, `TM-REL`, `TM-SSH`, each followed by a number.
+- IDs are never renumbered and never reused. A withdrawn requirement keeps its ID and is marked
+  withdrawn.
+- Each requirement carries a **tier** and the **milestone** that delivers it:
+  - `mandatory`: the feature MUST NOT ship, or the agent MUST refuse to run, without it;
+  - `best-effort`: it is applied where the platform allows and a failure is reported, not fatal;
+  - the milestone is `v0.1.0`, a later version, or `not yet`.
+- Feature issues cite the IDs they implement. The protection table in section 10 is built from
+  the same IDs.
+- This document is written in the project's own words. It copies nothing from
+  `bitwarden/clients`, `vaultwarden`, `bitwarden/sdk-internal` or `rbw`.
+
+## 2. Assets
+
+| Asset | May live in | Lifetime |
+| :-- | :-- | :-- |
+| Master password | Memory of the process that reads it, then the agent | Zeroized as soon as the user key is unwrapped |
+| Master key, stretched master key, master password hash | Memory only | Zeroized as soon as the user key is unwrapped (the hash: as soon as the login request is sent) |
+| User key (64 bytes) | Agent memory only | Until lock, logout, agent exit, or idle timeout |
+| Decrypted field values, TOTP seeds and codes | Agent or CLI memory only | Zeroized after use; never written to disk |
+| Access token | Memory only | Until it expires, or logout |
+| Refresh token | Disk, in a `tyr`-owned state file | Until logout |
+| Cached vault | Disk, as server ciphertext only | Until logout |
+| Device identifier | Disk | Kept across logout |
+
+- `TM-ASSET-1` (mandatory, `v0.1.0`): The assets above MUST live only where the table allows
+  and MUST NOT outlive the lifetime in the table.
+- `TM-ASSET-2` (mandatory, `v0.1.0`): The device identifier MUST be a random UUID generated
+  locally on first use. It MUST NOT be derived from hardware and MUST NOT be taken from `rbw`.
+  It is not a secret and is classed PRIVATE (section 7).
+
+## 3. Trust boundaries and attackers
+
+### Boundaries
+
+- **Terminal or pinentry:** where the user types the master password and where decrypted values
+  are printed. `tyr` trusts it.
+- **Agent socket:** the local channel between the CLI and the agent (section 6).
+- **Local disk:** everything `tyr` persists (section 5).
+- **Network and server:** everything past the TLS connection (section 9).
+
+### Attackers
+
+| Attacker | In scope | What `tyr` promises |
+| :-- | :-- | :-- |
+| Network attacker (passive or active) | Yes | Cannot read or alter traffic (see section 9) |
+| Another local user (not root) | Yes | Cannot connect to the agent, cannot read `tyr` files or the socket |
+| Someone who obtains the disk, a backup, or a core file | Yes | Gets the refresh token, metadata and the encrypted vault; no key and no decrypted value. What remains is an offline guessing attack on the master password, bounded by the KDF floor owned by #15 (section 12) |
+| The server | Partly | It sees ciphertext and metadata. Rules against a malicious server (downgrade, unauthenticated types) are #15's |
+| A process running as the same user | **No** | No guarantee. It can ask the unlocked agent for secrets exactly as the CLI does. Hardening is applied anyway as defence in depth, with no claim attached. Same stance as `ssh-agent` and `gpg-agent` |
+| root, kernel, hypervisor, physical access to a running unlocked machine, a compromised terminal or pinentry binary, malicious dependencies | No | Stated as out of scope |
+
+- `TM-ACTOR-1` (mandatory, `v0.1.0`): A network attacker MUST NOT be able to read or alter
+  traffic between `tyr` and the server (section 9).
+- `TM-ACTOR-2` (mandatory, `v0.1.0`): Another local user, without root, MUST NOT be able to
+  connect to the agent or read any `tyr` file or the agent socket.
+- `TM-ACTOR-3` (mandatory, `v0.1.0`): Someone who obtains the disk, a backup or a core file
+  MUST NOT obtain any key or decrypted value from it. The refresh token and the metadata
+  allowed by `TM-DISK-3` are exposed; this residual risk is accepted.
+- `TM-ACTOR-4` (mandatory, `v0.1.0`): A malicious server MUST NOT learn more than ciphertext
+  and the metadata allowed by `TM-DISK-3`. The rules that detect a malicious server belong to
+  #15.
+- `TM-ACTOR-5` (mandatory, `v0.1.0`): A process running as the same user is out of scope.
+  `tyr` makes no promise against it. Other requirements apply hardening against it as defence
+  in depth only.
+- `TM-ACTOR-6` (mandatory, `v0.1.0`): The agent MUST NOT try to tell the real `tyr` CLI from
+  another same-user process. It MUST NOT check the peer PID or the peer executable. This is a
+  stated non-goal.
+- `TM-ACTOR-7` (mandatory, `v0.1.0`): root, the kernel, a hypervisor, physical access to a
+  running unlocked machine, a compromised terminal or pinentry binary, and malicious
+  dependencies are out of scope.
+- `TM-ACTOR-8` (mandatory, `v0.1.0`): The pinentry program is resolved the way #7 decides. A
+  same-user process that replaces it is out of scope under `TM-ACTOR-5`.
+
+## 4. Memory
+
+Whether decryption runs in the CLI or in the agent is #5's decision. The requirements below are
+written so they hold either way: where a rule names the agent, it applies to whichever process
+holds the user key.
+
+### Retention and lifetime
+
+- `TM-MEM-1` (mandatory, `v0.1.0`): The agent MUST keep the user key only. It MUST NOT keep the
+  master password, the master key, the stretched master key or the master password hash.
+  Unlocking again MUST need the master password.
+- `TM-MEM-2` (mandatory, `v0.1.0`): The agent MUST zeroize the user key after an idle period
+  that restarts on each successful use. The default is **15 minutes**. The setting's name and
+  where it is configured belong to #5 and #7.
+- `TM-MEM-3` (mandatory, `v0.1.0`): **Lock** MUST zeroize the user key and every decrypted
+  value the agent holds. Tokens and the ciphertext cache stay, so unlock needs only the master
+  password.
+- `TM-MEM-4` (mandatory, `v0.1.0`): **Logout** MUST lock, then delete the refresh token file
+  and the cached vault, and drop the access token. It MUST keep the server URL, the email and
+  the device identifier. Deletion is `unlink`. No secure erase is promised on SSDs or
+  copy-on-write filesystems, and a deleted file may remain recoverable there.
+- `TM-MEM-5` (mandatory, `v0.1.0`): **Agent exit**, normal or through a handled signal, MUST
+  zeroize the same material as lock.
+- `TM-MEM-12` (mandatory, `v0.1.0`): The master password crosses the agent socket on requests
+  that carry it. The agent MUST zeroize it after use, and the CLI MUST zeroize its own buffer of
+  it after sending. All other secrets the CLI handles briefly (a printed value, a token) follow
+  the same rule.
+
+### Hardening tiers
+
+- `TM-MEM-6` (mandatory, `v0.1.0`, Linux and macOS): The agent MUST disable core dumps by
+  setting `RLIMIT_CORE` to 0. If it cannot, it MUST refuse to start.
+- `TM-MEM-7` (mandatory, `v0.1.0`, Linux and macOS): The agent MUST make its process
+  non-dumpable and deny debugger attach: `PR_SET_DUMPABLE` set to 0 on Linux, `PT_DENY_ATTACH`
+  on macOS. If it cannot, it MUST refuse to start.
+- `TM-MEM-8` (mandatory, `v0.1.0`): Every type that holds a SECRET MUST zeroize on drop and
+  MUST NOT implement `Clone`, `Debug`, `Display` or any serialization that exposes the value.
+- `TM-MEM-9` (best-effort, `v0.1.0`, Linux and macOS): The agent SHOULD `mlock` the pages that
+  hold key material, against swap. On failure it MUST warn once and continue.
+- `TM-MEM-10` (best-effort, `v0.1.0`, Linux): The agent SHOULD mark the pages that hold key
+  material with `MADV_DONTDUMP`. On failure it MUST warn once and continue.
+- `TM-MEM-11` (mandatory, `v0.1.0`): The CLI process handles secrets briefly. It MUST obey
+  `TM-MEM-6` and `TM-MEM-8` too; it MUST disable core dumps.
+- `TM-MEM-13` (mandatory, `v0.1.0`): A release MUST be able to state which of the protections
+  above are absent on each platform. The protection table (section 10) lists each with its tier
+  and platform.
+
+### Facts checked against the man pages
+
+- `PR_SET_DUMPABLE` set to a value other than 1 changes the ownership of the `/proc/<pid>/*`
+  files of the process to `root:root` ([`proc(5)`][man-proc], [`prctl(2)`][man-prctl]). That
+  keeps another same-user process from reading `/proc/<pid>/mem` and similar files without
+  privilege. It is defence in depth under `TM-ACTOR-5`, not a guarantee against a same-user
+  process, which can still use the agent.
+- `RLIMIT_CORE` set to 0 prevents a core file from being written
+  ([`setrlimit(2)`][man-setrlimit], [`core(5)`][man-core]). A non-dumpable process also writes
+  no core file.
+- `mlock` can fail when the `RLIMIT_MEMLOCK` limit is too low ([`mlock(2)`][man-mlock]); that
+  is why it is best-effort. `MADV_DONTDUMP` is Linux-only ([`madvise(2)`][man-madvise]).
+- On macOS, `PT_DENY_ATTACH` is documented in [`ptrace(2)`][man-ptrace-macos]: it denies later
+  traces by the parent. This document could confirm only what the man page says. Whether the
+  call is still honoured on the current macOS releases was **not tested** by this spike. The
+  agent's feature issue MUST test it. If it proves ineffective on a supported release,
+  `TM-MEM-7` becomes best-effort on macOS, with the reason recorded here, and the change follows
+  `TM-REL-2`.
+
+## 5. Disk
+
+- `TM-DISK-1` (mandatory, `v0.1.0`): The cache MUST hold the sync payload exactly as the server
+  encrypted it.
+- `TM-DISK-2` (mandatory, `v0.1.0`): No decrypted field MUST reach disk. That rules out a
+  plaintext index of names or URIs, temporary files with decrypted content, and a decrypted
+  export.
+- `TM-DISK-3` (mandatory, `v0.1.0`): Plaintext metadata on disk is a closed list: server URL,
+  email, KDF type and parameters, device identifier, revision dates, item and folder UUIDs.
+  Anything else on disk MUST be ciphertext or MUST NOT be stored.
+- `TM-DISK-4` (mandatory, `v0.1.0`): The refresh token MUST be stored in a `tyr`-owned state
+  file. The access token MUST NOT be written to disk.
+- `TM-DISK-5` (mandatory, `v0.1.0`): Every `tyr` file that holds a token or the cache MUST be
+  mode `0600` inside a directory of mode `0700` owned by the user.
+- `TM-DISK-6` (mandatory, `v0.1.0`): Such a file MUST be written atomically: write to a
+  temporary file in the same directory, then rename. The temporary file MUST meet `TM-DISK-5`
+  from creation.
+- `TM-DISK-7` (mandatory, `v0.1.0`): `tyr` MUST refuse to read a token or cache file that is
+  owned by another user or is readable by group or others.
+- `TM-DISK-8` (best-effort, `not yet`): The refresh token SHOULD move to an OS keyring (Secret
+  Service on Linux, Keychain on macOS). It is not part of `v0.1.0` (section 11).
+
+The paths of these files are not decided here.
+
+## 6. Agent socket
+
+The path and the protocol are #5's. The requirements below are what #5's contract MUST satisfy,
+for every path the agent can end up using, including a fallback directory and an override.
+
+- `TM-SOCK-1` (mandatory, `v0.1.0`): The socket MUST live in a directory owned by the user with
+  mode `0700`. The agent creates it if it is missing. If it exists with another owner or a looser
+  mode, or if it is a symbolic link, the agent MUST refuse to start.
+- `TM-SOCK-2` (mandatory, `v0.1.0`): The socket file MUST be mode `0600`, created under a
+  restrictive umask so it is never briefly wider.
+- `TM-SOCK-3` (mandatory, `v0.1.0`): On every accepted connection the agent MUST read the peer
+  credentials (`SO_PEERCRED` on Linux, `getpeereid` on macOS) and close the connection unless
+  the peer UID equals its own UID. See [`unix(7)`][man-unix] and
+  [`getpeereid(3)`][man-getpeereid].
+- `TM-SOCK-4` (mandatory, `v0.1.0`): The agent MUST NOT use an abstract-namespace socket, which
+  has no file permissions ([`unix(7)`][man-unix]).
+- `TM-SOCK-5` (mandatory, `v0.1.0`): A stale socket file MUST be removed only after checking
+  that it is a socket owned by the user in that directory.
+- `TM-SOCK-6` (mandatory, `v0.1.0`): The directory rule of `TM-SOCK-1` applies to a runtime
+  directory under `XDG_RUNTIME_DIR` ([XDG Base Directory Specification][xdg]), to a per-user
+  fallback under the system temporary directory, and to a path given by an override, alike.
+- `TM-SOCK-7` (mandatory, `v0.1.0`): The master password crosses the socket on the requests
+  that carry it (#5 decides which). They MUST be covered by `TM-MEM-12` on both ends.
+- `TM-SOCK-8` (mandatory, `v0.1.0`): root is out of scope under `TM-ACTOR-7`.
+
+## 7. Leak paths and redaction
+
+Three classes. Anything not classified is treated as SECRET.
+
+| Class | Data | Rule |
+| :-- | :-- | :-- |
+| SECRET | Master password, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
+| PRIVATE | Email, item and folder names, URIs, usernames, device identifier | Only in logs at debug level. Never in an error shown by default |
+| PUBLIC | Server host, UUIDs, HTTP status codes, error kinds, counts, timings | Always allowed |
+
+- `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
+  error message, in a panic message or in `Debug` output.
+- `TM-LEAK-2` (mandatory, `v0.1.0`): PRIVATE data MUST appear only in logs at debug level and
+  MUST NOT appear in an error shown by default.
+- `TM-LEAK-3` (mandatory, `v0.1.0`): Data not classified in the table MUST be treated as
+  SECRET. A feature that adds a kind of data classifies it in this table in the same PR.
+- `TM-LEAK-4` (mandatory, `v0.1.0`): The master password, TOTP codes and tokens MUST NOT be
+  accepted as a command-line argument or an environment variable, in any command. The allowed
+  channels are pinentry, a TTY with echo off, or stdin when the user asks for it explicitly. #7
+  chooses among them.
+- `TM-LEAK-5` (mandatory, `v0.1.0`): Secrets MUST NOT be passed to a child process through argv
+  or the environment.
+- `TM-LEAK-6` (mandatory, `v0.1.0`): A decrypted value MUST be written to stdout only by a
+  command whose purpose is to print it. Nothing SECRET MUST go to stderr.
+- `TM-LEAK-7` (mandatory, `v0.1.0`): Fixtures, tests, docs, issues and PR text MUST use
+  synthetic data only: no real credentials, tokens, device identifiers, emails or sync
+  payloads. The same rule is #15's for its vectors.
+
+## 8. Crypto crates
+
+- `TM-CRYPTO-1` (mandatory, `v0.1.0`): The crates in the table below are a closed allowlist. A
+  crate that is not on it MUST NOT be used until this document is amended.
+- `TM-CRYPTO-2` (mandatory, `v0.1.0`): Primitives MUST come from the RustCrypto organisation,
+  plus `subtle` for constant-time comparison (maintained by the `dalek-cryptography`
+  organisation and used throughout RustCrypto) and `getrandom` for the OS random source. TLS is
+  `rustls` with the provider chosen below.
+- `TM-CRYPTO-3` (mandatory, `v0.1.0`): No hand-rolled primitives. Block-cipher modes, MACs and
+  KDFs MUST be called from one crypto crate only. Which crate that is belongs to #14.
+- `TM-CRYPTO-4` (mandatory, `v0.1.0`): RSA, anything for organisations, and the signature crates
+  the SSH agent needs are **not vetted yet**. They MUST NOT be used before an amendment.
+- `TM-CRYPTO-5` (mandatory, `v0.1.0`): Pinned versions MUST be the current major (or minor, for
+  `0.x` crates) on the table. A new advisory that affects `tyr`'s use is handled under
+  `TM-REL-2`.
+
+Note for #3: enforce the allowlist with `cargo-deny`. This spike adds no configuration.
+
+### Allowlist
+
+Checked on **2026-12-12** against [crates.io][cratesio], each crate's repository, and the
+[RustSec advisory database][rustsec] (clone at commit `9af89d8`, dated 2026-12-11). "Open
+advisories" means advisories whose affected range includes the pinned version; withdrawn and
+informational notices are named separately.
+
+| Crate | Purpose in `tyr` | Pin | Licence | Third-party audit | Open RustSec advisories (2026-12-12) |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| `pbkdf2` | PBKDF2 KDF | 0.13 | MIT OR Apache-2.0 | None found; the [repository][rc-ph] says it has no formal review | None |
+| `argon2` | Argon2id KDF | 0.6 | MIT OR Apache-2.0 | None found; same repository ([rc-ph][rc-ph]) | None |
+| `hkdf` | Key expansion for the stretched master key | 0.13 | MIT OR Apache-2.0 | None found ([repository][rc-kdf]) | None |
+| `aes` | AES block cipher | 0.9 | MIT OR Apache-2.0 | [NCC Group review, 2020][ncc], linked from the [`aes` README][rc-bc], which says `aes` has had a third-party audit; the review's title names AES-GCM and ChaCha20Poly1305 implementations | None |
+| `cbc` | CBC mode | 0.2 | MIT OR Apache-2.0 | None found ([repository][rc-bm]) | None |
+| `hmac` | HMAC | 0.13 | MIT OR Apache-2.0 | None found ([repository][rc-macs]) | None |
+| `sha2` | SHA-256 and SHA-512 | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. [RUSTSEC-2021-0100][ra-sha2] is patched in 0.9.8 |
+| `sha1` | HMAC-SHA1 for TOTP only ([RFC 6238][rfc6238]) | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. Not for any other use |
+| `subtle` | Constant-time comparison | 2 (2.6) | BSD-3-Clause | None found ([repository][subtle]) | None |
+| `zeroize` | Zeroization on drop | 1 (1.9) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
+| `getrandom` | OS random source | 0.4 | MIT OR Apache-2.0 | None found ([repository][getrandom]) | None |
+| `rustls` | TLS client | 0.23 (0.23.49 read) | Apache-2.0 OR ISC OR MIT | [Cure53, May and June 2020][cure53], in the [rustls repository][rustls-audit]; older than the current code | None at 0.23.49. Seven advisories exist, all patched at 0.23.46 or earlier (for example [RUSTSEC-2026-0349][ra-rustls]); pin 0.23.46 or newer |
+| `aws-lc-rs` | rustls crypto provider (chosen below) | 1 (1.20) | ISC AND (Apache-2.0 OR ISC) | None found for the crate. The underlying AWS-LC has FIPS validation, which is not an audit | None for `aws-lc-rs`. `aws-lc-sys` advisories are patched at 0.39.0 or earlier; the dependency MUST resolve to 0.39.0 or newer |
+| `rustls-webpki` | Certificate verification, pulled in by `rustls` | 0.103 (0.103.17 read) | ISC | None found | None at 0.103.17; latest patched floor is 0.103.16 ([RUSTSEC-2026-0382][ra-webpki]) |
+| `webpki-roots` | Bundled root certificates (chosen below) | 1 (1.0.12 read) | CDLA-Permissive-2.0 | None found | None at 1.0.12; [RUSTSEC-2026-0381][ra-roots] is patched at 1.0.10 |
+
+Notes:
+
+- None of the crates is unmaintained or has an unfixed advisory that affects `tyr`'s use, so
+  none is kept off the list. `ring` has an informational "unmaintained" notice
+  ([RUSTSEC-2025-0010][ra-ring]) that does not apply to versions from 0.17 on; it is not on the
+  list because of the provider choice below, not because of the notice.
+- The advisory status is a snapshot. Nothing re-checks it until `cargo-deny` runs in CI (#3).
+- A "none found" audit entry means a search of the repository, crates.io and the web found
+  none. It does not mean the code is unsound.
+
+### rustls provider
+
+`TM-CRYPTO-6` (mandatory, `v0.1.0`): `tyr` MUST use `rustls` with the `aws-lc-rs` provider.
+
+Rule: prefer the provider that builds for the Linux and macOS release targets without a C
+toolchain beyond what the dev shell already has; if both do, take the `rustls` default. The
+dev shell provides the Rust toolchain from `rust-overlay` and the standard `mkShell` C
+compiler, and nothing else for building native code. The `aws-lc-rs` README says non-FIPS
+builds (the default) never need CMake and need a C or C++ compiler only
+([README][awslc-readme]). `ring` also needs only a C compiler. Both therefore build with what
+the dev shell has, so the `rustls` default applies; the [rustls README][rustls-readme] says
+the `aws-lc-rs` provider is the default and the one the team recommends. The FIPS feature of
+`aws-lc-rs` MUST NOT be enabled, because it needs CMake and Go.
+
+## 9. Transport
+
+- `TM-NET-1` (mandatory, `v0.1.0`): HTTPS with full certificate and host name validation MUST
+  be used for every server connection.
+- `TM-NET-2` (mandatory, `v0.1.0`): Plain `http://` MUST be accepted only for loopback
+  addresses (`localhost`, `127.0.0.1`, `::1`).
+- `TM-NET-3` (mandatory, `v0.1.0`): There MUST NOT be an option to skip certificate validation.
+- `TM-NET-4` (mandatory, `v0.1.0`): A private CA MUST be supported only through an explicit
+  extra CA file.
+- `TM-NET-5` (mandatory, `v0.1.0`): A redirect that leaves the configured origin, or goes from
+  `https` to `http`, MUST be refused.
+- `TM-NET-6` (mandatory, `v0.1.0`): The trust roots MUST be the bundled `webpki-roots`, plus the
+  extra CA file when configured. The pin MUST be at least 1.0.10 (see the allowlist).
+
+Reason for the trust roots, from the [`rustls` documentation][rustls-docs] and the
+[`webpki-roots` README][webpki-roots-readme]: `webpki-roots` carries Mozilla's root store for
+use with `rustls`, so behaviour is the same on Linux and macOS and does not depend on the
+state of a system store that a same-user process may be able to change. The alternative, the
+OS store through [`rustls-platform-verifier`][platform-verifier], would follow OS updates
+faster; it was not chosen because `TM-NET-4` already defines the one route for a private CA,
+and a second one would widen what a local change can trust. The cost is staleness: the
+`webpki-roots` README warns that the crate suits applications that can be recompiled and
+redeployed at once, and [RUSTSEC-2026-0381][ra-roots] shows a root being removed after the
+fact. `TM-REL-2` covers the response.
+
+## 10. Pre-1.0 releases and the protection table
+
+- `TM-REL-1` (mandatory, `v0.1.0`): The protection table below MUST list one row per protection
+  with its ID, tier and the version that delivers it, or `not yet`.
+- `TM-REL-2` (mandatory, `v0.1.0`): A PR that adds, removes or weakens a protection MUST update
+  the table in the same PR.
+- `TM-REL-3` (mandatory, `v0.1.0`): Every pre-1.0 release MUST copy the `not yet` rows into its
+  release notes under the fixed heading **Security status**.
+- `TM-REL-4` (mandatory, `v0.1.0`): The README MUST state that `tyr` is pre-1.0 and has had no
+  security audit.
+
+This spike records these as requirements only. It does not edit `README.md` or `CHANGELOG.md`.
+The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
+
+### Protection table
+
+| ID | Protection | Tier | Platform | Delivered |
+| :-- | :-- | :-- | :-- | :-- |
+| `TM-MEM-1` | Agent keeps the user key only | mandatory | all | `v0.1.0` |
+| `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes) | mandatory | all | `v0.1.0` |
+| `TM-MEM-3` | Lock zeroizes key and decrypted values | mandatory | all | `v0.1.0` |
+| `TM-MEM-4` | Logout deletes token file and cache | mandatory | all | `v0.1.0` |
+| `TM-MEM-5` | Exit zeroizes like lock | mandatory | all | `v0.1.0` |
+| `TM-MEM-6` | Core dumps disabled; refuse to start otherwise | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-MEM-7` | Non-dumpable and no debugger attach; refuse to start otherwise | mandatory | Linux, macOS (macOS untested, see section 4) | `v0.1.0` |
+| `TM-MEM-8` | Secret types zeroize on drop, no exposing traits | mandatory | all | `v0.1.0` |
+| `TM-MEM-9` | `mlock` on key pages | best-effort | Linux, macOS | `v0.1.0` |
+| `TM-MEM-10` | `MADV_DONTDUMP` on key pages | best-effort | Linux | `v0.1.0` |
+| `TM-MEM-11` | CLI disables core dumps and obeys the type rule | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-MEM-12` | Master password buffers zeroized on both ends | mandatory | all | `v0.1.0` |
+| `TM-DISK-1` | Cache is server ciphertext | mandatory | all | `v0.1.0` |
+| `TM-DISK-2` | No decrypted field on disk | mandatory | all | `v0.1.0` |
+| `TM-DISK-3` | Closed list of plaintext metadata | mandatory | all | `v0.1.0` |
+| `TM-DISK-4` | Refresh token in state file; access token never on disk | mandatory | all | `v0.1.0` |
+| `TM-DISK-5` | Files `0600` in a `0700` directory | mandatory | all | `v0.1.0` |
+| `TM-DISK-6` | Atomic writes | mandatory | all | `v0.1.0` |
+| `TM-DISK-7` | Refuse foreign or group- or world-readable files | mandatory | all | `v0.1.0` |
+| `TM-DISK-8` | OS keyring for the refresh token | best-effort | Linux, macOS | `not yet` |
+| `TM-SOCK-1` | Socket directory `0700`, user-owned, no symlink | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-SOCK-2` | Socket file `0600` under restrictive umask | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-SOCK-3` | Peer UID check on every connection | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-SOCK-4` | No abstract-namespace socket | mandatory | Linux | `v0.1.0` |
+| `TM-SOCK-5` | Stale socket removal only after ownership check | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-SOCK-6` | Directory rule holds for fallback and override | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-SOCK-7` | Master password on the socket covered by `TM-MEM-12` | mandatory | all | `v0.1.0` |
+| `TM-LEAK-1` | No SECRET in logs, errors, panics, `Debug` | mandatory | all | `v0.1.0` |
+| `TM-LEAK-2` | PRIVATE only in debug logs | mandatory | all | `v0.1.0` |
+| `TM-LEAK-3` | Unclassified data is SECRET | mandatory | all | `v0.1.0` |
+| `TM-LEAK-4` | No secret in argv or environment | mandatory | all | `v0.1.0` |
+| `TM-LEAK-5` | No secret to child processes through argv or environment | mandatory | all | `v0.1.0` |
+| `TM-LEAK-6` | Decrypted values only on stdout of printing commands | mandatory | all | `v0.1.0` |
+| `TM-LEAK-7` | Synthetic fixtures only | mandatory | all | `v0.1.0` |
+| `TM-NET-1` | HTTPS with full validation | mandatory | all | `v0.1.0` |
+| `TM-NET-2` | Plain HTTP for loopback only | mandatory | all | `v0.1.0` |
+| `TM-NET-3` | No option to skip validation | mandatory | all | `v0.1.0` |
+| `TM-NET-4` | Private CA only through an extra CA file | mandatory | all | `v0.1.0` |
+| `TM-NET-5` | Cross-origin and downgrade redirects refused | mandatory | all | `v0.1.0` |
+| `TM-NET-6` | Bundled `webpki-roots` trust roots | mandatory | all | `v0.1.0` |
+| `TM-SSH-1` to `TM-SSH-4` | SSH agent constraints (section 11) | mandatory | Linux, macOS | `not yet` |
+
+## 11. Constraints for later milestones
+
+### SSH agent (`v0.5.0`)
+
+Recorded as constraints, not as a design. [`ssh-agent(1)`][ssh-agent] and
+[`ssh-add(1)`][ssh-add] are the prior art for the stance on same-user processes and for the
+confirmation option and forwarding.
+
+- `TM-SSH-1` (mandatory, `v0.5.0`): The SSH agent socket MUST be separate from the `tyr` IPC
+  socket and MUST meet the same permission and peer-UID rules (`TM-SOCK-1` to `TM-SOCK-6`).
+- `TM-SSH-2` (mandatory, `v0.5.0`): Private keys MUST NOT be exported over the SSH agent socket
+  and MUST NOT be written to disk. Only signatures leave the agent.
+- `TM-SSH-3` (mandatory, `v0.5.0`): A locked vault MUST refuse to sign. The idle-timeout rule
+  `TM-MEM-2` covers SSH keys.
+- `TM-SSH-4` (mandatory, `v0.5.0`): Confirmation before signing MUST be available per key,
+  because agent forwarding breaks the assumption that a same-user process is trusted. It MUST
+  NOT be on by default.
+- `TM-SSH-5` (mandatory, `v0.5.0`): The `v0.5.0` epic MUST amend this threat model and vet its
+  signature crates (`TM-CRYPTO-4`) before any code is written.
+
+### Sync, tokens and cache in the agent (`v0.4.0`)
+
+In `v0.1.0` the agent runs the key derivation, unwraps and holds the user key and decrypts,
+with no network and no disk; the CLI does login, tokens, sync and cache (#5). In `v0.4.0`
+sync, tokens and cache move into the agent (epic #1).
+
+- `TM-DISK-9` (mandatory, `v0.4.0`): When they move, `TM-DISK-1` to `TM-DISK-7`, `TM-LEAK-*`
+  and `TM-NET-*` apply to the agent, and this threat model MUST be amended before the move.
+  The memory rules for tokens (`TM-ASSET-1`) then bind the agent too.
+
+### OS keyring
+
+`TM-DISK-8` records the OS keyring for the refresh token as a constraint with milestone `not
+yet`. It is out of scope for `v0.1.0`. Clipboard handling and Windows are also out of scope.
+
+## 12. What other documents own
+
+| Topic | Owner |
+| :-- | :-- |
+| KDF floor, MAC before decrypt, unauthenticated cipherstring types, unknown encryption or KDF types, known-answer vectors | #15 (`bitwarden-contracts.md`) and #2 sub-issue B |
+| Socket path, framing, request set, agent start and discovery, which side decrypts | #5 |
+| Command names, flags, the prompting channel among the allowed ones, exit codes, the idle timeout setting's name | #7 |
+| Crate names and boundaries, `arch-lint` rules | #14 |
+| `cargo-deny` configuration | #3 |
+| `README.md`, `CHANGELOG.md`, `AGENTS.md`, the release workflow | #10 and the release issue under #4 |
+
+The protocol rules above are not restated here; see
+`docs/architecture/bitwarden-contracts.md`, which #15 adds. This document does not
+define a socket path, a message format, a command name, a flag or an exit code.
+
+## 13. References
+
+All links were read on 2026-12-12, except where a version is given.
+
+- [RFC 2119][rfc2119], [RFC 8174][rfc8174], [RFC 6238][rfc6238]
+- Linux man pages: [`prctl(2)`][man-prctl], [`setrlimit(2)`][man-setrlimit],
+  [`mlock(2)`][man-mlock], [`madvise(2)`][man-madvise], [`unix(7)`][man-unix],
+  [`core(5)`][man-core], [`proc(5)`][man-proc]
+- macOS and BSD man pages: [`getpeereid(3)`][man-getpeereid],
+  [`ptrace(2)`][man-ptrace-macos] (a mirror of the Apple man pages), and
+  [`ptrace(2)` on FreeBSD](https://man.freebsd.org/cgi/man.cgi?query=ptrace&sektion=2).
+  `setrlimit(2)` and `mlock(2)` on macOS:
+  [setrlimit](https://keith.github.io/xcode-man-pages/setrlimit.2.html),
+  [mlock](https://keith.github.io/xcode-man-pages/mlock.2.html)
+- [XDG Base Directory Specification][xdg]
+- [crates.io][cratesio] and each crate's repository, linked in the allowlist; the
+  [RustSec advisory database][rustsec]
+- [`rustls` documentation][rustls-docs], [`rustls` README][rustls-readme],
+  [`webpki-roots` README][webpki-roots-readme], [`aws-lc-rs` README][awslc-readme]
+- [`ssh-agent(1)`][ssh-agent], [`ssh-add(1)`][ssh-add]
+- Issues in `jaoppb/tyr`: epic #1, #2, #3, #4, #5, #7, #14, #15
+
+[rfc2119]: https://www.rfc-editor.org/rfc/rfc2119
+[rfc8174]: https://www.rfc-editor.org/rfc/rfc8174
+[rfc6238]: https://www.rfc-editor.org/rfc/rfc6238
+[man-prctl]: https://man7.org/linux/man-pages/man2/prctl.2.html
+[man-setrlimit]: https://man7.org/linux/man-pages/man2/setrlimit.2.html
+[man-mlock]: https://man7.org/linux/man-pages/man2/mlock.2.html
+[man-madvise]: https://man7.org/linux/man-pages/man2/madvise.2.html
+[man-unix]: https://man7.org/linux/man-pages/man7/unix.7.html
+[man-core]: https://man7.org/linux/man-pages/man5/core.5.html
+[man-proc]: https://man7.org/linux/man-pages/man5/proc.5.html
+[man-getpeereid]: https://keith.github.io/xcode-man-pages/getpeereid.3.html
+[man-ptrace-macos]: https://keith.github.io/xcode-man-pages/ptrace.2.html
+[xdg]: https://specifications.freedesktop.org/basedir-spec/latest/
+[cratesio]: https://crates.io/
+[rustsec]: https://rustsec.org/
+[rc-ph]: https://github.com/RustCrypto/password-hashes
+[rc-kdf]: https://github.com/RustCrypto/KDFs
+[rc-bc]: https://github.com/RustCrypto/block-ciphers
+[rc-bm]: https://github.com/RustCrypto/block-modes
+[rc-macs]: https://github.com/RustCrypto/MACs
+[rc-hashes]: https://github.com/RustCrypto/hashes
+[rc-utils]: https://github.com/RustCrypto/utils
+[subtle]: https://github.com/dalek-cryptography/subtle
+[getrandom]: https://github.com/rust-random/getrandom
+[ncc]: https://web.archive.org/web/20240108154854/https://research.nccgroup.com/wp-content/uploads/2020/02/NCC_Group_MobileCoin_RustCrypto_AESGCM_ChaCha20Poly1305_Implementation_Review_2020-02-12_v1.0.pdf
+[cure53]: https://github.com/rustls/rustls/blob/main/audit/TLS-01-report.pdf
+[rustls-audit]: https://github.com/rustls/rustls/tree/main/audit
+[ra-sha2]: https://rustsec.org/advisories/RUSTSEC-2021-0100.html
+[ra-rustls]: https://rustsec.org/advisories/RUSTSEC-2026-0349.html
+[ra-webpki]: https://rustsec.org/advisories/RUSTSEC-2026-0382.html
+[ra-roots]: https://rustsec.org/advisories/RUSTSEC-2026-0381.html
+[ra-ring]: https://rustsec.org/advisories/RUSTSEC-2025-0010.html
+[awslc-readme]: https://github.com/aws/aws-lc-rs/blob/main/aws-lc-rs/README.md
+[rustls-readme]: https://github.com/rustls/rustls/blob/main/README.md
+[rustls-docs]: https://docs.rs/rustls/0.23.49/rustls/crypto/index.html
+[webpki-roots-readme]: https://github.com/rustls/webpki-roots/blob/main/README.md
+[platform-verifier]: https://github.com/rustls/rustls-platform-verifier
+[ssh-agent]: https://man.openbsd.org/ssh-agent
+[ssh-add]: https://man.openbsd.org/ssh-add
