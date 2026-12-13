@@ -1,0 +1,1 @@
+{"error": {"code": "session_expired", "message": "tyr: the session expired. Run: tyr auth login", "exit_code": 6}}

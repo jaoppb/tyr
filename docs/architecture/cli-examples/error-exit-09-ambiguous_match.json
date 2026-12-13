@@ -1,0 +1,1 @@
+{"error": {"code": "ambiguous_match", "message": "tyr: 2 items match. Narrow with --username or --folder, or run: tyr item list --name <NAME>", "exit_code": 9, "candidates": ["3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02", "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03"]}}
