@@ -1,0 +1,574 @@
+# Crate layout and boundary rules
+
+## 1. Purpose, scope, and status
+
+This document defines the Cargo workspace layout of `tyr` for `v0.1.0`: the crate list, which
+crate may depend on which, the external-dependency rules, and the `arch-lint` rule set that checks
+them. It is written before any crate exists. It commits no `Cargo.toml`, no crate, and no
+`arch-lint.toml`; the rule set below is copied into `arch-lint.toml` by #12. Nothing is copied
+from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
+
+Status: proposed. The contexts and the glossary are in [bounded-contexts.md](bounded-contexts.md).
+
+The layout was validated on a stub workspace, not on real code (section 8). The first real compile
+is the walking skeleton (section 10), and the first real `arch-lint` run on real code is #12.
+
+| Definition of Done line                                        | Section              |
+| -------------------------------------------------------------- | -------------------- |
+| Bounded contexts and ubiquitous language                       | `bounded-contexts.md` 2 to 5 |
+| Crate list with allowed/forbidden dependency table             | 3, 4                 |
+| `arch-lint` rules in a named, pinned `arch-lint-cli` version   | 7                    |
+| `arch-lint-cli` can express the crate-to-crate rules (proof)   | 8, 9                 |
+| Walking-skeleton issue drafted, filed by the coordinator       | 10                   |
+
+## 2. Crate kinds and their rules
+
+Layers are crates (epic #1): a layer rule is a dependency rule between crates, so Cargo itself
+refuses a forbidden edge that is declared in a manifest.
+
+| Kind        | What it is                                                                  | May do I/O |
+| ----------- | --------------------------------------------------------------------------- | ---------- |
+| Kernel      | Shared kernel: pure, no application crate, no use cases.                    | No         |
+| Domain      | One per context: the pure model.                                            | No         |
+| Application | One per context: use cases and the port traits the context needs.          | No         |
+| Adapter     | Cut by technology, outside the contexts, implements ports of one or more.   | Yes        |
+| Binary      | Composition root: wires adapters into ports, holds the glue between contexts. | Yes      |
+
+- Contexts never depend on each other's crates, neither domain nor application.
+- Domain crates never depend on application, adapter, or binary crates. Application crates never
+  depend on adapters or binaries. Nothing depends on a binary.
+- There is no general shared crate (`tyr-core`, `tyr-common`, `tyr-util`).
+- No placeholder crates: a crate is created by the first issue that needs it (#3).
+
+## 3. Workspace tree and crate list
+
+Crates are grouped by context on disk. Directory names do not repeat the `tyr-` prefix. The
+"side" is the process that links the crate in `v0.1.0`.
+
+| Path | Package | Kind | Side in `v0.1.0` | Purpose |
+| :-- | :-- | :-- | :-- | :-- |
+| `crates/kernel/cipherstring` | `tyr-cipherstring` | kernel | both | key-free cipherstring format: parse, validate, serialize |
+| `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | key types, KDF, user-key unwrap, decryption |
+| `crates/kernel/otp` | `tyr-otp` | kernel | CLI | TOTP code generation |
+| `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
+| `crates/identity/app` | `tyr-identity` | application | CLI | Identity use cases and ports |
+| `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model |
+| `crates/vault/app` | `tyr-vault` | application | CLI | Vault use cases and ports |
+| `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | Keyring model |
+| `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports |
+| `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client; implements Identity and Vault ports |
+| `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state; what may be stored is #6's |
+| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port; mechanism is #7's |
+| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`; context-free |
+| `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt port and Identity's password-hash port over IPC |
+| `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
+| `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
+| `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
+
+That is 17 crates. `tyr-agent` is the minimal agent that `v0.1.0` ships; its split of work with
+the CLI is `ipc-contract.md` section 2. `tyr-ipc` holds only the protocol types and framing; the
+message set, framing, socket path, and lifecycle are owned by #5.
+
+## 4. Dependency table
+
+Anything not listed is forbidden. In the table, "Identity", "Vault", and "Keyring" each mean both
+the domain and the application crate of that context.
+
+### Allowed edges
+
+| Crate | May depend on |
+| :-- | :-- |
+| `tyr-cipherstring` | nothing |
+| `tyr-otp` | nothing |
+| `tyr-crypto` | `tyr-cipherstring` |
+| `tyr-identity-domain` | `tyr-cipherstring` |
+| `tyr-vault-domain` | `tyr-cipherstring` |
+| `tyr-keyring-domain` | `tyr-crypto`, `tyr-cipherstring` |
+| `tyr-identity` | `tyr-identity-domain`, `tyr-cipherstring` |
+| `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring`, `tyr-otp` |
+| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring` |
+| `tyr-api` | Identity, Vault, `tyr-cipherstring` |
+| `tyr-store` | Identity, Vault, `tyr-cipherstring` |
+| `tyr-prompt` | Identity |
+| `tyr-ipc` | nothing |
+| `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
+| `tyr-agent-server` | `tyr-ipc`, Keyring, `tyr-cipherstring` |
+| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-cipherstring`, `tyr-otp` |
+| `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-cipherstring` |
+
+The table has 52 edges once Identity, Vault, and Keyring are expanded to both crates. The stub
+workspace of section 8 has exactly these edges, and `arch-lint graph` reports 52 edges for it.
+
+### Forbidden edges that carry the reasoning
+
+Durable rules:
+
+- **Nothing on the CLI side reaches `tyr-crypto`, Keyring, or `tyr-agent-server`.** The user key
+  cannot be linked into the CLI. Cargo manifests enforce it first, and `arch-lint` checks it.
+- **Contexts never reach each other.** Cross-context needs are ports wired by adapters or
+  binaries (`bounded-contexts.md` section 2).
+- **Domain crates never reach application or adapter crates; application crates never reach
+  adapters or binaries; nothing depends on a binary.** This keeps the model pure and the wiring in
+  one place.
+- **`tyr-ipc` depends on nothing.** It is context-free so that both sides share one protocol
+  definition without sharing a model.
+
+Rules that hold in `v0.1.0` only, and that the `v0.4.0` epic relaxes (sync, tokens, and the cache
+move into the agent):
+
+- **Nothing on the agent side reaches `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`,
+  `tyr-otp`, Identity, or Vault.** The agent has no network and no disk in `v0.1.0`.
+
+## 5. Process split
+
+| Side  | Crates linked in `v0.1.0` | Binary |
+| :-- | :-- | :-- |
+| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`, `tyr-otp`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
+| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
+
+Shared by both: `tyr-cipherstring` and `tyr-ipc`. They are context-free and key-free.
+
+| Rule | Class | After `v0.4.0` |
+| :-- | :-- | :-- |
+| CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | unchanged |
+| Agent side never links `tyr-api`, `tyr-store`, `tyr-prompt` | `v0.1.0` only | relaxed: the agent syncs and caches |
+| Agent side never links Identity, Vault | `v0.1.0` only | relaxed: those contexts move to the agent |
+| Agent side never links `tyr-agent-client`, `tyr-otp` | `v0.1.0` only | `tyr-agent-client` stays forbidden if the CLI is the only client; `tyr-otp` is revisited |
+
+If the `v0.4.0` shift is dropped, this section and the rule set need a second pass.
+
+## 6. External dependency rules
+
+- **Purity.** Kernel, domain, and application crates do no I/O: no `std::fs`, `std::net`,
+  `std::os::unix::net`, `std::process`, `std::env`, and no HTTP-client or async-runtime crates. I/O
+  lives in adapters and binaries. The external crate names in the deny list are provisional until
+  the walking skeleton chooses its dependencies; the rule is correct in shape and incomplete in
+  coverage until then.
+- **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
+  `crates/kernel/` (`TM-CRYPTO-3` in [threat-model.md](threat-model.md): block-cipher modes, MACs,
+  and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of
+  primitive crates is owned by #6 (`TM-CRYPTO-1`, the closed allowlist). The rule below carries a
+  provisional list taken from that allowlist's primitive rows (`pbkdf2`, `argon2`, `hkdf`, `aes`,
+  `cbc`, `hmac`, `sha2`, `sha1`) and is **replaced by #6's list** when it changes. `tyr-otp` is
+  under `crates/kernel/` and may use `hmac` and `sha1` for TOTP, as the allowlist permits.
+- `subtle`, `zeroize`, `getrandom`, and the TLS crates are on the allowlist but are not
+  primitives in this rule's sense; they are not in the deny list.
+- Enforcing the allowlist as a whole (which crates may be used at all) is `cargo-deny`, owned by
+  #3 and #12. This document adds no configuration for it.
+
+## 7. `arch-lint` rule set
+
+| Item | Value |
+| :-- | :-- |
+| Tool | `arch-lint-cli` **0.12.0** from crates.io |
+| Repository | `ynishi/arch-lint` |
+| Tag | `arch-lint-v0.12.0` (annotated tag object `68375510215a27ccd1e72ee76170fd98e66240e0`) |
+| Commit the tag points to | `7bb1feac974ad31b7d60bec37c99a86cbb62aa45` |
+| Licence | MIT OR Apache-2.0 |
+| Builds with | Rust 1.88 or newer (installed here with `cargo` 1.100.1) |
+
+How #12 uses it:
+
+- Pin exactly `arch-lint-cli` 0.12.0. A later release may change the config syntax, so an upgrade
+  re-runs the proof run of section 8.
+- Copy the block below to `arch-lint.toml` at the workspace root and run `arch-lint check` from
+  that root. The scope globs are relative to the analyzer root.
+- Rule codes seen in the proof run: `ALD011` (`[[allow-dep]]`), `ALD009` (`[[acyclic]]`),
+  `ALD001` (`[[restrict-use]]`).
+- One scope per crate, one `[[allow-dep]]` per scope whose `to` is that crate's complete row from
+  section 4 (`to = []` for "nothing"), one `[[acyclic]]` over all scopes, and two `[[restrict-use]]`
+  blocks. The `[[restrict-use]]` blocks use `files` globs, one block per rule instead of one per
+  crate; the proof run shows this does not disturb the `[[allow-dep]]` graph.
+- `preset = "minimal"` with `no-unwrap-expect` disabled turns off the built-in code rules. Without
+  it, the default `recommended` preset also runs the built-in code rules `AL001`, `AL002`,
+  `AL003`, `AL005`, `AL006`, `AL007`, and `AL013` (the proof run saw `AL013`
+  fire). Whether to enable the built-in code rules is #12's decision.
+- An `// arch-lint: allow(...)` comment suppresses a report (the proof run confirmed it for
+  `allow-dep`). `tools architecture check` of `jaoppb/tools` 0.5.0 has the rules `lint-exception`
+  and `suppression-comment` that reject such suppressions; #12 may enable them.
+- Every rule has a `message` that names the reason.
+
+```toml
+# arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
+preset = "minimal"
+
+[rules.no-unwrap-expect]
+enabled = false
+
+# One scope per crate.
+
+[[scopes]]
+name = "tyr-cipherstring"
+paths = ["crates/kernel/cipherstring/**"]
+
+[[scopes]]
+name = "tyr-crypto"
+paths = ["crates/kernel/crypto/**"]
+
+[[scopes]]
+name = "tyr-otp"
+paths = ["crates/kernel/otp/**"]
+
+[[scopes]]
+name = "tyr-identity-domain"
+paths = ["crates/identity/domain/**"]
+
+[[scopes]]
+name = "tyr-identity"
+paths = ["crates/identity/app/**"]
+
+[[scopes]]
+name = "tyr-vault-domain"
+paths = ["crates/vault/domain/**"]
+
+[[scopes]]
+name = "tyr-vault"
+paths = ["crates/vault/app/**"]
+
+[[scopes]]
+name = "tyr-keyring-domain"
+paths = ["crates/keyring/domain/**"]
+
+[[scopes]]
+name = "tyr-keyring"
+paths = ["crates/keyring/app/**"]
+
+[[scopes]]
+name = "tyr-api"
+paths = ["crates/adapters/api/**"]
+
+[[scopes]]
+name = "tyr-store"
+paths = ["crates/adapters/store/**"]
+
+[[scopes]]
+name = "tyr-prompt"
+paths = ["crates/adapters/prompt/**"]
+
+[[scopes]]
+name = "tyr-ipc"
+paths = ["crates/adapters/ipc/**"]
+
+[[scopes]]
+name = "tyr-agent-client"
+paths = ["crates/adapters/agent-client/**"]
+
+[[scopes]]
+name = "tyr-agent-server"
+paths = ["crates/adapters/agent-server/**"]
+
+[[scopes]]
+name = "tyr-cli"
+paths = ["crates/bin/tyr/**"]
+
+[[scopes]]
+name = "tyr-agent"
+paths = ["crates/bin/tyr-agent/**"]
+
+# One allow-list per crate: `to` is the complete list of crates it may depend on.
+
+[[allow-dep]]
+from = "tyr-cipherstring"
+to = []
+name = "allow-dep:tyr-cipherstring"
+
+[[allow-dep]]
+from = "tyr-crypto"
+to = ["tyr-cipherstring"]
+name = "allow-dep:tyr-crypto"
+
+[[allow-dep]]
+from = "tyr-otp"
+to = []
+name = "allow-dep:tyr-otp"
+
+[[allow-dep]]
+from = "tyr-identity-domain"
+to = ["tyr-cipherstring"]
+name = "allow-dep:tyr-identity-domain"
+
+[[allow-dep]]
+from = "tyr-identity"
+to = ["tyr-identity-domain", "tyr-cipherstring"]
+name = "allow-dep:tyr-identity"
+
+[[allow-dep]]
+from = "tyr-vault-domain"
+to = ["tyr-cipherstring"]
+name = "allow-dep:tyr-vault-domain"
+
+[[allow-dep]]
+from = "tyr-vault"
+to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-otp"]
+name = "allow-dep:tyr-vault"
+
+[[allow-dep]]
+from = "tyr-keyring-domain"
+to = ["tyr-crypto", "tyr-cipherstring"]
+name = "allow-dep:tyr-keyring-domain"
+
+[[allow-dep]]
+from = "tyr-keyring"
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring"]
+name = "allow-dep:tyr-keyring"
+
+[[allow-dep]]
+from = "tyr-api"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-api"
+
+[[allow-dep]]
+from = "tyr-store"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-store"
+
+[[allow-dep]]
+from = "tyr-prompt"
+to = ["tyr-identity-domain", "tyr-identity"]
+name = "allow-dep:tyr-prompt"
+
+[[allow-dep]]
+from = "tyr-ipc"
+to = []
+name = "allow-dep:tyr-ipc"
+
+[[allow-dep]]
+from = "tyr-agent-client"
+to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-agent-client"
+
+[[allow-dep]]
+from = "tyr-agent-server"
+to = ["tyr-ipc", "tyr-keyring-domain", "tyr-keyring", "tyr-cipherstring"]
+name = "allow-dep:tyr-agent-server"
+
+[[allow-dep]]
+from = "tyr-cli"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-cipherstring", "tyr-otp"]
+name = "allow-dep:tyr-cli"
+
+[[allow-dep]]
+from = "tyr-agent"
+to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-cipherstring"]
+name = "allow-dep:tyr-agent"
+
+# Backstop: with the allow-lists above, a cycle always also fires ALD011.
+[[acyclic]]
+severity = "error"
+
+# Provisional deny list: the walking skeleton replaces it with the real I/O, HTTP and
+# async-runtime crate names it chooses.
+[[restrict-use]]
+name = "pure-core"
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**"]
+deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "reqwest::**", "hyper::**", "ureq::**", "tokio::**", "async_std::**", "smol::**"]
+message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP and async-runtime access belongs in adapters and binaries."
+
+# Provisional list, replaced by #6's list (threat-model.md, TM-CRYPTO-1).
+[[restrict-use]]
+name = "crypto-in-kernel-only"
+files = ["crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/**", "crates/bin/**"]
+deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
+message = "Cryptographic primitives may be imported only under crates/kernel/ (TM-CRYPTO-3); call them through tyr-crypto."
+```
+
+## 8. Proof run
+
+"Confirmed" means the rule set above has actually run. It ran on a stub workspace in a directory
+outside the repository; the stub and its scripts are not committed.
+
+### Environment
+
+| Item | Value |
+| :-- | :-- |
+| Date | 2026-12-12 |
+| Platform | Linux x86_64 |
+| Toolchain | `cargo` 1.100.1 (from the repository dev shell, `nix develop`) |
+| Tool | `arch-lint 0.12.0` (`arch-lint --version`) |
+| Stub | 17 crates at the paths of section 3, edition 2024, resolver 3, path dependencies exactly as section 4 allows, one `pub struct Marker;` per library, and one `use <dep>::Marker as _;` per allowed dependency |
+
+Commands:
+
+```text
+nix develop -c cargo install --locked arch-lint-cli@0.12.0 --root <tmp>/tools
+<tmp>/tools/bin/arch-lint --version
+(cd <stub> && cargo check)                  # the stub compiles: Cargo accepts every edge
+(cd <stub> && <tmp>/tools/bin/arch-lint check)
+(cd <stub> && <tmp>/tools/bin/arch-lint graph)   # 52 edges
+```
+
+Nothing was added to `flake.nix`: packaging `arch-lint` in the dev shell belongs to #3.
+
+Clean run: `arch-lint check` printed `Found 0 error(s), 0 warning(s), 0 info(s) in 17 file(s)` and
+exited 0.
+
+For each case below, one deliberate violation was planted (adding the path dependency to the stub
+`Cargo.toml` where the tool needs it to resolve the reference), `arch-lint check` was run, and the
+violation was removed. "Fires" means exit 1 with the rule code shown.
+
+An important detail of what counts as a reference: a dependency edge is recorded from a path that
+reaches an item of the other crate (`use tyr_crypto::Marker;`, an inline `tyr_crypto::Marker`, or
+a path through an alias bound by `use`). A bare crate name does not reach a scope by itself.
+
+### Results: dependency graph
+
+| Case | Expected | Observed |
+| :-- | :-- | :-- |
+| Clean stub | exit 0 | exit 0, 0 findings |
+| `tyr-cli` uses `tyr-crypto` | fires | fires `ALD011` |
+| `tyr-cli` uses `tyr-keyring` | fires | fires `ALD011` |
+| `tyr-cli` uses `tyr-agent-server` | fires | fires `ALD011` |
+| `tyr-agent` uses `tyr-api` | fires | fires `ALD011` |
+| `tyr-agent` uses `tyr-store` | fires | fires `ALD011` |
+| `tyr-agent` uses `tyr-vault` | fires | fires `ALD011` |
+| `tyr-agent` uses `tyr-otp` | fires | fires `ALD011` |
+| `tyr-vault-domain` uses `tyr-identity-domain` (context to context) | fires | fires `ALD011` |
+| `tyr-vault` uses `tyr-keyring` (application to application) | fires | fires `ALD011` |
+| `tyr-identity-domain` uses `tyr-identity` (domain to application) | fires | fires `ALD011` and `ALD009` |
+| `tyr-vault` uses `tyr-api` (application to adapter) | fires | fires `ALD011` and `ALD009` |
+| `tyr-otp` uses `tyr-vault-domain` (kernel to domain) | fires | fires `ALD011` |
+| `tyr-prompt` uses `tyr-store` (adapter to adapter) | fires | fires `ALD011` |
+| `tyr-ipc` uses `tyr-identity` (context-free adapter) | fires | fires `ALD011` |
+| `tyr-ipc` uses `tyr-cli` (library depends on a binary) | fires | fires `ALD011` and `ALD009` |
+| `tyr-cipherstring` uses `tyr-crypto` (cycle) | fires | fires `ALD011` and `ALD009` |
+| The same cycle with the `[[allow-dep]]` blocks removed | fires | fires `ALD009` alone |
+| `// arch-lint: allow(allow-dep) reason="..."` above a forbidden edge | suppressed | suppressed, exit 0 |
+
+With the allow-lists present, a cycle always also fires `ALD011`, because the allowed graph is
+acyclic. `[[acyclic]]` is a backstop that becomes load-bearing if the table is edited.
+
+### Results: external dependency rules
+
+| Case | Expected | Observed |
+| :-- | :-- | :-- |
+| `use std::fs::File;` in `tyr-vault` | fires | fires `ALD001` (`pure-core`) |
+| inline `std::net::TcpStream::connect` in `tyr-vault` | fires | fires `ALD001` |
+| `use std::os::unix::net::UnixStream;` in `tyr-otp` (kernel) | fires | fires `ALD001` |
+| inline `std::env::var` in `tyr-identity-domain` | fires | fires `ALD001` |
+| `use tokio::net::UnixListener;` in `tyr-keyring` | fires | fires `ALD001` |
+| `use std::fs::File;` in `tyr-store` (adapter) | clean | exit 0 |
+| `use std::env::args;` in `tyr-cli` (binary) | clean | exit 0 |
+| `use sha2::Sha256;` in `tyr-api` | fires | fires `ALD001` (`crypto-in-kernel-only`) |
+| `use aes::Aes256;` in `tyr-keyring` | fires | fires `ALD001` |
+| `use argon2::Argon2;` in `tyr-agent` | fires | fires `ALD001` |
+| inline `hkdf::Hkdf` path in `tyr-vault` | fires | fires `ALD001` |
+| `use argon2::Argon2;` in `tyr-crypto` | clean | exit 0 |
+| `use hmac::Hmac;` in `tyr-otp` | clean | exit 0 |
+
+### Results: known limits
+
+| Case | Expected from upstream docs | Observed |
+| :-- | :-- | :-- |
+| Forbidden dependency declared in `Cargo.toml`, never referenced | not seen | **not reported**, exit 0 |
+| Bare `use tyr_crypto;` or `use tyr_crypto as c;` with no later use | not seen | **not reported**, exit 0 |
+| `use tyr_crypto as c;` followed by `c::Marker` | followed | fires `ALD011` |
+| `pub use tyr_crypto::Marker;` (re-export of an item) | not followed | **fires** `ALD011` |
+| `pub use tyr_crypto as c;` (re-export of the bare crate) | not followed | **not reported**, exit 0 |
+| `pub use std::fs::File;` | not followed | **fires** `ALD001` |
+| Glob `use tyr_crypto::*;`, glob `use std::fs::*;`, glob `use sha2::*;` | not followed | **fires** (`ALD011`, `ALD001`, `ALD001`) |
+| Type alias `type K = tyr_crypto::Marker;`, `pub type F = std::fs::File;` | not followed | **fires** (`ALD011`, `ALD001`) |
+| Alias `use std::fs as f;` then `f::File::open`; `use std as s;` then `s::fs::read` | followed | fires `ALD001` |
+| Path inside a `macro_rules!` body (`tyr_crypto::Marker`) | not followed | **not reported**, exit 0 |
+| Path as a macro argument: `vec![tyr_crypto::Marker]`, `vec![std::fs::read("x")]`, `vec![sha2::Sha256::default()]` | not followed | **not reported**, exit 0 |
+| `use` generated by a macro (`macro_rules! u { () => { use tyr_crypto::Marker as _; } }`) | not followed | **not reported**, exit 0 |
+| `extern crate sha2;` in an adapter | not seen | **not reported**, exit 0 |
+
+Where the observation differs from upstream's wording, the observed behaviour is what this
+document relies on. The direct `pub use` of an item is reported; a re-export chain cannot hide an
+edge because each crate's own source is checked.
+
+## 9. Unenforced rules
+
+The maintainer decided each rule that `arch-lint` cannot enforce. The decisions below are in the
+refinement session's terms and were recorded after the proof run.
+
+### Gap 1: edges that exist only in a manifest or as a bare crate name
+
+`arch-lint` reads source references, not `Cargo.toml`. A forbidden dependency that is declared but
+not referenced through an item path, a bare `use` of a crate, a re-export of a bare crate, and
+`extern crate` are not reported (section 8).
+
+Decision: this gap is **recorded as unenforced by `arch-lint`**.
+
+- **Mechanism, first line:** Cargo manifests. A forbidden edge that is declared appears in a
+  `Cargo.toml`; for the key-custody rule, nothing on the CLI side declares `tyr-crypto`.
+- **Mechanism, candidate for #12:** a `cargo metadata` check of the workspace dependency graph
+  against the table of section 4. The stub run confirmed that the data is available: `cargo
+  metadata --no-deps` listed the 17 packages and exactly the 52 edges.
+- **`jaoppb/tools` 0.5.0 was checked at the maintainer's request and does not close the gap.**
+  `tools architecture check` has two manifest rules, `manifest-dependency` (a member dependency
+  must be declared with `workspace = true`) and `manifest-version` (a workspace dependency needs
+  an exact `=` version, a git one a `rev`). It has no crate-to-crate edge rule: its README says
+  "Layering between crates and modules is not covered here: use arch-lint". Its `layers` setting
+  scopes its struct-shape rules, not dependencies. Two of its rules are still useful to #12:
+  `manifest-dependency` keeps dependency declarations in one place, and `lint-exception` and
+  `suppression-comment` reject the `arch-lint` allow comments that section 8 showed to suppress a
+  report.
+
+### Gap 2: references inside macros
+
+A path in a `macro_rules!` body, as a macro argument, or a `use` generated by a macro is not seen
+by any rule, including the purity and crypto-confinement rules.
+
+Decision: this gap is **recorded as unenforced**.
+
+- For crate-to-crate edges the `cargo metadata` check of Gap 1 closes it: a macro still needs the
+  dependency in the manifest.
+- For purity and crypto-confinement the gap stays a review item. `cargo-deny` (#3, #12) is the
+  crate-level backstop for the crypto allowlist.
+
+### Gap 3: re-exports
+
+Upstream lists `pub use` re-exports as not followed. Observed: a re-exported item path and a
+re-exported standard-library item are reported; only a re-export of a bare crate name is missed.
+
+Decision: **no extra mechanism**. The observation above is recorded, and the residual case is the
+bare-crate case of Gap 1.
+
+### Not enforced by `arch-lint` by design
+
+- That a crate in the kernel, domain, or application kind lists no I/O crate in its manifest. The
+  purity rule reads source references only; a manifest-level check is the same candidate as Gap 1.
+- Naming of crates, modules, and types against the glossary. Review enforces it.
+
+## 10. Walking skeleton
+
+The first `v0.1.0` feature issue creates the Cargo workspace and the first real crates. It is
+drafted by this issue and filed by the coordinator as a sub-issue of #4. The draft is
+`/tmp/mil-tyr/walking-skeleton-issue.md`, outside the repository.
+
+- **Scope:** a thin end-to-end slice. It creates the root `Cargo.toml` (workspace members,
+  `workspace.package`, `workspace.dependencies`) and these crates: `tyr-ipc`,
+  `tyr-agent-server`, `tyr-agent-client`, `tyr-keyring-domain`, `tyr-keyring` (locked state only;
+  unlock arrives with a later issue that depends on #15), `tyr-agent`, and `tyr-cli`.
+- **Behaviour:** the agent listens on the socket and answers `hello` and `status` as
+  `ipc-contract.md` defines. The CLI connects, negotiates the version, and reports the status.
+- **No placeholder crates:** the other ten crates are created by the issues that first need them.
+- **Dependencies:** this issue (#14), #6 (socket permissions, peer checks, default idle timeout),
+  and #7 (command name, output, exit codes). #5 is merged. Nothing from #15.
+- It chooses the async runtime, error-handling, and serialization crates, and fixes the I/O and
+  runtime names of the purity deny list.
+
+## 11. Later milestones
+
+Non-binding. Crates for the SSH agent, notifications, and the differences of bitwarden.com
+(`v0.2.0` and later) are not specified here. They are added by the issues that need them, each
+amending this document and the rule set together. The `v0.4.0` shift of section 5 is the only
+planned change to the `v0.1.0` rules.
+
+## 12. References
+
+- Issues in `jaoppb/tyr`: epic #1, #2, #3 (no placeholder crate, `arch-lint` packaging), #4, #5,
+  #6, #7, #12 (Rust gates), #14, #15, #16.
+- [CLI-to-agent IPC contract](ipc-contract.md): the CLI and agent split, the request set, and the
+  `v0.4.0` shift.
+- [Threat model](threat-model.md): `TM-CRYPTO-1` to `TM-CRYPTO-3` and the crypto-crate allowlist.
+- [Bounded contexts](bounded-contexts.md).
+- `arch-lint` upstream at tag `arch-lint-v0.12.0` (`ynishi/arch-lint`):
+  `docs/declarative-rules.md` (scopes, `[[allow-dep]]`, `[[acyclic]]`, `[[restrict-use]]`, "How
+  scope paths resolve" and its limitations), `docs/configuration.md`, `docs/cli.md`; and the
+  crates.io page of `arch-lint-cli` 0.12.0.
+- `jaoppb/tools` tag `v0.5.0`: README section "Architecture (`[architecture]`)" and
+  `docs/migrations/v0.5.0.md`.
+- The Cargo Book, "Workspaces" chapter, for the workspace manifest terms.
+- Eric Evans, *Domain-Driven Design* (2003), and Alistair Cockburn, "Hexagonal architecture".
