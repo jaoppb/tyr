@@ -2,14 +2,14 @@
 //!
 //! This slice has one use case, "report status", and only the locked state exists.
 
-#![forbid(unsafe_code)]
-
 use tyr_keyring_domain::{IdleTimeout, LockState};
 
 /// What "report status" answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
+    /// The lock state.
     pub state: LockState,
+    /// The idle timeout.
     pub idle_timeout: IdleTimeout,
 }
 
@@ -21,12 +21,14 @@ pub struct Keyring {
 
 impl Keyring {
     /// A new keyring, locked, with the configured idle timeout.
-    pub fn locked(idle_timeout: IdleTimeout) -> Self {
+    #[must_use]
+    pub const fn locked(idle_timeout: IdleTimeout) -> Self {
         Self { idle_timeout }
     }
 
     /// Use case "report status".
-    pub fn report_status(&self) -> Status {
+    #[must_use]
+    pub const fn report_status(&self) -> Status {
         Status {
             state: LockState::Locked,
             idle_timeout: self.idle_timeout,

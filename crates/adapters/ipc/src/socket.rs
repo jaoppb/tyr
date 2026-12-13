@@ -14,21 +14,38 @@ use thiserror::Error;
 /// Why a socket directory or file cannot be trusted.
 #[derive(Debug, Error)]
 pub enum SafetyError {
+    /// The path does not exist.
     #[error("{} does not exist", .0.display())]
     Missing(PathBuf),
+    /// The path is not a real directory.
     #[error("{} is not a real directory (a symbolic link or another file type)", .0.display())]
     NotDirectory(PathBuf),
+    /// Another user owns the path.
     #[error("{} is not owned by the current user", .0.display())]
     NotOwned(PathBuf),
+    /// The directory mode is not exactly 0700.
     #[error("{} has mode {mode:04o}, expected 0700", path.display())]
-    BadMode { path: PathBuf, mode: u32 },
+    BadMode {
+        /// The directory.
+        path: PathBuf,
+        /// Its mode bits.
+        mode: u32,
+    },
+    /// The path is not a socket.
     #[error("{} is not a socket", .0.display())]
     NotSocket(PathBuf),
+    /// The path could not be inspected.
     #[error("cannot inspect {}: {source}", path.display())]
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        /// The path.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
 }
 
 /// The effective user id of this process.
+#[must_use]
 pub fn current_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
@@ -38,6 +55,7 @@ pub fn current_uid() -> u32 {
 /// 1. `TYR_AGENT_SOCK`, used as the full path.
 /// 2. `$XDG_RUNTIME_DIR/tyr/agent.sock`.
 /// 3. `<temp_dir>/tyr-<uid>/agent.sock`.
+#[must_use]
 pub fn resolve_socket_path(
     override_path: Option<OsString>,
     xdg_runtime_dir: Option<OsString>,
@@ -54,6 +72,7 @@ pub fn resolve_socket_path(
 }
 
 /// The socket path for this process, read from the environment.
+#[must_use]
 pub fn socket_path_from_env() -> PathBuf {
     resolve_socket_path(
         std::env::var_os("TYR_AGENT_SOCK"),
@@ -64,6 +83,7 @@ pub fn socket_path_from_env() -> PathBuf {
 }
 
 /// The directory a socket path lives in (`.` for a bare file name).
+#[must_use]
 pub fn socket_dir(socket: &Path) -> &Path {
     match socket.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -86,6 +106,10 @@ fn inspect(path: &Path) -> Result<fs::Metadata, SafetyError> {
 
 /// The directory rule: a real directory (not a symbolic link), owned by the current user, mode
 /// exactly `0700`.
+///
+/// # Errors
+///
+/// Returns the [`SafetyError`] naming the first rule the directory breaks.
 pub fn check_socket_dir(dir: &Path) -> Result<(), SafetyError> {
     let meta = inspect(dir)?;
     if !meta.file_type().is_dir() {
@@ -105,6 +129,10 @@ pub fn check_socket_dir(dir: &Path) -> Result<(), SafetyError> {
 }
 
 /// The socket file rule: a socket (not a symbolic link) owned by the current user.
+///
+/// # Errors
+///
+/// Returns the [`SafetyError`] naming the first rule the file breaks.
 pub fn check_socket_file(path: &Path) -> Result<(), SafetyError> {
     let meta = inspect(path)?;
     if !meta.file_type().is_socket() {
@@ -135,6 +163,8 @@ mod tests {
         dir
     }
 
+    // Mirrors the `Option<OsString>` an environment lookup yields.
+    #[allow(clippy::unnecessary_wraps)]
     fn os(s: &str) -> Option<OsString> {
         Some(OsString::from(s))
     }

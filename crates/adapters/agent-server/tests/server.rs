@@ -31,7 +31,7 @@ fn scratch() -> PathBuf {
 }
 
 fn keyring() -> Keyring {
-    Keyring::locked(IdleTimeout::new(Duration::from_secs(900)).unwrap())
+    Keyring::locked(IdleTimeout::new(Duration::from_mins(15)).unwrap())
 }
 
 struct Running {

@@ -2,8 +2,6 @@
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`).
 
-#![forbid(unsafe_code)]
-
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -25,7 +23,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(2);
 /// The agent's answer to `status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentStatus {
+    /// Whether the agent is locked.
     pub state: LockState,
+    /// The idle timeout in seconds.
     pub idle_timeout_secs: u64,
 }
 
@@ -35,8 +35,10 @@ pub enum Unavailable {
     /// No socket file, or nothing accepted the connection.
     #[error("no agent is listening")]
     NoAgent,
+    /// The agent did not answer within [`TIMEOUT`].
     #[error("the agent did not answer in time")]
     Timeout,
+    /// The agent closed the connection before answering.
     #[error("the agent closed the connection")]
     Closed,
     /// The socket location failed the safety check, so the client never connected.
@@ -44,19 +46,29 @@ pub enum Unavailable {
     UnsafeLocation(SafetyError),
 }
 
+/// Why asking the agent for its status failed.
 #[derive(Debug, Error)]
 pub enum ClientError {
+    /// There is no usable agent.
     #[error("the agent is unavailable: {0}")]
     Unavailable(#[from] Unavailable),
     /// The agent speaks another protocol version.
     #[error("the agent speaks protocol {agent_protocol}, this client speaks {PROTOCOL_VERSION}")]
-    VersionMismatch { agent_protocol: u32 },
+    VersionMismatch {
+        /// The protocol version the agent reported.
+        agent_protocol: u32,
+    },
     /// The agent answered something the contract does not allow here.
     #[error("unexpected answer from the agent: {0}")]
     Protocol(&'static str),
 }
 
 /// Connect to the agent at `socket`, negotiate the protocol version and ask for its status.
+///
+/// # Errors
+///
+/// Returns [`ClientError`] when the agent is unavailable, speaks another protocol version or
+/// answers something the contract does not allow.
 pub async fn fetch_status(socket: &Path) -> Result<AgentStatus, ClientError> {
     let mut connection = Connection::open(socket).await?;
     let hello = connection

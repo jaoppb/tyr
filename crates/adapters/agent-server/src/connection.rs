@@ -13,7 +13,8 @@ use tyr_keyring::Keyring;
 use tyr_keyring_domain::LockState as DomainLockState;
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
-pub fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
+#[must_use]
+pub const fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
     peer_uid == own_uid
 }
 
@@ -41,18 +42,22 @@ async fn read_line(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> i
     }
 }
 
-pub(crate) async fn handle(stream: UnixStream, own_uid: u32, keyring: Arc<Keyring>) {
+pub async fn handle(stream: UnixStream, own_uid: u32, keyring: Arc<Keyring>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
             tracing::warn!("rejected a connection from another user");
             return;
         }
+        // Closing the connection is the handling; there is no caller to report to.
+        // arch-lint: allow(no-error-swallowing)
         Err(error) => {
             tracing::warn!(%error, "cannot read the peer credentials; closing");
             return;
         }
     }
+    // A connection that ends badly only affects its peer; the agent keeps serving.
+    // arch-lint: allow(no-error-swallowing)
     if let Err(error) = converse(stream, &keyring).await {
         tracing::debug!(%error, "connection ended");
     }
