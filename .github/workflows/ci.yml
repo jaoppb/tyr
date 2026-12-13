@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+# A new push cancels the superseded pull request run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Job names are the status check contexts; #13 requires `Workspace Check & Test` by name, so
+# renaming a job breaks the ruleset. The independent jobs run in parallel; the aggregate job
+# only waits for them and runs the Rust gate (added by #12), so no gate runs twice.
+jobs:
+  markdown:
+    name: Markdown Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Run just markdown
+        run: nix develop --command just markdown
+
+  workflows:
+    name: Workflow Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # `tools actions check` reads the latest action versions through gh.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Run just workflows
+        run: nix develop --command just workflows
+
+  cli-contract:
+    name: CLI Contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Run just cli-contract
+        run: nix develop --command just cli-contract
+
+  # The audit jobs use the prebuilt tools binary and skip the Nix dev shell.
+  repo-audit:
+    name: Repo Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Audit repository configuration
+        uses: jaoppb/tools@f74c98ab398f401916590ea4fc36c94c912cfb51 # v0.5.0
+        with:
+          version: v0.5.0
+          check-repo: true
+
+  issues-audit:
+    name: Audit Issue Workflow Rules
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Audit issues
+        uses: jaoppb/tools@f74c98ab398f401916590ea4fc36c94c912cfb51 # v0.5.0
+        with:
+          version: v0.5.0
+          check-issues: true
+
+  workspace:
+    name: Workspace Check & Test
+    needs: [markdown, workflows, cli-contract, repo-audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Fail when a gate failed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Run just rust-check
+        run: nix develop --command just rust-check
