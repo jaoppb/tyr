@@ -93,3 +93,19 @@ verify = ["just check", "just issues-check"]
 
 [release.changelog]
 file = "CHANGELOG.md"
+
+# The main ruleset: merge commits only, no force-push or deletion, and the two gates required.
+# Job names are the status check contexts reported by .github/workflows (frozen, see AGENTS.md).
+[github.rulesets]
+unmanaged = "error"
+items = [
+    { name = "main", include = ["~DEFAULT_BRANCH"], bypass_actors = [
+        # The repository admin role: jaoppb is the only admin. Bypass only through a pull request.
+        { actor_type = "RepositoryRole", actor_id = 5, bypass_mode = "pull_request" },
+    ], rules = { deletion = true, non_fast_forward = true, pull_request = { allowed_merge_methods = [
+        "merge",
+    ], required_approving_review_count = 0, dismiss_stale_reviews_on_push = true }, required_status_checks = { strict = false, checks = [
+        "Workspace Check & Test",
+        "Changelog Entry",
+    ] } } },
+]
