@@ -1,0 +1,1 @@
+{"error": {"code": "prompt_required", "message": "tyr: a prompt is needed but not possible. Use --password-stdin or run from a terminal.", "exit_code": 10}}

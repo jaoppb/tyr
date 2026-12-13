@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jaoppb/tyr/docs/architecture/cli-output.schema.json",
+  "title": "tyr --json output",
+  "description": "Normative schema for every document that `tyr --json` writes: one document on stdout on success, one error document on stderr on failure. Hand-written; the source of truth for the output contract (docs/architecture/cli-surface.md). Validate one document type with a $ref to a $defs entry; the root accepts any of them.",
+  "anyOf": [
+    { "$ref": "#/$defs/auth_login" },
+    { "$ref": "#/$defs/auth_logout" },
+    { "$ref": "#/$defs/auth_status" },
+    { "$ref": "#/$defs/vault_unlock" },
+    { "$ref": "#/$defs/vault_lock" },
+    { "$ref": "#/$defs/vault_sync" },
+    { "$ref": "#/$defs/vault_status" },
+    { "$ref": "#/$defs/item_list" },
+    { "$ref": "#/$defs/item_get" },
+    { "$ref": "#/$defs/item_totp" },
+    { "$ref": "#/$defs/folder_list" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "timestamp": {
+      "description": "RFC 3339 date-time in UTC.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "count": { "type": "integer", "minimum": 0 },
+    "lock_state": { "enum": ["locked", "unlocked"] },
+    "auth_login": {
+      "description": "tyr auth login: logged in, unlocked, first sync done.",
+      "type": "object",
+      "required": ["logged_in", "state", "items", "folders", "synced_at"],
+      "properties": {
+        "logged_in": { "const": true },
+        "state": { "const": "unlocked" },
+        "items": { "$ref": "#/$defs/count" },
+        "folders": { "$ref": "#/$defs/count" },
+        "synced_at": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "auth_logout": {
+      "description": "tyr auth logout.",
+      "type": "object",
+      "required": ["logged_in", "state"],
+      "properties": {
+        "logged_in": { "const": false },
+        "state": { "const": "locked" }
+      },
+      "additionalProperties": false
+    },
+    "auth_status": {
+      "description": "tyr auth status. server and email are null only before the first login.",
+      "type": "object",
+      "required": ["logged_in", "server", "email"],
+      "properties": {
+        "logged_in": { "type": "boolean" },
+        "server": { "type": ["string", "null"], "minLength": 1 },
+        "email": { "type": ["string", "null"], "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "vault_unlock": {
+      "description": "tyr vault unlock.",
+      "type": "object",
+      "required": ["state"],
+      "properties": { "state": { "const": "unlocked" } },
+      "additionalProperties": false
+    },
+    "vault_lock": {
+      "description": "tyr vault lock.",
+      "type": "object",
+      "required": ["state"],
+      "properties": { "state": { "const": "locked" } },
+      "additionalProperties": false
+    },
+    "vault_sync": {
+      "description": "tyr vault sync: counts after the cache was replaced.",
+      "type": "object",
+      "required": ["items", "folders", "synced_at"],
+      "properties": {
+        "items": { "$ref": "#/$defs/count" },
+        "folders": { "$ref": "#/$defs/count" },
+        "synced_at": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "vault_status": {
+      "description": "tyr vault status. state and idle_timeout_secs are null unless the agent is reachable; last_sync is null when the cache was never synced.",
+      "type": "object",
+      "required": ["agent", "state", "idle_timeout_secs", "last_sync"],
+      "properties": {
+        "agent": { "enum": ["reachable", "unreachable", "incompatible"] },
+        "state": { "oneOf": [{ "$ref": "#/$defs/lock_state" }, { "type": "null" }] },
+        "idle_timeout_secs": { "type": ["integer", "null"], "minimum": 1 },
+        "last_sync": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "agent": { "const": "reachable" } } },
+      "then": {
+        "properties": {
+          "state": { "$ref": "#/$defs/lock_state" },
+          "idle_timeout_secs": { "type": "integer" }
+        }
+      },
+      "else": {
+        "properties": { "state": { "type": "null" }, "idle_timeout_secs": { "type": "null" } }
+      }
+    },
+    "item_summary": {
+      "type": "object",
+      "required": ["id", "name", "username", "folder"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string" },
+        "username": { "type": ["string", "null"] },
+        "folder": { "type": ["string", "null"], "description": "Folder name; null when the item has no folder." }
+      },
+      "additionalProperties": false
+    },
+    "item_list": {
+      "description": "tyr item list: sorted by name; [] when nothing matches.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/item_summary" }
+    },
+    "item_get": {
+      "description": "tyr item get: secrets unmasked.",
+      "type": "object",
+      "required": ["id", "name", "username", "password", "uris", "folder", "notes", "has_totp"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string" },
+        "username": { "type": ["string", "null"] },
+        "password": { "type": ["string", "null"] },
+        "uris": { "type": "array", "items": { "type": "string" } },
+        "folder": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] },
+        "has_totp": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "item_totp": {
+      "description": "tyr item totp (RFC 6238 code, 6 to 8 digits).",
+      "type": "object",
+      "required": ["code", "period", "remaining_secs"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[0-9]{6,8}$" },
+        "period": { "type": "integer", "minimum": 1 },
+        "remaining_secs": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "folder_list": {
+      "description": "tyr folder list.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "$ref": "#/$defs/uuid" },
+          "name": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "error": {
+      "description": "Error document, written to stderr; stdout stays empty. code and exit_code are bound to each other by the table in cli-surface.md section 8.",
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message", "exit_code"],
+          "properties": {
+            "code": {
+              "enum": [
+                "internal", "unsupported", "usage", "already_logged_in", "not_logged_in",
+                "vault_locked", "wrong_password", "wrong_totp_code", "unsupported_two_factor",
+                "session_expired", "server_unreachable", "sync_failed", "no_match",
+                "ambiguous_match", "prompt_required", "agent_unavailable",
+                "agent_version_mismatch", "field_absent"
+              ]
+            },
+            "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
+            "exit_code": { "type": "integer", "minimum": 1, "maximum": 13 },
+            "candidates": {
+              "description": "Item IDs; only on ambiguous_match.",
+              "type": "array",
+              "minItems": 2,
+              "items": { "$ref": "#/$defs/uuid" }
+            }
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            { "properties": { "code": { "enum": ["internal", "unsupported"] }, "exit_code": { "const": 1 } } },
+            { "properties": { "code": { "enum": ["usage", "already_logged_in"] }, "exit_code": { "const": 2 } } },
+            { "properties": { "code": { "const": "not_logged_in" }, "exit_code": { "const": 3 } } },
+            { "properties": { "code": { "const": "vault_locked" }, "exit_code": { "const": 4 } } },
+            { "properties": { "code": { "enum": ["wrong_password", "wrong_totp_code", "unsupported_two_factor"] }, "exit_code": { "const": 5 } } },
+            { "properties": { "code": { "const": "session_expired" }, "exit_code": { "const": 6 } } },
+            { "properties": { "code": { "enum": ["server_unreachable", "sync_failed"] }, "exit_code": { "const": 7 } } },
+            { "properties": { "code": { "const": "no_match" }, "exit_code": { "const": 8 } } },
+            { "properties": { "code": { "const": "ambiguous_match" }, "exit_code": { "const": 9 }, "candidates": true }, "required": ["candidates"] },
+            { "properties": { "code": { "const": "prompt_required" }, "exit_code": { "const": 10 } } },
+            { "properties": { "code": { "const": "agent_unavailable" }, "exit_code": { "const": 11 } } },
+            { "properties": { "code": { "const": "agent_version_mismatch" }, "exit_code": { "const": 12 } } },
+            { "properties": { "code": { "const": "field_absent" }, "exit_code": { "const": 13 } } }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

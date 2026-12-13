@@ -1,0 +1,1 @@
+[{"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a01", "name": "example-unique", "username": "alice", "folder": "example-folder"}, {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02", "name": "example-shared", "username": "bob", "folder": null}, {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03", "name": "example-shared", "username": "carol", "folder": null}]

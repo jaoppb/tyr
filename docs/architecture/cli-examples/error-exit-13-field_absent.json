@@ -1,0 +1,1 @@
+{"error": {"code": "field_absent", "message": "tyr: the item has no such field. Run: tyr item get <item>", "exit_code": 13}}

@@ -1,0 +1,552 @@
+# CLI surface
+
+## 1. Purpose, scope, and status
+
+This document defines the `tyr` command-line surface for `v0.1.0`: the grammar, every command and
+flag, the output formats, the exit codes, how the user starts `tyr-agent`, how secrets are
+prompted for, and the scripted acceptance scenario. It is written before any code exists. It
+contains no code; examples use synthetic values only (`TM-LEAK-7`), and nothing is copied from
+`bitwarden/clients`, `vaultwarden`, `bitwarden/sdk-internal`, or `rbw`.
+
+Status: proposed. The JSON output becomes a compatibility contract when `v0.1.0` ships
+([section 7](#7-output)).
+
+`tyr` makes no command-compatibility promise with `rbw` or the Bitwarden CLI. Nothing here
+inherits a command shape from them; they are read only as behavioural contrast.
+
+Companion files, all under `docs/architecture/`:
+
+| File | Content |
+| :-- | :-- |
+| `cli-output.schema.json` | Normative JSON Schema (draft 2020-12) for every `--json` document |
+| `cli-examples/*.json` | One synthetic example per command and one per exit code |
+| `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
+
+| Definition of Done line | Section |
+| :-- | :-- |
+| Command grammar and naming rule | 2 |
+| `v0.1.0` command list with flags | 3 |
+| Output formats and stdout/stderr rules | 7 |
+| Exit codes and error behaviour for each case | 8, 9 |
+| Master password and TOTP prompting | 5 |
+| Scripted acceptance scenario | 10 |
+| JSON Schema, one example per command and error class | 7 |
+| How the user starts `tyr-agent`; absent agent and version mismatch | 4, 8 |
+
+Where this document decides something the issue did not state, the text says "decided here".
+
+## 2. Grammar and the naming rule
+
+Every command is `tyr <noun> <verb> [arguments] [flags]`. There are no bare top-level verbs and no
+aliases. `gh` (`gh pr list`, `gh issue view`) is the precedent for the noun-verb shape.
+
+Nouns in `v0.1.0`:
+
+| Noun | What the user thinks about |
+| :-- | :-- |
+| `auth` | The server identity and the tokens: log in, log out, who am I |
+| `vault` | The local key and the cache: lock, unlock, sync, state |
+| `item` | A login item |
+| `folder` | A folder |
+
+Naming rule for later milestones:
+
+- A new capability is a new verb on an existing noun (`item create`) or a new noun (`ssh`).
+- An existing command is never renamed, and a noun is never reused for a different thing.
+- Nouns are singular. Verbs are lower-case single words. Flags are long, `--kebab-case`. There are
+  no single-letter flags, so POSIX Utility Conventions (Base Definitions, chapter 12) apply only
+  to the long-option form: `--flag value` and `--flag=value`, with `--` ending options.
+- Nouns describe what the user thinks about, not the process layout. `agent` is not a CLI noun in
+  `v0.1.0`.
+
+Binaries: `tyr` is the CLI and `tyr-agent` is the agent (`ipc-contract.md` section 2). Command
+names are lower-case ASCII and stable once released.
+
+Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`.
+
+Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ipc-contract.md`
+section 3, which also reads `XDG_RUNTIME_DIR`) and `NO_COLOR`. No other variable changes `tyr`'s
+behaviour. There is no `config` noun and no user-edited configuration file in `v0.1.0`.
+
+## 3. Command reference
+
+Common to every command below: exit code 0 on success; the error exit codes in
+[section 8](#8-errors); `--json` replaces human output with one JSON document
+([section 7](#7-output)). "Needs the agent" means the command connects to `tyr-agent` and fails
+with exit 11 or 12 when it cannot.
+
+Check order for commands that need an account (decided here): usage (2), then not logged in (3),
+then agent unavailable or mismatched (11, 12), then locked (4, or a prompt), then the
+operation's own errors. The local state is read before any socket or network use.
+
+| Command | Purpose | Flags and arguments |
+| :-- | :-- | :-- |
+| `tyr auth login` | Log in, unlock, and run the first sync | `--server <URL>`, `--email <ADDR>`, `--password-stdin` |
+| `tyr auth logout` | Lock, delete the refresh token and the cache; keep server, email, device identifier | none |
+| `tyr auth status` | Show whether an account is logged in, with server and email | none |
+| `tyr vault unlock` | Give the master password to the agent | `--password-stdin` |
+| `tyr vault lock` | Drop the key in the agent | none |
+| `tyr vault sync` | Fetch the vault and replace the cache | none |
+| `tyr vault status` | Show agent reachability, locked or unlocked, idle timeout, last sync | none |
+| `tyr item list` | List login items | `--folder <NAME or ID>`, `--name <NAME>` |
+| `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>` |
+| `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>` |
+| `tyr folder list` | List folders | none |
+| `tyr-agent` | Run the agent in the foreground | `--idle-timeout <DURATION>` |
+
+### 3.1 `tyr auth login`
+
+Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--password-stdin]`.
+
+- Ends with the account logged in, the vault unlocked, and the first sync done. It prompts for the
+  master password once, and for the second-factor code when the server asks for one.
+- Needs the agent: every KDF run happens there (`ipc-contract.md` section 2). An absent agent is
+  exit 11 and the message names `tyr-agent` as the command to run.
+- `--server` and `--email` are required on the first login. The server has no default, because
+  `v0.1.0` supports vaultwarden only. Both are stored, and `TM-DISK-3` allows them as plaintext
+  metadata. They are reused, so a login after `auth logout` needs neither flag.
+- `--server` missing on the first login is exit 2. `--email` missing on the first login is
+  prompted on the terminal, and exit 10 when no prompt is possible.
+- Login while already logged in is exit 2 with code `already_logged_in` and a hint to run
+  `tyr auth logout`.
+- `--password-stdin` reads the master password from line 1 of stdin and, when the server asks for a
+  second factor, the TOTP code from line 2 ([section 5](#5-prompting-and-non-interactive-use)).
+- Second factors other than TOTP fail with `unsupported_two_factor` (decided in #2).
+- Exit codes: 2, 5, 7, 10, 11, 12, 1.
+- JSON: `auth_login`.
+
+```console
+$ tyr auth login --server https://vault.example.test --email user@example.test
+Master password:
+Two-factor code:
+logged in as user@example.test, 3 items, 1 folder
+```
+
+### 3.2 `tyr auth logout`
+
+- Local only: no server call (whether the server is told is #15's question). It follows `TM-MEM-4`:
+  lock, delete the refresh token file and the cached vault, drop the access token, keep the
+  server URL, the email, and the device identifier.
+- It does not need the agent to succeed (decided here): when no agent answers, no key is in memory
+  and the local deletion still proceeds. When the agent answers, it is told to lock first.
+- Logging out when not logged in is exit 3.
+- Exit codes: 3, 12, 1. JSON: `auth_logout`.
+
+### 3.3 `tyr auth status`
+
+- Reads local state only; no agent and no network. Prints whether an account is logged in, with
+  the server and email. After `auth logout` it reports `logged_in` false and still shows the kept
+  server and email; before the first login they are null.
+- Exit 0 whenever it can read the local state. JSON: `auth_status`.
+
+### 3.4 `tyr vault unlock`
+
+- Sends the master password to the agent, which runs the KDF and holds the user key. Prompts on the
+  terminal, or reads line 1 of stdin under `--password-stdin`.
+- Exit codes: 3, 5, 10, 11, 12, 1. JSON: `vault_unlock`.
+
+### 3.5 `tyr vault lock`
+
+- Drops the key in the agent (`TM-MEM-3`). It succeeds when already locked.
+- Needs the agent. Exit codes: 11, 12, 1. JSON: `vault_lock`.
+
+### 3.6 `tyr vault sync`
+
+- Fetches the vault and replaces the cache. It needs the network and the stored account, not the
+  user key and not the agent (decided here: in `v0.1.0` the CLI does sync and holds the cache,
+  `ipc-contract.md` section 2, and the cache is ciphertext).
+- It refreshes the access token silently. A rejected refresh token is exit 6. A failed sync leaves
+  the previous cache untouched.
+- Exit codes: 3, 6, 7, 1. JSON: `vault_sync`.
+
+### 3.7 `tyr vault status`
+
+- Reports the agent as `reachable`, `unreachable` (no answer), or `incompatible` (protocol version
+  differs), the lock state and idle timeout when reachable, and the last sync time.
+- Exit 0 whenever it can report, including when the agent is unreachable or incompatible: that
+  state is part of the output. It does not restart the idle timer (`ipc-contract.md` section 6.2).
+- JSON: `vault_status`.
+
+### 3.8 `tyr item list`
+
+- Lists login items from the cache: ID, name, username, folder, sorted by name. Items with no
+  folder show an empty folder. Needs the agent to decrypt names.
+- `--folder` keeps items in the folder with that exact, case-insensitive name or that ID. `--name`
+  keeps items with that exact, case-insensitive name.
+- An empty result is exit 0 with empty output (`[]` under `--json`).
+- Exit codes: 3, 4, 11, 12, 1. JSON: `item_list`.
+
+```console
+$ tyr item list --folder example-folder
+3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a01  example-unique  alice  example-folder
+```
+
+### 3.9 `tyr item get <item>`
+
+- Shows one item. `<item>` selection is in [section 6](#6-item-selection-and-ambiguity).
+- Human output prints the whole item with the password masked: name, username, URIs, folder, notes,
+  and whether a TOTP is configured.
+- `--field <FIELD>` prints that one value followed by a newline and nothing else. Fields: `id`,
+  `name`, `username`, `password`, `uri` (the first URI), `notes`, `folder` (decided here for the
+  default list). The TOTP code is not a field; it comes from `item totp`.
+- `--field` on a field the item does not have is exit 13.
+- Exit codes: 3, 4, 8, 9, 11, 12, 13, 1. JSON: `item_get`, secrets unmasked.
+
+### 3.10 `tyr item totp <item>`
+
+- Prints the current code and a newline. The code follows RFC 6238; the parameters in the item's
+  TOTP secret are parsed as #15 specifies, and the CLI computes the code (`ipc-contract.md`
+  section 2).
+- An item with no TOTP is exit 13.
+- Exit codes: 3, 4, 8, 9, 11, 12, 13, 1. JSON: `item_totp` (`code`, `period`, `remaining_secs`).
+
+### 3.11 `tyr folder list`
+
+- Lists folders: ID and name, sorted by name (decided here). Needs the agent to decrypt names.
+- Exit codes: 3, 4, 11, 12, 1. JSON: `folder_list`.
+
+## 4. Starting the agent
+
+The user starts the agent by running `tyr-agent [--idle-timeout <DURATION>]`. It stays in the
+foreground, logs to stderr, and exits on `SIGTERM` (`TM-MEM-5`: exit zeroizes like lock). The CLI
+never spawns it (`ipc-contract.md` section 8), and `tyr` has no start or stop command. The agent
+starts locked.
+
+- `--idle-timeout` is the name of the idle timeout setting that `TM-MEM-2` leaves to this issue.
+  The default is 15 minutes (`TM-MEM-2`). The value is an integer with a unit `s`, `m`, or `h`,
+  for example `15m` (decided here). The timer restarts on each successful use (`ipc-contract.md`
+  section 8).
+
+- `auth login` needs the agent, so first use takes two steps: run `tyr-agent`, then
+  `tyr auth login`. Exit 11 and its message are the guide:
+
+  ```text
+  tyr: the agent is not running. Start it with: tyr-agent
+  ```
+
+- A protocol version mismatch is exit 12 with the message to stop the agent and start it again
+  (`ipc-contract.md` section 5).
+
+The units below are documentation examples, not shipped files. A systemd user unit, for
+`systemd.service(5)`, saved as `~/.config/systemd/user/tyr-agent.service`:
+
+```ini
+[Unit]
+Description=tyr agent
+
+[Service]
+ExecStart=/usr/local/bin/tyr-agent --idle-timeout 15m
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+A launchd agent, for `launchd.plist(5)`, saved as `~/Library/LaunchAgents/example.tyr-agent.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>example.tyr-agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/tyr-agent</string>
+    <string>--idle-timeout</string>
+    <string>15m</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+```
+
+Shipped units, socket activation, and a `tyr` command that starts or stops the agent are
+non-goals ([section 11](#11-non-goals-and-follow-ups)).
+
+## 5. Prompting and non-interactive use
+
+- `v0.1.0` prompts on the controlling terminal with echo off. Prompt text goes to the terminal,
+  never to stdout, so `tyr item get x --field password | cmd` can still prompt. This follows the
+  prompting guidance of the Command Line Interface Guidelines (<https://clig.dev>).
+- The scripted path is `--password-stdin`, on `auth login` and `vault unlock` only, after the
+  precedent of `docker login --password-stdin`. Line 1 of stdin is the master password. On
+  `auth login`, line 2 is the TOTP code, read only when the server asks for a second factor.
+- The master password, TOTP codes, and tokens are never accepted in argv or in an environment
+  variable (`TM-LEAK-4`, `TM-LEAK-5`).
+- A prompt is possible when a controlling terminal can be opened and `--no-prompt` is absent.
+- A read command (`item list`, `item get`, `item totp`, `folder list`) on a locked vault prompts for
+  the master password, unlocks, and continues when a prompt is possible. Otherwise it fails with
+  exit 4. Read commands have no `--password-stdin`. `folder list` is covered here too (decided
+  here), because it decrypts folder names.
+- A command that needs input it cannot get (`auth login` or `vault unlock` without a terminal and
+  without `--password-stdin`, or `--email` on a first login) fails with exit 10.
+- Wrong password or wrong code: one attempt, no retry loop, on the terminal and on stdin alike.
+- Pinentry is not in `v0.1.0`. **The terminal prompt is interim and not a stable contract:** a later
+  milestone replaces it with pinentry. `--password-stdin` stays. `TM-ACTOR-8` (how the pinentry
+  program is resolved) is answered by that milestone, not here.
+
+Consequence for scripts: a script that has a controlling terminal and runs a read command on a
+locked vault will be prompted. Such scripts must pass `--no-prompt`. GUI launchers and editor
+plugins cannot unlock in `v0.1.0`, because there is no terminal and no pinentry.
+
+## 6. Item selection and ambiguity
+
+- `<item>` is an item ID (a UUID) or an exact, case-insensitive name. There is no substring or
+  fuzzy matching in `v0.1.0`.
+- `--username` and `--folder` narrow the match. There is no `--uri` flag in `v0.1.0`.
+- Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one.
+- The ambiguity message prints the number of matches, the candidate IDs, and the hint
+  `tyr item list --name <NAME>`. It does not print names, usernames, or folders, and it does not
+  echo the typed name, because `TM-LEAK-2` forbids PRIVATE data in an error shown by default. Under
+  `--json` the error object carries the candidate IDs in `candidates`.
+- The no-match message does not echo the typed name either, for the same reason.
+- `item list` is the way to see which items collided, at the cost of a second command.
+
+```text
+tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03. Run: tyr item list --name <NAME>
+```
+
+## 7. Output
+
+- `--json` is global. Each command writes one JSON document (RFC 8259) to stdout, with `tyr`'s own
+  field names (not the Bitwarden API shape) and with secrets unmasked.
+
+- The documents and their commands:
+
+  | Command | Document (`$defs` name in the schema) |
+  | :-- | :-- |
+  | `auth login` | `auth_login`: `logged_in`, `state`, `items`, `folders`, `synced_at` |
+  | `auth logout` | `auth_logout`: `logged_in`, `state` |
+  | `auth status` | `auth_status`: `logged_in`, `server`, `email` |
+  | `vault unlock`, `vault lock` | `vault_unlock`, `vault_lock`: `state` |
+  | `vault sync` | `vault_sync`: `items`, `folders`, `synced_at` |
+  | `vault status` | `vault_status`: `agent`, `state`, `idle_timeout_secs`, `last_sync` |
+  | `item list` | `item_list`: array of `id`, `name`, `username`, `folder` |
+  | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
+  | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` |
+  | `folder list` | `folder_list`: array of `id`, `name` |
+  | any error | `error`: `error` with `code`, `message`, `exit_code`, and `candidates` |
+
+- Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
+  RFC 3339 in UTC.
+
+- Under `--json`, an error is one JSON object on stderr with a stable `code` string, a human
+  `message`, and the exit code. stdout stays empty on error.
+
+- stdout carries only the requested data. Prompts, warnings, and errors go to stderr. Nothing SECRET
+  goes to stderr (`TM-LEAK-6`). A decrypted value reaches stdout only from a command whose purpose
+  is to print it: `item get` and `item totp`.
+
+- Colour only when stdout is a terminal, and never when `NO_COLOR` is set (<https://no-color.org>).
+  No pager.
+
+- Human output may change freely. The JSON is a compatibility contract from `v0.1.0`: before `1.0`
+  changes are additive only (new optional fields, new documents), and a breaking change is called
+  out in `CHANGELOG.md`.
+
+Schema and examples:
+
+- `cli-output.schema.json` is hand-written, JSON Schema draft 2020-12, and is the source of truth
+  (design first). It is not generated from Rust types. Each document is a `$defs` entry; the root
+  accepts any of them.
+- `cli-examples/` has one synthetic example per command (named after the `$defs` entry, with `-`
+  for `_`) and one per exit code (`error-exit-NN-<code>.json`). Every example validates against
+  its `$defs` entry.
+- **Requirement on the `v0.1.0` feature issues:** a contract test validates the real `tyr --json`
+  output against this schema file. A permanent gate that validates the examples in `just check`
+  and CI is asked of #11; this issue adds none, so until then only the one-off run recorded in
+  the PR checks the examples, and they can drift.
+- The schema was written before any code emits JSON. If a feature issue finds a field it cannot
+  produce, changing the field is a contract change and is made here first.
+
+## 8. Errors
+
+The exit codes are fixed. `sysexits(3)` is not used: it has no slot for locked, not logged in, or
+ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need here.
+
+| Exit | Class | `code` strings | When |
+| --: | :-- | :-- | :-- |
+| 0 | Success | | |
+| 1 | Internal or unexpected | `internal`, `unsupported` | Unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, and an unknown KDF |
+| 2 | Usage error | `usage`, `already_logged_in` | Bad flags or arguments |
+| 3 | Not logged in | `not_logged_in` | Any command that needs an account |
+| 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
+| 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
+| 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
+| 7 | Server unreachable or sync failed | `server_unreachable`, `sync_failed` | `auth login`, `vault sync` |
+| 8 | No item matches | `no_match` | `item get`, `item totp` |
+| 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp` |
+| 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt` |
+| 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
+| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent |
+| 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
+
+The schema binds each `code` to its exit code.
+
+Mapping of the agent error codes (`ipc-contract.md` section 7) to this table:
+
+| Agent code | Exit | `code` |
+| :-- | --: | :-- |
+| `locked` | 4 | `vault_locked`, after the prompt path of section 5 fails or is not possible |
+| `wrong_password` | 5 | `wrong_password` |
+| `unsupported` (unknown KDF) | 1 | `unsupported` |
+| `invalid_request` | 1 | `internal` |
+| `too_large` | 1 | `internal` |
+| `internal` | 1 | `internal` |
+
+Agent connection outcomes: no answer (connection refused, no such file, or a dead socket file) is
+exit 11; a `hello` with a different protocol version is exit 12.
+
+The cases the issue names:
+
+| Case | Exit | Message (one line on stderr, human mode) |
+| :-- | --: | :-- |
+| Wrong password | 5 | `tyr: wrong master password. Run the command again.` |
+| TOTP failure | 5 | `tyr: the two-factor code was rejected. Run: tyr auth login` |
+| Other second factor | 5 | `tyr: only TOTP two-factor is supported. Use a TOTP method, then run: tyr auth login` |
+| Token expiry | 6 | `tyr: the session expired. Run: tyr auth login` |
+| Locked vault, no prompt | 4 | `tyr: the vault is locked and no prompt is possible. Run: tyr vault unlock` |
+| Server offline | 7 | `tyr: cannot reach the server. Check the network, then run: tyr vault sync` |
+| Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
+| Empty result | 0 | none: `item list` prints nothing (`[]` under `--json`) |
+| No match | 8 | `tyr: no item matches. Run: tyr item list` |
+| Ambiguous result | 9 | see [section 6](#6-item-selection-and-ambiguity) |
+| Non-TTY, no stdin flag | 10 | `tyr: a prompt is needed but not possible. Use --password-stdin or run from a terminal.` |
+| Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
+| Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
+
+Message rules:
+
+- Every message is one line on stderr, says what failed and what to run next, and starts with
+  `tyr:`. The wording above is guidance; the `code` and the exit code are the contract.
+- No message contains a SECRET or PRIVATE datum (`TM-LEAK-1`, `TM-LEAK-2`): no names, emails,
+  usernames, or typed values. The server host is PUBLIC and may appear.
+- The Bitwarden server's own error text is not passed through, since it may carry request
+  content.
+
+Wrong-password and wrong-code failures after the first attempt are not retried (section 5). A
+`v0.1.0` login typo therefore fails the whole `auth login`, which includes a long KDF and sync.
+
+## 9. Network and cache behaviour
+
+- Only `auth login` and `vault sync` use the network.
+- `item` and `folder` commands read the local cache, never sync on their own, and work offline.
+- `vault sync` refreshes the access token silently. A rejected refresh token is exit 6, and the
+  cache stays readable until `auth logout`.
+- A failed sync leaves the previous cache untouched.
+- Offline (exit 7) never prevents reading, locking, or unlocking.
+
+## 10. Acceptance scenario
+
+`docs/architecture/cli-acceptance.sh` is the pass condition of the `v0.1.0` epic: login, unlock,
+sync, list, get, and the item's TOTP code, scripted. It is `#!/bin/sh`, POSIX, `set -eu`, with
+the executable bit set. It cannot run yet (no binary and no fixture); it was checked with `sh -n`
+and `shellcheck` only, and its first real run may show mistakes in the script itself.
+
+It uses `jq`, `oathtool(1)`, and `check-jsonschema` (to validate `--json` output against the
+schema). It takes the server URL and the fixture values from documented environment variables,
+starts `tyr-agent` itself on a temporary `TYR_AGENT_SOCK`, and stops it on exit with a `trap`. It
+asserts the exit code after every step, and the `--json` output with `jq` where there is data.
+
+Fixture preconditions (synthetic values only, `TM-LEAK-7`):
+
+| Item | Precondition |
+| :-- | :-- |
+| Account | One vaultwarden account, with TOTP as its second factor |
+| Folder | One folder |
+| `unique` | One login item with a unique name, a password, and a TOTP seed, in the folder |
+| `dup-a`, `dup-b` | Two login items with the same name and different usernames, no TOTP seed |
+
+The scenario is run twice: once against a PBKDF2 account and once against an Argon2id account.
+
+Steps, in order:
+
+1. `vault status --json` before the agent starts reports the agent unreachable (exit 0);
+   `auth login` is exit 11.
+2. Start `tyr-agent`. `auth login` with a wrong password is exit 5. `auth login` with the right
+   password and code on stdin is exit 0. `auth status` and `vault status` report logged in and
+   unlocked.
+3. `vault lock`; `item get --no-prompt` is exit 4; `vault unlock --password-stdin` with a wrong
+   password is exit 5, with the right one exit 0. `vault unlock` with neither a terminal nor
+   `--password-stdin` is exit 10.
+4. `vault sync` is exit 0.
+5. `item list --json` and `folder list --json` contain the fixture; `item list --name` with no
+   match is exit 0 and `[]`.
+6. `item get <unique> --field password` equals the fixture password; the default human output does
+   not contain it; `item get --json` validates against the schema.
+7. `item totp <item>` equals `oathtool` for the fixture seed (retry once across a period boundary).
+8. `item get <missing>` is exit 8; `item get <duplicate>` is exit 9, and with `--username` exit 0;
+   `item totp` on the item without a seed is exit 13.
+9. `auth logout`; `item list` is exit 3.
+
+The script also checks that no step puts the master password on stderr.
+
+Not covered by the script, and left to the feature issues: exit 6 (session expired), exit 7
+(server unreachable), exit 12 (version mismatch).
+
+Not decided here: how the vaultwarden instance is seeded, and where the script is wired into CI.
+Both belong to the `v0.1.0` acceptance-test issue that #16 creates. If that issue does not exist,
+the script stays unrunnable and the pass condition of the epic stays unmet.
+
+## 11. Non-goals and follow-ups
+
+Not in `v0.1.0`. Each is a follow-up for #16:
+
+- Pinentry. A later milestone replaces the terminal prompt with it.
+- A URL as the `<item>` argument, with Bitwarden's URI match rules, and the `--uri` narrowing flag.
+- An interactive picker on ambiguity, and fuzzy matching. Both are opt-in through configuration
+  when they arrive.
+- A `config` noun and a user-edited configuration file.
+- Shipped systemd or launchd units, socket activation, and a `tyr` command that starts or stops
+  the agent.
+- Shell completions, man pages, clipboard support, command aliases, a pager.
+- Custom fields on items, multi-account, Windows.
+- Generating the JSON schema from Rust types.
+
+Risks:
+
+- First use takes two steps the user must discover; exit 11 and its message are the only guide.
+- No pinentry: GUI launchers and editor plugins cannot unlock.
+- Users who script around the interim terminal prompt break when pinentry replaces it.
+- A read command that prompts on a locked vault can surprise a script that has a controlling
+  terminal; such scripts must pass `--no-prompt`.
+- Ambiguity errors show only IDs, so a human needs a second command.
+- The schema precedes the code, so the first feature issue may find a field it cannot produce.
+- The acceptance script is committed unrun.
+- One attempt per prompt means a typo in the master password fails the whole command.
+
+## 12. What other documents own, and references
+
+| Topic | Owner |
+| :-- | :-- |
+| Socket path, framing, request set, agent lifecycle | #5 (`ipc-contract.md`) |
+| Redaction classes, secret channels, file permissions, default idle timeout | #6 (`threat-model.md`) |
+| Crate names and where the CLI code lives | #14 |
+| Endpoints, KDF parameters, TOTP parameter parsing, whether logout calls the server | #15 |
+| Feature issues, acceptance-test issue, follow-ups for the non-goals | #16 |
+| `just check`, CI, dev shell packages, a schema gate | #9 and #11 |
+
+The nouns used here are the ones the glossary in `docs/architecture/bounded-contexts.md` (#14)
+defines; a term that has to change is amended there.
+
+References:
+
+- `docs/architecture/ipc-contract.md`, sections 2, 3, 5, 7, 8.
+- `docs/architecture/threat-model.md`: `TM-MEM-2`, `TM-MEM-3`, `TM-MEM-4`, `TM-MEM-5`,
+  `TM-DISK-3`, `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-4`, `TM-LEAK-5`, `TM-LEAK-6`, `TM-LEAK-7`,
+  `TM-ACTOR-8`, and section 12.
+- Command Line Interface Guidelines, <https://clig.dev>: stdout versus stderr, machine-readable
+  output, prompting.
+- POSIX Utility Conventions, Base Definitions, chapter 12.
+- The `gh` CLI manual, <https://cli.github.com/manual/>: the noun-verb precedent.
+- `docker login` documentation, `--password-stdin`: the precedent for the stdin flag.
+- <https://no-color.org>: `NO_COLOR`.
+- JSON Schema draft 2020-12, <https://json-schema.org/draft/2020-12>, and RFC 8259.
+- RFC 6238, TOTP: Time-Based One-Time Password Algorithm.
+- `sysexits(3)`, Linux manual page: why its codes are not used.
+- `systemd.service(5)` and `launchd.plist(5)`: the example units.
+- `oathtool(1)`: used by the acceptance script.
+- `rbw` and the Bitwarden CLI help: behavioural contrast only; no command compatibility and no
+  copied text.

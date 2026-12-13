@@ -1,0 +1,1 @@
+{"error": {"code": "vault_locked", "message": "tyr: the vault is locked and no prompt is possible. Run: tyr vault unlock", "exit_code": 4}}

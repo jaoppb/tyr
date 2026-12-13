@@ -1,0 +1,1 @@
+{"error": {"code": "agent_version_mismatch", "message": "tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent", "exit_code": 12}}
