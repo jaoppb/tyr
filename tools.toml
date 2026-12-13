@@ -76,6 +76,10 @@ sha_matches_comment = true
 [workflow]
 extends = "builtin:tools"
 
+# Accept the unscheduled Backlog milestone next to the vX.Y.Z releases (jaoppb/tools#236).
+[workflow.params]
+milestone_format = '^(v[0-9]+\.[0-9]+\.[0-9]+|Backlog)$'
+
 [release]
 tag_prefix = "v"
 
