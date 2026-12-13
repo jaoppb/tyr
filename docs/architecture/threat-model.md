@@ -203,6 +203,10 @@ for every path the agent can end up using, including a fallback directory and an
 - `TM-SOCK-7` (mandatory, `v0.1.0`): The master password crosses the socket on the requests
   that carry it (#5 decides which). They MUST be covered by `TM-MEM-12` on both ends.
 - `TM-SOCK-8` (mandatory, `v0.1.0`): root is out of scope under `TM-ACTOR-7`.
+- `TM-SOCK-9` (mandatory, `v0.1.0`): The CLI MUST apply the directory rule of `TM-SOCK-1` and
+  check that the socket file is a socket owned by the user before it connects, and MUST NOT
+  connect otherwise. It treats the agent as unreachable and warns on stderr naming the
+  directory. Otherwise a planted socket could collect the master password sent by `unlock`.
 
 ## 7. Leak paths and redaction
 
@@ -212,7 +216,7 @@ Three classes. Anything not classified is treated as SECRET.
 | :-- | :-- | :-- |
 | SECRET | Master password, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
 | PRIVATE | Email, item and folder names, URIs, usernames, device identifier | Only in logs at debug level. Never in an error shown by default |
-| PUBLIC | Server host, UUIDs, HTTP status codes, error kinds, counts, timings | Always allowed |
+| PUBLIC | Server host, UUIDs, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
   error message, in a panic message or in `Debug` output.
@@ -369,6 +373,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-SOCK-5` | Stale socket removal only after ownership check | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-6` | Directory rule holds for fallback and override | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-7` | Master password on the socket covered by `TM-MEM-12` | mandatory | all | `v0.1.0` |
+| `TM-SOCK-9` | CLI checks the socket directory and file before connecting | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-LEAK-1` | No SECRET in logs, errors, panics, `Debug` | mandatory | all | `v0.1.0` |
 | `TM-LEAK-2` | PRIVATE only in debug logs | mandatory | all | `v0.1.0` |
 | `TM-LEAK-3` | Unclassified data is SECRET | mandatory | all | `v0.1.0` |

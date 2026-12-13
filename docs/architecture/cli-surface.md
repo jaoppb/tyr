@@ -65,8 +65,10 @@ names are lower-case ASCII and stable once released.
 Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`.
 
 Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ipc-contract.md`
-section 3, which also reads `XDG_RUNTIME_DIR`) and `NO_COLOR`. No other variable changes `tyr`'s
-behaviour. There is no `config` noun and no user-edited configuration file in `v0.1.0`.
+section 3, which also reads `XDG_RUNTIME_DIR`), `TYR_LOG` (the log level: `error`, `warn`, `info`,
+`debug` or `trace`; default `warn`; logs go to stderr only) and `NO_COLOR`. No other variable
+changes `tyr`'s behaviour. There is no `config` noun and no user-edited configuration file in
+`v0.1.0`.
 
 ## 3. Command reference
 
@@ -165,6 +167,9 @@ logged in as user@example.test, 3 items, 1 folder
   differs), the lock state and idle timeout when reachable, and the last sync time.
 - Exit 0 whenever it can report, including when the agent is unreachable or incompatible: that
   state is part of the output. It does not restart the idle timer (`ipc-contract.md` section 6.2).
+- When the socket directory or file fails the safety check (`TM-SOCK-9`), `tyr` does not connect,
+  reports the agent as `unreachable` and prints one warning line on stderr that names the
+  directory. A missing directory or socket file is plain `unreachable` with no warning.
 - JSON: `vault_status`.
 
 ### 3.8 `tyr item list`
@@ -208,9 +213,9 @@ $ tyr item list --folder example-folder
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent [--idle-timeout <DURATION>]`. It stays in the
-foreground, logs to stderr, and exits on `SIGTERM` (`TM-MEM-5`: exit zeroizes like lock). The CLI
-never spawns it (`ipc-contract.md` section 8), and `tyr` has no start or stop command. The agent
-starts locked.
+foreground, logs to stderr (level from `TYR_LOG`, default `info`), and exits on `SIGTERM`
+(`TM-MEM-5`: exit zeroizes like lock). The CLI never spawns it (`ipc-contract.md` section 8), and
+`tyr` has no start or stop command. The agent starts locked.
 
 - `--idle-timeout` is the name of the idle timeout setting that `TM-MEM-2` leaves to this issue.
   The default is 15 minutes (`TM-MEM-2`). The value is an integer with a unit `s`, `m`, or `h`,

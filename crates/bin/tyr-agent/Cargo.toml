@@ -1,0 +1,26 @@
+[package]
+name = "tyr-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tyr-agent"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tyr-agent-server.workspace = true
+tyr-ipc.workspace = true
+tyr-keyring.workspace = true
+tyr-keyring-domain.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

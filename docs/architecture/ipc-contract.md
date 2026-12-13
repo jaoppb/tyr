@@ -64,9 +64,16 @@ Socket path rule, computed identically by the agent and the CLI:
 1. If `TYR_AGENT_SOCK` is set and non-empty, use its value as the full socket path.
 2. Otherwise, if `XDG_RUNTIME_DIR` is set, use `$XDG_RUNTIME_DIR/tyr/agent.sock` (see the XDG Base
    Directory Specification).
-3. Otherwise, use `agent.sock` in a per-user directory under the system temp directory. The exact
-   directory name is for the implementation, as long as both sides compute it the same way and
-   the directory is per user.
+3. Otherwise, use `<temp dir>/tyr-<uid>/agent.sock`, where `<temp dir>` is the system temporary
+   directory (`std::env::temp_dir()`) and `<uid>` is the numeric user id.
+
+An empty `XDG_RUNTIME_DIR` counts as unset, as does an empty `TYR_AGENT_SOCK`.
+
+Whichever step supplies the path, the socket's parent directory must be a real directory (not a
+symbolic link), owned by the user, with mode exactly `0700` (`TM-SOCK-1`, `TM-SOCK-6`). The agent
+creates the last level when it is missing and refuses to start otherwise. The CLI applies the same
+rule and also requires the socket file to be a socket owned by the user before it connects
+(`TM-SOCK-9`); if the check fails it does not connect and treats the agent as absent.
 
 Socket and directory permissions, and peer credential checks, are owned by the threat model (#6).
 This document assumes that only the intended user can connect.
@@ -89,12 +96,20 @@ through `TYR_AGENT_SOCK`.
 - Requests on one connection are answered in order. The agent serves several connections at once.
 - Receivers ignore unknown fields. Senders never rely on a receiver acting on them.
 - A line that is not valid JSON, or not an object, is answered with `invalid_request` (with `id`
-  `null` when none could be read), and the connection stays open.
+  `null` when none could be read), and the connection stays open. So is a request whose `id` is
+  missing or is neither a string nor an integer (`id` `null`), and one whose `type` is missing or
+  is not a string (the `id` is echoed).
+- The reader is bounded: it never buffers more than the line limit. A line over the limit is
+  answered with `too_large` (`id` `null`) and the connection is closed without reading the rest.
 
 ## 5. Versioning
 
 Each connection opens with a `hello` exchange before any other request. A non-`hello` request
-before it is answered with `invalid_request`.
+before it is answered with `invalid_request`. `hello` needs an integer `protocol`, otherwise it is
+`invalid_request`. A second `hello` on the same connection is answered again by the same rules.
+After `hello`, a well-formed request whose `type` the agent does not implement (including `unlock`,
+`lock`, `password-hash` and `decrypt` while they are not built, and any unknown name) is answered
+with `unsupported` and the connection stays open.
 
 - The protocol version is one integer. This document defines version `1`.
 - The `hello` response carries the agent's protocol version, its build version string, and a
@@ -236,8 +251,10 @@ can return `invalid_request`.
   `v0.1.0`. The agent starts locked.
 - **Discovery.** The CLI computes the socket path with the rule in section 3 and connects. There is
   no registry and no discovery beyond the path.
-- **Absent agent.** If no agent answers (connection refused or no such file), the CLI fails with a
-  clear error. The exit code and the way the user starts the agent are decided in #7.
+- **Absent agent.** If no agent answers (connection refused, no such file, a failed safety check,
+  no answer within 2 seconds, or a closed connection), the CLI fails with a clear error. The CLI
+  waits at most 2 seconds to connect and 2 seconds for each response. The exit code and the way
+  the user starts the agent are decided in #7.
 - **Stale socket.** On start, the agent probes an existing socket file. A live agent answers, so
   the new agent refuses to start. A dead file is replaced. A CLI that finds a dead file treats it
   as an absent agent.

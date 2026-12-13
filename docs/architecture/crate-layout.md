@@ -59,7 +59,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client; implements Identity and Vault ports |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state; what may be stored is #6's |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port; mechanism is #7's |
-| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`; context-free |
+| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt port and Identity's password-hash port over IPC |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
@@ -140,10 +140,12 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
 ## 6. External dependency rules
 
 - **Purity.** Kernel, domain, and application crates do no I/O: no `std::fs`, `std::net`,
-  `std::os::unix::net`, `std::process`, `std::env`, and no HTTP-client or async-runtime crates. I/O
-  lives in adapters and binaries. The external crate names in the deny list are provisional until
-  the walking skeleton chooses its dependencies; the rule is correct in shape and incomplete in
-  coverage until then.
+  `std::os::unix::net`, `std::process`, `std::env`, and no async-runtime, I/O, argument-parsing,
+  logging, JSON or HTTP-client crates. I/O lives in adapters and binaries. The deny list names
+  the crates the walking skeleton (#23) chose: `tokio`, `rustix`, `clap`, `tracing`,
+  `tracing-subscriber` and `serde_json`. `serde` and `thiserror` stay allowed in pure crates. The
+  HTTP client names (`reqwest`, `hyper`, `ureq`) stay provisional until the `tyr-api` issue
+  chooses its client.
 - **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
   `crates/kernel/` (`TM-CRYPTO-3` in [threat-model.md](threat-model.md): block-cipher modes, MACs,
   and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of
@@ -356,13 +358,14 @@ name = "allow-dep:tyr-agent"
 [[acyclic]]
 severity = "error"
 
-# Provisional deny list: the walking skeleton replaces it with the real I/O, HTTP and
-# async-runtime crate names it chooses.
+# Deny list from the walking skeleton (#23): the std I/O modules and the I/O, runtime, argument,
+# logging and JSON crates it chose. The HTTP client names stay provisional until `tyr-api` picks
+# its client. `serde` and `thiserror` are allowed in pure crates.
 [[restrict-use]]
 name = "pure-core"
 files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**"]
-deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "reqwest::**", "hyper::**", "ureq::**", "tokio::**", "async_std::**", "smol::**"]
-message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP and async-runtime access belongs in adapters and binaries."
+deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**"]
+message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP, async-runtime, argument, logging and JSON access belongs in adapters and binaries."
 
 # Provisional list, replaced by #6's list (threat-model.md, TM-CRYPTO-1).
 [[restrict-use]]
@@ -548,6 +551,14 @@ drafted by this issue and filed by the coordinator as a sub-issue of #4. The dra
   and #7 (command name, output, exit codes). #5 is merged. Nothing from #15.
 - It chooses the async runtime, error-handling, and serialization crates, and fixes the I/O and
   runtime names of the purity deny list.
+- **Delivered by #23:** `tokio` (agent multi-thread, CLI current-thread), `serde`, `serde_json`,
+  `thiserror`, `clap`, `rustix`, `tracing` and `tracing-subscriber`, each pinned exactly in
+  `workspace.dependencies`. The deny list of section 7 was updated accordingly. Proof run on the
+  real workspace (2026-12-13, `arch-lint 0.12.0`): the section 7 block copied to a temporary
+  `arch-lint.toml` (not committed; `arch-lint.toml` is #12's) and `arch-lint check` run at the
+  workspace root printed `Found 0 error(s), 0 warning(s), 0 info(s) in 17 file(s)` and exited 0;
+  `cargo metadata --no-deps` shows only the edges of the table in section 4 that the seven
+  crates reference.
 
 ## 11. Later milestones
 
