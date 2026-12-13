@@ -528,8 +528,18 @@ Risks:
 | Feature issues, acceptance-test issue, follow-ups for the non-goals | #16 |
 | `just check`, CI, dev shell packages, a schema gate | #9 and #11 |
 
-The nouns used here are the ones the glossary in `docs/architecture/bounded-contexts.md` (#14)
-defines; a term that has to change is amended there.
+The CLI nouns map to the glossary in `docs/architecture/bounded-contexts.md` (#14) without
+changing it:
+
+- `auth login` and `auth logout` are the commands for sign-in and sign-out (Identity). The glossary
+  leaves the command name to this document and reserves "login" for the item type; here "login"
+  appears as a command verb and in `login item` only in that sense.
+- `vault unlock` and `vault lock` act on the Keyring's locked and unlocked state, and `vault sync`
+  and `vault status` on the Vault's snapshot. The `vault` noun covers both because the user thinks
+  of one thing, the local vault; the contexts stay an internal split.
+- `item`, `folder`, and `item totp` (the item TOTP code) use the glossary terms as written.
+
+No glossary row changes in this PR.
 
 References:
 
