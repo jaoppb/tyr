@@ -1,0 +1,297 @@
+# CLI-to-agent IPC contract
+
+## 1. Purpose, scope, and status
+
+This document defines the contract between the `tyr` CLI and the minimal `tyr-agent` that ships in
+`v0.1.0`. It is written before the agent exists. It contains no code; the examples use synthetic
+values only, and nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or
+`vaultwarden`.
+
+Status: proposed, protocol version `1`.
+
+In scope for `v0.1.0`:
+
+- Transport, framing, encoding, and versioning.
+- The six requests `hello`, `status`, `unlock`, `lock`, `password-hash`, and `decrypt`.
+- Error codes, agent lifecycle, and the split of work between CLI and agent.
+- The extension path for `v0.4.0` and `v0.5.0`.
+
+Out of scope for `v0.1.0`: background sync, notifications, the SSH agent, multi-account, any
+transport other than a UNIX socket, and Windows. See [section 10](#10-open-points-and-references)
+for the rules owned by other issues.
+
+The agent follows the decisions of the parent epic (#1): it is minimal, and the user key is never
+written to disk.
+
+| Definition of Done line                  | Section                          |
+| ---------------------------------------- | -------------------------------- |
+| Transport, framing, versioning           | 3, 4, 5                          |
+| Request and response set, errors         | 6, 7                             |
+| Lifecycle: start, absent, stale, version | 8                                |
+| Lock and timeout                         | 8                                |
+| Split of responsibilities                | 2                                |
+| Extension path for `v0.4.0` and `v0.5.0` | 9                                |
+
+## 2. Responsibilities
+
+The agent decrypts. The user key never crosses the socket and never exists in the CLI.
+
+| Concern                                    | `v0.1.0` owner | From `v0.4.0` |
+| ------------------------------------------ | -------------- | ------------- |
+| Prompting, rendering                       | CLI            | CLI           |
+| Login and token handling                   | CLI            | agent         |
+| Sync                                       | CLI            | agent         |
+| Reading and writing the encrypted cache    | CLI            | agent         |
+| Computing the TOTP code from its secret    | CLI            | CLI           |
+| Every KDF run                              | agent          | agent         |
+| Unwrapping and holding the user key        | agent          | agent         |
+| Decrypting cipherstrings                   | agent          | agent         |
+| The lock timer                             | agent          | agent         |
+
+In `v0.1.0` the agent has no network access and no disk access. The CLI computes the TOTP code
+from the secret that the agent decrypted.
+
+Planned shift: in `v0.4.0` sync, tokens, and the cache move into the agent and the CLI stops doing
+them. This is a committed change, not merely a possibility; `v0.1.0` stays simple. Epic #1 does not
+record this shift yet.
+
+## 3. Transport
+
+The transport is a UNIX stream socket (see `unix(7)`).
+
+Socket path rule, computed identically by the agent and the CLI:
+
+1. If `TYR_AGENT_SOCK` is set and non-empty, use its value as the full socket path.
+2. Otherwise, if `XDG_RUNTIME_DIR` is set, use `$XDG_RUNTIME_DIR/tyr/agent.sock` (see the XDG Base
+   Directory Specification).
+3. Otherwise, use `agent.sock` in a per-user directory under the system temp directory. The exact
+   directory name is for the implementation, as long as both sides compute it the same way and
+   the directory is per user.
+
+Socket and directory permissions, and peer credential checks, are owned by the threat model (#6).
+This document assumes that only the intended user can connect.
+
+One agent holds one account. A second account means a second agent on another socket, selected
+through `TYR_AGENT_SOCK`.
+
+## 4. Framing and encoding
+
+- Newline-delimited JSON (the JSON Lines / NDJSON convention): one UTF-8 JSON object per line, in
+  both directions. JSON follows RFC 8259.
+- The maximum line length is 1 MiB (1,048,576 bytes), newline included. Reason: the largest
+  expected message is a `decrypt` batch, and 1 MiB holds thousands of cipherstrings while bounding
+  the agent's memory per connection. A longer line is answered with `too_large` and the connection
+  is closed. The CLI splits large batches into several requests.
+- Every request is an object with `id` (a string or integer chosen by the CLI) and `type` (the
+  request name). The response echoes the same `id`.
+- Responses are objects with `id` and either `ok` (an object) or `error` (an object with `code` and
+  `message`).
+- Requests on one connection are answered in order. The agent serves several connections at once.
+- Receivers ignore unknown fields. Senders never rely on a receiver acting on them.
+- A line that is not valid JSON, or not an object, is answered with `invalid_request` (with `id`
+  `null` when none could be read), and the connection stays open.
+
+## 5. Versioning
+
+Each connection opens with a `hello` exchange before any other request. A non-`hello` request
+before it is answered with `invalid_request`.
+
+- The protocol version is one integer. This document defines version `1`.
+- The `hello` response carries the agent's protocol version, its build version string, and a
+  capability list (strings).
+- If the protocol versions differ, the CLI stops with an error telling the user to restart the
+  agent. The agent also closes the connection after answering `hello` with a mismatch.
+- Additive changes are new capabilities and ignored unknown fields, with no version bump. The
+  version is bumped only for a change that would break an existing receiver.
+- Capabilities in `v0.1.0`: none are required; the list may be empty. Later capabilities (for
+  example `sync`, `events`, `account`) are announced here.
+
+## 6. Requests and responses
+
+All examples use synthetic values. Binary values are base64 (RFC 4648, standard alphabet). The
+shape of a successful response is `{"id": ..., "ok": {...}}`.
+
+### 6.1 `hello`
+
+Carries the CLI protocol version. Returns the agent protocol version, build version, and
+capabilities.
+
+```json
+{"id": 1, "type": "hello", "protocol": 1}
+{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": []}}
+```
+
+Errors: `invalid_request`.
+
+### 6.2 `status`
+
+Carries nothing. Returns whether the agent is locked and the configured idle timeout in seconds.
+
+```json
+{"id": 2, "type": "status"}
+{"id": 2, "ok": {"state": "locked", "idle_timeout_secs": 900}}
+```
+
+`state` is `locked` or `unlocked`. The value `900` is an example only; the default is decided in
+issue #6. `status` does not restart the idle timer.
+
+Errors: `invalid_request`.
+
+### 6.3 `unlock`
+
+Carries the master password, the KDF parameters, the salt, and the protected user key. The agent
+runs the KDF, unwraps the user key, and holds it in memory. The KDF parameter fields and the
+protected key format are defined by #15.
+
+```json
+{"id": 3, "type": "unlock", "password": "example-password",
+ "kdf": {"kind": "example", "params": {}}, "salt": "ZXhhbXBsZS1zYWx0",
+ "protected_key": "ZXhhbXBsZS1rZXk="}
+{"id": 3, "ok": {}}
+```
+
+(Request lines are shown wrapped here; on the wire each is one line.)
+
+`unlock` while unlocked re-verifies and replaces the held keys. It starts the idle timer.
+
+Errors: `wrong_password`, `invalid_request`, `unsupported` (unknown KDF), `too_large`, `internal`.
+
+### 6.4 `lock`
+
+Carries nothing. The agent drops the keys and stays running in the locked state. It succeeds also
+when already locked.
+
+```json
+{"id": 4, "type": "lock"}
+{"id": 4, "ok": {}}
+```
+
+Errors: `invalid_request`, `internal`.
+
+### 6.5 `password-hash`
+
+Carries the master password, the KDF parameters, and the salt. Returns the master password hash
+used for login. It is stateless and works while locked; it does not unlock and does not restart the
+idle timer. On login the KDF therefore runs twice: once for the hash, once for `unlock`.
+
+```json
+{"id": 5, "type": "password-hash", "password": "example-password",
+ "kdf": {"kind": "example", "params": {}}, "salt": "ZXhhbXBsZS1zYWx0"}
+{"id": 5, "ok": {"hash": "ZXhhbXBsZS1oYXNo"}}
+```
+
+Errors: `invalid_request`, `unsupported`, `too_large`, `internal`.
+
+### 6.6 `decrypt`
+
+Carries a batch of groups. Each group has a list of cipherstrings and an optional wrapped item key.
+When the item key is present, the agent unwraps it with the user key and decrypts the group's
+cipherstrings with it; otherwise it uses the user key. Whether `v0.1.0` uses the wrapped item key
+follows #15; the field is defined either way.
+
+Returns one result per cipherstring, in request order: `value` (base64 of the plaintext bytes) or
+`error` (an object with `code` and `message`). A per-item failure does not fail the batch.
+
+```json
+{"id": 6, "type": "decrypt", "groups": [
+  {"item_key": null, "items": ["example-cipherstring-1", "example-cipherstring-2"]}]}
+{"id": 6, "ok": {"groups": [
+  {"results": [{"value": "ZXhhbXBsZQ=="},
+               {"error": {"code": "invalid_request", "message": "malformed cipherstring"}}]}]}}
+```
+
+A successful `decrypt` restarts the idle timer. While locked, the whole request fails with
+`locked`.
+
+Errors (request level): `locked`, `invalid_request`, `too_large`, `internal`. Per-item errors:
+`invalid_request`, `unsupported`, `internal`.
+
+### 6.7 Reserved account field
+
+No request has an account field in `v0.1.0`. An optional `account` field is reserved on every
+request so multi-account can arrive as a capability (see section 9). Agents ignore it until that
+capability exists.
+
+## 7. Error codes
+
+Error codes are stable strings. Error messages are for humans, may change, and never contain secret
+material (the rule is owned by #6). Wording shown to the user is owned by #7.
+
+| Code              | Meaning                                                              |
+| ----------------- | -------------------------------------------------------------------- |
+| `locked`          | The request needs the user key and the agent is locked.              |
+| `wrong_password`  | The password did not verify against the protected user key.          |
+| `invalid_request` | Malformed, missing fields, wrong types, or sent before `hello`.      |
+| `unsupported`     | Valid request using something the agent does not implement.          |
+| `too_large`       | The line exceeded the maximum length; the connection is closed.      |
+| `internal`        | Unexpected agent failure.                                            |
+
+Per-request codes are listed in section 6. Every request can return `too_large`, and every request
+can return `invalid_request`.
+
+## 8. Lifecycle
+
+- **Start.** The agent is started explicitly, by the user or by a service unit they write. The CLI
+  never spawns it. Shipped systemd or launchd units and socket activation are not part of
+  `v0.1.0`. The agent starts locked.
+- **Discovery.** The CLI computes the socket path with the rule in section 3 and connects. There is
+  no registry and no discovery beyond the path.
+- **Absent agent.** If no agent answers (connection refused or no such file), the CLI fails with a
+  clear error. The exit code and the way the user starts the agent are decided in #7.
+- **Stale socket.** On start, the agent probes an existing socket file. A live agent answers, so
+  the new agent refuses to start. A dead file is replaced. A CLI that finds a dead file treats it
+  as an absent agent.
+- **Version mismatch.** Described in section 5: the CLI stops with an error telling the user to
+  restart the agent.
+- **Explicit lock.** `lock` drops the keys immediately; the agent keeps running, locked.
+- **Idle timeout.** The timer restarts on every successful `decrypt` (and starts on `unlock`).
+  `hello`, `status`, and `password-hash` do not restart it. On expiry the agent drops the keys and
+  keeps running in the locked state. The timeout is set when the agent starts and reported by
+  `status`. Its default value is decided in #6.
+- **Agent exit or crash.** The keys are lost. The next agent starts locked, and the CLI must
+  `unlock` again.
+
+Because the timer restarts on use, a script that keeps decrypting keeps the agent unlocked
+indefinitely.
+
+## 9. Extension path
+
+- `v0.4.0`: sync requests are added as a capability. A connection can subscribe to pushed event
+  lines: objects without a request `id`, which a receiver tells apart from responses by the missing
+  `id`. The CLI-side sync path is removed, per the planned shift in section 2.
+- `v0.5.0`: the SSH agent protocol lives on its own separate socket and the tyr socket carries only
+  tyr's protocol. The SSH agent protocol is specified in the IETF draft
+  `draft-ietf-sshm-ssh-agent` (formerly `draft-miller-ssh-agent`), which uses its own framing and
+  would not mix with JSON lines.
+- Multi-account: the reserved `account` field, announced as a capability.
+
+None of these needs a protocol version bump, because each is a new capability or an ignored field.
+
+## 10. Open points and references
+
+Open points:
+
+- Default idle timeout, socket and directory permissions, peer checks, zeroization, key lifetime,
+  and the rule that error text carries no secrets: #6.
+- Absent-agent exit code, how the user starts the agent, command names, and how the password and
+  TOTP code are prompted: #7.
+- Crate layout and where the protocol types live: #14.
+- KDF parameter fields, cipherstring format, and whether `decrypt` uses the wrapped item key: #15.
+- Maximum line length: 1 MiB proposed here; adjust only with a stated reason.
+
+Risks:
+
+- Explicit start only: every first use needs a manual step, so #7 must offer a way to start the
+  agent and a clear error when it is absent.
+- The master password crosses the socket on `unlock` and `password-hash`; its protection rests
+  entirely on the socket rules of #6.
+- `decrypt` is a general decryption service for any process allowed on the socket while unlocked.
+
+References:
+
+- Epic #1 and issues #6, #7, #14, #15.
+- `unix(7)`, Linux manual page, for UNIX stream sockets.
+- XDG Base Directory Specification, for `XDG_RUNTIME_DIR`.
+- RFC 8259, The JavaScript Object Notation (JSON) Data Interchange Format.
+- JSON Lines (<https://jsonlines.org>) and NDJSON conventions.
+- IETF `draft-ietf-sshm-ssh-agent`, SSH Agent Protocol.
