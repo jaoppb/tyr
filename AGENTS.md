@@ -30,7 +30,31 @@ document current. Implement against the document, not against recollection.
 
 ## Recipes
 
-<!-- Owned by #11: the `just` recipes and how to run checks are documented here. -->
+Run everything inside the dev shell (`nix develop`, or direnv); `just` fails outside it.
+`just setup` installs the Git hooks.
+
+| Recipe | What it does |
+| --- | --- |
+| `just fmt` | Formatting checks (Markdown; Rust added by #12) |
+| `just lint` | Lints (workflows and action pins; Rust added by #12) |
+| `just test` | Tests and contracts (CLI schema, examples, acceptance script; Rust added by #12) |
+| `just deny` | Dependency audit (added by #12) |
+| `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |
+| `just check` | `check-offline`, `deny` and `repo-check`: the full gate |
+| `just repo-check` | `tools repo check`: GitHub settings against `tools.toml` |
+| `just issues-check` | `tools issues check`: issue structure audit |
+| `just changelog-check <base> [labels]` | The CHANGELOG.md gate CI runs on pull requests |
+
+Hooks are offline only: pre-commit runs `just fmt` and `just lint` on matching staged files,
+pre-push runs `just check-offline`.
+
+CI job names are the status check contexts and are frozen: `Markdown Lint`, `Workflow Lint`,
+`CLI Contract`, `Repo Audit`, `Audit Issue Workflow Rules`, `Workspace Check & Test` and
+`Changelog Entry`. The ruleset requires only `Workspace Check & Test` and `Changelog Entry`;
+renaming a job needs a ruleset update.
+
+Upstream reference pins in `docs/architecture/bitwarden-contracts/references.json` move only in a
+PR that re-verifies the contracts and regenerates the known-answer vectors.
 
 ## ai-memory
 

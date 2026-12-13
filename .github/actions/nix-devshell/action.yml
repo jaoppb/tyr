@@ -1,0 +1,25 @@
+name: Nix dev shell
+description: Install Nix, restore the Nix store cache and realise the flake dev shell.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Nix
+      uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        github_access_token: ${{ github.token }}
+
+    # Keyed on the flake, so a toolchain bump starts a new cache. Needs `actions: write` on the job
+    # to purge superseded entries.
+    - name: Restore and save the Nix store
+      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        primary-key: nix-devshell-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+        purge: true
+        purge-prefixes: nix-devshell-${{ runner.os }}-
+        purge-created: 0
+        purge-primary-key: never
+
+    - name: Realise the dev shell
+      shell: bash
+      run: nix develop --command true

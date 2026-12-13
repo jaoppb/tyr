@@ -1,0 +1,17 @@
+# Lefthook Git hooks. Offline checks only; every command goes through a just recipe, which fails
+# outside the dev shell.
+
+pre-commit:
+  parallel: true
+  commands:
+    fmt:
+      glob: "*.md"
+      run: just fmt
+    lint:
+      glob: ".github/**/*.{yml,yaml}"
+      run: just lint
+
+pre-push:
+  commands:
+    check-offline:
+      run: just check-offline
