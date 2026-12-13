@@ -30,11 +30,23 @@
       devShells = forDevShellSystems (system:
         let
           pkgs = pkgsFor system;
+          rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+          arch-lint = pkgs.rustPlatform.buildRustPackage rec {
+            pname = "arch-lint-cli";
+            version = "0.12.0";
+            src = pkgs.fetchCrate {
+              inherit pname version;
+              hash = "sha256-5td8oj6M8TIhj0Faf5tuMBgOmWOrwFwuij8JTYIrsH0=";
+            };
+            cargoHash = "sha256-4hdvea/gsIo8iKoUIuFEPZauEkL3u+o6f3vSY8/U6vQ=";
+            doCheck = false;
+            meta.mainProgram = "arch-lint";
+          };
         in
         {
           default = pkgs.mkShell {
             packages = [
-              pkgs.rust-bin.stable.latest.default
+              rustToolchain
               pkgs.cargo-nextest
               pkgs.cargo-deny
               pkgs.just
@@ -42,6 +54,9 @@
               pkgs.rumdl
               pkgs.gh
               pkgs.actionlint
+              pkgs.check-jsonschema
+              pkgs.shellcheck
+              arch-lint
               tools.packages.${system}.default
             ];
             TYR_DEVSHELL = "1";
