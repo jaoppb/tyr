@@ -18,12 +18,12 @@ fmt: markdown
 # Lints. #12 adds clippy and arch-lint
 lint: workflows
 
-# Tests and contract checks. #12 adds the Rust tests
-test: cli-contract
+# Tests and contract checks
+test: cli-contract rust-test
 
-# Dependency audit. No Cargo workspace yet; #12 adds `cargo deny` here
+# Dependency audit. Skipped until deny.toml exists; #12 adds `cargo deny` here
 deny:
-    @if [ -f Cargo.toml ]; then echo "deny: #12 adds cargo deny"; exit 1; else echo "deny: no Cargo workspace yet, skipped"; fi
+    @if [ -f deny.toml ]; then echo "deny: deny.toml exists but the recipe was not updated (#12)"; exit 1; else echo "deny: no deny.toml yet, skipped"; fi
 
 # Everything that runs without the network (the pre-push hook)
 check-offline: fmt lint test
@@ -46,9 +46,15 @@ cli-contract:
     check-jsonschema --schemafile docs/architecture/cli-output.schema.json docs/architecture/cli-examples/*.json
     shellcheck docs/architecture/cli-acceptance.sh
 
-# The Rust workspace gate run by the CI aggregate job; a no-op until the workspace exists
-rust-check:
-    @if [ -f Cargo.toml ]; then echo "rust-check: #12 adds the Rust recipes"; exit 1; else echo "rust-check: no Cargo workspace yet, skipped"; fi
+# Build without warnings, run the Rust tests, then the end-to-end walking skeleton
+rust-test:
+    shellcheck tests/e2e/walking-skeleton.sh
+    RUSTFLAGS="-D warnings" cargo build --workspace --all-targets --locked
+    RUSTFLAGS="-D warnings" cargo nextest run --workspace --locked
+    tests/e2e/walking-skeleton.sh
+
+# The Rust workspace gate run by the CI aggregate job. #12 adds fmt, clippy and deny
+rust-check: rust-test
 
 # Audit repository settings, labels, milestones and rulesets against tools.toml
 repo-check:
