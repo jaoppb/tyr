@@ -1,0 +1,454 @@
+# Bitwarden contracts for `v0.1.0`
+
+## 1. Scope, target server, and non-goals
+
+This document states the Bitwarden wire and cryptography contracts that `tyr` `v0.1.0` relies on.
+The target server is Vaultwarden. Everything here was verified against a local Vaultwarden
+`1.37.5` (Docker image `vaultwarden/server:1.37.5`, bundled web vault `2026.10.1`) on 2026-12-12,
+and against the reference sources pinned in section 2. Other server versions are unverified.
+
+`v0.1.0` calls: prelogin, the identity token endpoint (password grant with a TOTP second factor,
+and refresh), and `/sync` for read and list. It decrypts the user key, the item keys and the
+fields of personal-vault login items.
+
+Non-goals:
+
+- bitwarden.com behaviour (client-version rejection, new-device verification, captcha), SSO,
+  API-key login and second factors other than TOTP.
+- Organizations and collections, cards, identities, secure notes, SSH keys, attachments, sends.
+- Any vault-mutating request, beyond the short constraint list in section 14.
+- Notifications, WebSocket and background sync.
+- Implementing remember-device in `v0.1.0` (it is documented in section 7.2 only).
+- Key lifetime, zeroization, token and device-identifier storage, attacker assumptions (the threat
+  model owns these), exit codes, messages and prompting (the CLI surface document owns these).
+
+In `v0.1.0` the component that performs every KDF, computes the master password hash, holds the
+user key and decrypts cipherstrings is the agent (see [the IPC contract](ipc-contract.md)). Every
+obligation below is stated on "the component performing the operation"; this document does not
+restate the IPC split.
+
+The vectors in [`bitwarden-contracts/vectors.json`](bitwarden-contracts/vectors.json) and the
+citation manifest in [`bitwarden-contracts/references.json`](bitwarden-contracts/references.json)
+belong to this document.
+
+## 2. References, pins and licence outcome
+
+One pin per repository, fixed for the whole document:
+
+| Short name | Repository | Tag | Commit SHA | Licence used |
+| :-- | :-- | :-- | :-- | :-- |
+| `VW` | `dani-garcia/vaultwarden` | `1.37.5` | `6ed6921cc2b0e03b4d74189574d2a5e71c512e97` | AGPL-3.0 |
+| `CL` | `bitwarden/clients` | `web-v2026.11.3` | `91c44310dc234bcf3f47eae493289b2bd95985df` | GPL-3.0 parts |
+| `SDK` | `bitwarden/sdk-internal` | `rust-v4.0.0` | `b865d1db0025d9d12bea871a3a131c05aaeed205` | GPL-3.0 option |
+
+The pinned `VW` tag matches the server image used for verification. The pinned `CL` tag is a
+slightly newer web release than the web vault bundled in that image (`2026.10.1`); the document
+cites `CL` only for client-side behaviour, which is read at the pin.
+
+Licence outcome for `bitwarden/sdk-internal` (the root `LICENSE` file was re-read at the pinned
+tag on 2026-12-12): the source is offered under the GNU GPL v3.0 or the Bitwarden SDK License
+v2.0, at the reader's choice, except any directory whose name is `bitwarden` followed by
+`_license`, which is covered by the SDK License only. Decision: the repository is used as a read-
+only reference under the GPL v3.0 option, with the same no-copy rule as `bitwarden/clients`.
+Nothing under such a directory, in any repository, is opened or cited.
+
+No-copy rule: this document, the vectors and the manifest are written in our own words. No code
+excerpt, constants table, fixture or test vector was copied from any reference. The vectors were
+generated from throwaway local accounts (section 13).
+
+## 3. Conventions
+
+- A citation is written `REPO:path` (for example `VW:src/api/identity.rs`), optionally followed by
+  a function or type name, and always refers to that repository at its pin from section 2.
+  Every citation appears in `references.json` with the sections that rely on it.
+- "Observed" means observed on the local Vaultwarden `1.37.5` on 2026-12-12.
+- Field names are quoted exactly. The identity token response uses `PascalCase` keys for the
+  account fields (`Key`, `Kdf`, `KdfIterations`, `PrivateKey`, ...) and `snake_case` for the OAuth
+  fields (`access_token`, `refresh_token`, `expires_in`, `token_type`, `scope`). `/sync` and
+  prelogin responses use `camelCase`. Requests to the token endpoint are form-encoded; prelogin is
+  JSON.
+- Binary values are standard base64 with padding inside cipherstrings and in the master password
+  hash; the vectors state hex or base64 for every binary field.
+- "Reject" means fail closed: stop, report an error of the named class, produce no plaintext.
+
+## 4. Client identity and device headers
+
+`v0.1.0` presents itself as the official command-line client class:
+
+| Field (token request form) | Value | Observed requirement |
+| :-- | :-- | :-- |
+| `client_id` | `cli` | Required; the server accepts any non-empty value on the password grant |
+| `deviceType` | `25` on Linux, `24` on macOS | Required; the server accepts any value |
+| `deviceName` | `tyr` | Required |
+| `deviceIdentifier` | a random UUID generated by `tyr` | Required |
+| `scope` | `api offline_access` exactly | Required; any other string is rejected |
+
+The device type numbers are the command-line client types of the official client and the server
+(`CL:libs/common/src/enums/device-type.enum.ts`, `VW:src/db/models/device.rs`). Where the
+identifier is stored is out of scope here.
+
+No client name or version HTTP header is needed on Vaultwarden `1.37.5`: token, refresh and
+`/sync` all succeed without any `Bitwarden-Client-*` header. `v0.1.0` sends none; if a future
+server version demands them, they carry `tyr`'s own name and version, never another product's.
+Each of the five form fields above produced a `400` ("cannot be blank") when omitted.
+
+Source of the required-field checks and the scope rule: `VW:src/api/identity.rs` (`login`) and
+`VW:src/auth.rs` (`AuthMethod`).
+
+## 5. Prelogin
+
+Request: `POST /identity/accounts/prelogin`, JSON body with one field `email`. A missing `email`
+returns `422`.
+
+Response (observed): `kdf` (0 = PBKDF2-SHA256, 1 = Argon2id), `kdfIterations`, `kdfMemory`,
+`kdfParallelism` (the last two are `null` for PBKDF2), and a `kdfSettings` object with
+`kdfType`, `iterations`, `memory`, `parallelism`. Memory is in MiB. `salt` is `null`. The email is
+matched case-insensitively (`PBK@...` returned the same parameters).
+
+An unknown email does not fail: the server answers with default parameters (observed Argon2id,
+3 iterations, 64 MiB, 4 lanes), so prelogin cannot be used to tell whether an account exists, and
+a client must not infer anything from it. A wrong guess surfaces only at the token step.
+
+The component performing the KDF checks the response before deriving anything (section 12): an
+unknown `kdf` type or parameters outside the floor and ceiling are rejected.
+
+Sources: `VW:src/api/core/accounts.rs` (`prelogin`), `VW:src/api/identity.rs` (prelogin routes),
+`CL:libs/legacy-crypto/src/models/kdf-config.ts`.
+
+## 6. Identity token: password grant
+
+Request: `POST /identity/connect/token`, form-encoded:
+
+- `grant_type=password`
+- `username`: the account email
+- `password`: the master password hash from section 10.3 (base64), never the master password
+- the five fields of section 4 (`client_id`, `scope`, `deviceType`, `deviceName`,
+  `deviceIdentifier`)
+
+Success (`200`) body keys: `access_token`, `refresh_token`, `expires_in` (7200 seconds observed),
+`token_type` (`Bearer`), `scope`, `Key` (the protected user key, a type 2 cipherstring), `Kdf`,
+`KdfIterations`, `KdfMemory`, `KdfParallelism`, `PrivateKey`, `AccountKeys`,
+`UserDecryptionOptions`, `MasterPasswordPolicy`, `ForcePasswordReset`. `v0.1.0` uses the tokens and
+`Key`; it ignores the rest. The access token is a bearer JWT whose claims the client must not
+depend on. The refresh token is also opaque to the client.
+
+Error responses (all `400` with a JSON body):
+
+- Wrong password or unknown email: the same message for both ("Username or password is
+  incorrect"); the body carries `message` and an `errorModel.message`, plus empty `error` and
+  `error_description`.
+- Second factor required: see section 7.
+- Unsupported `scope`: `message` of the form "Scope (...) not supported".
+- Missing required field: `message` naming the field.
+- More than the server's login rate limit: `429` ("Too many login requests"). The server's
+  default limit is strict enough to trip a scripted client after about ten attempts a minute.
+
+Sources: `VW:src/api/identity.rs` (`login`, password login path), `VW:src/auth.rs`
+(`AuthMethod`).
+
+## 7. Second factor
+
+### 7.1 TOTP (the only provider `v0.1.0` sends)
+
+When the account has a second factor, the first token request fails with `400`,
+`error: invalid_grant`, `error_description: Two factor required.`, and a list of the available
+providers in two places: `TwoFactorProviders` (an array of provider numbers as strings, for
+example `["0"]`) and `TwoFactorProviders2` (an object keyed by the same numbers; the value is
+`null` for TOTP, and carries provider data for others).
+
+The client repeats the same request, adding:
+
+- `twoFactorProvider=0` (authenticator, required),
+- `twoFactorToken=<six-digit code>` (required),
+- `twoFactorRemember` (optional; `v0.1.0` omits it or sends `0`).
+
+The device identifier must be the same one used in the first attempt.
+
+A wrong code returns `400` with a `message` containing "Invalid TOTP code" plus the server time.
+The server rejects reuse of a code already accepted in the current window, so the client asks for
+a fresh code if it needs to repeat a full login. Provider numbers (provider = second-factor
+kind): authenticator 0, email 1, Duo 2, YubiKey 3, remember 5, organization Duo 6, WebAuthn 7,
+recovery code 8.
+
+`v0.1.0` sends only provider 0. If the server's list does not contain `"0"`, the client stops
+with the "unsupported second factor" error class (the CLI document decides the wording). Observed:
+requesting provider 1 or 7 for an account that only has TOTP simply returns the "Two factor
+required" response again.
+
+Sources: `VW:src/api/identity.rs` (second-factor handling),
+`VW:src/api/core/two_factor/authenticator.rs`.
+
+### 7.2 Remember-device (documented, not used in `v0.1.0`)
+
+`v0.1.0` never requests or stores this token and asks for the TOTP code on every full login.
+For later milestones, observed once by hand on the local server:
+
+- Sending `twoFactorRemember=1` together with a valid TOTP code makes the success body include an
+  extra `TwoFactorToken` (a long opaque string).
+- A later login presents it as `twoFactorProvider=5` and `twoFactorToken=<that token>`, with the
+  same `deviceIdentifier`. The success body then carries no new such token.
+- Presenting the token with a different `deviceIdentifier` returns the normal "Two factor
+  required" response, so the token is bound to the device identifier.
+- The provider list omits `5` for an account that never asked to be remembered.
+
+Sources: `VW:src/api/identity.rs` (second-factor handling), `VW:src/db/models/two_factor.rs`
+(`TwoFactorType`), `VW:src/api/core/two_factor/authenticator.rs`,
+`CL:libs/common/src/auth/enums/two-factor-provider-type.ts`.
+
+## 8. Token refresh
+
+Request: `POST /identity/connect/token`, form-encoded: `grant_type=refresh_token` and
+`refresh_token`. `client_id` is sent as `cli` for consistency; the server does not require it
+(observed). No device fields, no `scope` and no password material are needed.
+
+Success body keys: `access_token`, `refresh_token`, `expires_in`, `token_type`, `scope`. There is
+no `Key` or `Kdf` in a refresh response, so refresh never re-delivers the protected user key.
+Every refresh issues a new refresh token. Observed: older refresh tokens kept working after a
+newer one was issued, but the client replaces the stored value and does not depend on that.
+
+A rejected, empty or expired refresh token returns `400` with `error: invalid_grant` and nothing
+else. `v0.1.0` reacts by treating the session as ended and requiring a full login. A `401` on any
+authenticated request means the access token expired: refresh once, retry once, then give up.
+
+Sources: `VW:src/api/identity.rs` (`login`, refresh path), `VW:src/auth.rs` (refresh claims).
+
+## 9. `/sync`
+
+Request: `GET /api/sync` with `Authorization: Bearer <access_token>`. The query flag
+`excludeDomains=true` is accepted; it empties the `domains` field of the response. Without a valid
+token the server returns `401`.
+
+Top-level keys (observed, `camelCase`): `object`, `profile`, `folders`, `ciphers`, `collections`,
+`policies`, `policiesNew`, `sends`, `domains`, `userDecryption`. `v0.1.0` reads only `profile`,
+`folders` and `ciphers`.
+
+Needed from `profile`: `key` (the protected user key, identical to the token response `Key`),
+`email`, `id`. Needed from each folder: `id`, `name` (encrypted), `revisionDate`.
+
+Needed from each cipher:
+
+- `id`, `type` (1 = login), `organizationId`, `folderId`, `deletedDate`, `revisionDate`,
+  `reprompt`, `favorite`
+- `key`: the optional wrapped item key (section 10.5), a type 2 cipherstring or `null`
+- `name`, `notes` (encrypted, may be `null`)
+- `login` with `username`, `password`, `totp` (all encrypted, may be `null`) and `uris`, an
+  array of objects with `uri` (encrypted) and `match`
+
+What is skipped, without error: any cipher whose `type` is not 1, any cipher whose
+`organizationId` is not `null`, any cipher whose `deletedDate` is not `null`, and every other
+field. Skipped items are not decrypted. Folders are shown even when empty. Cipher objects also
+carry empty placeholder objects for the other cipher types and an `uriChecksum` per URI; neither
+is used.
+
+The observed web vault attaches an item key to every new login item it creates, including items
+created through its import tool. So in practice every cipher `v0.1.0` meets carries `key`.
+
+Sources: `VW:src/api/core/ciphers.rs` (`sync`), `VW:src/db/models/cipher.rs` (cipher JSON),
+`VW:src/db/models/folder.rs` (folder JSON).
+
+## 10. Key hierarchy
+
+```text
+master password + email + KDF parameters
+  -> master key (32 bytes)
+       -> master password hash   (sent to the server as the password)
+       -> stretched master key   (64 bytes: encryption key + MAC key)
+            -> unwraps the protected user key (64 bytes: encryption key + MAC key)
+                 -> unwraps each item key (64 bytes) and decrypts folder names
+                      -> decrypts the fields of one cipher
+```
+
+### 10.1 Master key
+
+The master key is 32 bytes, derived from the master password (UTF-8) and the email:
+
+- PBKDF2-HMAC-SHA256: salt is the email, trimmed and lowercased, as UTF-8; iterations from
+  prelogin; 32-byte output.
+- Argon2id: salt is the SHA-256 digest of that same trimmed, lowercased email; iterations, memory
+  (prelogin value in MiB, so memory in KiB is the value times 1024) and parallelism from prelogin;
+  Argon2 version `0x13`; 32-byte output.
+
+Sources: `SDK:crates/bitwarden-crypto/src/keys/kdf.rs`,
+`SDK:crates/bitwarden-crypto/src/keys/master_key.rs`.
+
+### 10.2 Unknown KDF types
+
+Only the two kinds above exist for `v0.1.0`. Any other `kdf` value from prelogin is rejected
+before deriving (section 12).
+
+### 10.3 Master password hash
+
+The hash sent as `password` is one more round of PBKDF2-HMAC-SHA256 with the master key as the
+password, the master password (UTF-8) as the salt, one iteration and a 32-byte output, encoded in
+base64. The single iteration is the "server authorization" purpose; the same construction with
+two iterations is a local-only purpose that is never sent.
+
+Source: `SDK:crates/bitwarden-crypto/src/keys/master_key.rs` (`HashPurpose`,
+`derive_master_key_hash`).
+
+### 10.4 Stretched master key and user key
+
+The stretched master key is two independent 32-byte values produced by HKDF-Expand (SHA-256) from
+the master key as the pseudo-random key: one with the info string `enc`, one with `mac`. They form
+a type 2 key pair.
+
+The protected user key (`Key` in the token response, `profile.key` in `/sync`) is a type 2
+cipherstring. Decrypting it with the stretched master key yields 64 bytes: the first 32 are the
+user encryption key, the last 32 the user MAC key. Any other length, or any other cipherstring
+type for the user key, is rejected (section 12).
+
+Source: `SDK:crates/bitwarden-crypto/src/keys/utils.rs` (`stretch_key`),
+`SDK:crates/bitwarden-crypto/src/keys/user_key.rs`.
+
+### 10.5 Item key
+
+When a cipher's `key` is not `null`, it is a type 2 cipherstring that, decrypted under the user
+key, yields 64 bytes (encryption key then MAC key). Every encrypted field of that cipher
+(`name`, `notes`, `login.username`, `login.password`, `login.totp`, each `uris[].uri`) is then
+decrypted under the item key, not the user key. Observed: decrypting those fields with the user
+key fails the MAC check. When `key` is `null`, the fields are decrypted directly under the user
+key. Folder names are always under the user key.
+
+This is why the optional wrapped item key in the IPC decrypt request is required, not
+speculative: a cipher with an item key is undecryptable without it.
+
+Sources: `CL:libs/common/src/vault/services/cipher.service.ts`,
+`CL:libs/common/src/vault/models/domain/cipher.ts`.
+
+## 11. Cipherstring format
+
+A cipherstring is `<type>.<parts>`. `v0.1.0` accepts type 2 only (AES-256 in CBC mode with
+HMAC-SHA256, encrypt-then-MAC): the text after the dot is three base64 parts separated by `|`:
+
+1. the IV (16 bytes),
+2. the ciphertext (a non-zero multiple of 16 bytes, PKCS#7 padded),
+3. the MAC (32 bytes), HMAC-SHA256, keyed by the MAC key, over the IV followed by the ciphertext.
+
+The plaintext is UTF-8 text for fields and raw bytes for keys.
+
+Rejected types, each with a class (section 12): type 0 (AES-CBC with no MAC), type 1 (an id the
+current client enum no longer defines), types 3 to 6 (RSA forms) and type 7 (the COSE encoding,
+carrying XChaCha20 keys) are "unsupported"; any other number is "unknown". A string with no
+numeric type, a missing part, bad base64 or wrong part lengths is "malformed".
+
+Observed on Vaultwarden `1.37.5` with its bundled web vault: for a freshly registered account the
+protected user key, every folder name, every item key and every field of every login item are
+type 2. The account also carries an RSA private key and signature-key material in `profile`; these
+are not needed for `v0.1.0` and are never decrypted.
+
+Sources: `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts`,
+`CL:libs/legacy-crypto/src/models/enc-string.ts`,
+`SDK:crates/bitwarden-crypto/src/enc_string/symmetric.rs`.
+
+## 12. Protocol rules
+
+These are obligations on the component performing the operation (the agent in `v0.1.0`).
+
+1. **MAC before decrypt.** Verify the MAC, with a constant-time comparison, before running any
+   decryption. Never return plaintext from a string whose MAC failed. Class: `mac_mismatch`.
+
+2. **Reject unauthenticated types.** Type 0 and every non-type-2 string are rejected, never
+   downgraded to a weaker mode. Class: `unsupported_type`.
+
+3. **Fail closed on unknown types.** An unknown cipherstring type number is `unknown_type`; an
+   unknown KDF type is an error before any derivation. Do not guess, do not fall back.
+
+4. **Malformed input** is `malformed`; it never partially decrypts.
+
+5. **Key lengths.** The unwrapped user key and every item key must be exactly 64 bytes;
+   otherwise reject.
+
+6. **KDF floor.** Reject prelogin parameters below the minimums the official client enforces on
+   prelogin responses (these defend against a server that downgrades the work factor):
+   PBKDF2 at least 5000 iterations; Argon2id at least 2 iterations, at least 16 MiB of memory and
+   at least 1 lane. Source: `CL:libs/legacy-crypto/src/models/kdf-config.ts`.
+
+7. **KDF ceiling (proposed by `tyr`; upstream has no prelogin ceiling).** Reject parameters above:
+
+   | Parameter | Maximum | Rationale |
+   | :-- | :-- | :-- |
+   | PBKDF2 iterations | 10,000,000 | Five times the official setting maximum; bounds a hostile server to seconds of work |
+   | Argon2id iterations | 20 | Twice the official setting maximum |
+   | Argon2id memory | 2048 MiB | Twice the official setting maximum; keeps allocation bounded |
+   | Argon2id parallelism | 32 | Twice the official setting maximum |
+
+   The official setting maxima (PBKDF2 2,000,000; Argon2id 10 iterations, 1024 MiB, 16 lanes) are
+   read from the same file as the floor. Accounts above these ceilings are refused, not clamped.
+
+Rejection classes are shared with the vectors: `mac_mismatch`, `unsupported_type`, `unknown_type`,
+`malformed`.
+
+## 13. Known-answer vectors
+
+[`bitwarden-contracts/vectors.json`](bitwarden-contracts/vectors.json) holds the vectors.
+
+How they were produced:
+
+1. `vaultwarden/server:1.37.5` ran locally on `localhost` with self-signed TLS (the web vault
+   refuses plain HTTP) and a throwaway data directory.
+2. The bundled web vault, driven by a headless Chromium, registered two accounts (one PBKDF2 at
+   650,000 iterations, one Argon2id at 4 iterations, 32 MiB, 2 lanes), set those non-default KDF
+   parameters, created a folder and login items (name, username, password, one URI, notes, a TOTP
+   secret) in each, and enabled authenticator 2FA on the PBKDF2 account. One item per Argon2id
+   account came from the web vault's import tool.
+3. An independent Python script, written without reading reference code, performed prelogin, the
+   token request with a TOTP code, refresh and `/sync` over HTTP, derived the keys and decrypted.
+   It reproduced every plaintext entered in step 2 for both accounts. That agreement is the proof
+   of correctness.
+4. The script wrote the vectors. The scripts, tokens, raw `/sync` payloads and container data are
+   not committed and were destroyed with the container.
+
+Every secret in the vectors file belongs to a destroyed throwaway account.
+
+Cases (per KDF unless noted): master key; master password hash; stretched master key; user-key
+unwrap; field decryption under the user key (a folder name); item-key unwrap; field decryption
+under the item key (name, username, password, TOTP secret, URI, notes); a field of an item-key
+cipher refused under the user key; and negative cases built from those strings: a flipped MAC
+byte, ciphertext byte or IV byte, the unauthenticated type prefix, a removed type, an RSA type,
+an unknown type, and three malformed forms, each with its expected rejection class.
+
+Gap, stated plainly: the web vault always attaches an item key, so no official-client cipher
+without an item key exists, and no password-under-the-user-key vector exists. The user-key field
+case therefore uses a folder name. The "no item key" path in section 10.5 follows the reference
+reading but has no official-client vector.
+
+## 14. Write-path constraints for later milestones
+
+Not contracts; constraints to respect when writes are specified:
+
+- Round-trip unmodelled fields: a write must preserve cipher fields `tyr` does not model.
+- Honour the revision date: the server rejects updates based on a stale `revisionDate`.
+- Preserve item keys: never drop or re-wrap an existing `key` without rewriting its fields.
+- Never downgrade the encryption type of any string.
+- Never write a cipher type or field that `v0.1.0` skips on read.
+
+## 15. Drift-sensitive values and the pin-bump rule
+
+Every value below was taken from a reference at its pin, or observed on `1.37.5`, and verified on
+2026-12-12.
+
+| Value | Where it matters | Citation | Verified |
+| :-- | :-- | :-- | :-- |
+| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-12 |
+| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-12 |
+| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-12 |
+| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-12 |
+| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-12 |
+| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-12 |
+| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-12 |
+| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-12 |
+| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-12 |
+| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-12 |
+
+Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
+`references.json` and regenerates the vectors against the new server. Each later milestone's
+contract work starts by bumping the pins.
+
+Planned, not part of this document: a scheduled upstream-watch workflow that compares the cited
+paths between the pins and the newest release tags and opens an issue when one changed, and a
+scheduled live contract test against the newest Vaultwarden image.
+
+## 16. Document the protocol first
+
+The Bitwarden protocol for a feature is documented here, or in that milestone's contract
+document, before any issue implements API integration for it.

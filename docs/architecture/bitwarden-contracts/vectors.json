@@ -1,0 +1,795 @@
+{
+  "schema_version": 1,
+  "vaultwarden_version": "1.37.5",
+  "web_vault_version_bundled": "2026.10.1",
+  "encodings": {
+    "hex": "binary fields named *_hex are lowercase hex",
+    "base64": "fields named *_base64, and all cipherstring parts, are standard base64 with padding"
+  },
+  "notice": "Every secret in this file (passwords, keys, TOTP secrets, item content) belongs to throwaway accounts on a local Vaultwarden instance that was destroyed after generation. Nothing here is real.",
+  "rejection_classes": {
+    "mac_mismatch": "HMAC over iv||ciphertext does not match; checked before any decryption",
+    "unsupported_type": "well-known cipherstring type that tyr does not accept (unauthenticated or non-type-2)",
+    "unknown_type": "type number not known to tyr",
+    "malformed": "structure, base64 or length invalid"
+  },
+  "cases": [
+    {
+      "name": "master_key_pbkdf2",
+      "inputs": {
+        "email": "pbk@example.invalid",
+        "master_password": "pbk-Spike-Pass-0001!",
+        "kdf": "pbkdf2-sha256",
+        "iterations": 650000,
+        "salt": "lowercased, trimmed email as UTF-8"
+      },
+      "expected": {
+        "master_key_hex": "76f14104006102ec5adb22494e8421833239c183796d990b550af53cc1149921"
+      }
+    },
+    {
+      "name": "master_password_hash_pbkdf2",
+      "inputs": {
+        "master_key_hex": "76f14104006102ec5adb22494e8421833239c183796d990b550af53cc1149921",
+        "master_password": "pbk-Spike-Pass-0001!"
+      },
+      "expected": {
+        "hash_base64": "60p56xSf2zINkdFVB6vvfnH2EWT3Ow+DJPJyPSX5Z7g="
+      }
+    },
+    {
+      "name": "stretched_master_key_pbkdf2",
+      "inputs": {
+        "master_key_hex": "76f14104006102ec5adb22494e8421833239c183796d990b550af53cc1149921"
+      },
+      "expected": {
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      }
+    },
+    {
+      "name": "user_key_unwrap_pbkdf2",
+      "inputs": {
+        "protected_user_key": "2.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "stretched_encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "stretched_mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "user_encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
+        "user_mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+      }
+    },
+    {
+      "name": "field_decrypt_user_key_folder_name_pbkdf2",
+      "inputs": {
+        "cipherstring": "2.8Ub1RY+O/1aQYkeZN/V8+g==|E+YX/yl1CnSzZBtBgsAiNQ==|X5ekGp46vVPFTf9ADqzCUvaAQZsDd2WiHq7xZw30Wyo=",
+        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
+        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+      },
+      "expected": {
+        "plaintext_utf8": "Spike Folder"
+      }
+    },
+    {
+      "name": "item_key_unwrap_pbkdf2",
+      "inputs": {
+        "cipherstring": "2.ljW4O6RgyDx57abSLA78/Q==|eU9uMWcAi0s8dfTf1aszekcN+nEZWkqQzg+/0i7TAxwt+9xmWcaN5Z2am/L/PzZHU8VAIT9Vx7oq2oK18xe0PegkLN8qwQHdOEUlDOou1S8=|bPigmySgj4g9/r4JWeejEYnE1mCfjhfJky8lQjoIrmI=",
+        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
+        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+      },
+      "expected": {
+        "item_encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "item_mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_name_pbkdf2",
+      "inputs": {
+        "cipherstring": "2./lo88BFdPUAe9A1ssK9KTQ==|ROj4e6NurmBVT3wmz3bikw==|7cY7hKoNKcqs9ycyhC5Kkx8vAXrmbA5hEuPbIip0G74=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "plaintext_utf8": "pbk Alpha Site"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_username_pbkdf2",
+      "inputs": {
+        "cipherstring": "2.RHju0sNyW7oujsQRSyEg/w==|cirfoFMm4CnAoTGpoJ/RqPcx2gkeB7Or7hO4AlGcuqQ=|Ha5rdIvgCQVMg46TjfpLGpCc8yEv6hA9dLQuBhqm64g=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "plaintext_utf8": "alpha-pbk@example.invalid"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_password_pbkdf2",
+      "inputs": {
+        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "plaintext_utf8": "alpha-pbk-S3cret!pw"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_totp_secret_pbkdf2",
+      "inputs": {
+        "cipherstring": "2.QBemcas1yQq01Kz8nWFCUA==|eUPHnvwHugHtfOa4ALO8q+/lBfBQGIzP29eX1/GA1ps=|J5lZo0C44k9YcyEhZOvKFRaHMuETdaCaQzMoQm3GxXQ=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "plaintext_utf8": "JBSWY3DPEHPK3PXP"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_uri_pbkdf2",
+      "inputs": {
+        "cipherstring": "2./kw+r325zMcYCNBk00C+ug==|6tqn/poLoIcUkMmKk7onFJljuik/2DmpbP8tIne59lpuCoVWBrBpMlUjWh5lz1QU|IjDGOYfjypDBRRvGFTcTIRFOpOL9xCZm5ORIa+UzB2M=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "plaintext_utf8": "https://alpha-pbk.example.invalid/login"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_notes_pbkdf2",
+      "inputs": {
+        "cipherstring": "2.HZAahqL640zLudCFqRWmVA==|YlI7tNqhW9KAy3ddNI0fuk213jckYp/4545Iezv7nW+GZsckqqbKvpg9t2Mo/jZl|WsLxzeHwOLWEuMn793HI84O/jHuswc3WErVgrgO7/F0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "plaintext_utf8": "Notes for alpha pbk item. Line two."
+      }
+    },
+    {
+      "name": "item_field_under_user_key_rejected_pbkdf2",
+      "inputs": {
+        "cipherstring": "2./lo88BFdPUAe9A1ssK9KTQ==|ROj4e6NurmBVT3wmz3bikw==|7cY7hKoNKcqs9ycyhC5Kkx8vAXrmbA5hEuPbIip0G74=",
+        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
+        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "master_key_argon2id",
+      "inputs": {
+        "email": "arg@example.invalid",
+        "master_password": "arg-Spike-Pass-0002!",
+        "kdf": "argon2id",
+        "iterations": 4,
+        "memory_mib": 32,
+        "parallelism": 2,
+        "salt_hex": "e86a4cc0fa81e72bc5235d9b29504ce0993a8767904dc43505618eff106badac",
+        "salt_note": "SHA-256 of the lowercased, trimmed email",
+        "argon2_version": "0x13",
+        "output_len": 32
+      },
+      "expected": {
+        "master_key_hex": "6fdc50d9c865471d2f5e9e4102585d72a7545e7d17bd5f7d80c87ede89ce1639"
+      }
+    },
+    {
+      "name": "master_password_hash_argon2id",
+      "inputs": {
+        "master_key_hex": "6fdc50d9c865471d2f5e9e4102585d72a7545e7d17bd5f7d80c87ede89ce1639",
+        "master_password": "arg-Spike-Pass-0002!"
+      },
+      "expected": {
+        "hash_base64": "IjP14YpIK7rdIIeno1oyaRPfdn8Y/iR7+UnagZLDrXk="
+      }
+    },
+    {
+      "name": "stretched_master_key_argon2id",
+      "inputs": {
+        "master_key_hex": "6fdc50d9c865471d2f5e9e4102585d72a7545e7d17bd5f7d80c87ede89ce1639"
+      },
+      "expected": {
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      }
+    },
+    {
+      "name": "user_key_unwrap_argon2id",
+      "inputs": {
+        "protected_user_key": "2.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "stretched_encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "stretched_mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "user_encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
+        "user_mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+      }
+    },
+    {
+      "name": "field_decrypt_user_key_folder_name_argon2id",
+      "inputs": {
+        "cipherstring": "2.sGeZFQlj6TvsO/z6+Vl3/A==|ifQVzLDaP0r/wYaIp7QnPA==|wpav2kYNFLYfyRAEQL2DkoQ+YkuPaGkg6CBlHgkKyro=",
+        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
+        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+      },
+      "expected": {
+        "plaintext_utf8": "Spike Folder"
+      }
+    },
+    {
+      "name": "item_key_unwrap_argon2id",
+      "inputs": {
+        "cipherstring": "2.T05EjS7QW9Bm1P22gOWFgQ==|z6Nr4YK9MuGHxDpQM8I+CjiPjx3MbJ3k0dxEVAz3wYAK64E0UiHr/YL0hO5N+kjt92WnNjfM0v+LbL4TGuCr5TdANgsNNdbFLWJ2QuzIGlw=|iwdiieg+w8Itf7PZYPExF60FatRq0m360oebtenC2v0=",
+        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
+        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+      },
+      "expected": {
+        "item_encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "item_mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_name_argon2id",
+      "inputs": {
+        "cipherstring": "2.jRjfcDHS3w0e3g4KVNzWgA==|q9TokEx0UdL6J3OqK5+gXA==|O+7MbF7MuiXp7YzlLoSafIgHLV25rQ+FKsL32Act9P4=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "plaintext_utf8": "arg Alpha Site"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_username_argon2id",
+      "inputs": {
+        "cipherstring": "2.IISwTAB6WDby0yA0SMT4lQ==|4fuWszLGL6Q4wBJNjHgP/Y+qfrlnAzMuA9Kp/kEw/HM=|gWE2iYNzoBS2O99tUpotWVd50vYe60VkueZkcfr/vhU=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "plaintext_utf8": "alpha-arg@example.invalid"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_password_argon2id",
+      "inputs": {
+        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "plaintext_utf8": "alpha-arg-S3cret!pw"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_totp_secret_argon2id",
+      "inputs": {
+        "cipherstring": "2.PF/cYzdfeeajRAUklwLnSw==|AxNhUp10YmM60FB5CCedJknJ7pfhBUDOpiuyLQwcehg=|HMqX3jZTIorhzA7rPXR62O3Klv4Gyhky+kNL6q8qqjA=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "plaintext_utf8": "GEZDGNBVGY3TQOJQ"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_uri_argon2id",
+      "inputs": {
+        "cipherstring": "2.cbrpms8FJgyltzqeCDkxBw==|Lcd9Uu61v3nDprqxF1uhArzDS2o7FSb32LHbT+IH2yvy3YiuZxAD+FNRZyJArsky|qgjLRKxeAzO/W+hAHFpf65N6iss52LUkM1H6JanffK4=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "plaintext_utf8": "https://alpha-arg.example.invalid/login"
+      }
+    },
+    {
+      "name": "field_decrypt_item_key_notes_argon2id",
+      "inputs": {
+        "cipherstring": "2.CJhCX5MkXT6lJiA1HGpHyA==|NmgRu01hwEQ+peX9hX6BVwOcMMHV1tAODzGvEfc5niMGS49BJkW0cnlZAhYfwo3T|9Qv8ktFk3WSwMERQBLSjauPo0OOOqXZHWWWhdbBJkxk=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "plaintext_utf8": "Notes for alpha arg item. Line two."
+      }
+    },
+    {
+      "name": "item_field_under_user_key_rejected_argon2id",
+      "inputs": {
+        "cipherstring": "2.jRjfcDHS3w0e3g4KVNzWgA==|q9TokEx0UdL6J3OqK5+gXA==|O+7MbF7MuiXp7YzlLoSafIgHLV25rQ+FKsL32Act9P4=",
+        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
+        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_mac_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PA6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_ciphertext_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.xjAdJDfYvAyVWBs2DnynFQ==|gFJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_iv_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.xzAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_unauthenticated_type_0",
+      "inputs": {
+        "cipherstring": "0.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_removed_type_1",
+      "inputs": {
+        "cipherstring": "1.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_rsa_type_4",
+      "inputs": {
+        "cipherstring": "4.gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_unknown_type_99",
+      "inputs": {
+        "cipherstring": "99.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_malformed_not_base64",
+      "inputs": {
+        "cipherstring": "2.%%%|%%%|%%%",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_malformed_missing_part",
+      "inputs": {
+        "cipherstring": "2.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_user_key_pbkdf2_malformed_no_type",
+      "inputs": {
+        "cipherstring": "xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
+        "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_mac_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ET2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_ciphertext_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VZqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_iv_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.XL48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_unauthenticated_type_0",
+      "inputs": {
+        "cipherstring": "0.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_removed_type_1",
+      "inputs": {
+        "cipherstring": "1.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_rsa_type_4",
+      "inputs": {
+        "cipherstring": "4.VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_unknown_type_99",
+      "inputs": {
+        "cipherstring": "99.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_malformed_not_base64",
+      "inputs": {
+        "cipherstring": "2.%%%|%%%|%%%",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_malformed_missing_part",
+      "inputs": {
+        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_item_field_pbkdf2_malformed_no_type",
+      "inputs": {
+        "cipherstring": "Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
+        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
+        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_mac_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|rkUjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_ciphertext_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.ojEAm+1bZLIe16eYcBgj7A==|OMz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_iv_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.ozEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_unauthenticated_type_0",
+      "inputs": {
+        "cipherstring": "0.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_removed_type_1",
+      "inputs": {
+        "cipherstring": "1.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_rsa_type_4",
+      "inputs": {
+        "cipherstring": "4.Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_unknown_type_99",
+      "inputs": {
+        "cipherstring": "99.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_malformed_not_base64",
+      "inputs": {
+        "cipherstring": "2.%%%|%%%|%%%",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_malformed_missing_part",
+      "inputs": {
+        "cipherstring": "2.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_user_key_argon2id_malformed_no_type",
+      "inputs": {
+        "cipherstring": "ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
+        "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_mac_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wj8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_ciphertext_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xGPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_iv_byte_flipped",
+      "inputs": {
+        "cipherstring": "2.y/cZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "mac_mismatch"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_unauthenticated_type_0",
+      "inputs": {
+        "cipherstring": "0.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_removed_type_1",
+      "inputs": {
+        "cipherstring": "1.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_rsa_type_4",
+      "inputs": {
+        "cipherstring": "4.xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unsupported_type"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_unknown_type_99",
+      "inputs": {
+        "cipherstring": "99.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "unknown_type"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_malformed_not_base64",
+      "inputs": {
+        "cipherstring": "2.%%%|%%%|%%%",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_malformed_missing_part",
+      "inputs": {
+        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    },
+    {
+      "name": "negative_item_field_argon2id_malformed_no_type",
+      "inputs": {
+        "cipherstring": "yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
+        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
+        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+      },
+      "expected": {
+        "rejected": true,
+        "rejection_class": "malformed"
+      }
+    }
+  ]
+}

@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "verified": "2026-12-12",
+  "document": "docs/architecture/bitwarden-contracts.md",
+  "references": [
+    {
+      "short_name": "VW",
+      "repo": "dani-garcia/vaultwarden",
+      "tag": "1.37.5",
+      "sha": "6ed6921cc2b0e03b4d74189574d2a5e71c512e97",
+      "licence_used": "AGPL-3.0",
+      "cited_paths": [
+        {
+          "path": "src/api/core/accounts.rs",
+          "sections": [
+            "5-prelogin"
+          ]
+        },
+        {
+          "path": "src/api/core/ciphers.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "9-sync"
+          ]
+        },
+        {
+          "path": "src/api/core/two_factor/authenticator.rs",
+          "sections": [
+            "71-totp-the-only-provider-v010-sends",
+            "72-remember-device-documented-not-used-in-v010"
+          ]
+        },
+        {
+          "path": "src/api/identity.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "3-conventions",
+            "4-client-identity-and-device-headers",
+            "5-prelogin",
+            "6-identity-token-password-grant",
+            "71-totp-the-only-provider-v010-sends",
+            "72-remember-device-documented-not-used-in-v010",
+            "8-token-refresh"
+          ]
+        },
+        {
+          "path": "src/auth.rs",
+          "sections": [
+            "4-client-identity-and-device-headers",
+            "6-identity-token-password-grant",
+            "8-token-refresh"
+          ]
+        },
+        {
+          "path": "src/db/models/cipher.rs",
+          "sections": [
+            "9-sync"
+          ]
+        },
+        {
+          "path": "src/db/models/device.rs",
+          "sections": [
+            "4-client-identity-and-device-headers"
+          ]
+        },
+        {
+          "path": "src/db/models/folder.rs",
+          "sections": [
+            "9-sync"
+          ]
+        },
+        {
+          "path": "src/db/models/two_factor.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "72-remember-device-documented-not-used-in-v010"
+          ]
+        }
+      ]
+    },
+    {
+      "short_name": "CL",
+      "repo": "bitwarden/clients",
+      "tag": "web-v2026.11.3",
+      "sha": "91c44310dc234bcf3f47eae493289b2bd95985df",
+      "licence_used": "GPL-3.0 parts",
+      "cited_paths": [
+        {
+          "path": "libs/common/src/auth/enums/two-factor-provider-type.ts",
+          "sections": [
+            "72-remember-device-documented-not-used-in-v010"
+          ]
+        },
+        {
+          "path": "libs/common/src/enums/device-type.enum.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "4-client-identity-and-device-headers"
+          ]
+        },
+        {
+          "path": "libs/common/src/vault/models/domain/cipher.ts",
+          "sections": [
+            "105-item-key"
+          ]
+        },
+        {
+          "path": "libs/common/src/vault/services/cipher.service.ts",
+          "sections": [
+            "105-item-key",
+            "15-drift-sensitive-values-and-the-pin-bump-rule"
+          ]
+        },
+        {
+          "path": "libs/legacy-crypto/src/enums/encryption-type.enum.ts",
+          "sections": [
+            "11-cipherstring-format",
+            "15-drift-sensitive-values-and-the-pin-bump-rule"
+          ]
+        },
+        {
+          "path": "libs/legacy-crypto/src/models/enc-string.ts",
+          "sections": [
+            "11-cipherstring-format"
+          ]
+        },
+        {
+          "path": "libs/legacy-crypto/src/models/kdf-config.ts",
+          "sections": [
+            "12-protocol-rules",
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "5-prelogin"
+          ]
+        }
+      ]
+    },
+    {
+      "short_name": "SDK",
+      "repo": "bitwarden/sdk-internal",
+      "tag": "rust-v4.0.0",
+      "sha": "b865d1db0025d9d12bea871a3a131c05aaeed205",
+      "licence_used": "GPL-3.0 option",
+      "cited_paths": [
+        {
+          "path": "crates/bitwarden-crypto/src/enc_string/symmetric.rs",
+          "sections": [
+            "11-cipherstring-format"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/keys/kdf.rs",
+          "sections": [
+            "101-master-key",
+            "15-drift-sensitive-values-and-the-pin-bump-rule"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/keys/master_key.rs",
+          "sections": [
+            "101-master-key",
+            "103-master-password-hash"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/keys/user_key.rs",
+          "sections": [
+            "104-stretched-master-key-and-user-key"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/keys/utils.rs",
+          "sections": [
+            "104-stretched-master-key-and-user-key"
+          ]
+        }
+      ]
+    }
+  ]
+}
