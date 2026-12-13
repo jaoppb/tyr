@@ -36,3 +36,16 @@ tyr-agent-server = { path = "crates/adapters/agent-server" }
 tyr-ipc = { path = "crates/adapters/ipc" }
 tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }
+
+# Lint levels are errors, not warnings. A lint allowed here carries its reason.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+# Transitive dependencies pull duplicate versions the workspace cannot control; cargo-deny reports
+# them as warnings instead.
+multiple_crate_versions = "allow"

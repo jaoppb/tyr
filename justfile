@@ -12,18 +12,18 @@ default:
 setup:
     lefthook install
 
-# Format checks. #12 adds `cargo fmt --check`
-fmt: markdown
+# Format checks
+fmt: markdown rust-fmt
 
-# Lints. #12 adds clippy and arch-lint
-lint: workflows
+# Lints
+lint: workflows rust-lint
 
 # Tests and contract checks
 test: cli-contract rust-test
 
-# Dependency audit. Skipped until deny.toml exists; #12 adds `cargo deny` here
+# Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
-    @if [ -f deny.toml ]; then echo "deny: deny.toml exists but the recipe was not updated (#12)"; exit 1; else echo "deny: no deny.toml yet, skipped"; fi
+    cargo deny --locked check
 
 # Everything that runs without the network (the pre-push hook)
 check-offline: fmt lint test
@@ -46,6 +46,15 @@ cli-contract:
     check-jsonschema --schemafile docs/architecture/cli-output.schema.json docs/architecture/cli-examples/*.json
     shellcheck docs/architecture/cli-acceptance.sh
 
+# Check the Rust formatting
+rust-fmt:
+    cargo fmt --all --check
+
+# Clippy (levels from [workspace.lints]) and the architecture boundaries (arch-lint.toml)
+rust-lint:
+    cargo clippy --workspace --all-targets --locked
+    arch-lint check .
+
 # Build without warnings, run the Rust tests, then the end-to-end walking skeleton
 rust-test:
     shellcheck tests/e2e/walking-skeleton.sh
@@ -53,8 +62,8 @@ rust-test:
     RUSTFLAGS="-D warnings" cargo nextest run --workspace --locked
     tests/e2e/walking-skeleton.sh
 
-# The Rust workspace gate run by the CI aggregate job. #12 adds fmt, clippy and deny
-rust-check: rust-test
+# The whole Rust gate in one go; CI runs these recipes as parallel jobs instead
+rust-check: rust-fmt rust-lint rust-test deny
 
 # Audit repository settings, labels, milestones and rulesets against tools.toml
 repo-check:

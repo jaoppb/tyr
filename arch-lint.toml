@@ -1,0 +1,184 @@
+# arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
+# Built-in code rules (the recommended preset) run too, and warnings fail the gate.
+fail_on = "warning"
+
+# Test code may block: it runs outside the async paths this rule protects.
+[rules.no-sync-io]
+exclude_files = ["**/tests/**"]
+
+# One scope per crate.
+
+[[scopes]]
+name = "tyr-cipherstring"
+paths = ["crates/kernel/cipherstring/**"]
+
+[[scopes]]
+name = "tyr-crypto"
+paths = ["crates/kernel/crypto/**"]
+
+[[scopes]]
+name = "tyr-otp"
+paths = ["crates/kernel/otp/**"]
+
+[[scopes]]
+name = "tyr-identity-domain"
+paths = ["crates/identity/domain/**"]
+
+[[scopes]]
+name = "tyr-identity"
+paths = ["crates/identity/app/**"]
+
+[[scopes]]
+name = "tyr-vault-domain"
+paths = ["crates/vault/domain/**"]
+
+[[scopes]]
+name = "tyr-vault"
+paths = ["crates/vault/app/**"]
+
+[[scopes]]
+name = "tyr-keyring-domain"
+paths = ["crates/keyring/domain/**"]
+
+[[scopes]]
+name = "tyr-keyring"
+paths = ["crates/keyring/app/**"]
+
+[[scopes]]
+name = "tyr-api"
+paths = ["crates/adapters/api/**"]
+
+[[scopes]]
+name = "tyr-store"
+paths = ["crates/adapters/store/**"]
+
+[[scopes]]
+name = "tyr-prompt"
+paths = ["crates/adapters/prompt/**"]
+
+[[scopes]]
+name = "tyr-ipc"
+paths = ["crates/adapters/ipc/**"]
+
+[[scopes]]
+name = "tyr-agent-client"
+paths = ["crates/adapters/agent-client/**"]
+
+[[scopes]]
+name = "tyr-agent-server"
+paths = ["crates/adapters/agent-server/**"]
+
+[[scopes]]
+name = "tyr-cli"
+paths = ["crates/bin/tyr/**"]
+
+[[scopes]]
+name = "tyr-agent"
+paths = ["crates/bin/tyr-agent/**"]
+
+# One allow-list per crate: `to` is the complete list of crates it may depend on.
+
+[[allow-dep]]
+from = "tyr-cipherstring"
+to = []
+name = "allow-dep:tyr-cipherstring"
+
+[[allow-dep]]
+from = "tyr-crypto"
+to = ["tyr-cipherstring"]
+name = "allow-dep:tyr-crypto"
+
+[[allow-dep]]
+from = "tyr-otp"
+to = []
+name = "allow-dep:tyr-otp"
+
+[[allow-dep]]
+from = "tyr-identity-domain"
+to = ["tyr-cipherstring"]
+name = "allow-dep:tyr-identity-domain"
+
+[[allow-dep]]
+from = "tyr-identity"
+to = ["tyr-identity-domain", "tyr-cipherstring"]
+name = "allow-dep:tyr-identity"
+
+[[allow-dep]]
+from = "tyr-vault-domain"
+to = ["tyr-cipherstring"]
+name = "allow-dep:tyr-vault-domain"
+
+[[allow-dep]]
+from = "tyr-vault"
+to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-otp"]
+name = "allow-dep:tyr-vault"
+
+[[allow-dep]]
+from = "tyr-keyring-domain"
+to = ["tyr-crypto", "tyr-cipherstring"]
+name = "allow-dep:tyr-keyring-domain"
+
+[[allow-dep]]
+from = "tyr-keyring"
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring"]
+name = "allow-dep:tyr-keyring"
+
+[[allow-dep]]
+from = "tyr-api"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-api"
+
+[[allow-dep]]
+from = "tyr-store"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-store"
+
+[[allow-dep]]
+from = "tyr-prompt"
+to = ["tyr-identity-domain", "tyr-identity"]
+name = "allow-dep:tyr-prompt"
+
+[[allow-dep]]
+from = "tyr-ipc"
+to = []
+name = "allow-dep:tyr-ipc"
+
+[[allow-dep]]
+from = "tyr-agent-client"
+to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-agent-client"
+
+[[allow-dep]]
+from = "tyr-agent-server"
+to = ["tyr-ipc", "tyr-keyring-domain", "tyr-keyring", "tyr-cipherstring"]
+name = "allow-dep:tyr-agent-server"
+
+[[allow-dep]]
+from = "tyr-cli"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-cipherstring", "tyr-otp"]
+name = "allow-dep:tyr-cli"
+
+[[allow-dep]]
+from = "tyr-agent"
+to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-cipherstring"]
+name = "allow-dep:tyr-agent"
+
+# Backstop: with the allow-lists above, a cycle always also fires ALD011.
+[[acyclic]]
+severity = "error"
+
+# Deny list from the walking skeleton (#23): the std I/O modules and the I/O, runtime, argument,
+# logging and JSON crates it chose. The HTTP client names stay provisional until `tyr-api` picks
+# its client. `serde` and `thiserror` are allowed in pure crates.
+[[restrict-use]]
+name = "pure-core"
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**"]
+deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**"]
+message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP, async-runtime, argument, logging and JSON access belongs in adapters and binaries."
+
+# Provisional list, replaced by #6's list (threat-model.md, TM-CRYPTO-1).
+[[restrict-use]]
+name = "crypto-in-kernel-only"
+files = ["crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/**", "crates/bin/**"]
+deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
+message = "Cryptographic primitives may be imported only under crates/kernel/ (TM-CRYPTO-3); call them through tyr-crypto."

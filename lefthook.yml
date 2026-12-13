@@ -5,10 +5,10 @@ pre-commit:
   parallel: true
   commands:
     fmt:
-      glob: "*.md"
+      glob: "*.{md,rs}"
       run: just fmt
     lint:
-      glob: ".github/**/*.{yml,yaml}"
+      glob: "{.github/**/*.{yml,yaml},*.rs,Cargo.toml,Cargo.lock,arch-lint.toml,clippy.toml,rustfmt.toml}"
       run: just lint
 
 pre-push:
