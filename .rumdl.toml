@@ -1,0 +1,9 @@
+# rumdl configuration. Run with `rumdl check .`.
+[global]
+include = ["**/*.md"]
+exclude = ["target", ".direnv", "result"]
+
+[MD013]
+line-length = 100
+code-blocks = false
+tables = false
