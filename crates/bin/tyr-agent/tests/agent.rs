@@ -35,7 +35,7 @@ fn agent(sock: &Path, args: &[&str]) -> Child {
 
 fn wait_for_socket(sock: &Path) {
     let start = Instant::now();
-    while !sock.exists() {
+    while std::fs::metadata(sock).is_err() {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "the agent did not create its socket"

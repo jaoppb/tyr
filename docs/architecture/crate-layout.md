@@ -184,7 +184,9 @@ How #12 uses it:
 - `preset = "minimal"` with `no-unwrap-expect` disabled turns off the built-in code rules. Without
   it, the default `recommended` preset also runs the built-in code rules `AL001`, `AL002`,
   `AL003`, `AL005`, `AL006`, `AL007`, and `AL013` (the proof run saw `AL013`
-  fire). Whether to enable the built-in code rules is #12's decision.
+  fire). #12 enables them: the shipped `arch-lint.toml` drops the `preset` and the
+  `no-unwrap-expect` override from the block below, sets `fail_on = "warning"` and excludes
+  `**/tests/**` from `no-sync-io`.
 - An `// arch-lint: allow(...)` comment suppresses a report (the proof run confirmed it for
   `allow-dep`). `tools architecture check` of `jaoppb/tools` 0.5.0 has the rules `lint-exception`
   and `suppression-comment` that reject such suppressions; #12 may enable them.

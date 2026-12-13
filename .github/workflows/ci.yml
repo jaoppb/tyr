@@ -16,7 +16,8 @@ permissions:
 
 # Job names are the status check contexts; #13 requires `Workspace Check & Test` by name, so
 # renaming a job breaks the ruleset. The independent jobs run in parallel; the aggregate job
-# only waits for them and runs the Rust gate (added by #12), so no gate runs twice.
+# only waits for them and runs the build, tests and end-to-end script, so no gate runs twice.
+# `Rust Lint` and `Dependency Audit` are new in #12 and are not required checks.
 jobs:
   markdown:
     name: Markdown Lint
@@ -102,9 +103,51 @@ jobs:
           version: v0.5.0
           check-issues: true
 
+  rust-lint:
+    name: Rust Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Cache the cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: lint
+          # Pull requests restore the main cache but never write it, so they cannot evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run just rust-fmt
+        run: nix develop --command just rust-fmt
+
+      - name: Run just rust-lint
+        run: nix develop --command just rust-lint
+
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Run just deny
+        run: nix develop --command just deny
+
   workspace:
     name: Workspace Check & Test
-    needs: [markdown, workflows, cli-contract, repo-audit]
+    needs: [markdown, workflows, cli-contract, repo-audit, rust-lint, dependency-audit]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:
@@ -121,5 +164,12 @@ jobs:
       - name: Set up the dev shell
         uses: ./.github/actions/nix-devshell
 
-      - name: Run just rust-check
-        run: nix develop --command just rust-check
+      - name: Cache the cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          # Pull requests restore the main cache but never write it, so they cannot evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run just rust-test
+        run: nix develop --command just rust-test

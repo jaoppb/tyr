@@ -155,7 +155,7 @@ fn a_usage_error_is_exit_2() {
     let out = tyr(Path::new("/nonexistent/agent.sock"), &["vault", "bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).starts_with("tyr: "));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn a_usage_error_under_json_is_a_json_error_on_stderr() {
         &["--json", "vault", "bogus"],
     );
     assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     let error = json_of(&out.stderr);
     assert_eq!(error["error"]["code"], "usage");
     assert_eq!(error["error"]["exit_code"], 2);

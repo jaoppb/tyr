@@ -11,23 +11,30 @@ pub const PROTOCOL_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Id {
+    /// An integer id.
     Int(i64),
+    /// A string id.
     Str(String),
 }
 
 /// A well-formed request line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
+    /// The request id, echoed in the response.
     pub id: Id,
+    /// The request type.
     pub kind: RequestKind,
 }
 
 /// The `type` of a request, as far as this slice interprets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestKind {
+    /// The handshake.
     Hello {
+        /// The protocol version the client speaks.
         protocol: i64,
     },
+    /// The lock state query.
     Status,
     /// Any other `type` string: well formed, answered by the agent according to what it implements.
     Other(String),
@@ -39,10 +46,15 @@ pub enum RequestKind {
 pub struct InvalidRequest {
     /// The request `id` when it could be read.
     pub id: Option<Id>,
+    /// Why the line was rejected.
     pub message: &'static str,
 }
 
 /// Parse one request line (without its newline). Unknown fields are ignored.
+///
+/// # Errors
+///
+/// Returns [`InvalidRequest`] when the line is not a valid request.
 pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
     let invalid = |id: Option<Id>, message| InvalidRequest { id, message };
     let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(line) else {
@@ -79,6 +91,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
 }
 
 /// Encode a request as one line, newline included.
+#[must_use]
 pub fn encode_request(request: &Request) -> Vec<u8> {
     let mut object = Map::new();
     object.insert("id".into(), json!(request.id));
@@ -101,38 +114,52 @@ pub fn encode_request(request: &Request) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    /// The agent is locked.
     Locked,
+    /// The master password was wrong.
     WrongPassword,
+    /// The request was malformed.
     InvalidRequest,
+    /// The request type is not implemented.
     Unsupported,
+    /// The request line exceeded the size bound.
     TooLarge,
+    /// An unexpected failure in the agent.
     Internal,
 }
 
 /// The `error` object of a response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
+    /// The stable error code.
     pub code: ErrorCode,
+    /// A human-readable message.
     pub message: String,
 }
 
 /// Success or failure of one request.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
+    /// The request succeeded with this payload.
     Ok(Value),
+    /// The request failed.
     Error(ErrorBody),
 }
 
 /// A response line. `id` is `None` (`null` on the wire) when the request's `id` was unreadable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
+    /// The id of the request answered.
     pub id: Option<Id>,
+    /// The result.
     pub outcome: Outcome,
 }
 
 impl Response {
     /// A success carrying `payload`.
     pub fn ok<T: Serialize>(id: Option<Id>, payload: &T) -> Self {
+        // Serializing the protocol's own payload types cannot fail; `null` is the safe fallback.
+        // arch-lint: allow(no-silent-result-drop)
         let value = serde_json::to_value(payload).unwrap_or(Value::Null);
         Self {
             id,
@@ -141,6 +168,7 @@ impl Response {
     }
 
     /// A failure with a human message that never carries secret material.
+    #[must_use]
     pub fn error(id: Option<Id>, code: ErrorCode, message: &str) -> Self {
         Self {
             id,
@@ -154,11 +182,19 @@ impl Response {
 
 impl Response {
     /// Read the payload of a `hello` answer. An `error` outcome or another shape is malformed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MalformedResponse`] when the outcome is an error or has another shape.
     pub fn into_hello(self) -> Result<HelloOk, MalformedResponse> {
         self.into_payload()
     }
 
     /// Read the payload of a `status` answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MalformedResponse`] when the outcome is an error or has another shape.
     pub fn into_status(self) -> Result<StatusOk, MalformedResponse> {
         self.into_payload()
     }
@@ -172,6 +208,7 @@ impl Response {
 }
 
 /// Encode a response as one line, newline included.
+#[must_use]
 pub fn encode_response(response: &Response) -> Vec<u8> {
     let mut object = Map::new();
     object.insert("id".into(), json!(response.id));
@@ -188,6 +225,10 @@ pub fn encode_response(response: &Response) -> Vec<u8> {
 pub struct MalformedResponse;
 
 /// Parse one response line (without its newline).
+///
+/// # Errors
+///
+/// Returns [`MalformedResponse`] when the line is not a valid response.
 pub fn decode_response(line: &[u8]) -> Result<Response, MalformedResponse> {
     #[derive(Deserialize)]
     struct Raw {
@@ -210,8 +251,11 @@ pub fn decode_response(line: &[u8]) -> Result<Response, MalformedResponse> {
 /// The `ok` payload of `hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloOk {
+    /// The protocol version the agent speaks.
     pub protocol: u32,
+    /// The agent build identifier.
     pub build: String,
+    /// The request types the agent implements.
     pub capabilities: Vec<String>,
 }
 
@@ -219,18 +263,24 @@ pub struct HelloOk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LockState {
+    /// The agent does not hold the user key.
     Locked,
+    /// The agent holds the user key.
     Unlocked,
 }
 
 /// The `ok` payload of `status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusOk {
+    /// Whether the agent is locked.
     pub state: LockState,
+    /// The idle timeout in seconds.
     pub idle_timeout_secs: u64,
 }
 
 fn line(value: &Value) -> Vec<u8> {
+    // Serializing a `Value` cannot fail.
+    // arch-lint: allow(no-silent-result-drop)
     let mut bytes = serde_json::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
     bytes

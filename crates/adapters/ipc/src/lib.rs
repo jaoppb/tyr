@@ -3,8 +3,6 @@
 //! Specified in `docs/architecture/ipc-contract.md`. This crate has no async runtime: the two
 //! ends drive the byte streams themselves and use the pure helpers here.
 
-#![forbid(unsafe_code)]
-
 mod framing;
 mod message;
 mod socket;

@@ -1,8 +1,6 @@
 //! `tyr-agent`: the agent composition root. Runs in the foreground, starts locked and serves the
 //! agent socket until `SIGTERM` or `SIGINT`.
 
-#![forbid(unsafe_code)]
-
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -46,6 +44,8 @@ fn parse_idle_timeout(text: &str) -> Result<IdleTimeout, String> {
 
 /// Level from `TYR_LOG`; an invalid value gives the default and one warning.
 fn init_logging(default: LevelFilter) {
+    // An unset or non-Unicode `TYR_LOG` means the default level.
+    // arch-lint: allow(no-silent-result-drop)
     let requested = std::env::var("TYR_LOG").ok();
     let parsed = requested.as_deref().and_then(|v| match v {
         "error" => Some(LevelFilter::ERROR),
@@ -55,10 +55,13 @@ fn init_logging(default: LevelFilter) {
         "trace" => Some(LevelFilter::TRACE),
         _ => None,
     });
+    // A missing or invalid value falls back to the default (and warns below).
+    // arch-lint: allow(no-silent-result-drop)
+    let level = parsed.unwrap_or(default);
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
-        .with_max_level(parsed.unwrap_or(default))
+        .with_max_level(level)
         .init();
     if requested.is_some() && parsed.is_none() {
         tracing::warn!("TYR_LOG must be one of error, warn, info, debug, trace; using the default");
@@ -79,12 +82,11 @@ fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> ExitCode {
-    let (mut sigterm, mut sigint) = match (
+    let (Ok(mut sigterm), Ok(mut sigint)) = (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
-    ) {
-        (Ok(term), Ok(int)) => (term, int),
-        _ => return fail("cannot install the signal handlers"),
+    ) else {
+        return fail("cannot install the signal handlers");
     };
     let socket = tyr_ipc::socket_path_from_env();
     let server = match tyr_agent_server::bind(&socket, Keyring::locked(args.idle_timeout)).await {

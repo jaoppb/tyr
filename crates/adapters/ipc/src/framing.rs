@@ -19,21 +19,18 @@ pub enum Fragment {
 /// Returns how many bytes of `available` were consumed and what that produced. The buffer never
 /// grows past the limit, so a peer cannot make the reader hold more than 1 MiB per connection.
 pub fn extend_line(line: &mut Vec<u8>, available: &[u8]) -> (usize, Fragment) {
-    match available.iter().position(|&b| b == b'\n') {
-        Some(at) => {
-            if line.len() + at + 1 > MAX_LINE_BYTES {
-                return (at + 1, Fragment::TooLong);
-            }
-            line.extend_from_slice(&available[..at]);
-            (at + 1, Fragment::Line)
+    if let Some(at) = available.iter().position(|&b| b == b'\n') {
+        if line.len() + at + 1 > MAX_LINE_BYTES {
+            return (at + 1, Fragment::TooLong);
         }
-        None => {
-            if line.len() + available.len() >= MAX_LINE_BYTES {
-                return (available.len(), Fragment::TooLong);
-            }
-            line.extend_from_slice(available);
-            (available.len(), Fragment::NeedMore)
+        line.extend_from_slice(&available[..at]);
+        (at + 1, Fragment::Line)
+    } else {
+        if line.len() + available.len() >= MAX_LINE_BYTES {
+            return (available.len(), Fragment::TooLong);
         }
+        line.extend_from_slice(available);
+        (available.len(), Fragment::NeedMore)
     }
 }
 

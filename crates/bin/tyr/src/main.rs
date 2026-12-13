@@ -1,7 +1,5 @@
 //! `tyr`: the CLI composition root. This slice has one command, `tyr vault status`.
 
-#![forbid(unsafe_code)]
-
 mod logging;
 mod output;
 
@@ -60,16 +58,23 @@ fn main() -> ExitCode {
                 error.exit();
             }
             let text = error.to_string();
+            // An empty or unprefixed clap message is shown as it is.
+            // arch-lint: allow(no-silent-result-drop)
             let first = text.lines().next().unwrap_or_default();
+            // arch-lint: allow(no-silent-result-drop)
             let message = first.strip_prefix("error: ").unwrap_or(first);
             return CliError::usage(message).report(json);
         }
     };
-    let _ = cli.no_prompt;
-    match cli.command {
+    let Cli {
+        json,
+        no_prompt: _,
+        command,
+    } = cli;
+    match command {
         Command::Vault(VaultArgs {
             command: VaultCommand::Status,
-        }) => vault_status(cli.json),
+        }) => vault_status(json),
     }
 }
 

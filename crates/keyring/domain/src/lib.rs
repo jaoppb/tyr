@@ -3,8 +3,6 @@
 //! Pure: no I/O and no runtime. Only the locked state is constructed in this slice; unlocking
 //! arrives with a later issue.
 
-#![forbid(unsafe_code)]
-
 use std::time::Duration;
 
 use thiserror::Error;
@@ -12,7 +10,9 @@ use thiserror::Error;
 /// Whether the agent holds the user key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockState {
+    /// The agent does not hold the user key.
     Locked,
+    /// The agent holds the user key.
     Unlocked,
 }
 
@@ -27,8 +27,13 @@ pub struct IdleTimeoutTooShort;
 
 impl IdleTimeout {
     /// The default of `TM-MEM-2`: 15 minutes.
-    pub const DEFAULT: Self = Self(Duration::from_secs(15 * 60));
+    pub const DEFAULT: Self = Self(Duration::from_mins(15));
 
+    /// Builds an idle timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdleTimeoutTooShort`] when `duration` is under one second.
     pub fn new(duration: Duration) -> Result<Self, IdleTimeoutTooShort> {
         if duration < Duration::from_secs(1) {
             return Err(IdleTimeoutTooShort);
@@ -36,7 +41,9 @@ impl IdleTimeout {
         Ok(Self(duration))
     }
 
-    pub fn as_secs(self) -> u64 {
+    /// The timeout in whole seconds.
+    #[must_use]
+    pub const fn as_secs(self) -> u64 {
         self.0.as_secs()
     }
 }

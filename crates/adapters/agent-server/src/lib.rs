@@ -3,8 +3,6 @@
 //! Socket rules: `TM-SOCK-1` to `TM-SOCK-6` in `docs/architecture/threat-model.md`. Protocol:
 //! `docs/architecture/ipc-contract.md`.
 
-#![forbid(unsafe_code)]
-
 mod connection;
 
 use std::fs::{self, DirBuilder};
@@ -25,12 +23,20 @@ pub use connection::peer_allowed;
 /// Why the agent could not start listening.
 #[derive(Debug, Error)]
 pub enum StartError {
+    /// The socket location failed the safety check.
     #[error("unsafe socket location: {0}")]
     Unsafe(#[from] SafetyError),
+    /// A live agent already owns the socket.
     #[error("another agent is already listening on {}", .0.display())]
     AlreadyRunning(PathBuf),
+    /// The socket or its directory could not be set up.
     #[error("cannot set up {}: {source}", path.display())]
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        /// The path being set up.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
 }
 
 /// A bound agent socket, ready to serve.
@@ -45,6 +51,11 @@ pub struct Server {
 /// Creates the socket's directory (mode `0700`, last level only) when it is missing, refuses an
 /// unsafe directory, replaces a dead socket file and refuses a live one. The socket file is
 /// created under a restrictive umask (`0177`, which yields mode `0600`).
+///
+/// # Errors
+///
+/// Returns [`StartError`] when the location is unsafe, a live agent owns the socket or setting
+/// up the directory or socket fails.
 pub async fn bind(path: &Path, keyring: Keyring) -> Result<Server, StartError> {
     let io_error = |source| StartError::Io {
         path: path.to_owned(),
@@ -108,6 +119,8 @@ impl Server {
                 },
             }
         }
+        // Best-effort cleanup at shutdown; there is no caller left to report to.
+        // arch-lint: allow(no-error-swallowing)
         if let Err(error) = fs::remove_file(&self.path) {
             tracing::warn!(%error, "cannot remove the socket file");
         }

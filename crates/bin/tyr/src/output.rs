@@ -15,7 +15,7 @@ pub enum AgentState {
 }
 
 impl AgentState {
-    fn word(self) -> &'static str {
+    const fn word(self) -> &'static str {
         match self {
             Self::Reachable => "reachable",
             Self::Unreachable => "unreachable (start it with: tyr-agent)",
@@ -35,7 +35,7 @@ pub struct VaultStatus {
 }
 
 impl VaultStatus {
-    pub fn reachable(state: LockState, idle_timeout_secs: u64) -> Self {
+    pub const fn reachable(state: LockState, idle_timeout_secs: u64) -> Self {
         Self {
             agent: AgentState::Reachable,
             state: Some(state),
@@ -44,7 +44,7 @@ impl VaultStatus {
         }
     }
 
-    pub fn without_agent(agent: AgentState) -> Self {
+    pub const fn without_agent(agent: AgentState) -> Self {
         Self {
             agent,
             state: None,
@@ -86,6 +86,8 @@ struct ErrorBody<'a> {
 }
 
 /// A failure of this slice: `usage` (exit 2) or `internal` (exit 1).
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct CliError {
     code: ErrorCode,
     exit_code: u8,
