@@ -1,0 +1,205 @@
+# Roadmap
+
+## 1. Purpose, scope, and status
+
+This document orders the work on `tyr` into milestones. A milestone is a promise about what a
+user can do when it ships, not a date: the roadmap is ordered, not scheduled, and no milestone has
+a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
+`bitwarden/sdk-internal`.
+
+Status: proposed. The milestones are declared in `tools.toml` (`[github.milestones]`) and applied
+with `tools repo sync`. Each later milestone is refined when it starts; until then its epic holds
+only scope and non-goals.
+
+## 2. Milestones at a glance
+
+| Milestone | Theme | Epic | Exit condition |
+| :-- | :-- | :-- | :-- |
+| `v0.1.0` | Log in, unlock, sync, and read logins on Vaultwarden | #4 | Acceptance scenario green for PBKDF2 and Argon2id; release tagged with binaries, checksums, and attestations |
+| `v0.2.0` | bitwarden.com support | #42 | Sign-in and sync work on bitwarden.com (US and EU) with a throwaway account |
+| `v0.3.0` | Write and edit vault items | #43 | Login items and folders can be created, edited, and deleted |
+| `v0.4.0` | Background sync and notifications | #44 | The agent owns sync and re-syncs on server notifications |
+| `v0.5.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
+| `Backlog` | Unscheduled | none | Not applicable |
+
+Each epic is a sub-issue of #1 and depends on the previous milestone's epic (`v0.2.0` on #4).
+
+## 3. `v0.1.0`
+
+Scope (decided in #1 and #4): Vaultwarden only; login with email, master password, and TOTP on
+PBKDF2 and Argon2id accounts; a minimal `tyr-agent` holding the key in memory behind a UNIX socket
+with an idle timeout; sync and read of login items and folders; a tagged release with Linux and
+macOS binaries.
+
+Non-goals: bitwarden.com and self-hosted official servers, second factors other than TOTP, SSO,
+API-key login, organizations, other item types, attachments, sends, any write, background sync,
+SSH, crates.io and distro packages, and any `rbw` compatibility.
+
+### Issues
+
+The walking skeleton (#23) and the Rust gates (#12) come first, so no feature code merges before
+the gates exist. Crate names are those of `crate-layout.md` section 3.
+
+| Issue | Title | Creates | Blocked by |
+| :-- | :-- | :-- | :-- |
+| #30 | CLI foundation: global flags, error output, exit codes | none | #23, #12 |
+| #31 | Cipherstring and crypto kernel with the known-answer vectors | `tyr-cipherstring`, `tyr-crypto` | #23, #12 |
+| #32 | Unlock, lock, password-hash, decrypt in the agent with the idle timeout | none | #31 |
+| #33 | Harden the agent and CLI processes | none | #32 |
+| #34 | `auth login`, `auth logout`, `auth status` | `tyr-identity-domain`, `tyr-identity`, `tyr-api`, `tyr-store`, `tyr-prompt` | #30, #32 |
+| #35 | `vault sync` and the encrypted cache | `tyr-vault-domain`, `tyr-vault` | #34 |
+| #36 | `vault unlock`, `vault lock`, `vault status` | none | #35 |
+| #37 | `item list` and `folder list` | none | #35 |
+| #38 | `item get` and `item totp` | `tyr-otp` | #37 |
+| #39 | Seed the Vaultwarden fixture and run the acceptance scenario in CI | none | #36, #38 |
+| #40 | Release workflow and tag ruleset | none | #12, #13 |
+| #41 | Release `v0.1.0` | none | #33, #39, #40 |
+
+### Dependency graph
+
+```text
+#23, #12 -> #30 CLI foundation
+#23, #12 -> #31 kernel -> #32 agent operations -> #33 hardening
+#30, #32 -> #34 auth -> #35 sync -> #36 vault commands
+                        #35 -> #37 lists -> #38 get and totp
+#36, #38 -> #39 acceptance
+#12, #13 -> #40 release workflow
+#33, #39, #40 -> #41 release v0.1.0
+```
+
+The live contract test of #20 is a follow-up under #4, blocked by #31, #34, and #35. It is not on
+the path to the release.
+
+### `--json` contract tests
+
+Each document of `cli-output.schema.json` is validated by exactly one issue. The harness is built
+by #30 and reused.
+
+| Issue | `$defs` documents |
+| :-- | :-- |
+| #30 | `error` |
+| #34 | `auth_logout`, `auth_status` |
+| #35 | `vault_sync`, `auth_login` |
+| #36 | `vault_unlock`, `vault_lock`, `vault_status` |
+| #37 | `item_list`, `folder_list` |
+| #38 | `item_get`, `item_totp` |
+
+`auth login` is delivered by #34 without the first sync; #35 wires the first sync in and owns the
+`auth_login` document.
+
+### Exit condition
+
+The scripted scenario of `cli-surface.md` section 10 is green in CI for a PBKDF2 account and an
+Argon2id account (#39), and `v0.1.0` is tagged with binaries, a checksum file, and attestations
+(#41). The release notes carry the `not yet` rows of the protection table (`TM-REL-3`).
+
+## 4. `v0.2.0`: bitwarden.com support
+
+Epic: #42. Scope: sign-in and sync on bitwarden.com in the US and EU regions, including client
+identification and client-version rejection, new-device verification, captcha handling, and the
+remember-device token (`bitwarden-contracts.md` section 7.2).
+
+Non-goals: email and hardware second factors, SSO, API-key login, self-hosted official servers,
+any write, and organizations.
+
+Children: #46 (pinentry), #47 (a URL as the item argument and `--uri`), #48 (the `config` noun).
+Issues #47 and #48 wait for #41; #46 waits for #48.
+
+First step: bump the upstream reference pins from #15, re-verify the contracts, regenerate the
+vectors, then document this milestone's contracts. Open question: how bitwarden.com is verified
+without real vault data; the proposal is a dedicated throwaway account under `TM-LEAK-7`.
+
+Recorded constraints: `TM-ACTOR-8` is answered by #46; the second-factor failure code of
+`cli-surface.md` section 8 stays for unsupported providers.
+
+## 5. `v0.3.0`: write and edit
+
+Epic: #43. Scope: `item create`, `item edit`, and `item delete` (with restore) for login items;
+folder create, rename, and delete; a password generator; encryption behind the agent.
+
+Non-goals: other item types, organizations, attachments, sends, import and export.
+
+Child: #49 (opt-in interactive picker and fuzzy matching), blocked by #48.
+
+First step: the pin bump, then the write-path contracts. Recorded constraints: the write-path
+rules of `bitwarden-contracts.md` section 14, and the output contract of `cli-surface.md` section
+7, which grows only by amending the schema first.
+
+## 6. `v0.4.0`: background sync and server notifications
+
+Epic: #44. Scope: the committed shift of `ipc-contract.md` section 2, where sync, tokens, and the
+cache move into the agent; a periodic sync; the server's notification channel.
+
+Non-goals: desktop notifications and SSH.
+
+Children: none yet.
+
+First step: the pin bump, then amend the threat model (`TM-DISK-9`) and relax the rules of
+`crate-layout.md` section 5. Recorded constraints: `TM-DISK-1` to `TM-DISK-7` and `TM-LEAK-*` hold
+when the work moves into the agent.
+
+## 7. `v0.5.0`: SSH agent
+
+Epic: #45. Scope: read the SSH-key item type; serve identities and signatures on a separate
+socket; refuse while locked; optional per-key confirmation, off by default; a `tyr ssh` noun;
+create and import SSH keys.
+
+Non-goals: agent-forwarding features, certificates, and hardware-backed keys.
+
+Children: none yet.
+
+First step: the pin bump, then amend the threat model and vet the signature crates. Recorded
+constraints: `TM-SSH-1` to `TM-SSH-5` and `TM-CRYPTO-4` (`threat-model.md` section 11).
+
+## 8. `Backlog`
+
+Unscheduled items belong to the `Backlog` milestone and have no parent and no blockers. Nothing
+waits on them. They are listed by title; their issues are created once the milestone exists.
+
+- Support secure notes, cards, identities, and custom fields
+- Support organizations and collections
+- Support attachments
+- Support sends
+- Support the email second factor
+- Support hardware second factors (Duo, YubiKey, WebAuthn)
+- Support SSO login
+- Support API-key login
+- Ship service units, socket activation, and agent start and stop commands
+- Store the refresh token in the OS keyring (`TM-DISK-8`)
+- Add shell completions and man pages
+- Add clipboard support
+- Support Windows
+- Support self-hosted official Bitwarden servers
+- Publish to crates.io and distro packages
+- Support multiple accounts (the reserved `account` field of `ipc-contract.md` section 6.7)
+- Raise desktop notifications from the agent
+
+An item gets a parent epic and a real milestone when it is scheduled.
+
+## 9. Rules for changing the roadmap
+
+- Milestones are declared in `tools.toml` and applied with `tools repo sync`; none is created by
+  hand.
+- Protocol first: a contract is documented, with its source, before it is implemented
+  (`AGENTS.md`).
+- Every later milestone starts by bumping the reference pins from #15, re-verifying the contracts,
+  and regenerating the vectors.
+- A scope change amends the epic and this document in the same PR.
+
+## 10. Risks
+
+- **macOS hardening is unproven.** `PT_DENY_ATTACH` is untested on a current macOS;
+  #33 runs the check and may downgrade `TM-MEM-7` to best-effort there.
+- **Upstream drift.** Vaultwarden and Bitwarden change without notice; the pinned vectors and the
+  scheduled live test (#20) are the alarms.
+- **Item TOTP secret formats are not yet documented.** #38 documents them before implementing.
+- **bitwarden.com cannot be tested with real data.** A throwaway account is the proposal for
+  `v0.2.0`.
+- **The agent shift in `v0.4.0` reopens the disk and socket rules.** It is gated by `TM-DISK-9`.
+
+## 11. References
+
+- [bounded-contexts.md](bounded-contexts.md), [crate-layout.md](crate-layout.md)
+- [ipc-contract.md](ipc-contract.md), [cli-surface.md](cli-surface.md)
+- [bitwarden-contracts.md](bitwarden-contracts.md), [threat-model.md](threat-model.md)
+- Issues #1 (epic), #2 (this roadmap's parent), #4 (`v0.1.0`)
