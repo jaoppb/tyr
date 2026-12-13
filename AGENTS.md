@@ -53,6 +53,11 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 `Workspace Check & Test` and `Changelog Entry`. The ruleset requires only
 `Workspace Check & Test` and `Changelog Entry`; renaming a job needs a ruleset update.
 
+`Repo Audit` reads the ruleset's bypass actors, which `GITHUB_TOKEN` cannot (admin-only), so it
+uses the `REPO_AUDIT_TOKEN` repository secret: a fine-grained PAT owned by jaoppb, limited to
+`jaoppb/tyr`, with Administration (read-only) and Metadata (read-only). Rotate it before it
+expires and re-run `Repo Audit`; the job fails until the secret exists.
+
 Upstream reference pins in `docs/architecture/bitwarden-contracts/references.json` move only in a
 PR that re-verifies the contracts and regenerates the known-answer vectors.
 
