@@ -1555,6 +1555,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-vault"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tyr-cipherstring",
+ "tyr-vault-domain",
+]
+
+[[package]]
+name = "tyr-vault-domain"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tyr-cipherstring",
+]
+
+[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
