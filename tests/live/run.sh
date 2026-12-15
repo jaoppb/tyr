@@ -137,13 +137,13 @@ echo "live-contract: seed"
 export PYTHONDONTWRITEBYTECODE=1
 OUTCOME=fail
 STEP=seed
-python3 "$HERE/seed.py" "$SERVER" "$SCRATCH/fixture.json" || contract_failure seed
+python3 -B "$HERE/seed.py" "$SERVER" "$SCRATCH/fixture.json" || contract_failure seed
 
 echo "live-contract: drive"
 step_file=$SCRATCH/step
 rc=0
 LIVE_STEP_FILE=$step_file TYR_BIN=$TYR TYR_AGENT_BIN=$TYR_AGENT \
-  python3 "$HERE/contract.py" "$SCRATCH/fixture.json" || rc=$?
+  python3 -B "$HERE/contract.py" "$SCRATCH/fixture.json" || rc=$?
 if ((rc != 0)); then
   failed=driver
   if [[ -s $step_file ]]; then
