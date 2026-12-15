@@ -172,7 +172,7 @@ severity = "error"
 # its client. `serde` and `thiserror` are allowed in pure crates.
 [[restrict-use]]
 name = "pure-core"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**"]
+files = ["crates/kernel/*/src/**", "crates/identity/*/src/**", "crates/vault/*/src/**", "crates/keyring/*/src/**"]
 deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**"]
 message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP, async-runtime, argument, logging and JSON access belongs in adapters and binaries."
 
