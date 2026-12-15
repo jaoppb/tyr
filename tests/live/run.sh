@@ -64,7 +64,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 3' INT TERM HUP
+trap 'OUTCOME=infra; STEP=; exit 3' INT TERM HUP
 
 infra() {
   STEP=$1
