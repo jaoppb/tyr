@@ -120,7 +120,11 @@ impl StateDir {
             make_parents(parent)?;
         }
         match rustix::fs::mkdir(&self.path, Mode::from_raw_mode(0o700)) {
-            Ok(()) | Err(Errno::EXIST) => {}
+            // The umask can only clear bits; make the mode of the directory we created exactly
+            // 0700 whatever it was. An existing directory is never repaired.
+            Ok(()) => rustix::fs::chmod(&self.path, Mode::from_raw_mode(0o700))
+                .map_err(|_| StateError::Io)?,
+            Err(Errno::EXIST) => {}
             Err(_) => return Err(StateError::Io),
         }
         self.open_dir()?.ok_or(StateError::Io)

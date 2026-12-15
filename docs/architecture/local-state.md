@@ -16,8 +16,9 @@ use synthetic values only (`TM-LEAK-7`).
   "unreadable" ([section 5](#5-errors)). No other variable and no flag moves it.
 - **Rule** (`TM-DISK-5`): a real directory (not a symbolic link), owned by the user, mode exactly
   `0700`.
-- `tyr` creates the last level with `0700` when it writes for the first time; the parents get the
-  default mode. It never repairs a mode and never deletes the directory on its own.
+- `tyr` creates the last level with `0700` (exactly, whatever the umask) when it writes for the
+  first time; the parents get the default mode. It never repairs the mode of a directory that
+  exists and never deletes the directory on its own.
 - The directory path and the file paths are PRIVATE (`TM-LEAK-2`): they are logged at debug level
   only.
 
