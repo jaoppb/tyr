@@ -53,6 +53,7 @@
               pkgs.lefthook
               pkgs.rumdl
               pkgs.gh
+              pkgs.jq
               pkgs.actionlint
               pkgs.check-jsonschema
               pkgs.shellcheck

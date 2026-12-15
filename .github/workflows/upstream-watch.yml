@@ -1,0 +1,34 @@
+name: Upstream Watch
+
+# Reports when a path cited from the pinned upstream references (references.json, #15) changed
+# in the newest release. It only reads paths and opens or updates one tracking issue; pins move
+# in a PR that re-verifies the contracts (#19).
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    name: Watch Upstream References
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # jq and gh are preinstalled on the runner image.
+      - name: Compare the cited paths with the newest releases
+        run: scripts/upstream-watch.sh

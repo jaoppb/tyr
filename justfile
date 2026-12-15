@@ -19,7 +19,7 @@ fmt: markdown rust-fmt
 lint: workflows rust-lint
 
 # Tests and contract checks
-test: cli-contract rust-test
+test: cli-contract upstream-watch rust-test
 
 # Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
@@ -45,6 +45,11 @@ cli-contract:
     check-jsonschema --check-metaschema docs/architecture/cli-output.schema.json
     check-jsonschema --schemafile docs/architecture/cli-output.schema.json docs/architecture/cli-examples/*.json
     shellcheck docs/architecture/cli-acceptance.sh
+
+# Lint and test the upstream drift watcher (#19) against canned API answers
+upstream-watch:
+    shellcheck scripts/upstream-watch.sh tests/upstream-watch.sh tests/upstream-watch/gh-stub.sh
+    tests/upstream-watch.sh
 
 # Check the Rust formatting
 rust-fmt:
