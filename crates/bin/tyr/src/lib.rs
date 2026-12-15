@@ -1,0 +1,14 @@
+//! `tyr-cli`: the CLI foundation behind the `tyr` binary.
+//!
+//! The binary only wires this library together: the global flags, the one error type with its
+//! exit codes, the usage-error mapping, the check order of the commands and the logging setup.
+
+pub mod cli;
+pub mod error;
+pub mod globals;
+pub mod logging;
+pub mod output;
+pub mod panic;
+pub mod preflight;
+pub mod status;
+pub mod usage;

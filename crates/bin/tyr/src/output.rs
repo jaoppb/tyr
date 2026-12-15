@@ -1,16 +1,20 @@
-//! What `tyr` writes: the `vault_status` document and the error document
+//! What `tyr` writes besides errors: the `vault_status` document and warnings
 //! (`docs/architecture/cli-output.schema.json`).
 
-use std::process::ExitCode;
+use std::io::Write;
 
 use serde::Serialize;
 use tyr_ipc::LockState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+/// Whether the agent can be used.
 pub enum AgentState {
+    /// The agent answered.
     Reachable,
+    /// Nothing answered.
     Unreachable,
+    /// Another protocol version.
     Incompatible,
 }
 
@@ -35,6 +39,8 @@ pub struct VaultStatus {
 }
 
 impl VaultStatus {
+    /// A reachable agent and its answer.
+    #[must_use]
     pub const fn reachable(state: LockState, idle_timeout_secs: u64) -> Self {
         Self {
             agent: AgentState::Reachable,
@@ -44,6 +50,8 @@ impl VaultStatus {
         }
     }
 
+    /// No agent answer: only why.
+    #[must_use]
     pub const fn without_agent(agent: AgentState) -> Self {
         Self {
             agent,
@@ -53,77 +61,37 @@ impl VaultStatus {
         }
     }
 
-    pub fn print(&self, json: bool) {
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
-            println!("{}", serde_json::to_string(self).unwrap_or_default());
-            return;
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
-        println!("agent: {}", self.agent.word());
+        writeln!(out, "agent: {}", self.agent.word())?;
         if let (Some(state), Some(secs)) = (self.state, self.idle_timeout_secs) {
             let state = match state {
                 LockState::Locked => "locked",
                 LockState::Unlocked => "unlocked",
             };
-            println!("state: {state}");
-            println!("idle timeout: {secs}s");
+            writeln!(out, "state: {state}")?;
+            writeln!(out, "idle timeout: {secs}s")?;
         }
-        println!("last sync: never");
+        writeln!(out, "last sync: never")
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ErrorCode {
-    Usage,
-    Internal,
-}
-
-#[derive(Serialize)]
-struct ErrorBody<'a> {
-    code: ErrorCode,
-    message: &'a str,
-    exit_code: u8,
-}
-
-/// A failure of this slice: `usage` (exit 2) or `internal` (exit 1).
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub struct CliError {
-    code: ErrorCode,
-    exit_code: u8,
-    message: String,
-}
-
-impl CliError {
-    pub fn usage(message: &str) -> Self {
-        Self {
-            code: ErrorCode::Usage,
-            exit_code: 2,
-            message: message.to_owned(),
-        }
-    }
-
-    pub fn internal(message: &str) -> Self {
-        Self {
-            code: ErrorCode::Internal,
-            exit_code: 1,
-            message: message.to_owned(),
-        }
-    }
-
-    /// Write the error on stderr (JSON under `--json`) and return its exit code.
-    pub fn report(self, json: bool) -> ExitCode {
-        if json {
-            let body = ErrorBody {
-                code: self.code,
-                message: &self.message,
-                exit_code: self.exit_code,
-            };
-            let document = serde_json::json!({ "error": body });
-            eprintln!("{document}");
-        } else {
-            eprintln!("tyr: {}", self.message);
-        }
-        ExitCode::from(self.exit_code)
-    }
+/// A warning on stderr: `{"warning":{"message":...}}` under `--json`, `tyr: warning: ...`
+/// otherwise. Written by `tyr` itself, independent of `TYR_LOG`.
+pub fn warn(message: &str, json: bool, stderr: &mut impl Write) {
+    let line = if json {
+        serde_json::json!({ "warning": { "message": message } }).to_string()
+    } else {
+        format!("tyr: warning: {message}")
+    };
+    // Nothing more can be done when stderr itself is closed.
+    // arch-lint: allow(no-silent-result-drop)
+    writeln!(stderr, "{line}").ok();
 }
