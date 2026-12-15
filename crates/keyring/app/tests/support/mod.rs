@@ -168,3 +168,9 @@ pub fn pbkdf2() -> Account {
 pub fn argon2id() -> Account {
     account(&cases(), "argon2id")
 }
+
+/// A type 2 cipherstring that unwraps under the PBKDF2 account's stretched master key
+/// (`stretched_master_key_pbkdf2`) with a valid MAC, but holds a 32-byte plaintext (the bytes
+/// `0x40..=0x5f`), not a 64-byte user key. IV `0xa0..=0xaf`. `tyr-crypto`'s `rules.rs` rebuilds
+/// it from the vector and proves it.
+pub const SHORT_PROTECTED_KEY: &str = "2.oKGio6SlpqeoqaqrrK2urw==|MrQWZJze0Df9fxdjGCNA0uO6lp+K9nDbRWeL8kyrHvpC2qeao0sIlTIKenA/xR2p|YkjMCCE2F9QsupG35SdZ54JXDFxQ+udIK0MpiC/aSzQ=";
