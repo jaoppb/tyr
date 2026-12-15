@@ -36,7 +36,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | Recipe | What it does |
 | --- | --- |
 | `just fmt` | Formatting checks (Markdown, `cargo fmt --check`) |
-| `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, and the dependency-tree gates that keep `tyr-crypto`, Keyring, `tyr-agent-server` and `ring` out of `tyr-cli`) |
+| `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, Keyring, `tyr-agent-server` and `ring` out of `tyr-cli`) |
 | `just test` | Tests and contracts (CLI schema, examples, acceptance script, Rust tests and end-to-end script) |
 | `just deny` | Dependency audit with `cargo deny` (advisories, licenses, bans, sources); needs the network |
 | `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |
@@ -44,6 +44,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just repo-check` | `tools repo check`: GitHub settings against `tools.toml` |
 | `just issues-check` | `tools issues check`: issue structure audit |
 | `just changelog-check <base> [labels]` | The CHANGELOG.md gate CI runs on pull requests |
+| `just live-contract [image]` | Real `tyr` and `tyr-agent` against a throwaway Vaultwarden container (default: the pinned `VW` tag); needs docker or podman and the network; not part of `just check` |
 
 Hooks are offline only: pre-commit runs `just fmt` and `just lint` on matching staged files,
 pre-push runs `just check-offline`.
