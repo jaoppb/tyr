@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "references": [
+    {
+      "short_name": "AA",
+      "repo": "acme/alpha",
+      "tag": "1.0.0",
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "cited_paths": [
+        { "path": "src/one.rs", "sections": ["3-one"] },
+        { "path": "src/two.rs", "sections": ["4-two", "5-three"] }
+      ]
+    },
+    {
+      "short_name": "BB",
+      "repo": "acme/beta",
+      "tag": "web-v2026.1.0",
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "cited_paths": [
+        { "path": "lib/x.ts", "sections": ["6-x"] }
+      ]
+    }
+  ]
+}
