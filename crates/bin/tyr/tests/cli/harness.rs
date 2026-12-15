@@ -111,6 +111,13 @@ pub fn tyr_stdin(
     child.wait_with_output().unwrap()
 }
 
+/// Create the directory `path` with mode exactly 0700, whatever the umask of the moment: a test
+/// that binds a real agent in this process lowers it, process-wide, for a short while.
+pub fn make_dir(path: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 /// A socket path nothing listens on.
 pub fn no_socket() -> &'static Path {
     Path::new("/nonexistent/agent.sock")
@@ -254,8 +261,20 @@ impl StateHome {
         StateDir::at(self.state_dir())
     }
 
+    /// Create the state directory with mode exactly 0700 before seeding it. A test that binds a
+    /// real agent in this process lowers the umask for a moment, process-wide, and a directory
+    /// created then would come out as 0600; `chmod` is not affected.
+    pub fn ensure_dir(&self) {
+        let dir = self.state_dir();
+        if !dir.exists() {
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     /// Write `account.json` with the values of `cli-examples/auth-status.json`.
     pub fn seed_account(&self) {
+        self.ensure_dir();
         self.store().save_account(&account()).unwrap();
     }
 
@@ -265,6 +284,32 @@ impl StateHome {
         self.store()
             .save_session(&session(REFRESH_SENTINEL))
             .unwrap();
+    }
+}
+
+impl StateHome {
+    /// Write an account on `server` and a session with `protected_key` and `refresh_token`, for a
+    /// test that talks to a mock.
+    pub fn seed_logged_in_for(&self, server: &str, protected_key: &str, refresh_token: &str) {
+        let mut account = account();
+        account.server = ServerUrl::parse(server).unwrap();
+        let mut session = session(refresh_token);
+        session.protected_key = protected_key.parse::<ProtectedUserKey>().unwrap();
+        self.ensure_dir();
+        let mut store = self.store();
+        store.save_account(&account).unwrap();
+        store.save_session(&session).unwrap();
+    }
+
+    /// The refresh token stored in `session.json`.
+    pub fn stored_refresh_token(&self) -> String {
+        self.store()
+            .load_session()
+            .unwrap()
+            .unwrap()
+            .refresh_token
+            .expose_str()
+            .to_owned()
     }
 }
 

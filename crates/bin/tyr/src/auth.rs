@@ -23,6 +23,7 @@ use crate::error::{
 use crate::globals::{Globals, prompt_possible};
 use crate::output::{AuthLogin, AuthLogout, AuthStatus, warn};
 use crate::preflight::{self, Needs, StateProbes};
+use crate::vault::CacheCleanup;
 
 fn state_dir() -> Result<StateDir, CliError> {
     StateDir::from_env().map_err(from_state_error)
@@ -51,13 +52,14 @@ pub fn auth_status(globals: Globals, stdout: &mut impl Write) -> Result<(), CliE
 }
 
 /// Run `auth logout`: no session is `not_logged_in`; lock through the agent when one answers;
-/// then delete the session file. Warnings go on `stderr`.
+/// then delete the vault cache; then delete the session file, last. Warnings go on `stderr`.
 ///
 /// # Errors
 ///
 /// `not_logged_in`, `agent_version_mismatch`, `agent_unavailable` (the agent broke off while
 /// connecting or while locking), the custody errors, the state errors and `internal`; nothing is
-/// deleted on any of them except a state error while deleting.
+/// deleted on any of them except a state error while deleting, and a failure stops there, so the
+/// session is kept and the logout can be run again.
 pub fn auth_logout(
     globals: Globals,
     stdout: &mut impl Write,
@@ -89,7 +91,8 @@ pub fn auth_logout(
             return Err(from_connect_error(&error));
         }
     };
-    sign_out(&mut state, agent.as_mut()).map_err(|error| {
+    let mut cleanup = CacheCleanup::new(state.clone());
+    sign_out(&mut state, agent.as_mut(), &mut cleanup).map_err(|error| {
         tracing::debug!(%error, "sign-out failed");
         from_sign_out_error(error)
     })?;

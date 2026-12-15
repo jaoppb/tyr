@@ -22,6 +22,9 @@ pub struct SyncTimeError;
 pub struct SyncTime(u64);
 
 impl SyncTime {
+    /// `1970-01-01T00:00:00Z`.
+    pub const EPOCH: Self = Self(0);
+
     /// The time `secs` seconds after the epoch.
     ///
     /// # Errors

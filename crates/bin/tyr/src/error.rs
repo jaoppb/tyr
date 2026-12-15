@@ -18,6 +18,7 @@ use tyr_agent_client::{ConnectError, RequestError};
 use tyr_identity::{
     CustodyError, PromptError, RefreshError, ServerError, SignInError, SignOutError, StateError,
 };
+use tyr_vault::{StoreError, SyncError};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -213,6 +214,8 @@ fixed! {
     field_absent => FieldAbsent, "the item has no such field. Run: tyr item get <item>";
     /// The server is limiting sign-in attempts.
     rate_limited => RateLimited, "the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login";
+    /// The server is limiting requests while syncing.
+    sync_rate_limited => RateLimited, "the server is limiting requests. Wait a minute, then run: tyr vault sync";
     /// The user cancelled at a prompt.
     cancelled => Cancelled, "cancelled.";
     /// A line typed or piped is longer than the limit.
@@ -457,7 +460,31 @@ pub fn from_sign_in_error(error: SignInError) -> CliError {
     }
 }
 
-/// Map a failed token refresh to an error (used by `vault sync`, #35).
+/// Map a failure of the vault cache to an error. The cause is never forwarded (`TM-LEAK-2`).
+#[must_use]
+pub fn from_store_error(error: StoreError) -> CliError {
+    match error {
+        StoreError::Unsafe => CliError::state_unsafe(),
+        StoreError::Unreadable => CliError::state_unreadable(),
+        StoreError::Io => CliError::internal(),
+    }
+}
+
+/// Map a failed `vault sync` to an error. The server's text is never forwarded.
+#[must_use]
+pub fn from_sync_error(error: SyncError) -> CliError {
+    match error {
+        SyncError::NotSignedIn => CliError::not_logged_in(),
+        SyncError::SessionExpired => CliError::session_expired(),
+        SyncError::RateLimited => CliError::sync_rate_limited(),
+        SyncError::Unreachable => CliError::server_unreachable(),
+        SyncError::Certificate => CliError::certificate_rejected(),
+        SyncError::Failed => CliError::sync_failed(),
+        SyncError::State(error) => from_store_error(error),
+    }
+}
+
+/// Map a failed token refresh to an error.
 #[must_use]
 pub fn from_refresh_error(error: RefreshError) -> CliError {
     match error {
