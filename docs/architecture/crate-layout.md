@@ -56,9 +56,9 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/vault/app` | `tyr-vault` | application | CLI | Vault use cases and ports |
 | `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | Keyring model |
 | `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports |
-| `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client; implements Identity and Vault ports |
-| `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state; what may be stored is #6's |
-| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port; mechanism is #7's |
+| `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port in `v0.1.0` and Vault's later |
+| `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`); also Identity's device-identifier port |
+| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin and none |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt port and Identity's password-hash and key-handover ports over IPC |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
@@ -105,6 +105,10 @@ workspace of section 8 has exactly these edges, and `arch-lint graph` reports 52
 `[dev-dependencies]` only, for `tests/real_agent.rs`, which drives the real agent in process. They
 are not edges of the table above: no `src/` file of `tyr-agent-client` may use them, and `tyr-cli`
 never sees them, because dev-dependencies do not reach dependants.
+
+`tyr-cli` likewise declares `tyr-agent-server`, `tyr-keyring` and `tyr-keyring-domain` under
+`[dev-dependencies]` only, for `tests/cli/auth_login.rs`, which runs the real agent in process.
+The same comment on each such `use`, and the same `cargo tree` gate, apply.
 
 `arch-lint` cannot guard these three edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
 `// arch-lint: allow(allow-dep) reason="..."` comment on each such `use` in the test file passes;
@@ -157,8 +161,9 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   logging, JSON or HTTP-client crates. I/O lives in adapters and binaries. The deny list names
   the crates the walking skeleton (#23) chose: `tokio`, `rustix`, `clap`, `tracing`,
   `tracing-subscriber` and `serde_json`. `serde` and `thiserror` stay allowed in pure crates. The
-  HTTP client names (`reqwest`, `hyper`, `ureq`) stay provisional until the `tyr-api` issue
-  chooses its client. The rule covers shipped code, the `src/` directory of each crate; files under
+  HTTP client is `ureq` (chosen by #34, with rustls and `aws-lc-rs`; `reqwest` and `hyper` stay on
+  the deny list), and `rustls` and `getrandom` are on it as well: only adapters touch the network
+  or the random source. The rule covers shipped code, the `src/` directory of each crate; files under
   a crate's `tests/` may use JSON and file access (the known-answer vector tests read
   `vectors.json`).
 - **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
@@ -376,12 +381,12 @@ name = "allow-dep:tyr-agent"
 severity = "error"
 
 # Deny list from the walking skeleton (#23): the std I/O modules and the I/O, runtime, argument,
-# logging and JSON crates it chose. The HTTP client names stay provisional until `tyr-api` picks
-# its client. `serde` and `thiserror` are allowed in pure crates.
+# logging and JSON crates it chose, the HTTP client (`ureq`, chosen by #34) and the TLS and random
+# source crates. `serde` and `thiserror` are allowed in pure crates.
 [[restrict-use]]
 name = "pure-core"
 files = ["crates/kernel/*/src/**", "crates/identity/*/src/**", "crates/vault/*/src/**", "crates/keyring/*/src/**"]
-deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**"]
+deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**", "rustls::**", "getrandom::**"]
 message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP, async-runtime, argument, logging and JSON access belongs in adapters and binaries."
 
 # Provisional list, replaced by #6's list (threat-model.md, TM-CRYPTO-1).
@@ -390,6 +395,20 @@ name = "crypto-in-kernel-only"
 files = ["crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/**", "crates/bin/**"]
 deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
 message = "Cryptographic primitives may be imported only under crates/kernel/ (TM-CRYPTO-3); call them through tyr-crypto."
+
+# The HTTP client and its TLS stack live in `tyr-api` only (#34).
+[[restrict-use]]
+name = "http-in-api-only"
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/bin/**"]
+deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
+message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
+
+# `tyr` starts no child process, so no secret can reach one (TM-LEAK-5).
+[[restrict-use]]
+name = "no-child-process"
+files = ["crates/**/src/**"]
+deny = ["std::process::Command", "std::process::Child", "tokio::process::**"]
+message = "tyr starts no child process (TM-LEAK-5)."
 ```
 
 ## 8. Proof run

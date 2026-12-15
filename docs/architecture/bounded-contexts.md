@@ -58,7 +58,8 @@ Examples of ports wired from outside:
 | ---------------------------------- | -------------------- | -------------------------------------------- |
 | Decrypt (Vault)                    | `tyr-agent-client`   | Over IPC, `decrypt` request of `ipc-contract.md` |
 | Password hash (Identity)           | `tyr-agent-client`   | Over IPC, `password-hash` request            |
-| Credential prompt (Identity)       | `tyr-prompt`         | Mechanism owned by #7                        |
+| Device identifiers (Identity)      | `tyr-store`          | Random UUID from the OS random source (`TM-ASSET-2`) |
+| Credential prompt (Identity)       | `tyr-prompt`         | Terminal, `--password-stdin` or none (`cli-surface.md` section 5) |
 | Server access (Identity, Vault)    | `tyr-api`            | HTTP towards the Vaultwarden server          |
 | Local state (Identity, Vault)      | `tyr-store`          | What may be stored is owned by #6            |
 | Key handover (Identity)            | `tyr-agent-client`   | Over IPC, `unlock` and `lock` requests       |

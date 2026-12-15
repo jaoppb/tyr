@@ -217,6 +217,45 @@ authenticated request means the access token expired: refresh once, retry once, 
 
 Sources: `VW:src/api/identity.rs` (`login`, refresh path), `VW:src/auth.rs` (refresh claims).
 
+### 8.1 Client handling of the server's answers
+
+How `tyr` reads sections 4 to 8 (decided in #34). It classifies an answer by status and structure,
+never by message text: the server's text is not shown (`cli-surface.md` section 8) and may carry
+request content.
+
+| Request | Answer | Result |
+| :-- | :-- | :-- |
+| prelogin | `200` with `kdf` 0 and a `u32` `kdfIterations` | PBKDF2 |
+| prelogin | `200` with `kdf` 1 and `u32` `kdfIterations`, `kdfMemory`, `kdfParallelism` | Argon2id |
+| prelogin | `200` with another integer `kdf` | unknown KDF: passed to the agent as such, which answers `unsupported` |
+| password grant | `200` with string `access_token`, `refresh_token` and a `Key` that parses as a type 2 cipherstring | signed in |
+| password grant | `400` whose body has a `TwoFactorProviders` array | second factor required; it holds `"0"` (or the number 0): TOTP; otherwise `unsupported_two_factor` |
+| password grant without a code | any other `400` | `wrong_password` |
+| password grant with a code | any other `400`, or "second factor required" again | `wrong_totp_code` |
+| refresh | `200` with string `access_token` and `refresh_token` | refreshed |
+| refresh | any `400` | session expired |
+| any | `429` | rate limited |
+| any | connection, DNS or timeout failure | unreachable |
+| any | TLS or certificate failure | certificate not accepted |
+| any | anything else: 3xx, `401`, `404`, `5xx`, not JSON, a missing or mistyped field, over 1 MiB | not understood |
+
+Rules:
+
+- **No redirect is followed** (`TM-NET-5`): any 3xx answer is "not understood", and the target
+  receives no request.
+- **Headers**: `User-Agent: tyr/<version>` and `Accept: application/json`; no `Bitwarden-Client-*`
+  header (section 4). The token request is `application/x-www-form-urlencoded`, the prelogin
+  request `application/json`.
+- **`twoFactorRemember` is never sent** (section 7.2). The second-factor request repeats the first
+  with `twoFactorProvider=0` and `twoFactorToken`, and the same device identifier.
+- **The `Kdf*` fields of the token answer are ignored**: the prelogin values are used, so one
+  account has one set of parameters per login.
+- **Secrets in bodies** (`TM-MEM-12`): a secret field that is not a plain JSON string (for
+  example one with an escape sequence) is "not understood", so the secret is borrowed from the
+  buffer and copied once into a zeroizing type. An answer is read up to 1 MiB.
+- **Proxy variables are ignored**, and the trust roots are the bundled ones plus the account's CA
+  file (`TM-NET-4`, `TM-NET-6`).
+
 ## 9. `/sync`
 
 Request: `GET /api/sync` with `Authorization: Bearer <access_token>`. The query flag

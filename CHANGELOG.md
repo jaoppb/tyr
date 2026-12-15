@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory only, and locks itself after the idle timeout (`--idle-timeout`, default 15 minutes).
 - `tyr auth status` and `tyr auth logout`. The account and the session are kept in
   `$XDG_STATE_HOME/tyr` (default `~/.local/state/tyr`), in files only the user can read.
+- `tyr auth login` for Vaultwarden: email, master password and a TOTP second factor, with
+  `--server`, `--email`, `--ca-file` (a private CA) and `--password-stdin`. It ends logged in and
+  unlocked; the first sync arrives with `vault sync`.
+- The error codes `rate_limited` (exit 7) and `cancelled` (exit 130, Ctrl-C at a prompt).
 
 ### Changed
 

@@ -85,7 +85,7 @@ operation's own errors. The local state is read before any socket or network use
 
 | Command | Purpose | Flags and arguments |
 | :-- | :-- | :-- |
-| `tyr auth login` | Log in, unlock, and run the first sync | `--server <URL>`, `--email <ADDR>`, `--password-stdin` |
+| `tyr auth login` | Log in, unlock, and run the first sync | `--server <URL>`, `--email <ADDR>`, `--ca-file <PATH>`, `--password-stdin` |
 | `tyr auth logout` | Lock, delete the refresh token and the cache; keep server, email, device identifier | none |
 | `tyr auth status` | Show whether an account is logged in, with server and email | none |
 | `tyr vault unlock` | Give the master password to the agent | `--password-stdin` |
@@ -100,10 +100,14 @@ operation's own errors. The local state is read before any socket or network use
 
 ### 3.1 `tyr auth login`
 
-Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--password-stdin]`.
+Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [--password-stdin]`.
 
 - Ends with the account logged in, the vault unlocked, and the first sync done. It prompts for the
   master password once, and for the second-factor code when the server asks for one.
+  **Until `vault sync` exists (#35) the first sync is not done**: `auth login` ends logged in and
+  unlocked, prints `logged in as <email>`, and under `--json` the partial document
+  `{"logged_in": true, "state": "unlocked"}`, which `auth_login` does not accept until #35 adds
+  `items`, `folders` and `synced_at`.
 - Needs the agent: every KDF run happens there (`ipc-contract.md` section 2). An absent agent is
   exit 11 and the message names `tyr-agent` as the command to run.
 - `--server` and `--email` are required on the first login. The server has no default, because
@@ -113,10 +117,32 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--password-stdin]`.
   prompted on the terminal, and exit 10 when no prompt is possible.
 - Login while already logged in is exit 2 with code `already_logged_in` and a hint to run
   `tyr auth logout`.
+- `--server` must be an `https` URL; `http` is accepted for `localhost`, `127.0.0.1` and `::1`
+  only (`TM-NET-2`). Otherwise exit 2 with `--server must be an https URL (http is accepted for
+  localhost only). Run: tyr auth login --help`.
+- `--email` must be a plausible address, otherwise exit 2. No typed value is echoed.
+- `--ca-file <PATH>` names a PEM file with at least one certificate to trust in addition to the
+  bundled roots (`TM-NET-4`), for a server behind a private CA. The path is made absolute and
+  stored with the account. A missing or unusable file is exit 2 with `--ca-file must be a PEM file
+  with at least one certificate. Run: tyr auth login --help`; a later command that finds the stored
+  file unusable reports the certificate error of [section 8](#8-errors).
+- **Reuse.** The stored server, email and CA file are reused when the flag is absent. When the
+  command line names a server, the CA file is exactly what the command line says (none if absent),
+  so a new server never inherits the old one's CA; without `--server`, `--ca-file` replaces the
+  stored one, and an absent flag keeps it.
+- **Check order** after usage: the flags above are validated (exit 2); then the local state (an
+  unsafe or unreadable state is exit 1; a session that exists is `already_logged_in`; no server
+  from the flag or the state is exit 2 with `--server is required on the first login. Run: tyr
+  auth login --help`); then the agent (exit 11 or 12, before any input is read and before any
+  network use); then the sign-in.
+- Login is all or nothing: nothing is written until the agent holds the key, and any failure
+  before that leaves the disk as it was.
 - `--password-stdin` reads the master password from line 1 of stdin and, when the server asks for a
   second factor, the TOTP code from line 2 ([section 5](#5-prompting-and-non-interactive-use)).
+  Under it nothing is ever asked on the terminal, so an email that is needed and not given is
+  exit 10.
 - Second factors other than TOTP fail with `unsupported_two_factor` (decided in #2).
-- Exit codes: 2, 5, 7, 10, 11, 12, 1.
+- Exit codes: 2, 5, 7, 10, 11, 12, 130, 1.
 - JSON: `auth_login`.
 
 ```console
@@ -300,6 +326,10 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
 - A command that needs input it cannot get (`auth login` or `vault unlock` without a terminal and
   without `--password-stdin`, or `--email` on a first login) fails with exit 10.
 - Wrong password or wrong code: one attempt, no retry loop, on the terminal and on stdin alike.
+- End of input on stdin before the wanted line is exit 10. An empty line is an empty value and is
+  sent as it is.
+- Ctrl-C (or Ctrl-\\) typed at a terminal prompt restores the terminal and ends the command with
+  `cancelled`, exit 130; stdout stays empty. Ctrl-Z is ignored while a prompt is open.
 - Pinentry is not in `v0.1.0`. **The terminal prompt is interim and not a stable contract:** a later
   milestone replaces it with pinentry. `--password-stdin` stays. `TM-ACTOR-8` (how the pinentry
   program is resolved) is answered by that milestone, not here.
@@ -344,7 +374,7 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
   | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` |
   | `folder list` | `folder_list`: array of `id`, `name` |
-  | any error | `error`: `error` with `code`, `message`, `exit_code`, and `candidates` |
+  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 13, or 130 for `cancelled`), and `candidates` |
 
 - Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
   RFC 3339 in UTC.
@@ -394,13 +424,14 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
 | 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
 | 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
-| 7 | Server unreachable or sync failed | `server_unreachable`, `sync_failed` | `auth login`, `vault sync` |
+| 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync` |
 | 8 | No item matches | `no_match` | `item get`, `item totp` |
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp` |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt` |
 | 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
 | 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
+| 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
 
@@ -428,6 +459,12 @@ The cases the issue names:
 | Token expiry | 6 | `tyr: the session expired. Run: tyr auth login` |
 | Locked vault, no prompt | 4 | `tyr: the vault is locked and no prompt is possible. Run: tyr vault unlock` |
 | Server offline | 7 | `tyr: cannot reach the server. Check the network, then run: tyr vault sync` |
+| Server offline, at login | 7 | `tyr: cannot reach the server. Check the network and --server, then run: tyr auth login` |
+| Certificate not accepted | 7 | `tyr: the server's certificate was not accepted. For a private CA run: tyr auth login --ca-file <PATH>` |
+| Answer not understood | 7 | `tyr: the server answered something tyr does not understand. Check --server, then run: tyr auth login` |
+| Rate limited | 7 | `tyr: the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login` |
+| Cancelled | 130 | `tyr: cancelled.` |
+| Input line too long | 2 | `tyr: the input line is too long.` |
 | Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
 | Empty result | 0 | none: `item list` prints nothing (`[]` under `--json`) |
 | No match | 8 | `tyr: no item matches. Run: tyr item list` |

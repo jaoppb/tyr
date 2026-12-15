@@ -215,7 +215,7 @@ Three classes. Anything not classified is treated as SECRET.
 
 | Class | Data | Rule |
 | :-- | :-- | :-- |
-| SECRET | Master password, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
+| SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
 | PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path | Only in logs at debug level. Never in an error shown by default |
 | PUBLIC | Server host, KDF type and parameters, UUIDs, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
 
@@ -275,11 +275,11 @@ informational notices are named separately.
 | `subtle` | Constant-time comparison | 2 (2.6) | BSD-3-Clause | None found ([repository][subtle]) | None |
 | `base64ct` | Base64 of cipherstring parts, the master password hash and IPC payloads | 1 (1.8) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
 | `zeroize` | Zeroization on drop | 1 (1.9) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
-| `getrandom` | OS random source | 0.4 | MIT OR Apache-2.0 | None found ([repository][getrandom]) | None |
-| `rustls` | TLS client | 0.23 (0.23.49 read) | Apache-2.0 OR ISC OR MIT | [Cure53, May and June 2020][cure53], in the [rustls repository][rustls-audit]; older than the current code | None at 0.23.49. Seven advisories exist, all patched at 0.23.46 or earlier (for example [RUSTSEC-2026-0349][ra-rustls]); pin 0.23.46 or newer |
-| `aws-lc-rs` | rustls crypto provider (chosen below) | 1 (1.20) | ISC AND (Apache-2.0 OR ISC) | None found for the crate. The underlying AWS-LC has FIPS validation, which is not an audit | None for `aws-lc-rs`. `aws-lc-sys` advisories are patched at 0.39.0 or earlier; the dependency MUST resolve to 0.39.0 or newer |
-| `rustls-webpki` | Certificate verification, pulled in by `rustls` | 0.103 (0.103.17 read) | ISC | None found | None at 0.103.17; latest patched floor is 0.103.16 ([RUSTSEC-2026-0382][ra-webpki]) |
-| `webpki-roots` | Bundled root certificates (chosen below) | 1 (1.0.12 read) | CDLA-Permissive-2.0 | None found | None at 1.0.12; [RUSTSEC-2026-0381][ra-roots] is patched at 1.0.10 |
+| `getrandom` | OS random source; the device identifier (`TM-ASSET-2`) | 0.4 (0.4.4 pinned) | MIT OR Apache-2.0 | None found ([repository][getrandom]) | None |
+| `rustls` | TLS client | 0.23 (0.23.49 resolved) | Apache-2.0 OR ISC OR MIT | [Cure53, May and June 2020][cure53], in the [rustls repository][rustls-audit]; older than the current code | None at 0.23.49. Seven advisories exist, all patched at 0.23.46 or earlier (for example [RUSTSEC-2026-0349][ra-rustls]); pin 0.23.46 or newer |
+| `aws-lc-rs` | rustls crypto provider (chosen below) | 1 (1.20.0 resolved; `aws-lc-sys` 0.48.0) | ISC AND (Apache-2.0 OR ISC) | None found for the crate. The underlying AWS-LC has FIPS validation, which is not an audit | None for `aws-lc-rs`. `aws-lc-sys` advisories are patched at 0.39.0 or earlier; the dependency MUST resolve to 0.39.0 or newer |
+| `rustls-webpki` | Certificate verification, pulled in by `rustls` | 0.103 (0.103.17 resolved) | ISC | None found | None at 0.103.17; latest patched floor is 0.103.16 ([RUSTSEC-2026-0382][ra-webpki]) |
+| `webpki-roots` | Bundled root certificates (chosen below) | 1 (1.0.12 resolved) | CDLA-Permissive-2.0, allowed for this crate only by one exception in `deny.toml` | None found | None at 1.0.12; [RUSTSEC-2026-0381][ra-roots] is patched at 1.0.10 |
 
 Notes:
 
@@ -348,6 +348,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 
 | ID | Protection | Tier | Platform | Delivered |
 | :-- | :-- | :-- | :-- | :-- |
+| `TM-ASSET-2` | Device identifier is random and local | mandatory | all | `v0.1.0` |
 | `TM-MEM-1` | Agent keeps the user key only | mandatory | all | `v0.1.0` |
 | `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes) | mandatory | all | `v0.1.0` |
 | `TM-MEM-3` | Lock zeroizes key and decrypted values | mandatory | all | `v0.1.0` |
@@ -394,6 +395,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-4` | RSA, organisation and SSH signature crates unvetted, not used | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-5` | Pins on the current major or minor | mandatory | all | `v0.1.0` |
+| `TM-CRYPTO-6` | `rustls` with the `aws-lc-rs` provider, no `ring` | mandatory | all | `v0.1.0` |
 | `TM-SSH-1` to `TM-SSH-4` | SSH agent constraints (section 11) | mandatory | Linux, macOS | `not yet` |
 
 ## 11. Constraints for later milestones
