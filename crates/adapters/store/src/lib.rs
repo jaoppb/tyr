@@ -9,6 +9,7 @@
 mod check;
 mod device;
 mod format;
+mod vault_file;
 
 use std::ffi::{CString, OsStr};
 use std::fs::File;
@@ -20,6 +21,8 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use tyr_identity::{LocalState, StateError};
 use tyr_identity_domain::{Account, Session};
+use tyr_vault::{SnapshotStore, StoreError};
+use tyr_vault_domain::Snapshot;
 use zeroize::Zeroizing;
 
 pub use check::{EntryKind, check_entry};
@@ -27,11 +30,15 @@ pub use device::RandomDeviceIds;
 
 use format::{AccountFile, SessionRead, SessionWrite, VERSION};
 
-/// The most a state file may hold.
+/// The most `account.json` or `session.json` may hold.
 pub const MAX_FILE_LEN: usize = 64 * 1024;
+
+/// The most `vault.json` may hold.
+pub const MAX_VAULT_FILE_LEN: usize = 64 * 1024 * 1024;
 
 const ACCOUNT: &str = "account.json";
 const SESSION: &str = "session.json";
+const VAULT: &str = "vault.json";
 
 /// The state directory rule of `local-state.md` section 2, as a pure function.
 ///
@@ -120,7 +127,11 @@ impl StateDir {
     }
 
     /// Read one file of the directory into a zeroizing buffer. `None` when absent.
-    fn read_file(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, StateError> {
+    fn read_file(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StateError> {
         let Some(dir) = self.open_dir()? else {
             return Ok(None);
         };
@@ -142,14 +153,20 @@ impl StateDir {
             rustix::process::geteuid().as_raw(),
         )
         .inspect_err(|_| tracing::debug!(file = name, "a state file is unsafe"))?;
-        // One byte over the limit tells an oversized file from one of exactly the limit. The
-        // capacity is fixed up front so the buffer is never reallocated, which would leave a copy.
-        let mut buffer = Zeroizing::new(Vec::with_capacity(MAX_FILE_LEN + 1));
+        // A file that says it is over the limit is not read at all.
+        let size = usize::try_from(stat.st_size).map_err(|_| StateError::Unreadable)?;
+        if size > limit {
+            return Err(StateError::Unreadable);
+        }
+        // One byte over the size tells a file that grew from one that did not. The capacity is
+        // fixed up front, from the size and not from the limit, so the buffer is not
+        // reallocated, which would leave a copy.
+        let mut buffer = Zeroizing::new(Vec::with_capacity(size + 1));
         File::from(fd)
-            .take(MAX_FILE_LEN as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut buffer)
             .map_err(|_| StateError::Io)?;
-        if buffer.len() > MAX_FILE_LEN {
+        if buffer.len() > limit {
             return Err(StateError::Unreadable);
         }
         Ok(Some(buffer))
@@ -180,7 +197,7 @@ impl StateDir {
     }
 
     fn account_file(&self) -> Result<Option<AccountFile>, StateError> {
-        let Some(bytes) = self.read_file(ACCOUNT)? else {
+        let Some(bytes) = self.read_file(ACCOUNT, MAX_FILE_LEN)? else {
             return Ok(None);
         };
         serde_json::from_slice(&bytes)
@@ -217,7 +234,7 @@ impl LocalState for StateDir {
     }
 
     fn load_session(&self) -> Result<Option<Session>, StateError> {
-        let Some(bytes) = self.read_file(SESSION)? else {
+        let Some(bytes) = self.read_file(SESSION, MAX_FILE_LEN)? else {
             return Ok(None);
         };
         let session = serde_json::from_slice::<SessionRead<'_>>(&bytes)
@@ -250,17 +267,25 @@ impl LocalState for StateDir {
     }
 
     fn delete_session(&mut self) -> Result<(), StateError> {
+        self.delete_file(SESSION)
+    }
+}
+
+impl StateDir {
+    /// Unlink `name` and every leftover `.<name>.tmp.*`. A missing file is fine.
+    fn delete_file(&self, name: &str) -> Result<(), StateError> {
         let Some(dir) = self.open_dir()? else {
             return Ok(());
         };
+        let prefix = format!(".{name}.tmp.");
         let leftovers: Vec<CString> = Dir::read_from(dir.as_fd())
             .map_err(|_| StateError::Io)?
             .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_owned())
-            .filter(|name| name.to_bytes().starts_with(b".session.json.tmp."))
+            .filter(|entry| entry.to_bytes().starts_with(prefix.as_bytes()))
             .collect();
-        let session = CString::new(SESSION).map_err(|_| StateError::Io)?;
-        for name in std::iter::once(session).chain(leftovers) {
+        let file = CString::new(name).map_err(|_| StateError::Io)?;
+        for name in std::iter::once(file).chain(leftovers) {
             match rustix::fs::unlinkat(&dir, name.as_c_str(), AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(_) => return Err(StateError::Io),
@@ -270,6 +295,35 @@ impl LocalState for StateDir {
         // arch-lint: allow(no-silent-result-drop)
         rustix::fs::fsync(&dir).ok();
         Ok(())
+    }
+}
+
+const fn store_error(error: StateError) -> StoreError {
+    match error {
+        StateError::Unsafe => StoreError::Unsafe,
+        StateError::Unreadable => StoreError::Unreadable,
+        StateError::Io => StoreError::Io,
+    }
+}
+
+impl SnapshotStore for StateDir {
+    fn load(&self) -> Result<Option<Snapshot>, StoreError> {
+        self.read_file(VAULT, MAX_VAULT_FILE_LEN)
+            .map_err(store_error)?
+            .map(|bytes| vault_file::decode(&bytes))
+            .transpose()
+    }
+
+    fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError> {
+        let buffer = vault_file::encode(snapshot)?;
+        if buffer.len() > MAX_VAULT_FILE_LEN {
+            return Err(StoreError::Io);
+        }
+        self.write_file(VAULT, &buffer).map_err(store_error)
+    }
+
+    fn delete(&mut self) -> Result<(), StoreError> {
+        self.delete_file(VAULT).map_err(store_error)
     }
 }
 

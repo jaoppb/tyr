@@ -1554,6 +1554,8 @@ dependencies = [
  "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
  "zeroize",
 ]
 

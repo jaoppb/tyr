@@ -451,3 +451,375 @@ fn an_oversized_file_is_unreadable_and_the_limit_itself_is_read() {
     assert!(matches!(state.load_session(), Err(StateError::Unreadable)));
     fs::remove_dir_all(parent).unwrap();
 }
+
+// The vault cache, `vault.json` (`local-state.md` section 3).
+
+mod cache {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    use serde_json::Value;
+    use tyr_cipherstring::CipherString;
+    use tyr_identity::LocalState;
+    use tyr_store::StateDir;
+    use tyr_vault::{SnapshotStore, StoreError};
+    use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
+
+    use super::{PBKDF2, account, fresh, mode, names, put, session};
+
+    // Synthetic cipherstrings (`TM-LEAK-7`) that differ in each part.
+    const CIPHERS: [&str; 3] = [
+        "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "2.BBBBBBBBBBBBBBBBBBBBBA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ=",
+        "2.AAAAAAAAAAAAAAAAAAAAAA==|CCCCCCCCCCCCCCCCCCCCCA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    ];
+
+    fn cipher(index: usize) -> CipherString {
+        CIPHERS[index].parse().unwrap()
+    }
+
+    fn date() -> RevisionDate {
+        RevisionDate::parse("2026-01-15T10:30:00.123456Z").unwrap()
+    }
+
+    fn snapshot() -> Snapshot {
+        let full = LoginItem {
+            id: ItemId::parse("10000000-0000-4000-8000-000000000001").unwrap(),
+            folder_id: Some(FolderId::parse("f0000000-0000-4000-8000-000000000001").unwrap()),
+            revision_date: date(),
+            item_key: Some(cipher(0)),
+            name: cipher(1),
+            notes: Some(cipher(2)),
+            username: Some(cipher(0)),
+            password: Some(cipher(1)),
+            totp: Some(cipher(2)),
+            uris: vec![cipher(0), cipher(1)],
+        };
+        let bare = LoginItem {
+            id: ItemId::parse("10000000-0000-4000-8000-000000000002").unwrap(),
+            folder_id: None,
+            revision_date: date(),
+            item_key: None,
+            name: cipher(2),
+            notes: None,
+            username: None,
+            password: None,
+            totp: None,
+            uris: Vec::new(),
+        };
+        Snapshot {
+            synced_at: SyncTime::parse("2026-01-15T10:30:00Z").unwrap(),
+            folders: vec![Folder {
+                id: FolderId::parse("f0000000-0000-4000-8000-000000000001").unwrap(),
+                name: cipher(1),
+                revision_date: date(),
+            }],
+            items: vec![full, bare],
+        }
+    }
+
+    fn document(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path.join("vault.json")).unwrap()).unwrap()
+    }
+
+    fn sorted_keys(value: &Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// A directory with an account and a session, and a saved snapshot.
+    fn saved() -> (std::path::PathBuf, StateDir, std::path::PathBuf) {
+        let (parent, mut state, path) = fresh();
+        state.save_account(&account(None)).unwrap();
+        state.save_session(&session(PBKDF2)).unwrap();
+        state.save(&snapshot()).unwrap();
+        (parent, state, path)
+    }
+
+    #[test]
+    fn a_snapshot_round_trips_and_the_file_is_0600() {
+        let (parent, state, path) = saved();
+        assert_eq!(state.load().unwrap(), Some(snapshot()));
+        assert_eq!(mode(&path.join("vault.json")), 0o600);
+        assert_eq!(mode(&path), 0o700);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_missing_cache_is_absent() {
+        let (parent, state, path) = fresh();
+        assert_eq!(state.load().unwrap(), None);
+        fs::create_dir_all(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(state.load().unwrap(), None);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn every_cipherstring_is_stored_as_the_same_text() {
+        let (parent, _, path) = saved();
+        let text = fs::read_to_string(path.join("vault.json")).unwrap();
+        for cipher in CIPHERS {
+            assert!(text.contains(cipher), "{cipher}");
+        }
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn the_file_holds_exactly_the_closed_key_set() {
+        let (parent, _, path) = saved();
+        let document = document(&path);
+        assert_eq!(
+            sorted_keys(&document),
+            ["folders", "items", "synced_at", "version"]
+        );
+        assert_eq!(document["version"], 1);
+        assert_eq!(document["synced_at"], "2026-01-15T10:30:00Z");
+        assert_eq!(
+            sorted_keys(&document["folders"][0]),
+            ["id", "name", "revision_date"]
+        );
+        for item in document["items"].as_array().unwrap() {
+            assert_eq!(
+                sorted_keys(item),
+                [
+                    "folder_id",
+                    "id",
+                    "key",
+                    "name",
+                    "notes",
+                    "password",
+                    "revision_date",
+                    "totp",
+                    "uris",
+                    "username",
+                ]
+            );
+        }
+        // Absent values are written as `null`, not left out.
+        assert_eq!(document["items"][1]["key"], Value::Null);
+        assert_eq!(document["items"][1]["uris"], serde_json::json!([]));
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn no_temporary_file_is_left_after_a_write() {
+        let (parent, mut state, path) = saved();
+        state.save(&snapshot()).unwrap();
+        assert_eq!(names(&path), ["account.json", "session.json", "vault.json"]);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_a_group_or_other_bit_is_refused() {
+        for bits in [0o640, 0o604, 0o660, 0o666, 0o644] {
+            let (parent, state, path) = saved();
+            fs::set_permissions(path.join("vault.json"), fs::Permissions::from_mode(bits)).unwrap();
+            assert_eq!(state.load().unwrap_err(), StoreError::Unsafe, "{bits:o}");
+            fs::remove_dir_all(parent).unwrap();
+        }
+        let (parent, state, path) = saved();
+        fs::set_permissions(path.join("vault.json"), fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(state.load().unwrap(), Some(snapshot()));
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_symbolic_link_is_refused() {
+        let (parent, state, path) = saved();
+        fs::rename(path.join("vault.json"), parent.join("real.json")).unwrap();
+        symlink(parent.join("real.json"), path.join("vault.json")).unwrap();
+        assert_eq!(state.load().unwrap_err(), StoreError::Unsafe);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn what_is_not_our_document_is_unreadable() {
+        let (parent, state, path) = saved();
+        let good = fs::read_to_string(path.join("vault.json")).unwrap();
+        let edit = |change: &dyn Fn(&mut Value)| {
+            let mut value: Value = serde_json::from_str(&good).unwrap();
+            change(&mut value);
+            value.to_string()
+        };
+        let cases = [
+            ("corrupt".to_owned(), "{ not json".to_owned()),
+            ("empty".to_owned(), String::new()),
+            ("array".to_owned(), "[]".to_owned()),
+            ("version 2".to_owned(), edit(&|v| v["version"] = 2.into())),
+            ("version 0".to_owned(), edit(&|v| v["version"] = 0.into())),
+            (
+                "no version".to_owned(),
+                edit(&|v| {
+                    v.as_object_mut().unwrap().remove("version");
+                }),
+            ),
+            (
+                "bad time".to_owned(),
+                edit(&|v| v["synced_at"] = "yesterday".into()),
+            ),
+            (
+                "time with an offset".to_owned(),
+                edit(&|v| v["synced_at"] = "2026-01-15T10:30:00+00:00".into()),
+            ),
+            (
+                "bad folder id".to_owned(),
+                edit(&|v| v["folders"][0]["id"] = "x".into()),
+            ),
+            (
+                "bad folder name".to_owned(),
+                edit(&|v| v["folders"][0]["name"] = "plain".into()),
+            ),
+            (
+                "bad item id".to_owned(),
+                edit(&|v| v["items"][0]["id"] = "x".into()),
+            ),
+            (
+                "bad folder reference".to_owned(),
+                edit(&|v| v["items"][0]["folder_id"] = "x".into()),
+            ),
+            (
+                "bad key".to_owned(),
+                edit(&|v| v["items"][0]["key"] = "0.x".into()),
+            ),
+            (
+                "bad name".to_owned(),
+                edit(&|v| v["items"][0]["name"] = Value::Null),
+            ),
+            (
+                "bad uri".to_owned(),
+                edit(&|v| v["items"][0]["uris"][0] = 5.into()),
+            ),
+            (
+                "uris missing".to_owned(),
+                edit(&|v| {
+                    v["items"][1].as_object_mut().unwrap().remove("uris");
+                }),
+            ),
+            (
+                "bad date".to_owned(),
+                edit(&|v| v["items"][0]["revision_date"] = "".into()),
+            ),
+            (
+                "items not a list".to_owned(),
+                edit(&|v| v["items"] = "x".into()),
+            ),
+        ];
+        for (name, text) in cases {
+            put(&path, "vault.json", text.as_bytes());
+            assert_eq!(state.load().unwrap_err(), StoreError::Unreadable, "{name}");
+        }
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let (parent, state, path) = saved();
+        let mut value = document(&path);
+        value["future"] = 1.into();
+        value["items"][0]["future"] = serde_json::json!({"a": 1});
+        put(&path, "vault.json", value.to_string().as_bytes());
+        assert_eq!(state.load().unwrap(), Some(snapshot()));
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_file_is_unreadable() {
+        let (parent, state, path) = saved();
+        // A sparse file one byte over 64 MiB: it is refused from its size, without being read.
+        put(&path, "vault.json", b"");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(path.join("vault.json"))
+            .unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(state.load().unwrap_err(), StoreError::Unreadable);
+        // The 64 KiB limit of the other files does not apply to this one.
+        let mut padded = serde_json::to_string(&document_of(&snapshot())).unwrap();
+        padded.push_str(&" ".repeat(100 * 1024));
+        put(&path, "vault.json", padded.as_bytes());
+        assert_eq!(state.load().unwrap(), Some(snapshot()));
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    fn document_of(snapshot: &Snapshot) -> Value {
+        let (parent, mut state, path) = fresh();
+        state.save(snapshot).unwrap();
+        let value = document(&path);
+        fs::remove_dir_all(parent).unwrap();
+        value
+    }
+
+    #[test]
+    fn a_write_that_cannot_complete_leaves_the_old_file_intact() {
+        let (parent, mut state, path) = saved();
+        let before = fs::read(path.join("vault.json")).unwrap();
+        // The temporary name is taken by something that cannot be replaced: nothing is written.
+        let tmp = path.join(format!(".vault.json.tmp.{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let mut changed = snapshot();
+        changed.items.pop();
+        assert_eq!(state.save(&changed).unwrap_err(), StoreError::Io);
+        assert_eq!(fs::read(path.join("vault.json")).unwrap(), before);
+        fs::remove_dir(&tmp).unwrap();
+
+        // The rename fails because the target is a non-empty directory; the temporary file goes.
+        let (parent2, mut state2, path2) = fresh();
+        state2.save_account(&account(None)).unwrap();
+        fs::create_dir(path2.join("vault.json")).unwrap();
+        fs::write(path2.join("vault.json").join("keep"), b"x").unwrap();
+        assert_eq!(state2.save(&snapshot()).unwrap_err(), StoreError::Io);
+        assert_eq!(names(&path2), ["account.json", "vault.json"]);
+        fs::remove_dir_all(parent2).unwrap();
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn an_unsafe_directory_is_refused_for_the_cache_too() {
+        let (parent, mut state, path) = saved();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(state.load().unwrap_err(), StoreError::Unsafe);
+        assert_eq!(state.save(&snapshot()).unwrap_err(), StoreError::Unsafe);
+        assert_eq!(state.delete().unwrap_err(), StoreError::Unsafe);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn delete_removes_the_file_and_leftovers_and_keeps_the_other_files_byte_identical() {
+        let (parent, mut state, path) = saved();
+        fs::write(path.join(".vault.json.tmp.12345"), "x").unwrap();
+        fs::write(path.join(".vault.json.tmp.1"), "x").unwrap();
+        fs::write(path.join(".other"), "keep").unwrap();
+        let account_before = fs::read(path.join("account.json")).unwrap();
+        let session_before = fs::read(path.join("session.json")).unwrap();
+        state.delete().unwrap();
+        assert_eq!(names(&path), [".other", "account.json", "session.json"]);
+        assert_eq!(fs::read(path.join("account.json")).unwrap(), account_before);
+        assert_eq!(fs::read(path.join("session.json")).unwrap(), session_before);
+        assert_eq!(state.load().unwrap(), None);
+        // A second delete, and one without a directory, are fine.
+        state.delete().unwrap();
+        let (parent2, mut missing, _) = fresh();
+        missing.delete().unwrap();
+        fs::remove_dir_all(parent2).unwrap();
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn delete_session_leaves_the_cache_alone() {
+        let (parent, mut state, path) = saved();
+        let before = fs::read(path.join("vault.json")).unwrap();
+        state.delete_session().unwrap();
+        assert_eq!(names(&path), ["account.json", "vault.json"]);
+        assert_eq!(fs::read(path.join("vault.json")).unwrap(), before);
+        fs::remove_dir_all(parent).unwrap();
+    }
+}
