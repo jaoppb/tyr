@@ -108,7 +108,7 @@ impl StateDir {
             return Ok(fd);
         }
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| StateError::Io)?;
+            make_parents(parent)?;
         }
         match rustix::fs::mkdir(&self.path, Mode::from_raw_mode(0o700)) {
             Ok(()) | Err(Errno::EXIST) => {}
@@ -269,4 +269,20 @@ impl LocalState for StateDir {
         rustix::fs::fsync(&dir).ok();
         Ok(())
     }
+}
+
+/// Create `path` and its missing ancestors with the default mode (the umask applies).
+fn make_parents(path: &Path) -> Result<(), StateError> {
+    let mut chain: Vec<&Path> = path
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .collect();
+    chain.reverse();
+    for directory in chain {
+        match rustix::fs::mkdir(directory, Mode::from_raw_mode(0o777)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(_) => return Err(StateError::Io),
+        }
+    }
+    Ok(())
 }
