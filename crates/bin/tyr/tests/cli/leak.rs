@@ -4,7 +4,9 @@
 use tyr_agent_client::ConnectError;
 use tyr_cli::error::{CliError, ErrorCode, ItemId, from_connect_error, report};
 
-use crate::harness::{no_socket, tyr_env};
+use crate::harness::{
+    OnUnlock, StateHome, fake_agent_unlocking, no_socket, scratch, tyr_env, tyr_stdin,
+};
 
 const SENTINEL: &str = "SYNTHETIC-SENTINEL-4f9a";
 
@@ -161,5 +163,42 @@ fn a_seeded_refresh_token_never_reaches_any_output() {
             }
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+}
+
+#[test]
+fn a_password_given_to_unlock_reaches_no_output_even_at_trace() {
+    let password = "SYNTHETIC-PASSWORD-9d3e";
+    let home = StateHome::new();
+    home.seed_logged_in();
+    for on_unlock in [
+        Some(OnUnlock::Ok),
+        Some(OnUnlock::Error("wrong_password")),
+        None,
+    ] {
+        let dir = scratch();
+        let agent = on_unlock.map(|on_unlock| fake_agent_unlocking(&dir, on_unlock));
+        let out = tyr_stdin(
+            &dir.join("agent.sock"),
+            home.path(),
+            &["vault", "unlock", "--password-stdin", "--json"],
+            &[("TYR_LOG", "trace")],
+            format!("{password}\n").as_bytes(),
+        );
+        let all = [out.stdout.as_slice(), out.stderr.as_slice()].concat();
+        let text = String::from_utf8_lossy(&all);
+        assert!(
+            !text.contains("SYNTHETIC-PASSWORD"),
+            "{on_unlock:?}: {text}"
+        );
+        assert!(
+            !text.contains("AAAAAAAAAAAAAAAAAAAAAA"),
+            "{on_unlock:?}: {text}"
+        );
+        assert!(!text.contains("user@example.test"), "{on_unlock:?}: {text}");
+        if let Some((handle, _)) = agent {
+            handle.join().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
