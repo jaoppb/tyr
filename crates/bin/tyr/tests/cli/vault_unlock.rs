@@ -64,7 +64,7 @@ fn the_contract_holds_for_both_accounts() {
         let world = World::new(account);
         let out = world.unlock(&world.account.password);
         assert_eq!(out.status.code(), Some(0), "{}", world.account.suffix);
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, [] as [u8; 0]);
         let document = json_of(&out.stdout);
         assert_valid("vault_unlock", &document);
         assert_eq!(document, example("vault-unlock"));

@@ -5,7 +5,7 @@
 //! Synthetic values only (`TM-LEAK-7`).
 
 #[path = "../../../../adapters/api/tests/support/sync_fixture.rs"]
-mod fixture;
+pub mod fixture;
 #[path = "../../../../adapters/api/tests/support/mock.rs"]
 pub mod mock;
 #[path = "../../../../keyring/app/tests/support/mod.rs"]

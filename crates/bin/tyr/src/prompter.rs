@@ -7,14 +7,14 @@ use tyr_prompt::{Fd0, NoPrompt, Stdin, Terminal};
 use crate::globals::{Globals, prompt_possible};
 
 /// Where the credentials come from, chosen once (`cli-surface.md` section 5).
-pub(crate) enum Prompter {
+pub enum Prompter {
     Stdin(Stdin<Fd0>),
     Terminal(Terminal),
     None(NoPrompt),
 }
 
 impl Prompter {
-    pub(crate) fn choose(globals: Globals, password_stdin: bool) -> Self {
+    pub fn choose(globals: Globals, password_stdin: bool) -> Self {
         if password_stdin {
             return Self::Stdin(Stdin::fd0());
         }

@@ -27,13 +27,13 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_agent_server::{TokioClock, bind};
-// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_keyring::Keyring;
-// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_identity::LocalState;
 use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
 };
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+use tyr_keyring::Keyring;
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::StateDir;
 

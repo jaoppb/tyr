@@ -23,9 +23,10 @@ pub enum UnlockError {
     Custody(#[from] CustodyError),
 }
 
-/// Unlock: ask for the master password, then hand it with the account's email, the KDF
-/// parameters and the protected user key to the key's keeper, which verifies it. One attempt.
-/// The password is dropped right after the handover (`TM-MEM-12`). Nothing is written.
+/// Unlock: ask for the master password and hand it to the key's keeper.
+///
+/// The keeper gets the account's email, the KDF parameters and the protected user key too, and
+/// verifies the password. One attempt. The password is dropped right after the handover (`TM-MEM-12`). Nothing is written.
 ///
 /// # Errors
 ///

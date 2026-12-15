@@ -7,6 +7,7 @@ use std::io::Write;
 use tyr_agent_client::{Agent, ConnectError, RequestError, Unavailable};
 
 use tyr_store::StateDir;
+use tyr_vault_domain::SyncTime;
 
 use crate::error::{
     CliError, from_connect_error, from_request_error, from_state_error, from_store_error,
@@ -28,7 +29,7 @@ pub fn vault_status(
     let state = StateDir::from_env().map_err(from_state_error)?;
     let last_sync = tyr_vault::last_sync(&state)
         .map_err(from_store_error)?
-        .map(|time| time.to_rfc3339());
+        .map(SyncTime::to_rfc3339);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -12,7 +12,7 @@ pub mod logging;
 pub mod output;
 pub mod panic;
 pub mod preflight;
-pub(crate) mod prompter;
+mod prompter;
 pub mod status;
 pub mod usage;
 pub mod vault;
