@@ -29,6 +29,8 @@ pub struct CaFileError;
 /// Read the certificates of a PEM file; at least one.
 pub fn read_ca_file(path: &Path) -> Result<Vec<Certificate<'static>>, CaFileError> {
     let mut bytes = Zeroizing::new(Vec::new());
+    // The CLI is blocking; no async runtime runs while a CA file is read.
+    // arch-lint: allow(no-sync-io) reason="blocking CLI adapter"
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_CA_FILE).read_to_end(&mut bytes))
         .map_err(|_| CaFileError)?;

@@ -282,10 +282,10 @@ impl CredentialPrompt for Prompt {
 struct Devices(Log, u32);
 
 impl DeviceIds for Devices {
-    fn generate(&mut self) -> DeviceId {
+    fn generate(&mut self) -> Result<DeviceId, StateError> {
         note(&self.0, "generate");
         self.1 += 1;
-        device(NEW_DEVICE)
+        Ok(device(NEW_DEVICE))
     }
 }
 
@@ -337,7 +337,7 @@ fn first_login() -> SignInRequest {
 
 fn nothing_written(world: &World) {
     assert!(world.state.session.is_none());
-    assert!(world.state.saved_accounts.is_empty());
+    assert_eq!(world.state.saved_accounts, []);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn a_session_that_exists_is_already_signed_in() {
         world.run(first_login()).unwrap_err(),
         SignInError::AlreadySignedIn
     );
-    assert!(world.log().is_empty());
+    assert_eq!(world.log(), [] as [String; 0]);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn a_first_login_without_a_server_needs_one() {
         ..first_login()
     };
     assert_eq!(world.run(request).unwrap_err(), SignInError::ServerRequired);
-    assert!(world.log().is_empty());
+    assert_eq!(world.log(), [] as [String; 0]);
 }
 
 #[test]
@@ -754,5 +754,5 @@ fn refreshing_without_a_session_is_not_signed_in() {
         refresh_session(&mut world.state, &mut world.server).unwrap_err(),
         RefreshError::NotSignedIn
     );
-    assert!(world.log().is_empty());
+    assert_eq!(world.log(), [] as [String; 0]);
 }

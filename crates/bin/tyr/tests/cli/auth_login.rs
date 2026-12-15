@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+use tyr_cli::error::{CliError, report};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_agent_server::{TokioClock, bind};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
@@ -800,7 +801,6 @@ fn rate_limited_and_cancelled_render_valid_error_documents() {
 
     // Ctrl-C at a prompt cannot be typed through a pipe: the rendering is the same function
     // the binary calls.
-    use tyr_cli::error::{CliError, report};
     let mut stderr = Vec::new();
     assert_eq!(report(&CliError::cancelled(), true, &mut stderr), 130);
     let document: Value = json_of(&stderr);

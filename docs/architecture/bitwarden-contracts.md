@@ -254,7 +254,11 @@ Rules:
   example one with an escape sequence) is "not understood", so the secret is borrowed from the
   buffer and copied once into a zeroizing type. An answer is read up to 1 MiB.
 - **Proxy variables are ignored**, and the trust roots are the bundled ones plus the account's CA
-  file (`TM-NET-4`, `TM-NET-6`).
+  file (`TM-NET-4`, `TM-NET-6`). The client library takes one root set per agent, so `tyr` tries
+  the bundled roots first and, only when the certificate is not accepted and the account has a CA
+  file, the same request again with that file's certificates. A handshake that fails
+  verification sends no request, so the two attempts together accept exactly what the union of
+  both root sets accepts.
 
 ## 9. `/sync`
 

@@ -82,7 +82,7 @@ impl Pty {
     }
 }
 
-fn silent(settings: &Termios) -> bool {
+const fn silent(settings: &Termios) -> bool {
     !settings.local_modes.contains(LocalModes::ECHO)
         && !settings.local_modes.contains(LocalModes::ISIG)
 }

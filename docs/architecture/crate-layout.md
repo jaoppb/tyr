@@ -407,7 +407,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 [[restrict-use]]
 name = "no-child-process"
 files = ["crates/**/src/**"]
-deny = ["std::process::Command", "std::process::Child", "tokio::process::**"]
+deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "tyr starts no child process (TM-LEAK-5)."
 ```
 

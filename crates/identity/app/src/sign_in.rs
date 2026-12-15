@@ -180,7 +180,10 @@ where
     let hash = agent
         .password_hash(&password, &email, &kdf)
         .map_err(SignInError::Custody)?;
-    let device_id = stored.map_or_else(|| devices.generate(), |stored| stored.device_id);
+    let device_id = match stored {
+        Some(stored) => stored.device_id,
+        None => devices.generate()?,
+    };
     let granted = grant(server, prompt, &endpoint, (&email, &hash, &device_id))?;
     drop(hash);
     let Kdf::Known(params) = kdf else {

@@ -8,7 +8,7 @@ use tyr_identity_domain::{
     ProtectedUserKey, RefreshToken, ServerUrl, TotpCode,
 };
 
-use crate::CustodyError;
+use crate::{CustodyError, StateError};
 
 /// Where to talk to: the server and the extra CA file that account trusts (`TM-NET-4`).
 #[derive(Debug, Clone, Copy)]
@@ -152,5 +152,9 @@ pub trait CredentialPrompt {
 /// New device identifiers (`TM-ASSET-2`).
 pub trait DeviceIds {
     /// A fresh random identifier.
-    fn generate(&mut self) -> DeviceId;
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Io`] when the random source fails.
+    fn generate(&mut self) -> Result<DeviceId, StateError>;
 }

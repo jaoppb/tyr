@@ -25,7 +25,7 @@ fn email() -> Email {
     Email::parse("user@example.test").unwrap()
 }
 
-fn endpoint(url: &ServerUrl) -> Endpoint<'_> {
+const fn endpoint(url: &ServerUrl) -> Endpoint<'_> {
     Endpoint {
         server: url,
         ca_file: None,

@@ -57,11 +57,12 @@ rust-fmt:
 
 # Clippy (levels from [workspace.lints]), the architecture boundaries (arch-lint.toml) and the
 # dependency tree of the CLI: `tyr-cli` must never pull in the crypto, the keyring or the server
-# (crate-layout.md sections 4 and 9)
+# (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`)
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(crypto|keyring|keyring-domain|agent-server) '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
 
 # Build without warnings, run the Rust tests, then the end-to-end walking skeleton
 rust-test:

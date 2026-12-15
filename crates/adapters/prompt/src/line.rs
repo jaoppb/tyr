@@ -45,14 +45,11 @@ impl Line {
     /// The code, trimmed of ASCII white space.
     pub fn into_code(mut self) -> Result<TotpCode, PromptError> {
         let bytes = std::mem::take(&mut *self.0);
-        let start = bytes
+        let (start, end) = bytes
             .iter()
             .position(|byte| !byte.is_ascii_whitespace())
-            .unwrap_or(bytes.len());
-        let end = bytes
-            .iter()
-            .rposition(|byte| !byte.is_ascii_whitespace())
-            .map_or(start, |last| last + 1);
+            .zip(bytes.iter().rposition(|byte| !byte.is_ascii_whitespace()))
+            .map_or((0, 0), |(first, last)| (first, last + 1));
         let mut bytes = Zeroizing::new(bytes);
         bytes.copy_within(start..end, 0);
         bytes.truncate(end - start);

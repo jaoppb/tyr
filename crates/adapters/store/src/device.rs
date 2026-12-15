@@ -1,7 +1,7 @@
 //! Device identifiers (`TM-ASSET-2`): 16 bytes from the OS random source, formatted as a
 //! version 4 UUID. Nothing from hardware, nothing from `rbw`.
 
-use tyr_identity::DeviceIds;
+use tyr_identity::{DeviceIds, StateError};
 use tyr_identity_domain::DeviceId;
 
 /// The OS random source as Identity's device-identifier port.
@@ -24,14 +24,10 @@ fn uuid_v4(mut bytes: [u8; 16]) -> String {
 }
 
 impl DeviceIds for RandomDeviceIds {
-    /// # Panics
-    ///
-    /// When the OS random source fails, which leaves nothing safe to continue with; the CLI's
-    /// panic hook reports it as an internal error.
-    fn generate(&mut self) -> DeviceId {
+    fn generate(&mut self) -> Result<DeviceId, StateError> {
         let mut bytes = [0_u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source failed");
-        DeviceId::parse(&uuid_v4(bytes)).expect("a version 4 UUID is a device identifier")
+        getrandom::fill(&mut bytes).map_err(|_| StateError::Io)?;
+        DeviceId::parse(&uuid_v4(bytes)).map_err(|_| StateError::Io)
     }
 }
 
@@ -48,8 +44,8 @@ mod tests {
     #[test]
     fn generated_identifiers_are_version_4_and_differ() {
         let mut ids = RandomDeviceIds;
-        let first = ids.generate();
-        let second = ids.generate();
+        let first = ids.generate().unwrap();
+        let second = ids.generate().unwrap();
         assert_ne!(first, second);
         for id in [first, second] {
             let text = id.as_str();

@@ -94,8 +94,12 @@ struct TwoFactor {
 /// What a `400` password-grant answer means: `Some(totp_offered)` when it asks for a second
 /// factor, `None` for any other `400`. The body carries no secret, so it may be parsed freely.
 pub fn second_factor(body: &[u8]) -> Option<bool> {
-    let wire: TwoFactor = serde_json::from_slice(body).ok()?;
-    let providers = wire.providers?;
+    let Ok(TwoFactor {
+        providers: Some(providers),
+    }) = serde_json::from_slice(body)
+    else {
+        return None;
+    };
     Some(providers.iter().any(|provider| match provider {
         serde_json::Value::String(text) => text == "0",
         serde_json::Value::Number(number) => number.as_u64() == Some(0),

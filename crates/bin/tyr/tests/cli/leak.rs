@@ -102,6 +102,8 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::agent_unavailable(),
         CliError::agent_version_mismatch(),
         CliError::field_absent(),
+        CliError::rate_limited(),
+        CliError::cancelled(),
     ];
     assert_eq!(errors.len(), ErrorCode::ALL.len());
     for error in &errors {
