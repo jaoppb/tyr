@@ -14,7 +14,7 @@ use std::fmt;
 use std::io::Write;
 
 use serde::Serialize;
-use tyr_agent_client::ClientError;
+use tyr_agent_client::{ConnectError, RequestError};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -326,13 +326,25 @@ pub fn report(error: &CliError, json: bool, stderr: &mut impl Write) -> u8 {
     error.exit_code()
 }
 
-/// Map a failure of the agent client to an error. The cause is never forwarded (`TM-LEAK-3`).
+/// Map a failure to connect to the agent to an error. The cause is never forwarded
+/// (`TM-LEAK-3`).
 #[must_use]
-pub fn from_client_error(error: &ClientError) -> CliError {
+pub fn from_connect_error(error: &ConnectError) -> CliError {
     match error {
-        ClientError::Unavailable(_) => CliError::agent_unavailable(),
-        ClientError::VersionMismatch { .. } => CliError::agent_version_mismatch(),
-        ClientError::Protocol(_) => CliError::internal(),
+        ConnectError::Unavailable(_) => CliError::agent_unavailable(),
+        ConnectError::VersionMismatch { .. } => CliError::agent_version_mismatch(),
+        ConnectError::Protocol(_) => CliError::internal(),
+    }
+}
+
+/// Map a failed request on a connected agent to an error. The cause and the agent's message are
+/// never forwarded (`TM-LEAK-3`).
+#[must_use]
+pub fn from_request_error(error: &RequestError) -> CliError {
+    match error {
+        RequestError::Timeout | RequestError::Closed => CliError::agent_unavailable(),
+        RequestError::Agent { code, .. } => from_agent_code(*code),
+        RequestError::Protocol(_) | RequestError::Oversized => CliError::internal(),
     }
 }
 

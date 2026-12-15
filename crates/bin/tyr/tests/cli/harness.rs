@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
-use tyr_ipc::{HelloOk, Id, LockState, Response, StatusOk, encode_response};
+use tyr_ipc::{HelloOk, Id, LockState, Payload, Response, StatusOk, encode_response};
 
 /// A fresh scratch directory with mode 0700.
 pub fn scratch() -> PathBuf {
@@ -143,15 +143,17 @@ pub fn fake_agent(dir: &Path, protocol: u32) -> JoinHandle<()> {
                     build: "0.0.0".into(),
                     capabilities: vec![],
                 };
-                Response::ok(Some(Id::Int(1)), &hello)
+                Response::ok(Some(Id::Int(1)), Payload::Hello(hello))
             } else {
                 let status = StatusOk {
                     state: LockState::Locked,
                     idle_timeout_secs: 900,
                 };
-                Response::ok(Some(Id::Int(2)), &status)
+                Response::ok(Some(Id::Int(2)), Payload::Status(status))
             };
-            writer.write_all(&encode_response(&response)).unwrap();
+            writer
+                .write_all(encode_response(&response).unwrap().as_bytes())
+                .unwrap();
         }
     })
 }

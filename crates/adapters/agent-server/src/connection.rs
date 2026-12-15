@@ -1,16 +1,26 @@
 //! One connection: peer check, then the protocol state machine.
+//!
+//! Nothing from a request is logged: no id and no field (`TM-LEAK-1`). The line of a request is
+//! wiped as soon as it is parsed, the line of an answer once it is written (`TM-SOCK-7`).
 
 use std::io;
 use std::sync::Arc;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::task::JoinError;
 use tyr_ipc::{
-    ErrorCode, Fragment, HelloOk, LockState, PROTOCOL_VERSION, Request, RequestKind, Response,
-    StatusOk, encode_response, extend_line, parse_request,
+    DecryptGroup, DecryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec,
+    LineReader, LockState, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SecretBytes,
+    SecretText, StatusOk, Step, encode_response, parse_request,
 };
-use tyr_keyring::Keyring;
-use tyr_keyring_domain::LockState as DomainLockState;
+use tyr_keyring::{Group, GroupOutcome, Plaintext, UnlockPlan, password_hash};
+use tyr_keyring_domain::{
+    ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked, UnlockError,
+};
+
+use crate::state::Shared;
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -19,30 +29,30 @@ pub const fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
 }
 
 enum Read {
-    Line(Vec<u8>),
+    Line,
     TooLong,
     Eof,
 }
 
-/// Read one bounded line. Never buffers more than the protocol limit.
-async fn read_line(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) -> io::Result<Read> {
-    let mut line = Vec::new();
+/// Read one bounded line into the reader. Never buffers more than the protocol limit.
+async fn read_line(reader: &mut LineReader, socket: &mut OwnedReadHalf) -> io::Result<Read> {
+    use tokio::io::AsyncReadExt;
     loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(Read::Eof);
-        }
-        let (used, fragment) = extend_line(&mut line, available);
-        reader.consume(used);
-        match fragment {
-            Fragment::NeedMore => {}
-            Fragment::Line => return Ok(Read::Line(line)),
-            Fragment::TooLong => return Ok(Read::TooLong),
+        match reader.advance() {
+            Step::Line => return Ok(Read::Line),
+            Step::TooLong => return Ok(Read::TooLong),
+            Step::NeedBytes => {
+                let count = socket.read(reader.spare()).await?;
+                if count == 0 {
+                    return Ok(Read::Eof);
+                }
+                reader.filled(count);
+            }
         }
     }
 }
 
-pub async fn handle(stream: UnixStream, own_uid: u32, keyring: Arc<Keyring>) {
+pub async fn handle(stream: UnixStream, own_uid: u32, shared: Arc<Shared>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
@@ -58,41 +68,293 @@ pub async fn handle(stream: UnixStream, own_uid: u32, keyring: Arc<Keyring>) {
     }
     // A connection that ends badly only affects its peer; the agent keeps serving.
     // arch-lint: allow(no-error-swallowing)
-    if let Err(error) = converse(stream, &keyring).await {
+    if let Err(error) = converse(stream, &shared).await {
         tracing::debug!(%error, "connection ended");
     }
 }
 
-async fn converse(stream: UnixStream, keyring: &Keyring) -> io::Result<()> {
-    let (read_half, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
+async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::Result<()> {
+    // A short error line always fits.
+    // arch-lint: allow(no-silent-result-drop)
+    let line =
+        encode_response(response).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    writer.write_all(line.as_bytes()).await
+}
+
+async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
+    let (mut read_half, mut writer) = stream.into_split();
+    let mut reader = LineReader::new();
     let mut greeted = false;
     loop {
-        let line = match read_line(&mut reader).await? {
+        match read_line(&mut reader, &mut read_half).await? {
             Read::Eof => return Ok(()),
             Read::TooLong => {
                 let response = Response::error(None, ErrorCode::TooLarge, "the line is too long");
-                writer.write_all(&encode_response(&response)).await?;
-                return Ok(());
+                return write_closing(&mut writer, &response).await;
             }
-            Read::Line(line) => line,
+            Read::Line => {}
+        }
+        let parsed = parse_request(reader.line());
+        // The request owns what it needs now; the raw line goes at once.
+        reader.finish_line();
+        let outcome = match parsed {
+            Err(invalid) => Answer::reply(Response::error(
+                invalid.id,
+                ErrorCode::InvalidRequest,
+                invalid.message,
+            )),
+            Ok(request) => answer(request, &mut greeted, shared).await,
         };
-        let (response, close) = match parse_request(&line) {
-            Err(invalid) => (
-                Response::error(invalid.id, ErrorCode::InvalidRequest, invalid.message),
-                false,
-            ),
-            Ok(request) => answer(request, &mut greeted, keyring),
+        let closes = outcome.close;
+        let confirm = outcome.confirm_decrypt;
+        let Ok(line) = encode_response(&outcome.response) else {
+            let too_large = Response::error(
+                outcome.response.id.clone(),
+                ErrorCode::TooLarge,
+                "the answer is too large",
+            );
+            write_closing(&mut writer, &too_large).await?;
+            return Ok(());
         };
-        writer.write_all(&encode_response(&response)).await?;
-        if close {
+        if confirm {
+            shared.with(tyr_keyring::Keyring::confirm_decrypt);
+            shared.rearm();
+        }
+        writer.write_all(line.as_bytes()).await?;
+        if closes {
             return Ok(());
         }
     }
 }
 
-/// Answer one request. The flag says whether the connection closes after the answer.
-fn answer(request: Request, greeted: &mut bool, keyring: &Keyring) -> (Response, bool) {
+/// What to do after one request: the response, whether the connection closes after it, and whether
+/// the idle timer restarts once the response was encoded within the limit.
+struct Answer {
+    response: Response,
+    close: bool,
+    confirm_decrypt: bool,
+}
+
+impl Answer {
+    const fn reply(response: Response) -> Self {
+        Self {
+            response,
+            close: false,
+            confirm_decrypt: false,
+        }
+    }
+}
+
+const fn kdf_params(kdf: KdfSpec) -> Option<KdfParams> {
+    match kdf {
+        KdfSpec::Pbkdf2 { iterations } => Some(KdfParams::Pbkdf2 { iterations }),
+        KdfSpec::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+        } => Some(KdfParams::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+        }),
+        KdfSpec::Other => None,
+    }
+}
+
+fn unsupported_kdf(id: Option<Id>) -> Answer {
+    Answer::reply(Response::error(
+        id,
+        ErrorCode::Unsupported,
+        "unsupported KDF kind",
+    ))
+}
+
+fn kdf_error(id: Option<Id>, failure: KdfFailure) -> Answer {
+    let (code, message) = match failure {
+        KdfFailure::Refused(error) => (ErrorCode::Unsupported, error.to_string()),
+        KdfFailure::Derivation => (ErrorCode::Internal, failure.to_string()),
+    };
+    Answer::reply(Response::error(id, code, &message))
+}
+
+fn unlock_error(id: Option<Id>, error: UnlockError) -> Answer {
+    match error {
+        UnlockError::WrongPassword => Answer::reply(Response::error(
+            id,
+            ErrorCode::WrongPassword,
+            &error.to_string(),
+        )),
+        UnlockError::InvalidProtectedKey => Answer::reply(Response::error(
+            id,
+            ErrorCode::InvalidRequest,
+            &error.to_string(),
+        )),
+        UnlockError::UnsupportedProtectedKey => Answer::reply(Response::error(
+            id,
+            ErrorCode::Unsupported,
+            &error.to_string(),
+        )),
+        UnlockError::Kdf(failure) => kdf_error(id, failure),
+    }
+}
+
+fn internal(id: Option<Id>, _: &JoinError) -> Answer {
+    Answer::reply(Response::error(
+        id,
+        ErrorCode::Internal,
+        "the key derivation did not finish",
+    ))
+}
+
+async fn do_unlock(id: Option<Id>, unlock: tyr_ipc::Unlock, shared: &Arc<Shared>) -> Answer {
+    let Some(params) = kdf_params(unlock.kdf) else {
+        return unsupported_kdf(id);
+    };
+    let plan = match UnlockPlan::new(params, &unlock.protected_key) {
+        Ok(plan) => plan,
+        Err(error) => return unlock_error(id, error),
+    };
+    // One KDF at a time. The permit is held until the derivation is over.
+    let Ok(permit) = Arc::clone(&shared.kdf_gate).acquire_owned().await else {
+        return Answer::reply(Response::error(
+            id,
+            ErrorCode::Internal,
+            "the agent is stopping",
+        ));
+    };
+    let email = unlock.email;
+    let password = unlock.password;
+    let derived = tokio::task::spawn_blocking(move || {
+        let result = plan.derive(password.expose_bytes(), &email);
+        // The request, password included, is dropped (and wiped) right here (`TM-MEM-12`).
+        drop(password);
+        drop(permit);
+        result
+    })
+    .await;
+    match derived {
+        Err(error) => internal(id, &error),
+        Ok(Err(error)) => unlock_error(id, error),
+        Ok(Ok(_)) if shared.is_stopped() => Answer::reply(Response::error(
+            id,
+            ErrorCode::Internal,
+            "the agent is stopping",
+        )),
+        Ok(Ok(key)) => {
+            shared.with(|keyring| keyring.unlock(key));
+            shared.rearm();
+            Answer::reply(Response::ok(id, Payload::Empty))
+        }
+    }
+}
+
+async fn do_password_hash(
+    id: Option<Id>,
+    request: tyr_ipc::PasswordHash,
+    shared: &Arc<Shared>,
+) -> Answer {
+    let Some(params) = kdf_params(request.kdf) else {
+        return unsupported_kdf(id);
+    };
+    if let Err(error) = params.validate() {
+        return kdf_error(id, KdfFailure::from(error));
+    }
+    let Ok(permit) = Arc::clone(&shared.kdf_gate).acquire_owned().await else {
+        return Answer::reply(Response::error(
+            id,
+            ErrorCode::Internal,
+            "the agent is stopping",
+        ));
+    };
+    let email = request.email;
+    let password = request.password;
+    let derived = tokio::task::spawn_blocking(move || {
+        let result = password_hash(password.expose_bytes(), &email, params)
+            .map(|hash| SecretText::new(hash.expose_str().to_owned()));
+        drop(password);
+        drop(permit);
+        result
+    })
+    .await;
+    match derived {
+        Err(error) => internal(id, &error),
+        Ok(Err(failure)) => kdf_error(id, failure),
+        Ok(Ok(hash)) => Answer::reply(Response::ok(id, Payload::PasswordHash(hash))),
+    }
+}
+
+const fn item_code(error: ItemError) -> ErrorCode {
+    match error {
+        ItemError::UnsupportedType | ItemError::UnknownType => ErrorCode::Unsupported,
+        ItemError::Malformed
+        | ItemError::MacMismatch
+        | ItemError::InvalidPadding
+        | ItemError::InvalidKeyLength => ErrorCode::InvalidRequest,
+    }
+}
+
+fn item_body(error: ItemError, prefix: &str) -> ErrorBody {
+    ErrorBody {
+        code: item_code(error),
+        message: format!("{prefix}{error}"),
+    }
+}
+
+fn answer_item(result: Result<Plaintext, ItemError>, decrypted: &mut bool) -> ItemAnswer {
+    match result {
+        Ok(plain) => {
+            *decrypted = true;
+            ItemAnswer::Value(SecretBytes::new(plain.expose_bytes().to_vec()))
+        }
+        Err(error) => ItemAnswer::Error(item_body(error, "")),
+    }
+}
+
+fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared) -> Answer {
+    let refs: Vec<Group<'_>> = groups
+        .iter()
+        .map(|group| Group {
+            item_key: group.item_key.as_deref(),
+            items: group.items.iter().map(String::as_str).collect(),
+        })
+        .collect();
+    let outcomes = match shared.with(|keyring| keyring.decrypt(&refs)) {
+        Ok(outcomes) => outcomes,
+        Err(Locked) => {
+            return Answer::reply(Response::error(
+                id,
+                ErrorCode::Locked,
+                "the agent is locked",
+            ));
+        }
+    };
+    let mut decrypted = false;
+    let answers = outcomes
+        .into_iter()
+        .zip(groups)
+        .map(|(outcome, group)| GroupAnswer {
+            results: match outcome {
+                GroupOutcome::Items(results) => results
+                    .into_iter()
+                    .map(|result| answer_item(result, &mut decrypted))
+                    .collect(),
+                GroupOutcome::ItemKeyFailed(error) => group
+                    .items
+                    .iter()
+                    .map(|_| ItemAnswer::Error(item_body(error, "item key: ")))
+                    .collect(),
+            },
+        })
+        .collect();
+    Answer {
+        response: Response::ok(id, Payload::Decrypt(DecryptOk { groups: answers })),
+        close: false,
+        confirm_decrypt: decrypted,
+    }
+}
+
+/// Answer one request.
+async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> Answer {
     let id = Some(request.id);
     match request.kind {
         RequestKind::Hello { protocol } => {
@@ -103,32 +365,44 @@ fn answer(request: Request, greeted: &mut bool, keyring: &Keyring) -> (Response,
             };
             let matches = protocol == i64::from(PROTOCOL_VERSION);
             *greeted = matches;
-            (Response::ok(id, &hello), !matches)
+            Answer {
+                response: Response::ok(id, Payload::Hello(hello)),
+                close: !matches,
+                confirm_decrypt: false,
+            }
         }
-        _ if !*greeted => (
-            Response::error(id, ErrorCode::InvalidRequest, "send `hello` first"),
-            false,
-        ),
+        _ if !*greeted => Answer::reply(Response::error(
+            id,
+            ErrorCode::InvalidRequest,
+            "send `hello` first",
+        )),
         RequestKind::Status => {
-            let status = keyring.report_status();
+            let status = shared.with(tyr_keyring::Keyring::report_status);
             let state = match status.state {
                 DomainLockState::Locked => LockState::Locked,
                 DomainLockState::Unlocked => LockState::Unlocked,
             };
-            let payload = StatusOk {
-                state,
-                idle_timeout_secs: status.idle_timeout.as_secs(),
-            };
-            (Response::ok(id, &payload), false)
-        }
-        RequestKind::Other(_) => (
-            Response::error(
+            Answer::reply(Response::ok(
                 id,
-                ErrorCode::Unsupported,
-                "this request is not implemented",
-            ),
-            false,
-        ),
+                Payload::Status(StatusOk {
+                    state,
+                    idle_timeout_secs: status.idle_timeout.as_secs(),
+                }),
+            ))
+        }
+        RequestKind::Unlock(unlock) => do_unlock(id, unlock, shared).await,
+        RequestKind::Lock => {
+            shared.with(tyr_keyring::Keyring::lock);
+            shared.rearm();
+            Answer::reply(Response::ok(id, Payload::Empty))
+        }
+        RequestKind::PasswordHash(request) => do_password_hash(id, request, shared).await,
+        RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
+        RequestKind::Other(_) => Answer::reply(Response::error(
+            id,
+            ErrorCode::Unsupported,
+            "this request is not implemented",
+        )),
     }
 }
 
@@ -141,5 +415,24 @@ mod tests {
         assert!(peer_allowed(1000, 1000));
         assert!(!peer_allowed(0, 1000));
         assert!(!peer_allowed(1001, 1000));
+    }
+
+    #[test]
+    fn item_errors_map_to_the_codes_of_the_contract() {
+        assert_eq!(item_code(ItemError::Malformed), ErrorCode::InvalidRequest);
+        assert_eq!(
+            item_code(ItemError::UnsupportedType),
+            ErrorCode::Unsupported
+        );
+        assert_eq!(item_code(ItemError::UnknownType), ErrorCode::Unsupported);
+        assert_eq!(item_code(ItemError::MacMismatch), ErrorCode::InvalidRequest);
+        assert_eq!(
+            item_code(ItemError::InvalidPadding),
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            item_code(ItemError::InvalidKeyLength),
+            ErrorCode::InvalidRequest
+        );
     }
 }

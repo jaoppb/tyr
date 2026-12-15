@@ -59,7 +59,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client; implements Identity and Vault ports |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state; what may be stored is #6's |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port; mechanism is #7's |
-| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the socket path rule and the socket safety check; context-free |
+| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt port and Identity's password-hash port over IPC |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
@@ -98,6 +98,19 @@ the domain and the application crate of that context.
 
 The table has 52 edges once Identity, Vault, and Keyring are expanded to both crates. The stub
 workspace of section 8 has exactly these edges, and `arch-lint graph` reports 52 edges for it.
+
+### Test-only edges
+
+`tyr-agent-client` declares `tyr-agent-server`, `tyr-keyring` and `tyr-keyring-domain` under
+`[dev-dependencies]` only, for `tests/real_agent.rs`, which drives the real agent in process. They
+are not edges of the table above: no `src/` file of `tyr-agent-client` may use them, and `tyr-cli`
+never sees them, because dev-dependencies do not reach dependants.
+
+`arch-lint` cannot guard these three edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
+`// arch-lint: allow(allow-dep) reason="..."` comment on each such `use` in the test file passes;
+an edge is reported once per crate, so that comment also hides a `src/` use of the same edge; and
+narrowing the `tyr-agent-client` scope to `src/**` disables the check for the crate. Cargo (the
+dev-dependency rule) and the `cargo tree` gate of Gap 1 are therefore the guard.
 
 ### Forbidden edges that carry the reasoning
 
@@ -499,6 +512,11 @@ Decision: this gap is **recorded as unenforced by `arch-lint`**.
 
 - **Mechanism, first line:** Cargo manifests. A forbidden edge that is declared appears in a
   `Cargo.toml`; for the key-custody rule, nothing on the CLI side declares `tyr-crypto`.
+- **Mechanism, second line (`just rust-lint`):** `cargo tree -p tyr-cli -e normal` must not list
+  `tyr-crypto`, `tyr-keyring`, `tyr-keyring-domain` or `tyr-agent-server`. It reads the resolved
+  dependency graph, so it also catches a manifest-only edge, a bare crate name and the test-only
+  edges of section 4. It fails when such a dependency is added to `tyr-cli` (shown in the PR of
+  #32).
 - **Mechanism, candidate for #12:** a `cargo metadata` check of the workspace dependency graph
   against the table of section 4. The stub run confirmed that the data is available: `cargo
   metadata --no-deps` listed the 17 packages and exactly the 52 edges.

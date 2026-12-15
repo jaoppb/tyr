@@ -272,7 +272,7 @@ informational notices are named separately.
 | `sha2` | SHA-256 and SHA-512 | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. [RUSTSEC-2021-0100][ra-sha2] is patched in 0.9.8 |
 | `sha1` | HMAC-SHA1 for TOTP only ([RFC 6238][rfc6238]) | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. Not for any other use |
 | `subtle` | Constant-time comparison | 2 (2.6) | BSD-3-Clause | None found ([repository][subtle]) | None |
-| `base64ct` | Base64 of cipherstring parts and the master password hash | 1 (1.8) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
+| `base64ct` | Base64 of cipherstring parts, the master password hash and IPC payloads | 1 (1.8) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
 | `zeroize` | Zeroization on drop | 1 (1.9) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
 | `getrandom` | OS random source | 0.4 | MIT OR Apache-2.0 | None found ([repository][getrandom]) | None |
 | `rustls` | TLS client | 0.23 (0.23.49 read) | Apache-2.0 OR ISC OR MIT | [Cure53, May and June 2020][cure53], in the [rustls repository][rustls-audit]; older than the current code | None at 0.23.49. Seven advisories exist, all patched at 0.23.46 or earlier (for example [RUSTSEC-2026-0349][ra-rustls]); pin 0.23.46 or newer |

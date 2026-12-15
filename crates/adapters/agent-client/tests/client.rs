@@ -1,16 +1,24 @@
-//! The client against a scripted fake agent built on `tyr-ipc` only.
+//! The client against a scripted fake agent on a real socket. Timeouts run on tokio's paused
+//! clock: nothing here sleeps.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use tyr_agent_client::{ClientError, Unavailable, fetch_status};
-use tyr_ipc::{HelloOk, Id, LockState, Response, StatusOk, encode_response};
+use base64ct::{Base64, Encoding};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tyr_agent_client::{
+    Agent, ConnectError, DecryptGroup, ItemAnswer, KDF_TIMEOUT, Kdf, LockState, RequestError,
+    SecretBytes, TIMEOUT, Unavailable,
+};
+use tyr_ipc::{ErrorCode, MAX_LINE_BYTES};
 
 fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -25,66 +33,95 @@ fn scratch() -> PathBuf {
     dir
 }
 
-/// How the fake agent behaves after reading a line.
-enum Script {
-    Healthy { protocol: u32 },
-    Silent,
-    HangUp,
+struct Conn {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
 }
 
-fn fake_agent(dir: &std::path::Path, script: Script) -> JoinHandle<()> {
-    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
-    thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut writer = stream;
+impl Conn {
+    /// The next request line, or `None` when the client hung up.
+    async fn request(&mut self) -> Option<Value> {
         let mut line = String::new();
-        let mut step = 0;
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            line.clear();
-            step += 1;
-            match script {
-                Script::Healthy { protocol } => {
-                    let response = if step == 1 {
-                        let hello = HelloOk {
-                            protocol,
-                            build: "0.0.0".into(),
-                            capabilities: vec![],
-                        };
-                        Response::ok(Some(Id::Int(1)), &hello)
-                    } else {
-                        let status = StatusOk {
-                            state: LockState::Locked,
-                            idle_timeout_secs: 900,
-                        };
-                        Response::ok(Some(Id::Int(2)), &status)
-                    };
-                    writer.write_all(&encode_response(&response)).unwrap();
-                }
-                Script::Silent => thread::sleep(Duration::from_secs(4)),
-                Script::HangUp => return,
-            }
+        if self.reader.read_line(&mut line).await.unwrap() == 0 {
+            return None;
         }
+        assert!(
+            line.len() <= MAX_LINE_BYTES,
+            "a request line over the limit"
+        );
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
+    async fn send(&mut self, value: &Value) {
+        let mut line = value.to_string();
+        line.push('\n');
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    /// Read the `hello` and answer it.
+    async fn hello(&mut self, protocol: u32) {
+        let request = self.request().await.expect("hello");
+        assert_eq!(request["type"], "hello");
+        self.send(&json!({"id": request["id"], "ok": {
+            "protocol": protocol, "build": "0.0.0", "capabilities": []}}))
+            .await;
+    }
+}
+
+/// A fake agent: accepts one connection and runs `script` on it.
+fn fake<F, Fut>(dir: &Path, script: F) -> JoinHandle<()>
+where
+    F: FnOnce(Conn) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, writer) = stream.into_split();
+        script(Conn {
+            reader: BufReader::new(read),
+            writer,
+        })
+        .await;
     })
 }
+
+async fn connect(dir: &Path) -> Agent {
+    Agent::connect(&dir.join("agent.sock")).await.unwrap()
+}
+
+fn password(text: &str) -> SecretBytes {
+    SecretBytes::new(text.as_bytes().to_vec())
+}
+
+const PBKDF2: Kdf = Kdf::Pbkdf2 {
+    iterations: 600_000,
+};
 
 #[tokio::test]
 async fn reports_the_status_of_a_healthy_agent() {
     let dir = scratch();
-    let agent = fake_agent(&dir, Script::Healthy { protocol: 1 });
-    let status = fetch_status(&dir.join("agent.sock")).await.unwrap();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let request = conn.request().await.unwrap();
+        assert_eq!(request["type"], "status");
+        conn.send(&json!({"id": request["id"], "ok": {
+            "state": "locked", "idle_timeout_secs": 900}}))
+            .await;
+    });
+    let status = connect(&dir).await.status().await.unwrap();
     assert_eq!(status.state, LockState::Locked);
     assert_eq!(status.idle_timeout_secs, 900);
-    agent.join().unwrap();
+    agent.await.unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn a_missing_socket_file_is_unavailable() {
     let dir = scratch();
-    let error = fetch_status(&dir.join("agent.sock")).await.unwrap_err();
+    let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
-        matches!(error, ClientError::Unavailable(Unavailable::NoAgent)),
+        matches!(error, ConnectError::Unavailable(Unavailable::NoAgent)),
         "{error}"
     );
     fs::remove_dir(dir).unwrap();
@@ -93,11 +130,12 @@ async fn a_missing_socket_file_is_unavailable() {
 #[tokio::test]
 async fn a_missing_directory_is_unavailable() {
     let dir = scratch();
-    let error = fetch_status(&dir.join("none").join("agent.sock"))
+    let error = Agent::connect(&dir.join("none").join("agent.sock"))
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert!(
-        matches!(error, ClientError::Unavailable(Unavailable::NoAgent)),
+        matches!(error, ConnectError::Unavailable(Unavailable::NoAgent)),
         "{error}"
     );
     fs::remove_dir(dir).unwrap();
@@ -106,10 +144,10 @@ async fn a_missing_directory_is_unavailable() {
 #[tokio::test]
 async fn a_dead_socket_file_is_unavailable() {
     let dir = scratch();
-    drop(UnixListener::bind(dir.join("agent.sock")).unwrap());
-    let error = fetch_status(&dir.join("agent.sock")).await.unwrap_err();
+    drop(std::os::unix::net::UnixListener::bind(dir.join("agent.sock")).unwrap());
+    let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
-        matches!(error, ClientError::Unavailable(Unavailable::NoAgent)),
+        matches!(error, ConnectError::Unavailable(Unavailable::NoAgent)),
         "{error}"
     );
     fs::remove_dir_all(dir).unwrap();
@@ -118,58 +156,452 @@ async fn a_dead_socket_file_is_unavailable() {
 #[tokio::test]
 async fn another_protocol_is_a_version_mismatch() {
     let dir = scratch();
-    let agent = fake_agent(&dir, Script::Healthy { protocol: 2 });
-    let error = fetch_status(&dir.join("agent.sock")).await.unwrap_err();
+    let agent = fake(&dir, |mut conn| async move { conn.hello(2).await });
+    let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
-        matches!(error, ClientError::VersionMismatch { agent_protocol: 2 }),
+        matches!(error, ConnectError::VersionMismatch { agent_protocol: 2 }),
         "{error}"
     );
-    agent.join().unwrap();
+    agent.await.unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[tokio::test]
-async fn a_silent_agent_times_out() {
+#[tokio::test(start_paused = true)]
+async fn a_silent_agent_times_out_at_hello() {
     let dir = scratch();
-    let agent = fake_agent(&dir, Script::Silent);
-    let error = fetch_status(&dir.join("agent.sock")).await.unwrap_err();
+    let agent = fake(&dir, |mut conn| async move {
+        let _ = conn.request().await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    let started = Instant::now();
+    let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
-        matches!(error, ClientError::Unavailable(Unavailable::Timeout)),
+        matches!(error, ConnectError::Unavailable(Unavailable::Timeout)),
         "{error}"
     );
-    agent.join().unwrap();
+    assert_eq!(started.elapsed(), TIMEOUT);
+    agent.abort();
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn a_closed_connection_is_unavailable() {
     let dir = scratch();
-    let agent = fake_agent(&dir, Script::HangUp);
-    let error = fetch_status(&dir.join("agent.sock")).await.unwrap_err();
+    let agent = fake(&dir, |mut conn| async move {
+        let _ = conn.request().await;
+    });
+    let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
-        matches!(error, ClientError::Unavailable(Unavailable::Closed)),
+        matches!(error, ConnectError::Unavailable(Unavailable::Closed)),
         "{error}"
     );
-    agent.join().unwrap();
+    agent.await.unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn an_unsafe_directory_is_never_connected_to() {
     let dir = scratch();
-    let agent = fake_agent(&dir, Script::Healthy { protocol: 1 });
+    let agent = fake(&dir, |mut conn| async move { conn.hello(1).await });
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let error = fetch_status(&dir.join("agent.sock")).await.unwrap_err();
+    let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
         matches!(
             error,
-            ClientError::Unavailable(Unavailable::UnsafeLocation(_))
+            ConnectError::Unavailable(Unavailable::UnsafeLocation(_))
         ),
         "{error}"
     );
-    // Unblock the fake agent's accept() so the thread ends.
+    agent.abort();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    drop(std::os::unix::net::UnixStream::connect(dir.join("agent.sock")).unwrap());
-    agent.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn unlock_sends_the_contract_fields_and_reports_the_agent_errors() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let request = conn.request().await.unwrap();
+        assert_eq!(request["type"], "unlock");
+        assert_eq!(
+            request["password"],
+            Base64::encode_string(b"example-password")
+        );
+        assert_eq!(
+            request["kdf"],
+            json!({"kind": "pbkdf2", "params": {"iterations": 600_000}})
+        );
+        assert_eq!(request["email"], "user@example.com");
+        assert_eq!(request["protected_key"], "2.a|b|c");
+        conn.send(&json!({"id": request["id"], "ok": {}})).await;
+        let request = conn.request().await.unwrap();
+        conn.send(&json!({"id": request["id"], "error": {
+            "code": "wrong_password", "message": "the master password is wrong"}}))
+            .await;
+        // A refused request does not break the handle.
+        let request = conn.request().await.unwrap();
+        assert_eq!(request["type"], "lock");
+        conn.send(&json!({"id": request["id"], "ok": {}})).await;
+    });
+    let mut client = connect(&dir).await;
+    let secret = password("example-password");
+    client
+        .unlock(&secret, PBKDF2, "user@example.com", "2.a|b|c")
+        .await
+        .unwrap();
+    let error = client
+        .unlock(&secret, PBKDF2, "user@example.com", "2.a|b|c")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::WrongPassword,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    client.lock().await.unwrap();
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn password_hash_returns_the_hash() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let request = conn.request().await.unwrap();
+        assert_eq!(request["type"], "password-hash");
+        assert!(request.get("protected_key").is_none());
+        conn.send(&json!({"id": request["id"], "ok": {"hash": "ZXhhbXBsZS1oYXNo"}}))
+            .await;
+    });
+    let mut client = connect(&dir).await;
+    let hash = client
+        .password_hash(&password("pw"), PBKDF2, "user@example.com")
+        .await
+        .unwrap();
+    assert_eq!(hash.expose_str(), "ZXhhbXBsZS1oYXNo");
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn every_agent_error_code_is_reported_with_its_message() {
+    let dir = scratch();
+    let codes = [
+        ("locked", ErrorCode::Locked),
+        ("wrong_password", ErrorCode::WrongPassword),
+        ("invalid_request", ErrorCode::InvalidRequest),
+        ("unsupported", ErrorCode::Unsupported),
+        ("too_large", ErrorCode::TooLarge),
+        ("internal", ErrorCode::Internal),
+    ];
+    let agent = fake(&dir, move |mut conn| async move {
+        conn.hello(1).await;
+        for (code, _) in codes {
+            let request = conn.request().await.unwrap();
+            conn.send(&json!({"id": request["id"], "error": {"code": code, "message": "m"}}))
+                .await;
+        }
+    });
+    let mut client = connect(&dir).await;
+    for (_, expected) in codes {
+        let error = client.status().await.unwrap_err();
+        let RequestError::Agent { code, message } = error else {
+            panic!("not an agent error")
+        };
+        assert_eq!(code, expected);
+        assert_eq!(message, "m");
+    }
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_wrong_id_or_a_malformed_answer_is_a_protocol_error_and_breaks_the_handle() {
+    for answer in [
+        json!({"id": 99, "ok": {"state": "locked", "idle_timeout_secs": 1}}),
+        json!({"id": null, "ok": {"state": "locked", "idle_timeout_secs": 1}}),
+        json!({"id": 2, "ok": {"state": "dancing", "idle_timeout_secs": 1}}),
+        json!({"id": 2, "ok": {}, "error": {"code": "internal", "message": "m"}}),
+    ] {
+        let dir = scratch();
+        let agent = fake(&dir, move |mut conn| async move {
+            conn.hello(1).await;
+            let _ = conn.request().await;
+            conn.send(&answer).await;
+            let _ = conn.request().await;
+        });
+        let mut client = connect(&dir).await;
+        let error = client.status().await.unwrap_err();
+        assert!(matches!(error, RequestError::Protocol(_)), "{error}");
+        let after = client.status().await.unwrap_err();
+        assert!(matches!(after, RequestError::Closed), "{after}");
+        drop(client);
+        agent.await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_closed_connection_mid_session_is_closed() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let _ = conn.request().await;
+    });
+    let mut client = connect(&dir).await;
+    let error = client.lock().await.unwrap_err();
+    assert!(matches!(error, RequestError::Closed), "{error}");
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_times_out_after_two_seconds_and_the_handle_is_then_closed() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let _ = conn.request().await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    let mut client = connect(&dir).await;
+    let started = Instant::now();
+    let error = client.status().await.unwrap_err();
+    assert!(matches!(error, RequestError::Timeout), "{error}");
+    assert_eq!(started.elapsed(), TIMEOUT);
+    let after = client.lock().await.unwrap_err();
+    assert!(matches!(after, RequestError::Closed), "{after}");
+    agent.abort();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unlock_and_password_hash_wait_sixty_seconds() {
+    for hash in [false, true] {
+        let dir = scratch();
+        let agent = fake(&dir, |mut conn| async move {
+            conn.hello(1).await;
+            let _ = conn.request().await;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        let mut client = connect(&dir).await;
+        let secret = password("pw");
+        let started = Instant::now();
+        let error = if hash {
+            client
+                .password_hash(&secret, PBKDF2, "a@b.c")
+                .await
+                .err()
+                .unwrap()
+        } else {
+            client
+                .unlock(&secret, PBKDF2, "a@b.c", "2.a|b|c")
+                .await
+                .unwrap_err()
+        };
+        assert!(matches!(error, RequestError::Timeout), "{error}");
+        assert_eq!(started.elapsed(), KDF_TIMEOUT);
+        agent.abort();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn big_group(key: Option<&str>, items: usize, len: usize, tag: &str) -> DecryptGroup {
+    DecryptGroup {
+        item_key: key.map(str::to_owned),
+        items: (0..items).map(|n| format!("{tag}{n:0len$}")).collect(),
+    }
+}
+
+/// A fake agent that answers every `decrypt` with the first 11 bytes of each item as the value (a
+/// real plaintext is never longer than its cipherstring) and records the shape of each request.
+type Shape = Vec<(Option<String>, usize)>;
+
+fn echo_agent(dir: &Path) -> JoinHandle<Vec<Shape>> {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, writer) = stream.into_split();
+        let mut conn = Conn {
+            reader: BufReader::new(read),
+            writer,
+        };
+        conn.hello(1).await;
+        let mut shapes = Vec::new();
+        while let Some(request) = conn.request().await {
+            assert_eq!(request["type"], "decrypt");
+            let mut shape = Vec::new();
+            let groups: Vec<Value> = request["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| {
+                    let items = group["items"].as_array().unwrap();
+                    shape.push((group["item_key"].as_str().map(str::to_owned), items.len()));
+                    json!({"results": items.iter().map(|item| json!({
+                        "value": Base64::encode_string(&item.as_str().unwrap().as_bytes()[..11])}))
+                        .collect::<Vec<_>>()})
+                })
+                .collect();
+            shapes.push(shape);
+            conn.send(&json!({"id": request["id"], "ok": {"groups": groups}}))
+                .await;
+        }
+        shapes
+    })
+}
+
+fn texts(results: &[Vec<ItemAnswer>]) -> Vec<Vec<String>> {
+    results
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|item| match item {
+                    ItemAnswer::Value(value) => {
+                        String::from_utf8(value.expose_bytes().to_vec()).unwrap()
+                    }
+                    ItemAnswer::Error(_) => panic!("an error result"),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_batch_over_one_mib_is_split_in_order_repeating_the_item_key() {
+    let dir = scratch();
+    let agent = echo_agent(&dir);
+    let mut client = connect(&dir).await;
+    let groups = vec![
+        big_group(None, 3, 20, "a"),
+        big_group(Some("2.key|key|key"), 25_000, 100, "b"),
+        DecryptGroup {
+            item_key: None,
+            items: vec![],
+        },
+        big_group(None, 2, 20, "c"),
+    ];
+    let results = client.decrypt(&groups).await.unwrap();
+    let expected: Vec<Vec<String>> = groups
+        .iter()
+        .map(|g| g.items.iter().map(|item| item[..11].to_owned()).collect())
+        .collect();
+    assert_eq!(texts(&results), expected);
+    drop(client);
+    let shapes = agent.await.unwrap();
+    assert!(shapes.len() >= 3, "{} requests", shapes.len());
+    let keyed: Vec<&(Option<String>, usize)> = shapes
+        .iter()
+        .flatten()
+        .filter(|(key, _)| key.is_some())
+        .collect();
+    assert!(keyed.len() >= 3, "the big group was cut");
+    assert!(
+        keyed
+            .iter()
+            .all(|(key, _)| key.as_deref() == Some("2.key|key|key"))
+    );
+    assert_eq!(keyed.iter().map(|(_, n)| n).sum::<usize>(), 25_000);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_small_batch_is_one_request_and_an_empty_one_is_too() {
+    let dir = scratch();
+    let agent = echo_agent(&dir);
+    let mut client = connect(&dir).await;
+    let groups = vec![
+        big_group(None, 2, 10, "a"),
+        big_group(Some("k"), 1, 10, "b"),
+    ];
+    let results = client.decrypt(&groups).await.unwrap();
+    assert_eq!(
+        texts(&results).iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert!(client.decrypt(&[]).await.unwrap().is_empty());
+    drop(client);
+    let shapes = agent.await.unwrap();
+    assert_eq!(shapes.len(), 2);
+    assert_eq!(shapes[0].len(), 2);
+    assert_eq!(shapes[1].len(), 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn one_cipherstring_that_cannot_fit_is_oversized_and_nothing_is_sent() {
+    let dir = scratch();
+    let agent = echo_agent(&dir);
+    let mut client = connect(&dir).await;
+    let groups = vec![
+        big_group(None, 1, 10, "a"),
+        DecryptGroup {
+            item_key: None,
+            items: vec!["z".repeat(MAX_LINE_BYTES)],
+        },
+    ];
+    let error = client.decrypt(&groups).await.unwrap_err();
+    assert!(matches!(error, RequestError::Oversized), "{error}");
+    // The handle still works: nothing was sent, nothing is broken.
+    assert!(client.decrypt(&groups[..1]).await.is_ok());
+    drop(client);
+    let shapes = agent.await.unwrap();
+    assert_eq!(shapes.len(), 1, "only the second call reached the agent");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_request_level_failure_of_any_chunk_fails_the_whole_call() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let request = conn.request().await.unwrap();
+        let items = request["groups"][0]["items"].as_array().unwrap().len();
+        conn.send(&json!({"id": request["id"], "ok": {"groups": [
+            {"results": vec![json!({"value": "YQ=="}); items]}]}}))
+            .await;
+        let request = conn.request().await.unwrap();
+        conn.send(&json!({"id": request["id"], "error": {"code": "locked", "message": "m"}}))
+            .await;
+    });
+    let mut client = connect(&dir).await;
+    let groups = vec![big_group(None, 25_000, 100, "a")];
+    let error = client.decrypt(&groups).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::Locked,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_with_the_wrong_shape_is_a_protocol_error() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        let request = conn.request().await.unwrap();
+        conn.send(&json!({"id": request["id"], "ok": {"groups": [
+            {"results": [{"value": "YQ=="}]}]}}))
+            .await;
+    });
+    let mut client = connect(&dir).await;
+    let groups = vec![big_group(None, 2, 10, "a")];
+    let error = client.decrypt(&groups).await.unwrap_err();
+    assert!(matches!(error, RequestError::Protocol(_)), "{error}");
+    agent.await.unwrap();
     fs::remove_dir_all(dir).unwrap();
 }

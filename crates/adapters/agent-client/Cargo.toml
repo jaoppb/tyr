@@ -16,5 +16,9 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
 tyr-ipc.workspace = true
 
 [dev-dependencies]
+base64ct.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
+tyr-agent-server.workspace = true
+tyr-keyring.workspace = true
+tyr-keyring-domain.workspace = true

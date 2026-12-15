@@ -9,7 +9,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use tyr_ipc::{Id, Outcome, Request, RequestKind, decode_response, encode_request};
+use tyr_ipc::{
+    Expect, Id, KdfSpec, LockState, Outcome, Payload, Request, RequestKind, SecretBytes,
+    decode_response, encode_request, encode_unlock,
+};
+
+#[path = "../../../keyring/app/tests/support/mod.rs"]
+mod vectors;
 
 fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -44,27 +50,64 @@ fn wait_for_socket(sock: &Path) {
     }
 }
 
+/// A connection that has said `hello`.
+struct Session {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: i64,
+}
+
+impl Session {
+    fn open(sock: &Path) -> Self {
+        let stream = UnixStream::connect(sock).unwrap();
+        let mut session = Self {
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            next_id: 0,
+        };
+        let line = session.next(|id| {
+            encode_request(&Request {
+                id,
+                kind: RequestKind::Hello { protocol: 1 },
+            })
+            .unwrap()
+        });
+        session.answer(&line, Expect::Hello);
+        session
+    }
+
+    fn next(&mut self, build: impl FnOnce(Id) -> tyr_ipc::LineBuffer) -> tyr_ipc::LineBuffer {
+        self.next_id += 1;
+        build(Id::Int(self.next_id))
+    }
+
+    fn answer(&mut self, line: &tyr_ipc::LineBuffer, expect: Expect) -> Outcome {
+        self.writer.write_all(line.as_bytes()).unwrap();
+        let mut answer = String::new();
+        self.reader.read_line(&mut answer).unwrap();
+        decode_response(answer.trim_end().as_bytes(), expect)
+            .unwrap()
+            .outcome
+    }
+
+    fn status(&mut self) -> (LockState, u64) {
+        let line = self.next(|id| {
+            encode_request(&Request {
+                id,
+                kind: RequestKind::Status,
+            })
+            .unwrap()
+        });
+        let Outcome::Ok(Payload::Status(status)) = self.answer(&line, Expect::Status) else {
+            panic!("error answer")
+        };
+        (status.state, status.idle_timeout_secs)
+    }
+}
+
 /// The idle timeout reported by `status`, after a `hello`.
 fn reported_idle_timeout(sock: &Path) -> u64 {
-    let stream = UnixStream::connect(sock).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut writer = stream;
-    let mut ask = |id, kind| {
-        writer
-            .write_all(&encode_request(&Request {
-                id: Id::Int(id),
-                kind,
-            }))
-            .unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        decode_response(line.trim_end().as_bytes()).unwrap()
-    };
-    ask(1, RequestKind::Hello { protocol: 1 });
-    let Outcome::Ok(value) = ask(2, RequestKind::Status).outcome else {
-        panic!("error answer")
-    };
-    value["idle_timeout_secs"].as_u64().unwrap()
+    Session::open(sock).status().1
 }
 
 #[test]
@@ -114,5 +157,45 @@ fn an_unsafe_directory_stops_the_start_with_exit_1() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     let status = agent(&dir.join("agent.sock"), &[]).wait().unwrap();
     assert_eq!(status.code(), Some(1));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unlock_over_the_socket_then_status_is_unlocked_and_sigterm_exits_0() {
+    let account = vectors::pbkdf2();
+    let vectors::Kdf::Pbkdf2 { iterations } = account.kdf else {
+        panic!("not pbkdf2")
+    };
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let mut child = agent(&sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    assert_eq!(session.status().0, LockState::Locked);
+    let password = SecretBytes::new(account.password.clone().into_bytes());
+    let line = session.next(|id| {
+        encode_unlock(
+            &id,
+            &password,
+            KdfSpec::Pbkdf2 { iterations },
+            &account.email,
+            &account.protected_key,
+        )
+        .unwrap()
+    });
+    assert!(matches!(
+        session.answer(&line, Expect::Empty),
+        Outcome::Ok(Payload::Empty)
+    ));
+    assert_eq!(session.status(), (LockState::Unlocked, 900));
+
+    let kill = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "SIGTERM exits 0, got {status}");
+    assert!(!sock.exists(), "the socket file is removed");
     fs::remove_dir_all(dir).unwrap();
 }

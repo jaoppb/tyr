@@ -1014,16 +1014,21 @@ dependencies = [
 name = "tyr-agent-client"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
  "serde_json",
  "thiserror",
  "tokio",
+ "tyr-agent-server",
  "tyr-ipc",
+ "tyr-keyring",
+ "tyr-keyring-domain",
 ]
 
 [[package]]
 name = "tyr-agent-server"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
  "rustix",
  "serde_json",
  "thiserror",
@@ -1084,16 +1089,21 @@ dependencies = [
 name = "tyr-ipc"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
  "rustix",
  "serde",
  "serde_json",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
 name = "tyr-keyring"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
+ "tyr-cipherstring",
+ "tyr-crypto",
  "tyr-keyring-domain",
 ]
 
@@ -1102,6 +1112,7 @@ name = "tyr-keyring-domain"
 version = "0.0.0"
 dependencies = [
  "thiserror",
+ "tyr-crypto",
 ]
 
 [[package]]

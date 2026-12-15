@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The global flags `--json` and `--no-prompt`, the exit codes 0 to 13 and one-line `tyr:` error
   messages; with `--json`, errors are one JSON document on the last line of stderr and log lines
   are JSON too.
+- `tyr-agent` serves `unlock`, `lock`, `password-hash` and `decrypt`, keeps the user key in
+  memory only, and locks itself after the idle timeout (`--idle-timeout`, default 15 minutes).
 
 ### Changed
 

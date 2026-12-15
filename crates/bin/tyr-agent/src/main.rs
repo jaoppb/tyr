@@ -2,11 +2,12 @@
 //! agent socket until `SIGTERM` or `SIGINT`.
 
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::Arc;
 
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
+use tyr_agent_server::TokioClock;
 use tyr_keyring::Keyring;
 use tyr_keyring_domain::IdleTimeout;
 
@@ -20,26 +21,8 @@ struct Args {
 }
 
 fn parse_idle_timeout(text: &str) -> Result<IdleTimeout, String> {
-    let split = text.len().saturating_sub(1);
-    let (digits, unit) = text
-        .split_at_checked(split)
-        .ok_or("expected a value like 15m")?;
-    let unit_secs: u64 = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        _ => return Err("expected an integer followed by s, m or h, for example 15m".into()),
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("expected an integer followed by s, m or h, for example 15m".into());
-    }
-    let count: u64 = digits
-        .parse()
-        .map_err(|_| "the value is too large".to_owned())?;
-    let secs = count
-        .checked_mul(unit_secs)
-        .ok_or("the value is too large")?;
-    IdleTimeout::new(Duration::from_secs(secs)).map_err(|e| e.to_string())
+    let duration = tyr_ipc::parse_duration(text).map_err(|error| error.to_string())?;
+    IdleTimeout::new(duration).map_err(|error| error.to_string())
 }
 
 /// Level from `TYR_LOG`; an invalid value gives the default and one warning.
@@ -89,7 +72,12 @@ async fn run(args: Args) -> ExitCode {
         return fail("cannot install the signal handlers");
     };
     let socket = tyr_ipc::socket_path_from_env();
-    let server = match tyr_agent_server::bind(&socket, Keyring::locked(args.idle_timeout)).await {
+    let server = match tyr_agent_server::bind(
+        &socket,
+        Keyring::new(args.idle_timeout, Arc::new(TokioClock)),
+    )
+    .await
+    {
         Ok(server) => server,
         Err(error) => return fail(&error.to_string()),
     };
@@ -116,27 +104,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_durations_with_a_unit() {
+    fn the_minimum_of_one_second_applies_after_parsing() {
         assert_eq!(parse_idle_timeout("30s").unwrap().as_secs(), 30);
         assert_eq!(parse_idle_timeout("15m").unwrap().as_secs(), 900);
-        assert_eq!(parse_idle_timeout("2h").unwrap().as_secs(), 7200);
-    }
-
-    #[test]
-    fn rejects_zero_and_malformed_values() {
-        for bad in [
-            "0s",
-            "0",
-            "15",
-            "m",
-            "",
-            "-5m",
-            "1.5h",
-            "5d",
-            "5 m",
-            "99999999999999999999h",
-        ] {
-            assert!(parse_idle_timeout(bad).is_err(), "{bad}");
-        }
+        assert!(parse_idle_timeout("0s").is_err());
+        assert!(parse_idle_timeout("15").is_err());
+        assert!(parse_idle_timeout("99999999999999999999h").is_err());
     }
 }

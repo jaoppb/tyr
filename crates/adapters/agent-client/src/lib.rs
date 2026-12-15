@@ -1,24 +1,35 @@
-//! Client side of the agent protocol: connect, `hello`, `status`.
+//! Client side of the agent protocol: connect, `hello`, and the requests `status`, `unlock`,
+//! `lock`, `password-hash` and `decrypt`.
 //!
-//! Safety of the socket location is checked before connecting (`TM-SOCK-9`).
+//! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
+//! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
+//! caller owns the password and drops it (`TM-MEM-12`).
 
-use std::io;
+mod split;
+
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
-    Fragment, Id, LockState, Outcome, PROTOCOL_VERSION, Request, RequestKind, Response,
-    SafetyError, check_socket_dir, check_socket_file, decode_response, encode_request, extend_line,
-    socket_dir,
+    ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader, LineTooLong, Outcome, PROTOCOL_VERSION,
+    Payload, Request, RequestKind, Response, SafetyError, Step, check_socket_dir,
+    check_socket_file, decode_response, encode_decrypt, encode_password_hash, encode_request,
+    encode_unlock, socket_dir,
 };
+
+pub use tyr_ipc::{DecryptGroup, ErrorBody, ItemAnswer, LockState, SecretBytes, SecretText};
 
 /// Time allowed to connect, and for each response.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Time allowed for the response to `unlock` and `password-hash`, which run a KDF.
+pub const KDF_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The agent's answer to `status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +46,7 @@ pub enum Unavailable {
     /// No socket file, or nothing accepted the connection.
     #[error("no agent is listening")]
     NoAgent,
-    /// The agent did not answer within [`TIMEOUT`].
+    /// The agent did not answer within the time allowed.
     #[error("the agent did not answer in time")]
     Timeout,
     /// The agent closed the connection before answering.
@@ -46,9 +57,9 @@ pub enum Unavailable {
     UnsafeLocation(SafetyError),
 }
 
-/// Why asking the agent for its status failed.
+/// Why connecting to the agent failed.
 #[derive(Debug, Error)]
-pub enum ClientError {
+pub enum ConnectError {
     /// There is no usable agent.
     #[error("the agent is unavailable: {0}")]
     Unavailable(#[from] Unavailable),
@@ -63,112 +74,328 @@ pub enum ClientError {
     Protocol(&'static str),
 }
 
-/// Connect to the agent at `socket`, negotiate the protocol version and ask for its status.
-///
-/// # Errors
-///
-/// Returns [`ClientError`] when the agent is unavailable, speaks another protocol version or
-/// answers something the contract does not allow.
-pub async fn fetch_status(socket: &Path) -> Result<AgentStatus, ClientError> {
-    let mut connection = Connection::open(socket).await?;
-    let hello = connection
-        .request(
-            1,
-            RequestKind::Hello {
-                protocol: PROTOCOL_VERSION.into(),
-            },
-        )
-        .await?
-        .into_hello()
-        .map_err(|_| ClientError::Protocol("unexpected `hello` payload"))?;
-    if hello.protocol != PROTOCOL_VERSION {
-        return Err(ClientError::VersionMismatch {
-            agent_protocol: hello.protocol,
-        });
-    }
-    let status = connection
-        .request(2, RequestKind::Status)
-        .await?
-        .into_status()
-        .map_err(|_| ClientError::Protocol("unexpected `status` payload"))?;
-    Ok(AgentStatus {
-        state: status.state,
-        idle_timeout_secs: status.idle_timeout_secs,
-    })
+/// Why a request on a connected agent failed.
+#[derive(Debug, Error)]
+pub enum RequestError {
+    /// The agent did not answer within the time allowed. The handle is unusable afterwards.
+    #[error("the agent did not answer in time")]
+    Timeout,
+    /// The agent closed the connection.
+    #[error("the agent closed the connection")]
+    Closed,
+    /// The agent answered something the contract does not allow here.
+    #[error("unexpected answer from the agent: {0}")]
+    Protocol(&'static str),
+    /// The agent refused the request.
+    #[error("the agent answered {code:?}: {message}")]
+    Agent {
+        /// The stable error code.
+        code: ErrorCode,
+        /// The agent's message.
+        message: String,
+    },
+    /// One cipherstring cannot fit in a request line, so nothing was sent.
+    #[error("a value is too large to send to the agent")]
+    Oversized,
 }
 
-struct Connection {
-    reader: BufReader<OwnedReadHalf>,
+/// The KDF of an account, as the agent takes it.
+pub type Kdf = KdfSpec;
+
+/// A connected agent: one connection, `hello` done.
+pub struct Agent {
+    reader: LineReader,
+    read_half: OwnedReadHalf,
     writer: OwnedWriteHalf,
+    next_id: i64,
+    broken: bool,
 }
 
-impl Connection {
-    async fn open(socket: &Path) -> Result<Self, Unavailable> {
+/// What can go wrong with one exchange, before it is given the shape of a request or connect
+/// error.
+enum Exchange {
+    Timeout,
+    Closed,
+    Protocol(&'static str),
+    Agent(ErrorBody),
+}
+
+impl From<Exchange> for RequestError {
+    fn from(exchange: Exchange) -> Self {
+        match exchange {
+            Exchange::Timeout => Self::Timeout,
+            Exchange::Closed => Self::Closed,
+            Exchange::Protocol(reason) => Self::Protocol(reason),
+            Exchange::Agent(body) => Self::Agent {
+                code: body.code,
+                message: body.message,
+            },
+        }
+    }
+}
+
+impl From<Exchange> for ConnectError {
+    fn from(exchange: Exchange) -> Self {
+        match exchange {
+            Exchange::Timeout => Unavailable::Timeout.into(),
+            Exchange::Closed => Unavailable::Closed.into(),
+            Exchange::Protocol(reason) => Self::Protocol(reason),
+            Exchange::Agent(_) => Self::Protocol("the agent answered with an error"),
+        }
+    }
+}
+
+async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Result<T, Exchange> {
+    timeout(limit, future).await.map_err(|_| Exchange::Timeout)
+}
+
+impl Agent {
+    /// Connect to the agent at `socket` and negotiate the protocol version.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectError`] when the agent is unavailable, speaks another protocol version or
+    /// answers something the contract does not allow.
+    pub async fn connect(socket: &Path) -> Result<Self, ConnectError> {
         match check_socket_dir(socket_dir(socket)) {
             Ok(()) => {}
-            Err(SafetyError::Missing(_)) => return Err(Unavailable::NoAgent),
-            Err(other) => return Err(Unavailable::UnsafeLocation(other)),
+            Err(SafetyError::Missing(_)) => return Err(Unavailable::NoAgent.into()),
+            Err(other) => return Err(Unavailable::UnsafeLocation(other).into()),
         }
         match check_socket_file(socket) {
             Ok(()) => {}
-            Err(SafetyError::Missing(_)) => return Err(Unavailable::NoAgent),
-            Err(other) => return Err(Unavailable::UnsafeLocation(other)),
+            Err(SafetyError::Missing(_)) => return Err(Unavailable::NoAgent.into()),
+            Err(other) => return Err(Unavailable::UnsafeLocation(other).into()),
         }
         let stream = match timeout(TIMEOUT, UnixStream::connect(socket)).await {
-            Err(_) => return Err(Unavailable::Timeout),
-            Ok(Err(_)) => return Err(Unavailable::NoAgent),
+            Err(_) => return Err(Unavailable::Timeout.into()),
+            Ok(Err(_)) => return Err(Unavailable::NoAgent.into()),
             Ok(Ok(stream)) => stream,
         };
         let (read_half, writer) = stream.into_split();
-        Ok(Self {
-            reader: BufReader::new(read_half),
+        let mut agent = Self {
+            reader: LineReader::new(),
+            read_half,
             writer,
-        })
+            next_id: 1,
+            broken: false,
+        };
+        let line = agent
+            .encode(RequestKind::Hello {
+                protocol: PROTOCOL_VERSION.into(),
+            })
+            .map_err(|_| ConnectError::Protocol("the request does not fit a line"))?;
+        let payload = agent.exchange(line, Expect::Hello, TIMEOUT).await?;
+        let Payload::Hello(hello) = payload else {
+            return Err(ConnectError::Protocol("unexpected `hello` payload"));
+        };
+        if hello.protocol != PROTOCOL_VERSION {
+            return Err(ConnectError::VersionMismatch {
+                agent_protocol: hello.protocol,
+            });
+        }
+        Ok(agent)
     }
 
-    async fn request(&mut self, id: i64, kind: RequestKind) -> Result<Response, ClientError> {
-        let request = Request {
-            id: Id::Int(id),
+    const fn take_id(&mut self) -> Id {
+        let id = Id::Int(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    fn encode(&mut self, kind: RequestKind) -> Result<(Id, LineBuffer), LineTooLong> {
+        let id = self.take_id();
+        let line = encode_request(&Request {
+            id: id.clone(),
             kind,
-        };
-        let sent = timeout(TIMEOUT, self.writer.write_all(&encode_request(&request))).await;
-        match sent {
-            Err(_) => return Err(Unavailable::Timeout.into()),
-            Ok(Err(_)) => return Err(Unavailable::Closed.into()),
-            Ok(Ok(())) => {}
+        })?;
+        Ok((id, line))
+    }
+
+    async fn read_line(&mut self) -> Result<(), Exchange> {
+        loop {
+            match self.reader.advance() {
+                Step::Line => return Ok(()),
+                Step::TooLong => return Err(Exchange::Protocol("the answer line is too long")),
+                Step::NeedBytes => {
+                    let count = self
+                        .read_half
+                        .read(self.reader.spare())
+                        .await
+                        .map_err(|_| Exchange::Closed)?;
+                    if count == 0 {
+                        return Err(Exchange::Closed);
+                    }
+                    self.reader.filled(count);
+                }
+            }
         }
-        let line = match timeout(TIMEOUT, self.read_line()).await {
-            Err(_) => return Err(Unavailable::Timeout.into()),
-            Ok(Err(_) | Ok(None)) => return Err(Unavailable::Closed.into()),
-            Ok(Ok(Some(line))) => line,
-        };
-        let response =
-            decode_response(&line).map_err(|_| ClientError::Protocol("malformed response"))?;
-        if response.id != Some(Id::Int(id)) {
-            return Err(ClientError::Protocol(
+    }
+
+    /// Send one line, read the answer, check its id and decode it. Wipes both lines. Any failure
+    /// but an agent error leaves the connection in an unknown state and marks the handle broken.
+    async fn exchange(
+        &mut self,
+        (id, line): (Id, LineBuffer),
+        expect: Expect,
+        limit: Duration,
+    ) -> Result<Payload, Exchange> {
+        if self.broken {
+            return Err(Exchange::Closed);
+        }
+        let result = self.exchange_inner(id, line, expect, limit).await;
+        match &result {
+            Err(Exchange::Agent(_)) | Ok(_) => {}
+            Err(_) => self.broken = true,
+        }
+        result
+    }
+
+    async fn exchange_inner(
+        &mut self,
+        id: Id,
+        line: LineBuffer,
+        expect: Expect,
+        limit: Duration,
+    ) -> Result<Payload, Exchange> {
+        let sent = within(limit, self.writer.write_all(line.as_bytes())).await?;
+        // The request line is wiped as soon as it was written.
+        drop(line);
+        sent.map_err(|_| Exchange::Closed)?;
+        within(limit, self.read_line()).await??;
+        let decoded = decode_response(self.reader.line(), expect);
+        self.reader.finish_line();
+        let response: Response = decoded.map_err(|_| Exchange::Protocol("malformed response"))?;
+        if response.id.as_ref() != Some(&id) {
+            return Err(Exchange::Protocol(
                 "the response id does not match the request",
             ));
         }
-        if matches!(response.outcome, Outcome::Error(_)) {
-            return Err(ClientError::Protocol("the agent answered with an error"));
+        match response.outcome {
+            Outcome::Ok(payload) => Ok(payload),
+            Outcome::Error(body) => Err(Exchange::Agent(body)),
         }
-        Ok(response)
     }
 
-    async fn read_line(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let mut line = Vec::new();
-        loop {
-            let available = self.reader.fill_buf().await?;
-            if available.is_empty() {
-                return Ok(None);
+    /// Ask for the lock state and the idle timeout.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn status(&mut self) -> Result<AgentStatus, RequestError> {
+        let line = self
+            .encode(RequestKind::Status)
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Status, TIMEOUT).await? {
+            Payload::Status(status) => Ok(AgentStatus {
+                state: status.state,
+                idle_timeout_secs: status.idle_timeout_secs,
+            }),
+            _ => Err(RequestError::Protocol("unexpected `status` payload")),
+        }
+    }
+
+    /// Unlock the agent. The password is borrowed; the caller owns it and drops it.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`]; `wrong_password` arrives as [`RequestError::Agent`].
+    pub async fn unlock(
+        &mut self,
+        password: &SecretBytes,
+        kdf: Kdf,
+        email: &str,
+        protected_key: &str,
+    ) -> Result<(), RequestError> {
+        let id = self.take_id();
+        let line = encode_unlock(&id, password, kdf, email, protected_key)
+            .map_err(|_| RequestError::Oversized)?;
+        match self
+            .exchange((id, line), Expect::Empty, KDF_TIMEOUT)
+            .await?
+        {
+            Payload::Empty => Ok(()),
+            _ => Err(RequestError::Protocol("unexpected `unlock` payload")),
+        }
+    }
+
+    /// Drop the keys. Succeeds also when already locked.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn lock(&mut self) -> Result<(), RequestError> {
+        let line = self
+            .encode(RequestKind::Lock)
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Empty, TIMEOUT).await? {
+            Payload::Empty => Ok(()),
+            _ => Err(RequestError::Protocol("unexpected `lock` payload")),
+        }
+    }
+
+    /// The master password hash used for login. The password is borrowed.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn password_hash(
+        &mut self,
+        password: &SecretBytes,
+        kdf: Kdf,
+        email: &str,
+    ) -> Result<SecretText, RequestError> {
+        let id = self.take_id();
+        let line =
+            encode_password_hash(&id, password, kdf, email).map_err(|_| RequestError::Oversized)?;
+        match self
+            .exchange((id, line), Expect::PasswordHash, KDF_TIMEOUT)
+            .await?
+        {
+            Payload::PasswordHash(hash) => Ok(hash),
+            _ => Err(RequestError::Protocol("unexpected `password-hash` payload")),
+        }
+    }
+
+    /// Decrypt any number of groups. The batch is split into requests that each fit one line, in
+    /// order, on this connection; the results come back in the shape of `groups`. A request-level
+    /// failure of any request fails the whole call.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::Oversized`] before anything is sent when one cipherstring cannot fit a
+    /// line; otherwise [`RequestError`].
+    pub async fn decrypt(
+        &mut self,
+        groups: &[DecryptGroup],
+    ) -> Result<Vec<Vec<ItemAnswer>>, RequestError> {
+        let plan = split::plan(groups, &Id::Int(self.next_id)).ok_or(RequestError::Oversized)?;
+        let mut results: Vec<Vec<ItemAnswer>> = groups.iter().map(|_| Vec::new()).collect();
+        for request in &plan {
+            let id = self.take_id();
+            let parts: Vec<DecryptGroup> = request
+                .iter()
+                .map(|part| DecryptGroup {
+                    item_key: groups[part.group].item_key.clone(),
+                    items: groups[part.group].items[part.items.clone()].to_vec(),
+                })
+                .collect();
+            let line = encode_decrypt(&id, &parts).map_err(|_| RequestError::Oversized)?;
+            let Payload::Decrypt(answer) =
+                self.exchange((id, line), Expect::Decrypt, TIMEOUT).await?
+            else {
+                return Err(RequestError::Protocol("unexpected `decrypt` payload"));
+            };
+            if answer.groups.len() != request.len() {
+                return Err(RequestError::Protocol("the answer has the wrong shape"));
             }
-            let (used, fragment) = extend_line(&mut line, available);
-            self.reader.consume(used);
-            match fragment {
-                Fragment::NeedMore => {}
-                Fragment::Line => return Ok(Some(line)),
-                Fragment::TooLong => return Err(io::ErrorKind::InvalidData.into()),
+            for (part, group_answer) in request.iter().zip(answer.groups) {
+                if group_answer.results.len() != part.items.len() {
+                    return Err(RequestError::Protocol("the answer has the wrong shape"));
+                }
+                results[part.group].extend(group_answer.results);
             }
         }
+        Ok(results)
     }
 }

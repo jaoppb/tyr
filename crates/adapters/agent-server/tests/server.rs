@@ -1,109 +1,17 @@
-//! The agent server over a real socket, driven by a raw NDJSON client built on `tyr-ipc` only.
+//! The agent server over a real socket, driven by a raw NDJSON client built on the socket only.
+
+mod common;
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
 
+use common::{Client, HELLO, keyring, scratch, start};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 use tyr_agent_server::{StartError, bind};
 use tyr_ipc::MAX_LINE_BYTES;
-use tyr_keyring::Keyring;
-use tyr_keyring_domain::IdleTimeout;
-
-fn scratch() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tyr-srv-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    // The umask is process-wide and another test may be binding; set the mode explicitly.
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    dir
-}
-
-fn keyring() -> Keyring {
-    Keyring::locked(IdleTimeout::new(Duration::from_mins(15)).unwrap())
-}
-
-struct Running {
-    dir: PathBuf,
-    sock: PathBuf,
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
-}
-
-async fn start() -> Running {
-    let dir = scratch();
-    let sock = dir.join("agent.sock");
-    let server = bind(&sock, keyring()).await.unwrap();
-    let (stop, rx) = oneshot::channel::<()>();
-    let task = tokio::spawn(server.serve(async {
-        let _ = rx.await;
-    }));
-    Running {
-        dir,
-        sock,
-        stop,
-        task,
-    }
-}
-
-impl Running {
-    async fn finish(self) {
-        let _ = self.stop.send(());
-        self.task.await.unwrap();
-        assert!(
-            !self.sock.exists(),
-            "the socket file is removed on shutdown"
-        );
-        fs::remove_dir(&self.dir).unwrap();
-    }
-}
-
-struct Client {
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
-}
-
-impl Client {
-    async fn connect(path: &Path) -> Self {
-        let (r, writer) = UnixStream::connect(path).await.unwrap().into_split();
-        Self {
-            reader: BufReader::new(r),
-            writer,
-        }
-    }
-
-    async fn send(&mut self, line: &str) {
-        self.writer.write_all(line.as_bytes()).await.unwrap();
-        self.writer.write_all(b"\n").await.unwrap();
-    }
-
-    /// The next response as JSON, or `None` when the server closed the connection.
-    async fn next(&mut self) -> Option<Value> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line).await.unwrap() {
-            0 => None,
-            _ => Some(serde_json::from_str(&line).unwrap()),
-        }
-    }
-
-    async fn ask(&mut self, line: &str) -> Value {
-        self.send(line).await;
-        self.next().await.expect("an answer")
-    }
-}
-
-const HELLO: &str = r#"{"id": 1, "type": "hello", "protocol": 1}"#;
 
 #[tokio::test]
 async fn hello_then_status() {
@@ -186,17 +94,27 @@ async fn a_second_hello_is_answered_again() {
 }
 
 #[tokio::test]
-async fn unimplemented_requests_are_unsupported_and_the_connection_stays_open() {
+async fn an_unknown_request_is_unsupported_and_the_connection_stays_open() {
     let running = start().await;
     let mut client = Client::connect(&running.sock).await;
     client.ask(HELLO).await;
-    for kind in ["unlock", "lock", "password-hash", "decrypt", "no-such-type"] {
+    let answer = client.ask(r#"{"id": 9, "type": "no-such-type"}"#).await;
+    assert_eq!(answer["error"]["code"], "unsupported");
+    assert!(client.ask(r#"{"id": 10, "type": "status"}"#).await["ok"].is_object());
+    drop(client);
+    running.finish().await;
+}
+
+#[tokio::test]
+async fn requests_before_hello_are_invalid() {
+    let running = start().await;
+    let mut client = Client::connect(&running.sock).await;
+    for kind in ["unlock", "lock", "password-hash", "decrypt"] {
         let answer = client
             .ask(&format!(r#"{{"id": 9, "type": "{kind}"}}"#))
             .await;
-        assert_eq!(answer["error"]["code"], "unsupported", "{kind}");
+        assert_eq!(answer["error"]["code"], "invalid_request", "{kind}");
     }
-    assert!(client.ask(r#"{"id": 10, "type": "status"}"#).await["ok"].is_object());
     drop(client);
     running.finish().await;
 }
