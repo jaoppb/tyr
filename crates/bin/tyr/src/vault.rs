@@ -60,6 +60,16 @@ impl Tokens {
         }
     }
 
+    /// A source that holds `token`, the one a password grant just returned: `current()` hands
+    /// it out, and a refresh happens only when the server rejects it.
+    const fn with_token(state: StateDir, token: AccessToken) -> Self {
+        Self {
+            state,
+            server: HttpServer::new(),
+            held: Some(token),
+        }
+    }
+
     fn refresh(&mut self) -> Result<AccessToken, TokenError> {
         refresh_session(&mut self.state, &mut self.server).map_err(|error| match error {
             RefreshError::NotSignedIn => TokenError::NotSignedIn,
@@ -134,6 +144,47 @@ fn write_failed(error: &std::io::Error) -> CliError {
     CliError::internal()
 }
 
+/// Sync with `tokens` against the account and session kept in `state`.
+fn run_sync(state: &mut StateDir, tokens: &mut Tokens) -> Result<tyr_vault::SyncReport, SyncError> {
+    let (Some(account), Some(session)) = (
+        state
+            .load_account()
+            .map_err(store_error)
+            .map_err(SyncError::State)?,
+        state
+            .load_session()
+            .map_err(store_error)
+            .map_err(SyncError::State)?,
+    ) else {
+        return Err(SyncError::NotSignedIn);
+    };
+    sync(
+        tokens,
+        &mut HttpVault::new(account.server, account.ca_file),
+        &SessionKey(session.protected_key.to_wire()),
+        state,
+        &SystemClock,
+    )
+}
+
+/// The first sync of `auth login`: delete any leftover cache, then sync with the access token
+/// the password grant returned. A failure keeps the login; the caller reports it.
+///
+/// # Errors
+///
+/// The errors of a sync, mapped for `auth login` (`from_first_sync_error`).
+pub fn first_sync(
+    state: &mut StateDir,
+    token: AccessToken,
+) -> Result<tyr_vault::SyncReport, CliError> {
+    state.delete().map_err(crate::error::from_store_error)?;
+    let mut tokens = Tokens::with_token(state.clone(), token);
+    run_sync(state, &mut tokens).map_err(|error| {
+        tracing::debug!(%error, "first sync failed");
+        crate::error::from_first_sync_error(error)
+    })
+}
+
 /// Run `vault sync`, writing the document on `stdout` and warnings on `stderr`.
 ///
 /// # Errors
@@ -154,20 +205,8 @@ pub fn vault_sync(
         },
         &mut StateProbes::new(&state),
     )?;
-    let (Some(account), Some(session)) = (
-        state.load_account().map_err(from_state_error)?,
-        state.load_session().map_err(from_state_error)?,
-    ) else {
-        return Err(CliError::not_logged_in());
-    };
-    let report = sync(
-        &mut Tokens::new(state.clone()),
-        &mut HttpVault::new(account.server, account.ca_file),
-        &SessionKey(session.protected_key.to_wire()),
-        &mut state,
-        &SystemClock,
-    )
-    .map_err(|error: SyncError| {
+    let mut tokens = Tokens::new(state.clone());
+    let report = run_sync(&mut state, &mut tokens).map_err(|error| {
         tracing::debug!(%error, "sync failed");
         from_sync_error(error)
     })?;

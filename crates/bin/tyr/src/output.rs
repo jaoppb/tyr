@@ -128,22 +128,44 @@ impl<'a> AuthStatus<'a> {
     }
 }
 
-/// The `auth_login` document, as far as `auth login` can fill it before the first sync exists
-/// (#35 completes it with `items`, `folders` and `synced_at`).
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct AuthLogin;
+/// The `auth_login` document.
+#[derive(Debug, Serialize)]
+pub struct AuthLogin {
+    logged_in: bool,
+    state: &'static str,
+    items: usize,
+    folders: usize,
+    synced_at: String,
+}
 
 impl AuthLogin {
-    /// Write the document, or `logged in as <email>`, on `out`.
+    /// What the first sync wrote and when.
+    #[must_use]
+    pub const fn new(items: usize, folders: usize, synced_at: String) -> Self {
+        Self {
+            logged_in: true,
+            state: "unlocked",
+            items,
+            folders,
+            synced_at,
+        }
+    }
+
+    /// Write the document, or `logged in as <email>, 3 items, 1 folder`, on `out`.
     ///
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(email: &str, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, email: &str, json: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
-            return writeln!(out, r#"{{"logged_in":true,"state":"unlocked"}}"#);
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
-        writeln!(out, "logged in as {email}")
+        writeln!(
+            out,
+            "logged in as {email}, {}, {}",
+            count(self.items, "item", "items"),
+            count(self.folders, "folder", "folders")
+        )
     }
 }
 
