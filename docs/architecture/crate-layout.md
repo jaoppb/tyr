@@ -56,8 +56,8 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/vault/app` | `tyr-vault` | application | CLI | Vault use cases and ports |
 | `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | Keyring model |
 | `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports |
-| `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port in `v0.1.0` and Vault's later |
-| `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`); also Identity's device-identifier port |
+| `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`) |
+| `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`); also Identity's device-identifier port and Vault's snapshot store |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin and none |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |

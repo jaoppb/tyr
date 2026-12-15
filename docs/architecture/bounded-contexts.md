@@ -61,9 +61,13 @@ Examples of ports wired from outside:
 | Device identifiers (Identity)      | `tyr-store`          | Random UUID from the OS random source (`TM-ASSET-2`) |
 | Credential prompt (Identity)       | `tyr-prompt`         | Terminal, `--password-stdin` or none (`cli-surface.md` section 5) |
 | Server access (Identity, Vault)    | `tyr-api`            | HTTP towards the Vaultwarden server          |
-| Local state (Identity, Vault)      | `tyr-store`          | What may be stored is owned by #6            |
+| Local state (Identity)             | `tyr-store`          | What may be stored is owned by #6            |
+| Snapshot store (Vault)             | `tyr-store`          | `vault.json`, the ciphertext cache (`local-state.md` section 3) |
 | Key handover (Identity)            | `tyr-agent-client`   | Over IPC, `unlock` and `lock` requests       |
-| Access-token source (Vault)        | `tyr-cli`            | Reads the token Identity obtained            |
+| Access-token source (Vault)        | `tyr-cli`            | Reads the token Identity obtained, refreshing it through Identity's use case |
+| Account-key check (Vault)          | `tyr-cli`            | Compares `profile.key` with the session's protected key |
+| Clock (Vault)                      | `tyr-cli`            | The system clock, for the time of the last sync |
+| Sign-out cleanup (Identity)        | `tyr-cli`            | Deletes the cache through Vault's snapshot store |
 
 The last row is the pattern for any cross-context need: Vault declares that it needs an access
 token, Identity owns how a token is obtained, and `tyr-cli` connects the two. Neither context
@@ -98,7 +102,8 @@ Responsibility: knowing who the user is towards a server and proving it.
 - `v0.1.0` use cases: sign in, sign out, report the signed-in account.
 - Ports it declares: server access for sign-in and token refresh, credential prompt, local state
   for the account and refresh token, password hash (a KDF result produced elsewhere), key handover
-  (telling the key's keeper to take or drop the user key).
+  (telling the key's keeper to take or drop the user key), sign-out cleanup (data to forget at
+  sign-out; the CLI supplies it).
 
 ### Vault
 
@@ -109,8 +114,8 @@ Responsibility: the user's encrypted data and how it is listed and read.
 - Does not own: decryption (Keyring), tokens (Identity), HTTP (`tyr-api`), cache storage
   (`tyr-store`), the TOTP algorithm (`tyr-otp` in the kernel).
 - `v0.1.0` use cases: sync, list items, get an item, get an item TOTP code.
-- Ports it declares: server access for sync, local state for the snapshot, decrypt, and an
-  access-token source.
+- Ports it declares: server access for sync, a snapshot store, an account-key check, a clock,
+  decrypt, and an access-token source.
 
 ### Keyring
 

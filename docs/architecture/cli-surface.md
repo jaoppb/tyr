@@ -104,9 +104,9 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
 
 - Ends with the account logged in, the vault unlocked, and the first sync done. It prompts for the
   master password once, and for the second-factor code when the server asks for one.
-  **Until `vault sync` exists (#35) the first sync is not done**: `auth login` ends logged in and
-  unlocked, prints `logged in as <email>`, and under `--json` the partial document
-  `{"logged_in": true, "state": "unlocked"}`, which `auth_login` does not accept until #35 adds
+  **Until #84 wires the first sync in, the first sync is not done**: `auth login` ends logged in
+  and unlocked, prints `logged in as <email>`, and under `--json` the partial document
+  `{"logged_in": true, "state": "unlocked"}`, which `auth_login` does not accept until #84 adds
   `items`, `folders` and `synced_at`.
 - Needs the agent: every KDF run happens there (`ipc-contract.md` section 2). An absent agent is
   exit 11 and the message names `tyr-agent` as the command to run.
@@ -168,7 +168,9 @@ logged in as user@example.test, 3 items, 1 folder
     while connecting is exit 11 or 1; in all of these nothing is deleted.
   - A failed `lock` maps to its error and nothing is deleted, because the agent may still hold the
     key.
-- The cache does not exist yet; the issue that adds it adds its deletion here.
+- The cache (`vault.json`) is deleted after the lock and before the session file, so the session
+  file goes last: an error at any step stops there, nothing later is deleted, and the logout can be
+  run again.
 - Exit codes: 3, 11, 12, 1. JSON: `auth_logout`.
 
 ### 3.3 `tyr auth status`
@@ -197,6 +199,20 @@ logged in as user@example.test, 3 items, 1 folder
   `ipc-contract.md` section 2, and the cache is ciphertext).
 - It refreshes the access token silently. A rejected refresh token is exit 6. A failed sync leaves
   the previous cache untouched.
+- **Check order** after usage: the local state (unsafe or unreadable is exit 1; no session is
+  `not_logged_in`, exit 3, before any network use); then the sync. The command never opens the
+  agent socket and works with no agent running.
+- Every run starts with one token refresh (the access token is never on disk), which rotates the
+  stored refresh token. A `401` on `/sync` refreshes once more and retries once; a second `401` is
+  `sync_failed`.
+- The sync is accepted only when the server's `profile.key` equals the session's protected key
+  (compared as wire text). A different, missing or unparsable key is `session_expired`, exit 6;
+  the session file and the cache are kept.
+- Output: `synced 3 items, 1 folder` (singular and plural); `{"items": N, "folders": N,
+  "synced_at": "..."}` under `--json`, counting what was written.
+- When entries could not be held (`bitwarden-contracts.md` section 9.1) the command still exits
+  0 and writes one warning with the count only: `1 entry could not be read and was left out` or
+  `N entries could not be read and were left out`.
 - Exit codes: 3, 6, 7, 1. JSON: `vault_sync`.
 
 ### 3.7 `tyr vault status`
@@ -470,6 +486,7 @@ The cases the issue names:
 | Certificate not accepted | 7 | `tyr: the server's certificate was not accepted. For a private CA run: tyr auth login --ca-file <PATH>` |
 | Answer not understood | 7 | `tyr: the server answered something tyr does not understand. Check --server, then run: tyr auth login` |
 | Rate limited | 7 | `tyr: the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login` |
+| Rate limited, at sync | 7 | `tyr: the server is limiting requests. Wait a minute, then run: tyr vault sync` |
 | Cancelled | 130 | `tyr: cancelled.` |
 | Input line too long | 2 | `tyr: the input line is too long.` |
 | Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
@@ -507,7 +524,8 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 - `item` and `folder` commands read the local cache, never sync on their own, and work offline.
 - `vault sync` refreshes the access token silently. A rejected refresh token is exit 6, and the
   cache stays readable until `auth logout`.
-- A failed sync leaves the previous cache untouched.
+- A failed sync leaves the previous cache untouched: the cache is replaced by one atomic rename
+  as the last step.
 - Offline (exit 7) never prevents reading, locking, or unlocking.
 
 ## 10. Acceptance scenario
