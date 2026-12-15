@@ -130,6 +130,7 @@ pub fn run(
                 password_stdin: args.password_stdin,
             },
             stdout,
+            stderr,
         ),
         Command::Auth(AuthArgs {
             command: AuthCommand::Logout,

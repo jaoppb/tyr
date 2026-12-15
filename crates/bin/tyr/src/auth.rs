@@ -21,9 +21,9 @@ use crate::error::{
     CliError, from_connect_error, from_sign_in_error, from_sign_out_error, from_state_error,
 };
 use crate::globals::{Globals, prompt_possible};
-use crate::output::{AuthLogin, AuthLogout, AuthStatus, warn};
+use crate::output::{AuthLogin, AuthLogout, AuthStatus, dropped_message, warn};
 use crate::preflight::{self, Needs, StateProbes};
-use crate::vault::CacheCleanup;
+use crate::vault::{CacheCleanup, first_sync};
 
 fn state_dir() -> Result<StateDir, CliError> {
     StateDir::from_env().map_err(from_state_error)
@@ -192,18 +192,21 @@ fn login_request(options: LoginOptions) -> Result<SignInRequest, CliError> {
 }
 
 /// Run `auth login`: flags, then the local state, then the agent, then the sign-in. It ends
-/// logged in and unlocked, without the first sync until `vault sync` exists (#35).
+/// logged in, unlocked and synced. A failed first sync keeps the login.
 ///
 /// # Errors
 ///
 /// `usage` for a bad flag or a first login without `--server`, `already_logged_in`, the state
 /// errors, `agent_unavailable` or `agent_version_mismatch` (before any input is read or any
 /// network is used), `prompt_required`, `cancelled`, the authentication errors, the server
-/// errors, `unsupported` and `internal`. A failure leaves the state as it was.
+/// errors, `unsupported` and `internal`. A failure of the sign-in leaves the state as it was; a
+/// failure of the first sync keeps the login and reports `sync_failed`, `server_unreachable`,
+/// `rate_limited` or `session_expired`.
 pub fn auth_login(
     globals: Globals,
     options: LoginOptions,
     stdout: &mut impl Write,
+    stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let password_stdin = options.password_stdin;
     let request = login_request(options)?;
@@ -233,7 +236,13 @@ pub fn auth_login(
         tracing::debug!(%error, "sign-in failed");
         from_sign_in_error(error)
     })?;
-    // The access token is for the first sync (#35); until then it is dropped unused.
-    AuthLogin::write(signed_in.email.as_str(), globals.json, stdout)
-        .map_err(|error| write_failed(&error))
+    // From here the login is kept whatever the first sync does (`cli-surface.md` section 3.1).
+    let report = first_sync(&mut state, signed_in.access_token)?;
+    AuthLogin::new(report.items, report.folders, report.synced_at.to_rfc3339())
+        .write(signed_in.email.as_str(), globals.json, stdout)
+        .map_err(|error| write_failed(&error))?;
+    if report.dropped > 0 {
+        warn(&dropped_message(report.dropped), globals.json, stderr);
+    }
+    Ok(())
 }

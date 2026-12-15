@@ -4,6 +4,8 @@
 //! reach a prompt passes `--password-stdin` or `--no-prompt`, so `/dev/tty` is never opened.
 //! Synthetic values only (`TM-LEAK-7`).
 
+#[path = "../../../../adapters/api/tests/support/sync_fixture.rs"]
+mod fixture;
 #[path = "../../../../adapters/api/tests/support/mock.rs"]
 pub mod mock;
 #[path = "../../../../keyring/app/tests/support/mod.rs"]
@@ -14,8 +16,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -37,6 +40,8 @@ use vectors::{Account, Kdf};
 const ACCESS: &str = "SYNTHETIC-ACCESS-TOKEN-1";
 const REFRESH: &str = "SYNTHETIC-REFRESH-TOKEN-1";
 const CODE: &str = "123456";
+const REFRESHED_ACCESS: &str = "SYNTHETIC-ACCESS-TOKEN-2";
+const REFRESHED_REFRESH: &str = "SYNTHETIC-REFRESH-TOKEN-2";
 
 /// The real agent, serving on a scratch socket from a thread of this process.
 struct RealAgent {
@@ -110,6 +115,18 @@ enum Mode {
     OtherKey,
 }
 
+/// What the mock does at `/api/sync`.
+#[derive(Debug, Clone, Copy)]
+enum Sync {
+    /// The fixture's body, with the account's protected key as `profile.key`.
+    Normal,
+    /// Not served: a `404`.
+    Absent,
+    Status(u16),
+    /// A `401` for the first request, the body after.
+    FirstUnauthorized,
+}
+
 fn kdf_json(account: &Account) -> String {
     match account.kdf {
         Kdf::Pbkdf2 { iterations } => {
@@ -129,7 +146,13 @@ fn kdf_json(account: &Account) -> String {
 
 /// A mock of the server for `account`. `totp` makes it ask for a code.
 fn server(account: &Account, other_key: &str, totp: bool, mode: Mode) -> Mock {
+    server_syncing(account, other_key, totp, mode, Sync::Normal)
+}
+
+fn server_syncing(account: &Account, other_key: &str, totp: bool, mode: Mode, sync: Sync) -> Mock {
     let kdf = kdf_json(account);
+    let body = fixture::body_with_profile_key(Some(&account.protected_key));
+    let syncs = AtomicUsize::new(0);
     let hash = account.hash_base64.clone();
     let key = match mode {
         Mode::OtherKey => other_key.to_owned(),
@@ -138,6 +161,15 @@ fn server(account: &Account, other_key: &str, totp: bool, mode: Mode) -> Mock {
     Mock::start(move |request: &Request| match request.path.as_str() {
         "/identity/accounts/prelogin" => Reply::json(200, &kdf),
         "/identity/connect/token" => token(request, &hash, &key, totp, mode),
+        path if path.starts_with("/api/sync") => {
+            let call = syncs.fetch_add(1, Ordering::SeqCst);
+            match sync {
+                Sync::Absent => Reply::json(404, "{}"),
+                Sync::Status(status) => Reply::json(status, "{}"),
+                Sync::FirstUnauthorized if call == 0 => Reply::json(401, "{}"),
+                Sync::Normal | Sync::FirstUnauthorized => Reply::json(200, &body),
+            }
+        }
         _ => Reply::json(404, "{}"),
     })
 }
@@ -155,6 +187,16 @@ fn token(request: &Request, hash: &str, key: &str, totp: bool, mode: Mode) -> Re
             );
         }
         Mode::Normal | Mode::OtherKey => {}
+    }
+    if request.form_value("grant_type").as_deref() == Some("refresh_token") {
+        return Reply::json(
+            200,
+            &json!({
+                "access_token": REFRESHED_ACCESS, "refresh_token": REFRESHED_REFRESH,
+                "expires_in": 7200, "token_type": "Bearer",
+            })
+            .to_string(),
+        );
     }
     if request.form_value("password").as_deref() != Some(hash) {
         return Reply::json(400, r#"{"error":"invalid_grant"}"#);
@@ -199,15 +241,25 @@ struct World {
 impl World {
     /// The PBKDF2 account, with TOTP.
     fn pbkdf2(mode: Mode) -> Self {
+        Self::pbkdf2_syncing(mode, Sync::Normal)
+    }
+
+    fn pbkdf2_syncing(mode: Mode, sync: Sync) -> Self {
         let account = vectors::pbkdf2();
-        let mock = server(&account, &vectors::argon2id().protected_key, true, mode);
+        let other = vectors::argon2id().protected_key;
+        let mock = server_syncing(&account, &other, true, mode, sync);
         Self::with(account, mock)
     }
 
     /// The Argon2id account, without a second factor.
     fn argon2id(mode: Mode) -> Self {
+        Self::argon2id_syncing(mode, Sync::Normal)
+    }
+
+    fn argon2id_syncing(mode: Mode, sync: Sync) -> Self {
         let account = vectors::argon2id();
-        let mock = server(&account, &vectors::pbkdf2().protected_key, false, mode);
+        let other = vectors::pbkdf2().protected_key;
+        let mock = server_syncing(&account, &other, false, mode, sync);
         Self::with(account, mock)
     }
 
@@ -326,18 +378,51 @@ fn an_argon2id_account_without_a_second_factor_logs_in() {
     assert_eq!(grants, 1, "no second request without a second factor");
 }
 
-#[test]
-fn the_json_is_the_partial_document_and_the_human_line_names_the_email() {
-    // The document does not validate against `$defs/auth_login` until #35 adds `items`,
-    // `folders` and `synced_at`; this test asserts the two fields it has.
-    let world = World::argon2id(Mode::Normal);
-    let out = world.login(&["--password-stdin"], &world.password_stdin(false));
-    assert_eq!(
-        json_of(&out.stdout),
-        json!({"logged_in": true, "state": "unlocked"})
-    );
-    assert_eq!(out.stderr, [] as [u8; 0]);
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
 
+fn count_of(world: &World, path: &str) -> usize {
+    world
+        .mock
+        .requests()
+        .iter()
+        .filter(|request| request.path.starts_with(path))
+        .count()
+}
+
+#[test]
+fn the_json_is_the_full_document_for_both_accounts() {
+    for world in [World::argon2id(Mode::Normal), World::pbkdf2(Mode::Normal)] {
+        let totp = world.account.email == vectors::pbkdf2().email;
+        let before = now();
+        let out = world.login(&["--password-stdin"], &world.password_stdin(totp));
+        let after = now();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let document = json_of(&out.stdout);
+        assert_valid("auth_login", &document);
+        assert_eq!(document["logged_in"], true);
+        assert_eq!(document["state"], "unlocked");
+        assert_eq!(document["items"], fixture::KEPT_ITEMS);
+        assert_eq!(document["folders"], fixture::KEPT_FOLDERS);
+        let synced_at = tyr_vault_domain::SyncTime::parse(document["synced_at"].as_str().unwrap())
+            .unwrap()
+            .unix_secs();
+        assert!((before..=after).contains(&synced_at), "{synced_at}");
+        assert_eq!(out.stderr, [] as [u8; 0]);
+    }
+}
+
+#[test]
+fn the_human_line_names_the_email_and_the_counts() {
     let world = World::argon2id(Mode::Normal);
     let url = world.mock.http_url();
     let out = world.run(
@@ -356,8 +441,122 @@ fn the_json_is_the_partial_document_and_the_human_line_names_the_email() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("logged in as {}\n", world.account.email)
+        format!("logged in as {}, 2 items, 1 folder\n", world.account.email)
     );
+}
+
+#[test]
+fn the_first_sync_uses_the_grants_access_token_without_a_refresh() {
+    let world = World::argon2id(Mode::Normal);
+    let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+    assert_eq!(out.status.code(), Some(0));
+    let requests = world.mock.requests();
+    let syncs: Vec<&Request> = requests
+        .iter()
+        .filter(|request| request.path.starts_with("/api/sync"))
+        .collect();
+    assert_eq!(syncs.len(), 1);
+    assert_eq!(
+        syncs[0].header("authorization"),
+        Some(format!("Bearer {ACCESS}").as_str())
+    );
+    let grants = requests
+        .iter()
+        .filter(|request| request.path == "/identity/connect/token")
+        .count();
+    assert_eq!(grants, 1, "the sign-in grant only: no refresh");
+    let cache = world.state_file("vault.json");
+    assert_eq!(mode_of(&cache), 0o600);
+    let session = fs::read_to_string(world.state_file("session.json")).unwrap();
+    assert!(session.contains(REFRESH));
+}
+
+#[test]
+fn a_401_on_the_first_sync_refreshes_once_and_retries_once() {
+    let world = World::argon2id_syncing(Mode::Normal, Sync::FirstUnauthorized);
+    let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_valid("auth_login", &json_of(&out.stdout));
+    assert_eq!(count_of(&world, "/api/sync"), 2);
+    assert_eq!(count_of(&world, "/identity/connect/token"), 2);
+    let requests = world.mock.requests();
+    let syncs: Vec<&Request> = requests
+        .iter()
+        .filter(|request| request.path.starts_with("/api/sync"))
+        .collect();
+    assert_eq!(
+        syncs[1].header("authorization"),
+        Some(format!("Bearer {REFRESHED_ACCESS}").as_str())
+    );
+    let session = fs::read_to_string(world.state_file("session.json")).unwrap();
+    assert!(session.contains(REFRESHED_REFRESH));
+}
+
+const FIRST_SYNC_MESSAGE: &str = "logged in, but the first sync failed. Run: tyr vault sync";
+
+#[test]
+fn a_failed_first_sync_keeps_the_login_and_drops_the_old_cache() {
+    let cases: [(Sync, &str); 3] = [
+        (Sync::Status(500), "sync_failed"),
+        (Sync::Absent, "sync_failed"),
+        (Sync::Status(429), "rate_limited"),
+    ];
+    for (sync, code) in cases {
+        let world = World::argon2id_syncing(Mode::Normal, sync);
+        // A cache from before the login must not survive a failed first sync.
+        world.home.ensure_dir();
+        fs::write(world.state_file("vault.json"), b"{}").unwrap();
+        let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+        assert_error(&out, code);
+        assert_eq!(out.status.code(), Some(7), "{sync:?}");
+        assert_eq!(out.stdout, [] as [u8; 0], "{sync:?}");
+        assert_eq!(error_of(&out)["error"]["message"], FIRST_SYNC_MESSAGE);
+        assert!(!world.state_file("vault.json").exists(), "{sync:?}");
+        assert!(world.session_exists(), "{sync:?}: the login is kept");
+        assert_eq!(world.vault_state(), "unlocked", "{sync:?}");
+        let status = world.run(&["auth", "status", "--json"], &[], "");
+        assert_eq!(json_of(&status.stdout)["logged_in"], true);
+    }
+}
+
+#[test]
+fn after_a_failed_first_sync_vault_sync_succeeds_once_the_server_recovers() {
+    // The first sync gets a 500; the next request gets the body.
+    let account = vectors::argon2id();
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let body = fixture::body_with_profile_key(Some(&account.protected_key));
+    let hash = account.hash_base64.clone();
+    let kdf = kdf_json(&account);
+    let key = account.protected_key.clone();
+    let counter = Arc::clone(&syncs);
+    let mock = Mock::start(move |request: &Request| match request.path.as_str() {
+        "/identity/accounts/prelogin" => Reply::json(200, &kdf),
+        "/identity/connect/token" => token(request, &hash, &key, false, Mode::Normal),
+        path if path.starts_with("/api/sync") => {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                Reply::json(500, "{}")
+            } else {
+                Reply::json(200, &body)
+            }
+        }
+        _ => Reply::json(404, "{}"),
+    });
+    let world = World::with(account, mock);
+    let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+    assert_eq!(out.status.code(), Some(7));
+    let out = world.run(&["vault", "sync", "--json"], &[], "");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(world.state_file("vault.json").exists());
 }
 
 #[test]
@@ -778,11 +977,20 @@ fn no_secret_reaches_the_output_or_the_files_except_the_refresh_token() {
                 "json={json} trace={trace:?}: {secret}"
             );
         }
-        for name in ["account.json", "session.json"] {
+        for name in ["account.json", "session.json", "vault.json"] {
             let content = fs::read_to_string(world.state_file(name)).unwrap();
             for secret in secrets {
+                // The six digits of the code are also the fixture's revision date fraction.
+                if name == "vault.json" && secret == CODE {
+                    continue;
+                }
                 let allowed = name == "session.json" && secret == REFRESH;
                 assert_eq!(content.contains(secret), allowed, "{name}: {secret}");
+            }
+            if name == "vault.json" {
+                for plaintext in fixture::plaintexts() {
+                    assert!(!content.contains(&plaintext), "vault.json holds plaintext");
+                }
             }
         }
     }

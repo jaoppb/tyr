@@ -230,6 +230,12 @@ fixed! {
     server_required => Usage, "--server is required on the first login. Run: tyr auth login --help";
     /// The server cannot be reached while logging in.
     login_unreachable => ServerUnreachable, "cannot reach the server. Check the network and --server, then run: tyr auth login";
+    /// The first sync of `auth login` failed; the login is kept.
+    first_sync_failed => SyncFailed, "logged in, but the first sync failed. Run: tyr vault sync";
+    /// The server limited the first sync of `auth login`; the login is kept.
+    first_sync_rate_limited => RateLimited, "logged in, but the first sync failed. Run: tyr vault sync";
+    /// The first sync of `auth login` could not reach the server; the login is kept.
+    first_sync_unreachable => ServerUnreachable, "logged in, but the first sync failed. Run: tyr vault sync";
     /// The server's certificate was not accepted.
     certificate_rejected => ServerUnreachable, "the server's certificate was not accepted. For a private CA run: tyr auth login --ca-file <PATH>";
     /// The server's answer is not one `tyr` understands.
@@ -481,6 +487,18 @@ pub fn from_sync_error(error: SyncError) -> CliError {
         SyncError::Certificate => CliError::certificate_rejected(),
         SyncError::Failed => CliError::sync_failed(),
         SyncError::State(error) => from_store_error(error),
+    }
+}
+
+/// Map a failed first sync of `auth login`: every exit-7 case says the login was kept and names
+/// `tyr vault sync` as the next step; the others are as for `vault sync`.
+#[must_use]
+pub fn from_first_sync_error(error: SyncError) -> CliError {
+    match error {
+        SyncError::RateLimited => CliError::first_sync_rate_limited(),
+        SyncError::Unreachable | SyncError::Certificate => CliError::first_sync_unreachable(),
+        SyncError::Failed => CliError::first_sync_failed(),
+        other => from_sync_error(other),
     }
 }
 
