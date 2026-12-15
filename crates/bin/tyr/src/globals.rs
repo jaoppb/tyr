@@ -1,0 +1,71 @@
+//! The global flags and the pure rules derived from them.
+
+use std::ffi::{OsStr, OsString};
+
+/// What every command receives, computed once in `main`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Globals {
+    /// `--json`: documents on stdout, the error document on stderr.
+    pub json: bool,
+    /// `--no-prompt`: never prompt.
+    pub no_prompt: bool,
+    /// Whether colour may be used; see [`color_enabled`].
+    pub color: bool,
+}
+
+/// Whether `--json` appears in `args` before a `--` separator. Runs before clap, so a parse
+/// failure is already reported as JSON.
+pub fn scan_json(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter()
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--json")
+}
+
+/// Colour only when stdout is a terminal and `NO_COLOR` is unset or empty (<https://no-color.org>).
+#[must_use]
+pub fn color_enabled(stdout_is_terminal: bool, no_color: Option<&OsStr>) -> bool {
+    stdout_is_terminal && no_color.is_none_or(OsStr::is_empty)
+}
+
+/// Whether a prompt is possible (`cli-surface.md` section 5): never under `--no-prompt`,
+/// otherwise only when a terminal is available.
+#[must_use]
+pub const fn prompt_possible(no_prompt: bool, terminal_available: bool) -> bool {
+    !no_prompt && terminal_available
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn json_is_found_before_and_after_the_subcommand_but_not_after_the_separator() {
+        assert!(scan_json(args(&["tyr", "--json", "vault"])));
+        assert!(scan_json(args(&["tyr", "vault", "status", "--json"])));
+        assert!(!scan_json(args(&["tyr", "item", "--", "--json"])));
+        assert!(!scan_json(args(&["tyr", "vault"])));
+    }
+
+    #[test]
+    fn colour_truth_table() {
+        let set = OsString::from("1");
+        let empty = OsString::new();
+        assert!(color_enabled(true, None));
+        assert!(color_enabled(true, Some(&empty)));
+        assert!(!color_enabled(true, Some(&set)));
+        assert!(!color_enabled(false, None));
+        assert!(!color_enabled(false, Some(&set)));
+    }
+
+    #[test]
+    fn prompt_truth_table() {
+        assert!(prompt_possible(false, true));
+        assert!(!prompt_possible(false, false));
+        assert!(!prompt_possible(true, true));
+        assert!(!prompt_possible(true, false));
+    }
+}

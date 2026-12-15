@@ -1,0 +1,14 @@
+//! Integration tests of the `tyr` binary and of the error contract.
+//!
+//! One test target, one module per area; a later issue adds one file and one `mod` line. The
+//! shared helpers are in [`harness`]. A `--json` contract test runs the real binary (or, for an
+//! error code no command can reach yet, the same report function the binary calls) and checks
+//! the output with [`harness::assert_valid`] against a `$defs` entry of
+//! `docs/architecture/cli-output.schema.json`.
+
+mod errors;
+mod globals;
+mod harness;
+mod leak;
+mod preflight;
+mod vault_status;

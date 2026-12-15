@@ -1,1 +1,1 @@
-{"error": {"code": "agent_unavailable", "message": "tyr: the agent is not running. Start it with: tyr-agent", "exit_code": 11}}
+{"error": {"code": "agent_unavailable", "message": "the agent is not running. Start it with: tyr-agent", "exit_code": 11}}

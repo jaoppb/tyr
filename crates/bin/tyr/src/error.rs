@@ -1,0 +1,357 @@
+//! The one error type of `tyr`: its `code` strings, exit codes and the stderr formats.
+//!
+//! No public constructor takes a free-form runtime string (`TM-LEAK-1`, `TM-LEAK-3`): messages
+//! are static, except the count and IDs of an ambiguous match and the names `tyr` itself defines
+//! in usage messages.
+//!
+//! ```compile_fail
+//! // A `CliError` cannot be built from a free-form string.
+//! let secret = String::from("hunter2");
+//! let _ = tyr_cli::error::CliError::usage(secret);
+//! ```
+
+use std::fmt;
+use std::io::Write;
+
+use serde::Serialize;
+use tyr_agent_client::ClientError;
+
+/// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// An unexpected failure.
+    Internal,
+    /// The agent does not support the account's key derivation.
+    Unsupported,
+    /// Bad flags or arguments.
+    Usage,
+    /// A login was requested while logged in.
+    AlreadyLoggedIn,
+    /// The command needs an account.
+    NotLoggedIn,
+    /// The vault is locked and no prompt is possible.
+    VaultLocked,
+    /// The master password was wrong.
+    WrongPassword,
+    /// The two-factor code was rejected.
+    WrongTotpCode,
+    /// The account needs a second factor other than TOTP.
+    UnsupportedTwoFactor,
+    /// The refresh token was rejected.
+    SessionExpired,
+    /// The server cannot be reached.
+    ServerUnreachable,
+    /// The sync failed.
+    SyncFailed,
+    /// No item matches.
+    NoMatch,
+    /// More than one item matches.
+    AmbiguousMatch,
+    /// Input is needed but no prompt is possible.
+    PromptRequired,
+    /// The agent does not answer.
+    AgentUnavailable,
+    /// The agent speaks another protocol version.
+    AgentVersionMismatch,
+    /// The item has no such field.
+    FieldAbsent,
+}
+
+impl ErrorCode {
+    /// Every code, in the order of the schema enum.
+    pub const ALL: [Self; 18] = [
+        Self::Internal,
+        Self::Unsupported,
+        Self::Usage,
+        Self::AlreadyLoggedIn,
+        Self::NotLoggedIn,
+        Self::VaultLocked,
+        Self::WrongPassword,
+        Self::WrongTotpCode,
+        Self::UnsupportedTwoFactor,
+        Self::SessionExpired,
+        Self::ServerUnreachable,
+        Self::SyncFailed,
+        Self::NoMatch,
+        Self::AmbiguousMatch,
+        Self::PromptRequired,
+        Self::AgentUnavailable,
+        Self::AgentVersionMismatch,
+        Self::FieldAbsent,
+    ];
+
+    /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
+    #[must_use]
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Internal | Self::Unsupported => 1,
+            Self::Usage | Self::AlreadyLoggedIn => 2,
+            Self::NotLoggedIn => 3,
+            Self::VaultLocked => 4,
+            Self::WrongPassword | Self::WrongTotpCode | Self::UnsupportedTwoFactor => 5,
+            Self::SessionExpired => 6,
+            Self::ServerUnreachable | Self::SyncFailed => 7,
+            Self::NoMatch => 8,
+            Self::AmbiguousMatch => 9,
+            Self::PromptRequired => 10,
+            Self::AgentUnavailable => 11,
+            Self::AgentVersionMismatch => 12,
+            Self::FieldAbsent => 13,
+        }
+    }
+}
+
+/// An item ID in the schema's `uuid` form: lower-case, 8-4-4-4-12 hexadecimal digits. Item IDs
+/// are PUBLIC, so they may appear in messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemId(String);
+
+/// The text is not a lower-case UUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not a lower-case UUID")]
+pub struct InvalidItemId;
+
+impl ItemId {
+    /// Validate `text` against the schema's `uuid` pattern.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidItemId`] when `text` is not a lower-case UUID.
+    pub fn parse(text: &str) -> Result<Self, InvalidItemId> {
+        let groups: Vec<&str> = text.split('-').collect();
+        let well_formed = groups.len() == 5
+            && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, len)| {
+                group.len() == len
+                    && group
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            });
+        if well_formed {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(InvalidItemId)
+        }
+    }
+
+    /// The ID text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+const AMBIGUOUS_TAIL: &str =
+    "Narrow with --username or --folder, or run: tyr item list --name <NAME>";
+
+/// A failure of a `tyr` command: a [`ErrorCode`], its one-line message and, for an ambiguous
+/// match, the candidate IDs.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct CliError {
+    code: ErrorCode,
+    message: String,
+    candidates: Vec<ItemId>,
+}
+
+macro_rules! fixed {
+    ($($(#[$doc:meta])* $name:ident => $code:ident, $message:expr;)*) => {
+        impl CliError {
+            $(
+                $(#[$doc])*
+                #[must_use]
+                pub fn $name() -> Self {
+                    Self::fixed(ErrorCode::$code, $message)
+                }
+            )*
+        }
+    };
+}
+
+fixed! {
+    /// An unexpected failure; the cause is never part of the message.
+    internal => Internal, "internal error. Run tyr-agent and tyr again, then report a bug if it repeats.";
+    /// The agent does not support the account's key derivation.
+    unsupported => Unsupported, "the agent does not support this account's key derivation. Update tyr-agent and tyr.";
+    /// A login was requested while logged in.
+    already_logged_in => AlreadyLoggedIn, "already logged in. Run: tyr auth logout";
+    /// The command needs an account.
+    not_logged_in => NotLoggedIn, "not logged in. Run: tyr auth login --server <URL> --email <ADDR>";
+    /// The vault is locked and no prompt is possible.
+    vault_locked => VaultLocked, "the vault is locked and no prompt is possible. Run: tyr vault unlock";
+    /// The master password was wrong.
+    wrong_password => WrongPassword, "wrong master password. Run the command again.";
+    /// The two-factor code was rejected.
+    wrong_totp_code => WrongTotpCode, "the two-factor code was rejected. Run: tyr auth login";
+    /// The account needs a second factor other than TOTP.
+    unsupported_two_factor => UnsupportedTwoFactor, "only TOTP two-factor is supported. Use a TOTP method, then run: tyr auth login";
+    /// The refresh token was rejected.
+    session_expired => SessionExpired, "the session expired. Run: tyr auth login";
+    /// The server cannot be reached.
+    server_unreachable => ServerUnreachable, "cannot reach the server. Check the network, then run: tyr vault sync";
+    /// The sync failed.
+    sync_failed => SyncFailed, "the sync failed; the previous cache is kept. Run: tyr vault sync";
+    /// No item matches.
+    no_match => NoMatch, "no item matches. Run: tyr item list";
+    /// Input is needed but no prompt is possible.
+    prompt_required => PromptRequired, "a prompt is needed but not possible. Use --password-stdin or run from a terminal.";
+    /// The agent does not answer.
+    agent_unavailable => AgentUnavailable, "the agent is not running. Start it with: tyr-agent";
+    /// The agent speaks another protocol version.
+    agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it and start it again: tyr-agent";
+    /// The item has no such field.
+    field_absent => FieldAbsent, "the item has no such field. Run: tyr item get <item>";
+}
+
+impl CliError {
+    fn fixed(code: ErrorCode, message: &'static str) -> Self {
+        Self {
+            code,
+            message: message.to_owned(),
+            candidates: Vec::new(),
+        }
+    }
+
+    /// A usage error with a fixed message (see [`crate::usage`]).
+    #[must_use]
+    pub fn usage_default() -> Self {
+        Self::fixed(ErrorCode::Usage, "invalid usage. Run: tyr --help")
+    }
+
+    /// A usage error. Crate-private: the message may only be built by [`crate::usage`] from
+    /// fixed sentences and names `tyr` defines, never from what the user typed.
+    pub(crate) const fn usage(message: String) -> Self {
+        Self {
+            code: ErrorCode::Usage,
+            message,
+            candidates: Vec::new(),
+        }
+    }
+
+    /// More than one item matches. Takes the first two candidates and the rest, so fewer than
+    /// two is not representable.
+    #[must_use]
+    pub fn ambiguous_match(first: ItemId, second: ItemId, rest: Vec<ItemId>) -> Self {
+        let mut candidates = vec![first, second];
+        candidates.extend(rest);
+        Self {
+            code: ErrorCode::AmbiguousMatch,
+            message: format!("{} items match. {AMBIGUOUS_TAIL}", candidates.len()),
+            candidates,
+        }
+    }
+
+    /// The `code` string.
+    #[must_use]
+    pub const fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    /// The exit code.
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        self.code.exit_code()
+    }
+
+    /// The candidate IDs; empty unless the code is `ambiguous_match`.
+    #[must_use]
+    pub fn candidates(&self) -> &[ItemId] {
+        &self.candidates
+    }
+
+    /// The message of the JSON document: one line, no `tyr:` prefix, no candidate IDs.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The human stderr line, with the `tyr:` prefix. An ambiguous match lists the IDs.
+    #[must_use]
+    pub fn human_line(&self) -> String {
+        if self.code == ErrorCode::AmbiguousMatch {
+            let ids = self
+                .candidates
+                .iter()
+                .map(ItemId::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!(
+                "tyr: {} items match: {ids}. {AMBIGUOUS_TAIL}",
+                self.candidates.len()
+            );
+        }
+        format!("tyr: {}", self.message)
+    }
+
+    /// The error document: one line, `{"error": {...}}`.
+    #[must_use]
+    pub fn json_line(&self) -> String {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            code: ErrorCode,
+            message: &'a str,
+            exit_code: u8,
+            #[serde(skip_serializing_if = "<[&str]>::is_empty")]
+            candidates: Vec<&'a str>,
+        }
+        #[derive(Serialize)]
+        struct Document<'a> {
+            error: Body<'a>,
+        }
+        let document = Document {
+            error: Body {
+                code: self.code,
+                message: &self.message,
+                exit_code: self.exit_code(),
+                candidates: self.candidates.iter().map(ItemId::as_str).collect(),
+            },
+        };
+        // A struct of strings and integers always serializes.
+        // arch-lint: allow(no-silent-result-drop)
+        serde_json::to_string(&document).unwrap_or_default()
+    }
+}
+
+/// Write `error` on `stderr` (one JSON document under `--json`, one `tyr:` line otherwise) and
+/// return the exit code. stdout is never written on an error (`TM-LEAK-6`).
+pub fn report(error: &CliError, json: bool, stderr: &mut impl Write) -> u8 {
+    let line = if json {
+        error.json_line()
+    } else {
+        error.human_line()
+    };
+    // Nothing more can be done when stderr itself is closed.
+    // arch-lint: allow(no-silent-result-drop)
+    writeln!(stderr, "{line}").ok();
+    error.exit_code()
+}
+
+/// Map a failure of the agent client to an error. The cause is never forwarded (`TM-LEAK-3`).
+#[must_use]
+pub fn from_client_error(error: &ClientError) -> CliError {
+    match error {
+        ClientError::Unavailable(_) => CliError::agent_unavailable(),
+        ClientError::VersionMismatch { .. } => CliError::agent_version_mismatch(),
+        ClientError::Protocol(_) => CliError::internal(),
+    }
+}
+
+/// Map an error code answered by the agent to an error. The agent's own message is never
+/// forwarded (`TM-LEAK-3`).
+#[must_use]
+pub fn from_agent_code(code: tyr_ipc::ErrorCode) -> CliError {
+    match code {
+        tyr_ipc::ErrorCode::Locked => CliError::vault_locked(),
+        tyr_ipc::ErrorCode::WrongPassword => CliError::wrong_password(),
+        tyr_ipc::ErrorCode::Unsupported => CliError::unsupported(),
+        tyr_ipc::ErrorCode::InvalidRequest
+        | tyr_ipc::ErrorCode::TooLarge
+        | tyr_ipc::ErrorCode::Internal => CliError::internal(),
+    }
+}
+
+impl fmt::Display for ItemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}

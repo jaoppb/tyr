@@ -65,6 +65,7 @@ rust-test:
     shellcheck tests/e2e/walking-skeleton.sh
     RUSTFLAGS="-D warnings" cargo build --workspace --all-targets --locked
     RUSTFLAGS="-D warnings" cargo nextest run --workspace --locked
+    RUSTFLAGS="-D warnings" cargo test --doc --workspace --locked
     tests/e2e/walking-skeleton.sh
 
 # The whole Rust gate in one go; CI runs these recipes as parallel jobs instead

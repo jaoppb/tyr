@@ -10,3 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `tyr-agent`, which answers `hello` and `status` on its UNIX socket, and `tyr vault status`,
   which reports whether the agent is reachable and locked.
+- The global flags `--json` and `--no-prompt`, the exit codes 0 to 13 and one-line `tyr:` error
+  messages; with `--json`, errors are one JSON document on the last line of stderr and log lines
+  are JSON too.
+
+### Changed
+
+- Usage errors no longer repeat what was typed, and an unexpected failure exits 1 instead of 101.

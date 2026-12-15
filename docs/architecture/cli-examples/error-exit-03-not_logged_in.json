@@ -1,1 +1,1 @@
-{"error": {"code": "not_logged_in", "message": "tyr: not logged in. Run: tyr auth login --server <URL> --email <ADDR>", "exit_code": 3}}
+{"error": {"code": "not_logged_in", "message": "not logged in. Run: tyr auth login --server <URL> --email <ADDR>", "exit_code": 3}}

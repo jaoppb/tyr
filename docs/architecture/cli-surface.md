@@ -339,6 +339,8 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
 
 - Under `--json`, an error is one JSON object on stderr with a stable `code` string, a human
   `message`, and the exit code. stdout stays empty on error.
+  The JSON `message` has no `tyr:` prefix (only the human stderr line has it), and under `--json`
+  every stderr line is a JSON object, with the error document as the last line.
 
 - stdout carries only the requested data. Prompts, warnings, and errors go to stderr. Nothing SECRET
   goes to stderr (`TM-LEAK-6`). A decrypted value reaches stdout only from a command whose purpose
