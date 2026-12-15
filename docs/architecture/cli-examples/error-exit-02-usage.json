@@ -1,1 +1,1 @@
-{"error": {"code": "usage", "message": "tyr: --server is required on the first login. Run: tyr auth login --server <URL> --email <ADDR>", "exit_code": 2}}
+{"error": {"code": "usage", "message": "--server is required on the first login. Run: tyr auth login --server <URL> --email <ADDR>", "exit_code": 2}}

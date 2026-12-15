@@ -1,1 +1,1 @@
-{"error": {"code": "internal", "message": "tyr: internal error. Run tyr-agent and tyr again, then report a bug if it repeats.", "exit_code": 1}}
+{"error": {"code": "internal", "message": "internal error. Run tyr-agent and tyr again, then report a bug if it repeats.", "exit_code": 1}}

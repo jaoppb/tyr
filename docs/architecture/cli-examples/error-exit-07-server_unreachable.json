@@ -1,1 +1,1 @@
-{"error": {"code": "server_unreachable", "message": "tyr: cannot reach the server. Check the network, then run: tyr vault sync", "exit_code": 7}}
+{"error": {"code": "server_unreachable", "message": "cannot reach the server. Check the network, then run: tyr vault sync", "exit_code": 7}}
