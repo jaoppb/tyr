@@ -5,6 +5,7 @@ use std::io::{IsTerminal, Write};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+use crate::auth::{auth_logout, auth_status};
 use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
 use crate::status::vault_status;
@@ -26,8 +27,24 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// The account and its session.
+    Auth(AuthArgs),
     /// Lock state and agent status.
     Vault(VaultArgs),
+}
+
+#[derive(Debug, Args)]
+struct AuthArgs {
+    #[command(subcommand)]
+    command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuthCommand {
+    /// Lock, then delete the session; the account is kept.
+    Logout,
+    /// Show whether an account is logged in.
+    Status,
 }
 
 #[derive(Debug, Args)]
@@ -73,6 +90,12 @@ pub fn run(
         ),
     };
     let result: Result<(), CliError> = match cli.command {
+        Command::Auth(AuthArgs {
+            command: AuthCommand::Logout,
+        }) => auth_logout(globals, stdout, stderr),
+        Command::Auth(AuthArgs {
+            command: AuthCommand::Status,
+        }) => auth_status(globals, stdout),
         Command::Vault(VaultArgs {
             command: VaultCommand::Status,
         }) => vault_status(globals, stdout, stderr),

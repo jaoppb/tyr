@@ -3,6 +3,7 @@
 //! The binary only wires this library together: the global flags, the one error type with its
 //! exit codes, the usage-error mapping, the check order of the commands and the logging setup.
 
+pub mod auth;
 pub mod cli;
 pub mod error;
 pub mod globals;

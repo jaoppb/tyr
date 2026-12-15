@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are JSON too.
 - `tyr-agent` serves `unlock`, `lock`, `password-hash` and `decrypt`, keeps the user key in
   memory only, and locks itself after the idle timeout (`--idle-timeout`, default 15 minutes).
+- `tyr auth status` and `tyr auth logout`. The account and the session are kept in
+  `$XDG_STATE_HOME/tyr` (default `~/.local/state/tyr`), in files only the user can read.
 
 ### Changed
 

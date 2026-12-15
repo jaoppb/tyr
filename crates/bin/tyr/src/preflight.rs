@@ -1,7 +1,9 @@
 //! The check order of `cli-surface.md` section 3 after usage (which clap settles first): an
 //! account, then the agent, then the key.
 
-use crate::error::CliError;
+use tyr_identity::LocalState;
+
+use crate::error::{CliError, from_state_error};
 
 /// What a command needs before it runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,4 +56,38 @@ pub fn run(needs: Needs, probes: &mut impl Probes) -> Result<(), CliError> {
         probes.key()?;
     }
     Ok(())
+}
+
+/// The probes backed by what exists today.
+///
+/// The account probe reads the local state. The agent and key probes are not implemented yet and
+/// fail as `internal`; no command needs them so far, so [`Needs`] never asks for them.
+#[derive(Debug)]
+pub struct StateProbes<'a, S> {
+    state: &'a S,
+}
+
+impl<'a, S: LocalState> StateProbes<'a, S> {
+    /// Probes over `state`.
+    #[must_use]
+    pub const fn new(state: &'a S) -> Self {
+        Self { state }
+    }
+}
+
+impl<S: LocalState> Probes for StateProbes<'_, S> {
+    fn account(&mut self) -> Result<(), CliError> {
+        match self.state.load_session().map_err(from_state_error)? {
+            Some(_) => Ok(()),
+            None => Err(CliError::not_logged_in()),
+        }
+    }
+
+    fn agent(&mut self) -> Result<(), CliError> {
+        Err(CliError::internal())
+    }
+
+    fn key(&mut self) -> Result<(), CliError> {
+        Err(CliError::internal())
+    }
 }

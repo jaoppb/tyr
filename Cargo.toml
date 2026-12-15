@@ -6,6 +6,9 @@ members = [
     "crates/adapters/ipc",
     "crates/adapters/agent-server",
     "crates/adapters/agent-client",
+    "crates/identity/domain",
+    "crates/identity/app",
+    "crates/adapters/store",
     "crates/keyring/domain",
     "crates/keyring/app",
     "crates/bin/tyr-agent",
@@ -48,9 +51,12 @@ tyr-agent-client = { path = "crates/adapters/agent-client" }
 tyr-agent-server = { path = "crates/adapters/agent-server" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
 tyr-crypto = { path = "crates/kernel/crypto" }
+tyr-identity = { path = "crates/identity/app" }
+tyr-identity-domain = { path = "crates/identity/domain" }
 tyr-ipc = { path = "crates/adapters/ipc" }
 tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }
+tyr-store = { path = "crates/adapters/store" }
 
 # Lint levels are errors, not warnings. A lint allowed here carries its reason.
 [workspace.lints.rust]

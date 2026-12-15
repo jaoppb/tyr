@@ -1,10 +1,13 @@
 //! Helpers shared by every integration test.
 //!
-//! - [`tyr`] runs the real binary with `TYR_LOG`, `NO_COLOR` and the socket variables scrubbed.
+//! - [`tyr`] runs the real binary with `TYR_LOG`, `NO_COLOR` and the socket variables scrubbed,
+//!   `HOME` removed and `XDG_STATE_HOME` on a path that does not exist, so no test reads or writes
+//!   the real state; [`tyr_state`] points it at a scratch state instead ([`StateHome`] seeds it).
 //! - [`assert_valid`] validates a document against a `$defs` entry of the output schema, and
 //!   [`example`] reads `docs/architecture/cli-examples/<name>.json`.
 //! - [`error_of`] and [`assert_error`] read the error document, the last line of stderr.
-//! - [`fake_agent`] serves the `tyr-ipc` handshake and a `status` answer on a scratch socket.
+//! - [`fake_agent`] serves the `tyr-ipc` handshake and a `status` answer on a scratch socket;
+//!   [`fake_agent_locking`] also answers `lock`, or fails it.
 //!
 //! The validator is `jsonschema` with default features off: no HTTP resolver, no network.
 //! Tests use synthetic values only (`TM-LEAK-7`).
@@ -19,7 +22,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
-use tyr_ipc::{HelloOk, Id, LockState, Payload, Response, StatusOk, encode_response};
+use tyr_identity::LocalState;
+use tyr_identity_domain::{
+    Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
+};
+use tyr_store::StateDir;
 
 /// A fresh scratch directory with mode 0700.
 pub fn scratch() -> PathBuf {
@@ -41,12 +48,29 @@ pub fn tyr(sock: &Path, args: &[&str]) -> Output {
 
 /// Run the `tyr` binary with extra environment variables (for example `TYR_LOG`, `NO_COLOR`).
 pub fn tyr_env(sock: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    tyr_state_env(sock, Path::new("/nonexistent/state-home"), args, env)
+}
+
+/// Run the `tyr` binary with `state_home` as `XDG_STATE_HOME`.
+pub fn tyr_state(sock: &Path, state_home: &Path, args: &[&str]) -> Output {
+    tyr_state_env(sock, state_home, args, &[])
+}
+
+/// Run the `tyr` binary with `state_home` as `XDG_STATE_HOME` and extra environment variables.
+pub fn tyr_state_env(
+    sock: &Path,
+    state_home: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tyr"));
     command
         .args(args)
         .env_remove("TYR_LOG")
         .env_remove("NO_COLOR")
         .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("HOME")
+        .env("XDG_STATE_HOME", state_home)
         .env("TYR_AGENT_SOCK", sock);
     for (key, value) in env {
         command.env(key, value);
@@ -125,35 +149,119 @@ pub fn assert_error(output: &Output, code: &str) {
     assert_eq!(output.stdout, [] as [u8; 0]);
 }
 
-/// A fake agent speaking `protocol` on `dir/agent.sock`, answering `hello` and one `status`.
+/// A fake agent speaking `protocol` on `dir/agent.sock`, answering `hello` and `status`.
 pub fn fake_agent(dir: &Path, protocol: u32) -> JoinHandle<()> {
+    fake_agent_locking(dir, protocol, OnLock::Ok)
+}
+
+/// What the fake agent does when it receives `lock`.
+#[derive(Debug, Clone, Copy)]
+pub enum OnLock {
+    /// Answer success.
+    Ok,
+    /// Close the connection without answering.
+    Close,
+    /// Answer an error with this code.
+    Error(&'static str),
+}
+
+/// A fake agent speaking `protocol` on `dir/agent.sock`, answering `hello` and `status`, and
+/// handling `lock` as `on_lock` says. Every other request is answered with a locked `status`.
+pub fn fake_agent_locking(dir: &Path, protocol: u32, on_lock: OnLock) -> JoinHandle<()> {
     let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
     thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut writer = stream;
         let mut line = String::new();
-        let mut step = 0;
         while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let request: Value = serde_json::from_str(&line).unwrap();
             line.clear();
-            step += 1;
-            let response = if step == 1 {
-                let hello = HelloOk {
-                    protocol,
-                    build: "0.0.0".into(),
-                    capabilities: vec![],
-                };
-                Response::ok(Some(Id::Int(1)), Payload::Hello(hello))
-            } else {
-                let status = StatusOk {
-                    state: LockState::Locked,
-                    idle_timeout_secs: 900,
-                };
-                Response::ok(Some(Id::Int(2)), Payload::Status(status))
+            let id = request["id"].clone();
+            let answer = match request["type"].as_str().unwrap() {
+                "hello" => json!({"id": id, "ok": {
+                    "protocol": protocol, "build": "0.0.0", "capabilities": []}}),
+                "lock" => match on_lock {
+                    OnLock::Ok => json!({"id": id, "ok": {}}),
+                    OnLock::Close => return,
+                    OnLock::Error(code) => {
+                        json!({"id": id, "error": {"code": code, "message": "m"}})
+                    }
+                },
+                _ => json!({"id": id, "ok": {"state": "locked", "idle_timeout_secs": 900}}),
             };
-            writer
-                .write_all(encode_response(&response).unwrap().as_bytes())
-                .unwrap();
+            writeln!(writer, "{answer}").unwrap();
         }
     })
+}
+
+/// A scratch `XDG_STATE_HOME`: the state directory is `path()/tyr`.
+pub struct StateHome {
+    dir: PathBuf,
+}
+
+impl StateHome {
+    /// A fresh scratch directory, with no state in it.
+    pub fn new() -> Self {
+        Self { dir: scratch() }
+    }
+
+    /// The value of `XDG_STATE_HOME`.
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The state directory itself.
+    pub fn state_dir(&self) -> PathBuf {
+        self.dir.join("tyr")
+    }
+
+    /// The store over the state directory, for seeding and for checking.
+    pub fn store(&self) -> StateDir {
+        StateDir::at(self.state_dir())
+    }
+
+    /// Write `account.json` with the values of `cli-examples/auth-status.json`.
+    pub fn seed_account(&self) {
+        self.store().save_account(&account()).unwrap();
+    }
+
+    /// Write `account.json` and `session.json` with a sentinel refresh token.
+    pub fn seed_logged_in(&self) {
+        self.seed_account();
+        self.store()
+            .save_session(&session(REFRESH_SENTINEL))
+            .unwrap();
+    }
+}
+
+impl Drop for StateHome {
+    fn drop(&mut self) {
+        // Nothing more can be done when the scratch directory cannot be removed.
+        fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// The refresh token written by [`StateHome::seed_logged_in`]. Synthetic (`TM-LEAK-7`).
+pub const REFRESH_SENTINEL: &str = "SYNTHETIC-REFRESH-TOKEN-7c21";
+
+const PROTECTED_KEY: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+fn account() -> Account {
+    Account {
+        server: ServerUrl::parse("https://vault.example.test").unwrap(),
+        email: Email::parse("user@example.test").unwrap(),
+        device_id: DeviceId::parse("0a1b2c3d-0000-4000-8000-0123456789ab").unwrap(),
+        ca_file: None,
+    }
+}
+
+fn session(token: &str) -> Session {
+    Session {
+        refresh_token: RefreshToken::new(token.to_owned()),
+        kdf: KdfParams::Pbkdf2 {
+            iterations: 600_000,
+        },
+        protected_key: PROTECTED_KEY.parse::<ProtectedUserKey>().unwrap(),
+    }
 }

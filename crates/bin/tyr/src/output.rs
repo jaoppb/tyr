@@ -83,6 +83,69 @@ impl VaultStatus {
     }
 }
 
+/// The `auth_status` document.
+#[derive(Debug, Serialize)]
+pub struct AuthStatus<'a> {
+    logged_in: bool,
+    server: Option<&'a str>,
+    email: Option<&'a str>,
+}
+
+impl<'a> AuthStatus<'a> {
+    /// The status for `logged_in` and the kept account, when there is one.
+    #[must_use]
+    pub const fn new(logged_in: bool, account: Option<(&'a str, &'a str)>) -> Self {
+        match account {
+            Some((server, email)) => Self {
+                logged_in,
+                server: Some(server),
+                email: Some(email),
+            },
+            None => Self {
+                logged_in,
+                server: None,
+                email: None,
+            },
+        }
+    }
+
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        match (self.logged_in, self.email, self.server) {
+            (true, Some(email), Some(server)) => writeln!(out, "logged in as {email} on {server}"),
+            (false, Some(email), Some(server)) => {
+                writeln!(out, "logged out; last account {email} on {server}")
+            }
+            _ => writeln!(out, "not logged in"),
+        }
+    }
+}
+
+/// The `auth_logout` document.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct AuthLogout;
+
+impl AuthLogout {
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, r#"{{"logged_in":false,"state":"locked"}}"#);
+        }
+        writeln!(out, "logged out")
+    }
+}
+
 /// A warning on stderr: `{"warning":{"message":...}}` under `--json`, `tyr: warning: ...`
 /// otherwise. Written by `tyr` itself, independent of `TYR_LOG`.
 pub fn warn(message: &str, json: bool, stderr: &mut impl Write) {

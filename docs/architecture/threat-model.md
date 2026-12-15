@@ -163,7 +163,8 @@ holds the user key.
   plaintext index of names or URIs, temporary files with decrypted content, and a decrypted
   export.
 - `TM-DISK-3` (mandatory, `v0.1.0`): Plaintext metadata on disk is a closed list: server URL,
-  email, KDF type and parameters, device identifier, revision dates, item and folder UUIDs.
+  email, KDF type and parameters, device identifier, state file format version, extra CA file
+  path, revision dates, item and folder UUIDs.
   Anything else on disk MUST be ciphertext or MUST NOT be stored.
 - `TM-DISK-4` (mandatory, `v0.1.0`): The refresh token MUST be stored in a `tyr`-owned state
   file. The access token MUST NOT be written to disk.
@@ -177,7 +178,7 @@ holds the user key.
 - `TM-DISK-8` (best-effort, `not yet`): The refresh token SHOULD move to an OS keyring (Secret
   Service on Linux, Keychain on macOS). It is not part of `v0.1.0` (section 11).
 
-The paths of these files are not decided here.
+The paths and the format of these files are in `local-state.md`.
 
 ## 6. Agent socket
 
@@ -215,8 +216,8 @@ Three classes. Anything not classified is treated as SECRET.
 | Class | Data | Rule |
 | :-- | :-- | :-- |
 | SECRET | Master password, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
-| PRIVATE | Email, item and folder names, URIs, usernames, device identifier | Only in logs at debug level. Never in an error shown by default |
-| PUBLIC | Server host, UUIDs, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
+| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path | Only in logs at debug level. Never in an error shown by default |
+| PUBLIC | Server host, KDF type and parameters, UUIDs, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
   error message, in a panic message or in `Debug` output.

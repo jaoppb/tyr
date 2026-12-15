@@ -6,9 +6,12 @@
 //! the output with [`harness::assert_valid`] against a `$defs` entry of
 //! `docs/architecture/cli-output.schema.json`.
 
+mod auth_logout;
+mod auth_status;
 mod errors;
 mod globals;
 mod harness;
 mod leak;
 mod preflight;
+mod state_errors;
 mod vault_status;
