@@ -307,3 +307,45 @@ fn state_and_custody_errors_map_to_fixed_errors() {
         CliError::agent_unavailable()
     );
 }
+
+#[test]
+fn sync_errors_map_to_fixed_errors() {
+    use tyr_cli::error::{from_store_error, from_sync_error};
+    use tyr_vault::{StoreError, SyncError};
+
+    for (error, expected) in [
+        (SyncError::NotSignedIn, CliError::not_logged_in()),
+        (SyncError::SessionExpired, CliError::session_expired()),
+        (SyncError::RateLimited, CliError::sync_rate_limited()),
+        (SyncError::Unreachable, CliError::server_unreachable()),
+        (SyncError::Certificate, CliError::certificate_rejected()),
+        (SyncError::Failed, CliError::sync_failed()),
+        (
+            SyncError::State(StoreError::Unsafe),
+            CliError::state_unsafe(),
+        ),
+        (
+            SyncError::State(StoreError::Unreadable),
+            CliError::state_unreadable(),
+        ),
+        (SyncError::State(StoreError::Io), CliError::internal()),
+    ] {
+        assert_eq!(from_sync_error(error), expected, "{error:?}");
+    }
+    assert_eq!(from_store_error(StoreError::Io), CliError::internal());
+}
+
+#[test]
+fn the_sync_rate_limit_has_its_own_message_under_the_same_code() {
+    let sync = CliError::sync_rate_limited();
+    assert_eq!(sync.code(), ErrorCode::RateLimited);
+    assert_eq!(sync.exit_code(), 7);
+    assert_eq!(
+        sync.message(),
+        "the server is limiting requests. Wait a minute, then run: tyr vault sync"
+    );
+    assert_ne!(sync.message(), CliError::rate_limited().message());
+    let value = document(&sync);
+    assert_valid("error", &value);
+    assert_eq!(value["error"]["code"], "rate_limited");
+}

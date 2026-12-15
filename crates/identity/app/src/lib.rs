@@ -146,15 +146,32 @@ pub enum SignOutError {
     Custody(#[from] CustodyError),
 }
 
-/// Sign out: with a `custody`, lock first and stop on its error with nothing deleted; then delete
-/// the session. The account is never touched (`TM-MEM-4`).
+/// Data to forget at sign-out that Identity does not own, such as the vault cache. The
+/// composition root supplies it, so neither context imports the other (`TM-MEM-4`).
+pub trait SignOutCleanup {
+    /// Delete what must not outlive the session. Nothing to delete is fine.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when it cannot be deleted.
+    fn forget(&mut self) -> Result<(), StateError>;
+}
+
+/// Sign out.
+///
+/// The order is: no session is [`SignOutError::NotSignedIn`]; with a `custody`, lock; then
+/// `cleanup.forget()`; then delete the session, last. An error at any step stops there, so a
+/// logout that stopped halfway is still logged in and can be run again. The account is never
+/// touched (`TM-MEM-4`).
 ///
 /// # Errors
 ///
-/// [`SignOutError::NotSignedIn`] with no session; the lock error; the state error.
+/// [`SignOutError::NotSignedIn`] with no session; the lock error; the state error of the cleanup
+/// or of deleting the session.
 pub fn sign_out(
     state: &mut impl LocalState,
     custody: Option<&mut impl KeyCustody>,
+    cleanup: &mut impl SignOutCleanup,
 ) -> Result<(), SignOutError> {
     if state.load_session()?.is_none() {
         return Err(SignOutError::NotSignedIn);
@@ -162,6 +179,7 @@ pub fn sign_out(
     if let Some(custody) = custody {
         custody.lock()?;
     }
+    cleanup.forget()?;
     state.delete_session()?;
     Ok(())
 }

@@ -8,6 +8,8 @@ members = [
     "crates/adapters/agent-client",
     "crates/identity/domain",
     "crates/identity/app",
+    "crates/vault/domain",
+    "crates/vault/app",
     "crates/adapters/store",
     "crates/adapters/api",
     "crates/adapters/prompt",
@@ -68,6 +70,8 @@ tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }
 tyr-prompt = { path = "crates/adapters/prompt" }
 tyr-store = { path = "crates/adapters/store" }
+tyr-vault = { path = "crates/vault/app" }
+tyr-vault-domain = { path = "crates/vault/domain" }
 
 # Lint levels are errors, not warnings. A lint allowed here carries its reason.
 [workspace.lints.rust]

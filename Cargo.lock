@@ -1409,8 +1409,11 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
+ "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
  "ureq",
  "zeroize",
 ]
@@ -1440,6 +1443,7 @@ dependencies = [
  "tyr-agent-client",
  "tyr-agent-server",
  "tyr-api",
+ "tyr-cipherstring",
  "tyr-hardening",
  "tyr-identity",
  "tyr-identity-domain",
@@ -1448,6 +1452,8 @@ dependencies = [
  "tyr-keyring-domain",
  "tyr-prompt",
  "tyr-store",
+ "tyr-vault",
+ "tyr-vault-domain",
 ]
 
 [[package]]
@@ -1551,7 +1557,26 @@ dependencies = [
  "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
  "zeroize",
+]
+
+[[package]]
+name = "tyr-vault"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tyr-cipherstring",
+ "tyr-vault-domain",
+]
+
+[[package]]
+name = "tyr-vault-domain"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tyr-cipherstring",
 ]
 
 [[package]]

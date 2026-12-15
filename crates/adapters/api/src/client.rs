@@ -15,6 +15,9 @@ use zeroize::Zeroizing;
 /// The answer is read up to this many bytes; more is "not understood".
 pub const MAX_ANSWER: usize = 1024 * 1024;
 
+/// The `/sync` answer is read up to this many bytes (`bitwarden-contracts.md` section 9.1).
+pub const MAX_SYNC_ANSWER: usize = 64 * 1024 * 1024;
+
 /// The whole request, connect to last byte, may take this long.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -85,8 +88,20 @@ fn agent(roots: Roots) -> Agent {
 pub struct Answer {
     /// The HTTP status.
     pub status: u16,
-    /// The body, at most [`MAX_ANSWER`] bytes.
+    /// The body, at most the limit of the request.
     pub body: Zeroizing<Vec<u8>>,
+}
+
+/// What one request sends.
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    /// `POST` with a body.
+    Post {
+        content_type: &'a str,
+        body: &'a [u8],
+    },
+    /// `GET` with an `Authorization` header and no body.
+    Get { authorization: &'a str },
 }
 
 /// Why one attempt failed.
@@ -113,30 +128,65 @@ fn classify(error: &ureq::Error) -> ServerError {
 fn attempt(
     roots: Roots,
     url: &str,
-    content_type: &str,
-    body: &[u8],
+    request: Request<'_>,
+    max_answer: usize,
 ) -> Result<Answer, ServerError> {
-    let mut response = agent(roots)
-        .post(url)
-        .header("Content-Type", content_type)
-        .send(body)
-        .map_err(|error| classify(&error))?;
+    let agent = agent(roots);
+    let mut response = match request {
+        Request::Post { content_type, body } => agent
+            .post(url)
+            .header("Content-Type", content_type)
+            .send(body),
+        Request::Get { authorization } => {
+            agent.get(url).header("Authorization", authorization).call()
+        }
+    }
+    .map_err(|error| classify(&error))?;
     let status = response.status().as_u16();
-    // A buffer of fixed capacity: it never reallocates, so no unwiped copy is left behind.
-    let mut answer = Zeroizing::new(Vec::with_capacity(MAX_ANSWER + 1));
+    // The buffer is sized up front, so it never reallocates and leaves no unwiped copy behind.
+    // A `GET` answer may be large: it is sized from `Content-Length` when that is present and
+    // within the limit, and grows otherwise.
+    let capacity = match request {
+        Request::Post { .. } => max_answer + 1,
+        Request::Get { .. } => response
+            .body()
+            .content_length()
+            .filter(|length| *length <= max_answer as u64)
+            .map_or(0, |length| {
+                usize::try_from(length).map_or(0, |length| length + 1)
+            }),
+    };
+    let mut answer = Zeroizing::new(Vec::with_capacity(capacity));
     response
         .body_mut()
         .as_reader()
-        .take(MAX_ANSWER as u64 + 1)
+        .take(max_answer as u64 + 1)
         .read_to_end(&mut answer)
         .map_err(|_| ServerError::Unreachable)?;
-    if answer.len() > MAX_ANSWER {
+    if answer.len() > max_answer {
         return Err(ServerError::NotUnderstood);
     }
     Ok(Answer {
         status,
         body: answer,
     })
+}
+
+/// Send with the bundled roots and, when the account has a CA file and the certificate was not
+/// accepted, once more with that file's certificates.
+fn send(
+    url: &str,
+    request: Request<'_>,
+    max_answer: usize,
+    ca: Option<Vec<Certificate<'static>>>,
+) -> Result<Answer, ServerError> {
+    let first = attempt(Roots::Bundled, url, request, max_answer);
+    match (first, ca) {
+        (Err(ServerError::Certificate), Some(certificates)) => {
+            attempt(Roots::CaFile(certificates), url, request, max_answer)
+        }
+        (first, _) => first,
+    }
 }
 
 /// `POST url` with `body`: with the bundled roots, and, when the account has a CA file and
@@ -147,11 +197,16 @@ pub fn post(
     body: &[u8],
     ca: Option<Vec<Certificate<'static>>>,
 ) -> Result<Answer, ServerError> {
-    let first = attempt(Roots::Bundled, url, content_type, body);
-    match (first, ca) {
-        (Err(ServerError::Certificate), Some(certificates)) => {
-            attempt(Roots::CaFile(certificates), url, content_type, body)
-        }
-        (first, _) => first,
-    }
+    send(url, Request::Post { content_type, body }, MAX_ANSWER, ca)
+}
+
+/// `GET url` with the `Authorization` header value, the same way, reading up to `max_answer`
+/// bytes.
+pub fn get(
+    url: &str,
+    authorization: &str,
+    max_answer: usize,
+    ca: Option<Vec<Certificate<'static>>>,
+) -> Result<Answer, ServerError> {
+    send(url, Request::Get { authorization }, max_answer, ca)
 }

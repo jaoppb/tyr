@@ -180,13 +180,14 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
 ## 5. Disk
 
 - `TM-DISK-1` (mandatory, `v0.1.0`): The cache MUST hold the sync payload exactly as the server
-  encrypted it.
+  encrypted it. Read per field: each encrypted field the cache stores is the server's ciphertext,
+  unchanged (`local-state.md` section 3).
 - `TM-DISK-2` (mandatory, `v0.1.0`): No decrypted field MUST reach disk. That rules out a
   plaintext index of names or URIs, temporary files with decrypted content, and a decrypted
   export.
 - `TM-DISK-3` (mandatory, `v0.1.0`): Plaintext metadata on disk is a closed list: server URL,
   email, KDF type and parameters, device identifier, state file format version, extra CA file
-  path, revision dates, item and folder UUIDs.
+  path, revision dates, item and folder UUIDs, time of the last sync.
   Anything else on disk MUST be ciphertext or MUST NOT be stored.
 - `TM-DISK-4` (mandatory, `v0.1.0`): The refresh token MUST be stored in a `tyr`-owned state
   file. The access token MUST NOT be written to disk.
@@ -239,7 +240,7 @@ Three classes. Anything not classified is treated as SECRET.
 | :-- | :-- | :-- |
 | SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
 | PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path | Only in logs at debug level. Never in an error shown by default |
-| PUBLIC | Server host, KDF type and parameters, UUIDs, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
+| PUBLIC | Server host, KDF type and parameters, UUIDs, revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
   error message, in a panic message or in `Debug` output.

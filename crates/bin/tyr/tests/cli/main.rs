@@ -17,3 +17,4 @@ mod leak;
 mod preflight;
 mod state_errors;
 mod vault_status;
+mod vault_sync;

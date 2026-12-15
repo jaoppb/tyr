@@ -11,6 +11,7 @@ use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
 use crate::status::vault_status;
 use crate::usage;
+use crate::vault::vault_sync;
 
 /// An unofficial Bitwarden CLI.
 #[derive(Debug, Parser)]
@@ -83,6 +84,8 @@ struct VaultArgs {
 enum VaultCommand {
     /// Report whether the agent is reachable and locked.
     Status,
+    /// Fetch the vault from the server into the local cache.
+    Sync,
 }
 
 /// Run `tyr` with `args` (the first is the program name), writing on `stdout` and `stderr`.
@@ -137,6 +140,9 @@ pub fn run(
         Command::Vault(VaultArgs {
             command: VaultCommand::Status,
         }) => vault_status(globals, stdout, stderr),
+        Command::Vault(VaultArgs {
+            command: VaultCommand::Sync,
+        }) => vault_sync(globals, stdout, stderr),
     };
     match result {
         Ok(()) => 0,

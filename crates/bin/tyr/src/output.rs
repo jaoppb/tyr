@@ -165,6 +165,57 @@ impl AuthLogout {
     }
 }
 
+/// The `vault_sync` document.
+#[derive(Debug, Serialize)]
+pub struct VaultSync {
+    items: usize,
+    folders: usize,
+    synced_at: String,
+}
+
+fn count(number: usize, singular: &str, plural: &str) -> String {
+    format!("{number} {}", if number == 1 { singular } else { plural })
+}
+
+impl VaultSync {
+    /// What a sync wrote and when.
+    #[must_use]
+    pub const fn new(items: usize, folders: usize, synced_at: String) -> Self {
+        Self {
+            items,
+            folders,
+            synced_at,
+        }
+    }
+
+    /// Write the document, or `synced 3 items, 1 folder`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(
+            out,
+            "synced {}, {}",
+            count(self.items, "item", "items"),
+            count(self.folders, "folder", "folders")
+        )
+    }
+}
+
+/// The warning for entries a sync left out: the count only, no id and no name.
+#[must_use]
+pub fn dropped_message(dropped: u32) -> String {
+    if dropped == 1 {
+        "1 entry could not be read and was left out".to_owned()
+    } else {
+        format!("{dropped} entries could not be read and were left out")
+    }
+}
+
 /// A warning on stderr: `{"warning":{"message":...}}` under `--json`, `tyr: warning: ...`
 /// otherwise. Written by `tyr` itself, independent of `TYR_LOG`.
 pub fn warn(message: &str, json: bool, stderr: &mut impl Write) {

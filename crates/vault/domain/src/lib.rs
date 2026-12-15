@@ -1,0 +1,207 @@
+//! Vault model: the folders and login items `tyr` keeps from a sync, and the time of the sync.
+//!
+//! Pure: no I/O and no serialization. Every encrypted field is a [`CipherString`], which hides
+//! its parts (`TM-LEAK-1`), and `Debug` of the aggregates prints identifiers and counts only.
+//! Identifiers, revision dates and the time of the last sync are PUBLIC (`threat-model.md`
+//! section 7).
+
+use core::fmt;
+
+use thiserror::Error;
+use tyr_cipherstring::CipherString;
+
+mod time;
+
+pub use time::{SyncTime, SyncTimeError};
+
+/// The text is not an identifier of the schema's `uuid` form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("not a UUID")]
+pub struct IdError;
+
+/// Check `text` as an 8-4-4-4-12 hexadecimal UUID of either case; the result is lower-case.
+fn parse_uuid(text: &str) -> Result<String, IdError> {
+    let groups: Vec<&str> = text.split('-').collect();
+    let well_formed = groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()));
+    if well_formed {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err(IdError)
+    }
+}
+
+macro_rules! uuid_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Check `text` against the schema's `uuid` pattern; hex of either case is accepted
+            /// and stored lower-case.
+            ///
+            /// # Errors
+            ///
+            /// [`IdError`] when `text` is not an 8-4-4-4-12 hexadecimal UUID.
+            pub fn parse(text: &str) -> Result<Self, IdError> {
+                parse_uuid(text).map(Self)
+            }
+
+            /// The identifier, lower-case.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.0)
+            }
+        }
+    };
+}
+
+uuid_type! {
+    /// The identifier of an item. PUBLIC.
+    ItemId
+}
+
+uuid_type! {
+    /// The identifier of a folder. PUBLIC.
+    FolderId
+}
+
+/// The longest revision date accepted, in bytes.
+pub const REVISION_DATE_MAX_LEN: usize = 64;
+
+/// The text is not a usable revision date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("not a usable revision date")]
+pub struct RevisionDateError;
+
+/// A revision date, kept as the server wrote it. It is never interpreted: non-empty, at most
+/// [`REVISION_DATE_MAX_LEN`] bytes, ASCII without control characters. PUBLIC.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RevisionDate(String);
+
+impl RevisionDate {
+    /// Check `text` and keep it as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`RevisionDateError`] when it is empty, too long, not ASCII or has a control character.
+    pub fn parse(text: &str) -> Result<Self, RevisionDateError> {
+        let usable = !text.is_empty()
+            && text.len() <= REVISION_DATE_MAX_LEN
+            && text.bytes().all(|b| b.is_ascii() && !b.is_ascii_control());
+        if usable {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(RevisionDateError)
+        }
+    }
+
+    /// The text as received.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RevisionDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RevisionDate({})", self.0)
+    }
+}
+
+/// A folder: its name stays the server's ciphertext.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Folder {
+    /// The identifier.
+    pub id: FolderId,
+    /// The encrypted name.
+    pub name: CipherString,
+    /// The revision date.
+    pub revision_date: RevisionDate,
+}
+
+impl fmt::Debug for Folder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Folder")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A login item. Every encrypted field is the server's cipherstring, never decrypted here.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginItem {
+    /// The identifier.
+    pub id: ItemId,
+    /// The folder it is in, when any.
+    pub folder_id: Option<FolderId>,
+    /// The revision date.
+    pub revision_date: RevisionDate,
+    /// The wrapped item key, when the item has one.
+    pub item_key: Option<CipherString>,
+    /// The encrypted name.
+    pub name: CipherString,
+    /// The encrypted notes.
+    pub notes: Option<CipherString>,
+    /// The encrypted username.
+    pub username: Option<CipherString>,
+    /// The encrypted password.
+    pub password: Option<CipherString>,
+    /// The encrypted TOTP seed.
+    pub totp: Option<CipherString>,
+    /// The encrypted URIs.
+    pub uris: Vec<CipherString>,
+}
+
+impl fmt::Debug for LoginItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginItem")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What one sync kept: the time it was taken, the folders and the login items.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// When the snapshot was built.
+    pub synced_at: SyncTime,
+    /// The folders.
+    pub folders: Vec<Folder>,
+    /// The login items.
+    pub items: Vec<LoginItem>,
+}
+
+impl Snapshot {
+    /// The number of login items.
+    #[must_use]
+    pub const fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The number of folders.
+    #[must_use]
+    pub const fn folder_count(&self) -> usize {
+        self.folders.len()
+    }
+}
+
+impl fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("synced_at", &self.synced_at.to_rfc3339())
+            .field("folders", &self.folder_count())
+            .field("items", &self.item_count())
+            .finish()
+    }
+}

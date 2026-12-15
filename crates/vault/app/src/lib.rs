@@ -1,0 +1,267 @@
+//! Vault use cases and ports: sync the vault into the encrypted cache.
+//!
+//! Pure: no I/O. Every port is a blocking trait; the adapters (`tyr-api`, `tyr-store`) and the
+//! composition root implement them. Vault names no Identity type: the access token is an opaque
+//! associated type. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
+
+use thiserror::Error;
+use tyr_cipherstring::CipherString;
+use tyr_vault_domain::{Folder, LoginItem, Snapshot, SyncTime};
+
+/// Why a server call failed, classified by status and structure, never by message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ServerFailure {
+    /// The server answered `429`.
+    #[error("the server is limiting requests")]
+    RateLimited,
+    /// A connection, name resolution or timeout failure.
+    #[error("the server cannot be reached")]
+    Unreachable,
+    /// The server's certificate was not accepted, or the CA file is unusable.
+    #[error("the server's certificate was not accepted")]
+    Certificate,
+    /// Any other answer.
+    #[error("the server answered something not understood")]
+    NotUnderstood,
+}
+
+/// Why the local state could not be used. Vault's own mirror of Identity's `StateError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum StoreError {
+    /// A directory or file has the wrong type, owner or permissions (`TM-DISK-5`, `TM-DISK-7`).
+    #[error("the local state has unsafe ownership or permissions")]
+    Unsafe,
+    /// The content is not what `local-state.md` defines, or there is no usable directory.
+    #[error("the local state is unreadable")]
+    Unreadable,
+    /// An I/O failure.
+    #[error("the local state could not be read or written")]
+    Io,
+}
+
+/// Why an access token could not be had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum TokenError {
+    /// There is no session.
+    #[error("not signed in")]
+    NotSignedIn,
+    /// The server rejected the refresh token.
+    #[error("the session expired")]
+    SessionExpired,
+    /// The server could not be used.
+    #[error(transparent)]
+    Server(ServerFailure),
+    /// The state could not be used.
+    #[error(transparent)]
+    State(StoreError),
+}
+
+/// Where the access token comes from. Identity owns how one is obtained; the composition root
+/// connects the two.
+pub trait AccessTokenSource {
+    /// The access token, opaque to Vault.
+    type Token;
+
+    /// The token in hand, or a new one when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError`].
+    fn current(&mut self) -> Result<Self::Token, TokenError>;
+
+    /// A new token, whatever is in hand.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError`].
+    fn renew(&mut self) -> Result<Self::Token, TokenError>;
+}
+
+/// Why a fetch failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum FetchError {
+    /// The server answered `401`: the access token is no longer good.
+    #[error("the access token was refused")]
+    Unauthorized,
+    /// Any other failure.
+    #[error(transparent)]
+    Failure(ServerFailure),
+}
+
+/// What a fetch brought: the entries `tyr` keeps, the account key and the count of entries that
+/// could not be held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fetched {
+    /// The folders.
+    pub folders: Vec<Folder>,
+    /// The login items.
+    pub items: Vec<LoginItem>,
+    /// The protected user key of the account as the server reports it, when usable.
+    pub account_key: Option<CipherString>,
+    /// Entries left out because a field could not be held.
+    pub dropped: u32,
+}
+
+/// The server, for the vault.
+pub trait VaultServer<Token> {
+    /// Fetch the vault.
+    ///
+    /// # Errors
+    ///
+    /// [`FetchError`].
+    fn fetch(&mut self, token: &Token) -> Result<Fetched, FetchError>;
+}
+
+/// Whether the server's account key is the one of the session.
+pub trait AccountKeyCheck {
+    /// `true` when `server_key` is the session's protected key. `None` is not current.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the session cannot be read.
+    fn is_current(&self, server_key: Option<&CipherString>) -> Result<bool, StoreError>;
+}
+
+/// Where the snapshot is kept.
+pub trait SnapshotStore {
+    /// The snapshot, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the state is unsafe, unreadable or cannot be read.
+    fn load(&self) -> Result<Option<Snapshot>, StoreError>;
+
+    /// Replace the snapshot, atomically.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`]; the previous snapshot is then as it was.
+    fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError>;
+
+    /// Delete the snapshot. A missing one is fine.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when it cannot be deleted.
+    fn delete(&mut self) -> Result<(), StoreError>;
+}
+
+/// The time.
+pub trait Clock {
+    /// Now, in whole seconds.
+    fn now(&self) -> SyncTime;
+}
+
+/// What a sync did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Login items written.
+    pub items: usize,
+    /// Folders written.
+    pub folders: usize,
+    /// The time recorded in the snapshot.
+    pub synced_at: SyncTime,
+    /// Entries left out because a field could not be held.
+    pub dropped: u32,
+}
+
+/// Why a sync failed. Whatever the error, the previous snapshot is as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SyncError {
+    /// There is no session.
+    #[error("not signed in")]
+    NotSignedIn,
+    /// The session no longer matches the account.
+    #[error("the session expired")]
+    SessionExpired,
+    /// The server answered `429`.
+    #[error("the server is limiting requests")]
+    RateLimited,
+    /// The server cannot be reached.
+    #[error("the server cannot be reached")]
+    Unreachable,
+    /// The server's certificate was not accepted.
+    #[error("the server's certificate was not accepted")]
+    Certificate,
+    /// The sync failed in a way the user can only retry.
+    #[error("the sync failed")]
+    Failed,
+    /// The state could not be used.
+    #[error(transparent)]
+    State(StoreError),
+}
+
+impl From<ServerFailure> for SyncError {
+    fn from(failure: ServerFailure) -> Self {
+        match failure {
+            ServerFailure::RateLimited => Self::RateLimited,
+            ServerFailure::Unreachable => Self::Unreachable,
+            ServerFailure::Certificate => Self::Certificate,
+            ServerFailure::NotUnderstood => Self::Failed,
+        }
+    }
+}
+
+impl From<TokenError> for SyncError {
+    fn from(error: TokenError) -> Self {
+        match error {
+            TokenError::NotSignedIn => Self::NotSignedIn,
+            TokenError::SessionExpired => Self::SessionExpired,
+            TokenError::Server(failure) => failure.into(),
+            TokenError::State(error) => Self::State(error),
+        }
+    }
+}
+
+/// Sync: fetch the vault, check the account key, then replace the snapshot.
+///
+/// A `401` renews the token once and fetches once more; a second `401` is
+/// [`SyncError::Failed`], and there is never a third request (`bitwarden-contracts.md` section
+/// 8). Saving is the last step, so any error leaves the previous snapshot as it was.
+///
+/// # Errors
+///
+/// [`SyncError`].
+pub fn sync<T: AccessTokenSource>(
+    tokens: &mut T,
+    server: &mut impl VaultServer<T::Token>,
+    key_check: &impl AccountKeyCheck,
+    store: &mut impl SnapshotStore,
+    clock: &impl Clock,
+) -> Result<SyncReport, SyncError> {
+    let token = tokens.current()?;
+    let fetched = match server.fetch(&token) {
+        Ok(fetched) => fetched,
+        Err(FetchError::Failure(failure)) => return Err(failure.into()),
+        Err(FetchError::Unauthorized) => {
+            drop(token);
+            let token = tokens.renew()?;
+            match server.fetch(&token) {
+                Ok(fetched) => fetched,
+                Err(FetchError::Unauthorized) => return Err(SyncError::Failed),
+                Err(FetchError::Failure(failure)) => return Err(failure.into()),
+            }
+        }
+    };
+    if !key_check
+        .is_current(fetched.account_key.as_ref())
+        .map_err(SyncError::State)?
+    {
+        return Err(SyncError::SessionExpired);
+    }
+    let snapshot = Snapshot {
+        synced_at: clock.now(),
+        folders: fetched.folders,
+        items: fetched.items,
+    };
+    store.save(&snapshot).map_err(|error| match error {
+        StoreError::Io => SyncError::Failed,
+        other => SyncError::State(other),
+    })?;
+    Ok(SyncReport {
+        items: snapshot.item_count(),
+        folders: snapshot.folder_count(),
+        synced_at: snapshot.synced_at,
+        dropped: fetched.dropped,
+    })
+}

@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use tyr_identity::{
-    CustodyError, KeyCustody, LocalState, SignOutError, StateError, account_status, sign_out,
+    CustodyError, KeyCustody, LocalState, SignOutCleanup, SignOutError, StateError, account_status,
+    sign_out,
 };
 use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, MasterPassword, ProtectedUserKey, RefreshToken, ServerUrl,
@@ -90,6 +91,25 @@ impl KeyCustody for Custody {
     }
 }
 
+struct Cleanup {
+    log: Log,
+    result: Result<(), StateError>,
+}
+
+impl SignOutCleanup for Cleanup {
+    fn forget(&mut self) -> Result<(), StateError> {
+        self.log.borrow_mut().push("forget");
+        self.result
+    }
+}
+
+fn cleanup(state: &Fake) -> Cleanup {
+    Cleanup {
+        log: Rc::clone(&state.log),
+        result: Ok(()),
+    }
+}
+
 #[test]
 fn status_has_three_answers() {
     let mut state = Fake::default();
@@ -136,8 +156,9 @@ fn sign_out_locks_before_it_deletes_and_keeps_the_account() {
         log: Rc::clone(&state.log),
         result: Ok(()),
     };
-    sign_out(&mut state, Some(&mut custody)).unwrap();
-    assert_eq!(*state.log.borrow(), ["lock", "delete"]);
+    let mut cleanup = cleanup(&state);
+    sign_out(&mut state, Some(&mut custody), &mut cleanup).unwrap();
+    assert_eq!(*state.log.borrow(), ["lock", "forget", "delete"]);
     assert!(state.session.is_none());
     assert_eq!(state.account, Some(account()));
 }
@@ -159,9 +180,11 @@ fn a_lock_error_stops_with_the_session_kept() {
             log: Rc::clone(&state.log),
             result: Err(error),
         };
-        let result = sign_out(&mut state, Some(&mut custody));
+        let mut cleanup = cleanup(&state);
+        let result = sign_out(&mut state, Some(&mut custody), &mut cleanup);
         assert_eq!(result.unwrap_err(), SignOutError::Custody(error));
         assert!(state.session.is_some());
+        // Neither the cleanup nor the deletion ran.
         assert_eq!(*state.log.borrow(), ["lock"]);
     }
 }
@@ -176,8 +199,9 @@ fn no_session_is_not_signed_in() {
         log: Rc::clone(&state.log),
         result: Ok(()),
     };
+    let mut cleanup = cleanup(&state);
     assert_eq!(
-        sign_out(&mut state, Some(&mut custody)).unwrap_err(),
+        sign_out(&mut state, Some(&mut custody), &mut cleanup).unwrap_err(),
         SignOutError::NotSignedIn
     );
     assert_eq!(*state.log.borrow(), [] as [&str; 0]);
@@ -190,7 +214,32 @@ fn without_custody_the_session_is_just_deleted() {
         session: Some(session()),
         ..Fake::default()
     };
-    sign_out(&mut state, None::<&mut Custody>).unwrap();
+    let mut cleanup = cleanup(&state);
+    sign_out(&mut state, None::<&mut Custody>, &mut cleanup).unwrap();
+    assert_eq!(*state.log.borrow(), ["forget", "delete"]);
     assert!(state.session.is_none());
     assert_eq!(state.account, Some(account()));
+}
+
+#[test]
+fn a_cleanup_error_stops_with_the_session_kept() {
+    for error in [StateError::Unsafe, StateError::Unreadable, StateError::Io] {
+        let mut state = Fake {
+            account: Some(account()),
+            session: Some(session()),
+            ..Fake::default()
+        };
+        let mut custody = Custody {
+            log: Rc::clone(&state.log),
+            result: Ok(()),
+        };
+        let mut cleanup = Cleanup {
+            log: Rc::clone(&state.log),
+            result: Err(error),
+        };
+        let result = sign_out(&mut state, Some(&mut custody), &mut cleanup);
+        assert_eq!(result.unwrap_err(), SignOutError::State(error));
+        assert!(state.session.is_some());
+        assert_eq!(*state.log.borrow(), ["lock", "forget"]);
+    }
 }

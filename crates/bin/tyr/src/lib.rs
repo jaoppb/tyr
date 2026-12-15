@@ -13,3 +13,4 @@ pub mod panic;
 pub mod preflight;
 pub mod status;
 pub mod usage;
+pub mod vault;

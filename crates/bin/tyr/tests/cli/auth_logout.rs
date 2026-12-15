@@ -4,8 +4,8 @@
 use std::fs;
 
 use crate::harness::{
-    OnLock, StateHome, assert_error, assert_valid, example, fake_agent_locking, json_of, no_socket,
-    scratch, tyr_state,
+    OnLock, StateHome, assert_error, assert_valid, example, fake_agent_locking, json_of, make_dir,
+    no_socket, scratch, tyr_state,
 };
 
 fn session_exists(home: &StateHome) -> bool {
@@ -145,4 +145,84 @@ fn an_unsafe_socket_location_warns_and_continues_without_locking() {
     );
     assert!(!session_exists(&home));
     fs::remove_dir(dir).unwrap();
+}
+
+/// A cache and a leftover temporary file, as a sync and a killed sync leave them.
+fn plant_cache(home: &StateHome) {
+    fs::write(home.state_dir().join("vault.json"), b"{}").unwrap();
+    fs::write(home.state_dir().join(".vault.json.tmp.4242"), b"{}").unwrap();
+}
+
+#[test]
+fn logout_deletes_the_cache_and_its_leftovers_and_keeps_the_account() {
+    for json in [false, true] {
+        let home = StateHome::new();
+        home.seed_logged_in();
+        plant_cache(&home);
+        let account = fs::read(home.state_dir().join("account.json")).unwrap();
+        let args: &[&str] = if json {
+            &["auth", "logout", "--json"]
+        } else {
+            &["auth", "logout"]
+        };
+        let out = tyr_state(no_socket(), home.path(), args);
+        assert_eq!(out.status.code(), Some(0));
+        let mut names: Vec<String> = fs::read_dir(home.state_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["account.json"]);
+        assert_eq!(
+            fs::read(home.state_dir().join("account.json")).unwrap(),
+            account
+        );
+    }
+}
+
+#[test]
+fn logout_without_a_cache_still_succeeds() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    assert_eq!(logout_json(no_socket(), &home).status.code(), Some(0));
+}
+
+#[test]
+fn a_lock_that_fails_keeps_the_cache_and_the_session_and_the_account() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    plant_cache(&home);
+    let account = fs::read(home.state_dir().join("account.json")).unwrap();
+    let dir = scratch();
+    let agent = fake_agent_locking(&dir, 1, OnLock::Error("internal"));
+    let out = logout_json(&dir.join("agent.sock"), &home);
+    assert_eq!(out.status.code(), Some(1));
+    assert_error(&out, "internal");
+    assert!(session_exists(&home));
+    assert!(home.state_dir().join("vault.json").exists());
+    assert!(home.state_dir().join(".vault.json.tmp.4242").exists());
+    assert_eq!(
+        fs::read(home.state_dir().join("account.json")).unwrap(),
+        account
+    );
+    agent.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_cache_that_cannot_be_deleted_keeps_the_session_so_logout_can_run_again() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    // A directory the cache's name cannot be unlinked from.
+    let cache = home.state_dir().join("vault.json");
+    make_dir(&cache);
+    fs::write(cache.join("keep"), b"x").unwrap();
+    let out = logout_json(no_socket(), &home);
+    assert_eq!(out.status.code(), Some(1));
+    assert_error(&out, "internal");
+    assert!(session_exists(&home));
+    // Once the obstacle is gone, the logout goes through.
+    fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(logout_json(no_socket(), &home).status.code(), Some(0));
+    assert!(!session_exists(&home));
 }

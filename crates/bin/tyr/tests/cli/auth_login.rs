@@ -5,7 +5,7 @@
 //! Synthetic values only (`TM-LEAK-7`).
 
 #[path = "../../../../adapters/api/tests/support/mock.rs"]
-mod mock;
+pub mod mock;
 #[path = "../../../../keyring/app/tests/support/mod.rs"]
 mod vectors;
 

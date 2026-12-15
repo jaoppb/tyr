@@ -270,17 +270,21 @@ Top-level keys (observed, `camelCase`): `object`, `profile`, `folders`, `ciphers
 `policies`, `policiesNew`, `sends`, `domains`, `userDecryption`. `v0.1.0` reads only `profile`,
 `folders` and `ciphers`.
 
-Needed from `profile`: `key` (the protected user key, identical to the token response `Key`),
-`email`, `id`. Needed from each folder: `id`, `name` (encrypted), `revisionDate`.
+Needed from `profile`: `key` only (the protected user key, identical to the token response
+`Key`); `email` and `id` are not read. Needed from each folder: `id`, `name` (encrypted),
+`revisionDate`.
 
 Needed from each cipher:
 
-- `id`, `type` (1 = login), `organizationId`, `folderId`, `deletedDate`, `revisionDate`,
-  `reprompt`, `favorite`
+- `id`, `type` (1 = login), `organizationId`, `folderId`, `deletedDate`, `revisionDate`
 - `key`: the optional wrapped item key (section 10.5), a type 2 cipherstring or `null`
 - `name`, `notes` (encrypted, may be `null`)
 - `login` with `username`, `password`, `totp` (all encrypted, may be `null`) and `uris`, an
-  array of objects with `uri` (encrypted) and `match`
+  array of objects with `uri` (encrypted)
+
+`favorite`, `reprompt` and `uris[].match` are read by nobody in `v0.1.0`: the cache does not keep
+them (`local-state.md` section 3), so `tyr item get` shows a reprompt-protected item like any
+other.
 
 What is skipped, without error: any cipher whose `type` is not 1, any cipher whose
 `organizationId` is not `null`, any cipher whose `deletedDate` is not `null`, and every other
@@ -293,6 +297,44 @@ created through its import tool. So in practice every cipher `v0.1.0` meets carr
 
 Sources: `VW:src/api/core/ciphers.rs` (`sync`), `VW:src/db/models/cipher.rs` (cipher JSON),
 `VW:src/db/models/folder.rs` (folder JSON).
+
+### 9.1 Client handling of `/sync`
+
+How `tyr` reads section 9 (decided in #35). As in section 8.1, an answer is classified by status
+and structure, never by message text.
+
+- **Request**: `GET /api/sync?excludeDomains=true`, `Authorization: Bearer <access token>` (the
+  header value is built in a zeroizing buffer), the headers of section 8.1, no body and no
+  `Bitwarden-Client-*` header. The client configuration is the one of section 8.1: no redirect, no
+  proxy, 30-second timeout, the bundled roots and then the account's CA file.
+- **Limit**: the answer is read up to 64 MiB; every other answer keeps its 1 MiB limit.
+
+| Answer | Result |
+| :-- | :-- |
+| `200`, a JSON object with arrays `folders` and `ciphers` | fetched |
+| `401` | unauthorized: refresh once, retry once, then `sync_failed` (section 8) |
+| `429` | rate limited |
+| connection, DNS or timeout failure | unreachable |
+| TLS or certificate failure, unusable CA file | certificate not accepted |
+| anything else: 3xx, `400`, `403`, `404`, `5xx`, not JSON, a missing array, a known field of the wrong JSON type, over 64 MiB | not understood |
+
+- **Skip rules** (silent, not counted): a cipher whose `type` is not 1, whose `organizationId` is
+  not `null`, or whose `deletedDate` is not `null`. A skipped cipher's other fields are not
+  examined.
+- **Drop rule** (counted): a kept cipher, or a folder, with a field `tyr` cannot hold is left out
+  and the others are kept. Such a field is an `id` or `folderId` that is not a UUID, a `null` or
+  missing `name`, an unusable `revisionDate`, or any cipherstring that does not parse as type 2
+  (`key`, `name`, `notes`, `login.username`, `login.password`, `login.totp`, a `uris[].uri`).
+  `tyr vault sync` reports the count and nothing that identifies the entry.
+- **Tolerated**: `login: null` or `uris: null` on a login item (kept, with no login fields or no
+  URIs); a URI entry whose `uri` is `null` (that entry only is left out, not counted); a missing
+  optional key reads as `null`; unknown fields are ignored.
+- **`profile.key`**: read when it parses as a type 2 cipherstring, else treated as absent. The
+  sync is accepted only when it equals the session's protected user key, compared as wire text:
+  a different, missing or unparsable value means the session no longer matches the account
+  (`session_expired`), and nothing is written. `tyr` does not adopt a changed key.
+- **Wire names** (`cipher`, `organizationId`, ...) stay inside `tyr-api`; nothing of a body or a
+  header is logged.
 
 ## 10. Key hierarchy
 
