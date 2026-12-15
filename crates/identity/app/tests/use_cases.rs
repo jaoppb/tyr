@@ -4,12 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use tyr_identity::{
-    CustodyError, KeyCustody, LocalState, SignOutCleanup, SignOutError, StateError, account_status,
-    sign_out,
+    CredentialPrompt, CustodyError, KeyCustody, LocalState, PromptError, SignOutCleanup,
+    SignOutError, StateError, UnlockError, account_status, sign_out, unlock,
 };
 use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, MasterPassword, ProtectedUserKey, RefreshToken, ServerUrl,
-    Session,
+    Session, TotpCode,
 };
 
 const KEY: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -242,4 +242,169 @@ fn a_cleanup_error_stops_with_the_session_kept() {
         assert!(state.session.is_some());
         assert_eq!(*state.log.borrow(), ["lock", "forget"]);
     }
+}
+
+struct Prompt {
+    log: Log,
+    result: Result<(), PromptError>,
+}
+
+impl CredentialPrompt for Prompt {
+    fn email(&mut self) -> Result<String, PromptError> {
+        Err(PromptError::Failed)
+    }
+    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+        self.log.borrow_mut().push("ask");
+        self.result
+            .map(|()| MasterPassword::new(b"sentinel-password".to_vec()))
+    }
+    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+        Err(PromptError::Failed)
+    }
+}
+
+/// A keeper that records what the handover received.
+struct Keeper {
+    log: Log,
+    result: Result<(), CustodyError>,
+    seen: Option<(Vec<u8>, String, KdfParams, String)>,
+}
+
+impl KeyCustody for Keeper {
+    fn unlock(
+        &mut self,
+        password: &MasterPassword,
+        email: &Email,
+        kdf: &KdfParams,
+        protected_key: &ProtectedUserKey,
+    ) -> Result<(), CustodyError> {
+        self.log.borrow_mut().push("unlock");
+        self.seen = Some((
+            password.expose_bytes().to_vec(),
+            email.as_str().to_owned(),
+            *kdf,
+            protected_key.to_wire(),
+        ));
+        self.result
+    }
+    fn lock(&mut self) -> Result<(), CustodyError> {
+        Err(CustodyError::Failed)
+    }
+}
+
+fn keeper(state: &Fake, result: Result<(), CustodyError>) -> Keeper {
+    Keeper {
+        log: Rc::clone(&state.log),
+        result,
+        seen: None,
+    }
+}
+
+fn prompt(state: &Fake, result: Result<(), PromptError>) -> Prompt {
+    Prompt {
+        log: Rc::clone(&state.log),
+        result,
+    }
+}
+
+fn signed_in() -> Fake {
+    Fake {
+        account: Some(account()),
+        session: Some(session()),
+        ..Fake::default()
+    }
+}
+
+#[test]
+fn unlock_hands_over_the_prompted_password_and_the_sessions_key() {
+    let state = signed_in();
+    let mut keeper = keeper(&state, Ok(()));
+    unlock(&state, &mut keeper, &mut prompt(&state, Ok(()))).unwrap();
+    assert_eq!(*state.log.borrow(), ["ask", "unlock"]);
+    let (password, email, kdf, key) = keeper.seen.unwrap();
+    assert_eq!(password, b"sentinel-password");
+    assert_eq!(email, "user@example.test");
+    assert_eq!(kdf, KdfParams::Pbkdf2 { iterations: 1 });
+    assert_eq!(key, KEY);
+}
+
+#[test]
+fn unlock_not_signed_in_asks_and_calls_nothing() {
+    for state in [
+        Fake::default(),
+        Fake {
+            account: Some(account()),
+            ..Fake::default()
+        },
+    ] {
+        let mut keeper = keeper(&state, Ok(()));
+        let error = unlock(&state, &mut keeper, &mut prompt(&state, Ok(()))).unwrap_err();
+        assert_eq!(error, UnlockError::NotSignedIn);
+        assert!(state.log.borrow().is_empty());
+    }
+}
+
+#[test]
+fn unlock_a_session_without_an_account_is_unreadable() {
+    let state = Fake {
+        session: Some(session()),
+        ..Fake::default()
+    };
+    let mut keeper = keeper(&state, Ok(()));
+    let error = unlock(&state, &mut keeper, &mut prompt(&state, Ok(()))).unwrap_err();
+    assert_eq!(error, UnlockError::State(StateError::Unreadable));
+    assert!(state.log.borrow().is_empty());
+}
+
+#[test]
+fn unlock_state_errors_pass_through() {
+    for failure in [StateError::Unsafe, StateError::Unreadable, StateError::Io] {
+        let state = Fake {
+            fail_load: Some(failure),
+            ..Fake::default()
+        };
+        let mut keeper = keeper(&state, Ok(()));
+        let error = unlock(&state, &mut keeper, &mut prompt(&state, Ok(()))).unwrap_err();
+        assert_eq!(error, UnlockError::State(failure));
+        assert!(state.log.borrow().is_empty());
+    }
+}
+
+#[test]
+fn unlock_prompt_errors_skip_the_handover() {
+    for failure in [
+        PromptError::Unavailable,
+        PromptError::Cancelled,
+        PromptError::TooLong,
+        PromptError::Failed,
+    ] {
+        let state = signed_in();
+        let mut keeper = keeper(&state, Ok(()));
+        let error = unlock(&state, &mut keeper, &mut prompt(&state, Err(failure))).unwrap_err();
+        assert_eq!(error, UnlockError::Prompt(failure));
+        assert_eq!(*state.log.borrow(), ["ask"]);
+    }
+}
+
+#[test]
+fn unlock_custody_errors_pass_through_as_they_are() {
+    for failure in [
+        CustodyError::Unavailable,
+        CustodyError::WrongPassword,
+        CustodyError::Unsupported,
+        CustodyError::Failed,
+    ] {
+        let state = signed_in();
+        let mut keeper = keeper(&state, Err(failure));
+        let error = unlock(&state, &mut keeper, &mut prompt(&state, Ok(()))).unwrap_err();
+        assert_eq!(error, UnlockError::Custody(failure));
+    }
+}
+
+#[test]
+fn unlock_does_not_write_the_state() {
+    let state = signed_in();
+    let mut keeper = keeper(&state, Ok(()));
+    unlock(&state, &mut keeper, &mut prompt(&state, Ok(()))).unwrap();
+    assert!(!state.log.borrow().contains(&"delete"));
 }

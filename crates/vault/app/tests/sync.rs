@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, Clock, FetchError, Fetched, ServerFailure, SnapshotStore,
-    StoreError, SyncError, SyncReport, TokenError, VaultServer, sync,
+    StoreError, SyncError, SyncReport, TokenError, VaultServer, last_sync, sync,
 };
 use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
 
@@ -355,4 +355,48 @@ fn an_error_leaves_the_previous_snapshot_as_it_was() {
     let mut server = Server::new(vec![Err(FetchError::Failure(ServerFailure::Unreachable))]);
     run(&mut Tokens::default(), &mut server, Ok(true), &mut store).unwrap_err();
     assert_eq!(store.load().unwrap(), before);
+}
+
+fn snapshot_at(secs: u64) -> Snapshot {
+    Snapshot {
+        synced_at: SyncTime::from_unix_secs(secs).unwrap(),
+        folders: Vec::new(),
+        items: Vec::new(),
+    }
+}
+
+struct Failing(StoreError);
+
+impl SnapshotStore for Failing {
+    fn load(&self) -> Result<Option<Snapshot>, StoreError> {
+        Err(self.0)
+    }
+    fn save(&mut self, _: &Snapshot) -> Result<(), StoreError> {
+        Err(self.0)
+    }
+    fn delete(&mut self) -> Result<(), StoreError> {
+        Err(self.0)
+    }
+}
+
+#[test]
+fn last_sync_is_none_without_a_snapshot() {
+    assert_eq!(last_sync(&Store::default()).unwrap(), None);
+}
+
+#[test]
+fn last_sync_is_the_snapshots_time() {
+    let store = Store::default();
+    store.saved.borrow_mut().push(snapshot_at(1_700_000_000));
+    assert_eq!(
+        last_sync(&store).unwrap(),
+        Some(SyncTime::from_unix_secs(1_700_000_000).unwrap())
+    );
+}
+
+#[test]
+fn last_sync_returns_the_stores_error() {
+    for error in [StoreError::Unsafe, StoreError::Unreadable, StoreError::Io] {
+        assert_eq!(last_sync(&Failing(error)).unwrap_err(), error);
+    }
 }

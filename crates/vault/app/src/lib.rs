@@ -146,6 +146,15 @@ pub trait SnapshotStore {
     fn delete(&mut self) -> Result<(), StoreError>;
 }
 
+/// The time of the last sync, or `None` when there is no snapshot.
+///
+/// # Errors
+///
+/// [`StoreError`] when the snapshot is unsafe, unreadable or cannot be read.
+pub fn last_sync(store: &impl SnapshotStore) -> Result<Option<SyncTime>, StoreError> {
+    Ok(store.load()?.map(|snapshot| snapshot.synced_at))
+}
+
 /// The time.
 pub trait Clock {
     /// Now, in whole seconds.
