@@ -1086,6 +1086,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-identity"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tyr-cipherstring",
+ "tyr-identity-domain",
+]
+
+[[package]]
+name = "tyr-identity-domain"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tyr-cipherstring",
+ "zeroize",
+]
+
+[[package]]
 name = "tyr-ipc"
 version = "0.0.0"
 dependencies = [
@@ -1113,6 +1131,21 @@ version = "0.0.0"
 dependencies = [
  "thiserror",
  "tyr-crypto",
+]
+
+[[package]]
+name = "tyr-store"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tyr-cipherstring",
+ "tyr-identity",
+ "tyr-identity-domain",
+ "zeroize",
 ]
 
 [[package]]

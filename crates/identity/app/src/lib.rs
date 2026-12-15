@@ -1,0 +1,143 @@
+//! Identity use cases and ports: report the account, sign out.
+//!
+//! Pure: no I/O. Every port is a blocking trait; the adapters (`tyr-store`, `tyr-agent-client`)
+//! implement them. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
+
+use thiserror::Error;
+use tyr_identity_domain::{Account, Session};
+
+/// Why the local state could not be used. Carries no path and no content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum StateError {
+    /// A directory or file has the wrong type, owner or permissions (`TM-DISK-5`, `TM-DISK-7`).
+    #[error("the local state has unsafe ownership or permissions")]
+    Unsafe,
+    /// The content is not what `local-state.md` defines, or there is no usable directory.
+    #[error("the local state is unreadable")]
+    Unreadable,
+    /// An I/O failure.
+    #[error("the local state could not be read or written")]
+    Io,
+}
+
+/// Where the account and the session are kept.
+pub trait LocalState {
+    /// The account, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the state is unsafe, unreadable or cannot be read.
+    fn load_account(&self) -> Result<Option<Account>, StateError>;
+
+    /// The session, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the state is unsafe, unreadable or cannot be read.
+    fn load_session(&self) -> Result<Option<Session>, StateError>;
+
+    /// Replace the account.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when it cannot be written.
+    fn save_account(&mut self, account: &Account) -> Result<(), StateError>;
+
+    /// Replace the session.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when it cannot be written.
+    fn save_session(&mut self, session: &Session) -> Result<(), StateError>;
+
+    /// Delete the session; the account stays. A missing session is fine.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when it cannot be deleted.
+    fn delete_session(&mut self) -> Result<(), StateError>;
+}
+
+/// Why the key's keeper could not be told to take or drop the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum CustodyError {
+    /// The keeper does not answer.
+    #[error("the key keeper is unavailable")]
+    Unavailable,
+    /// The master password was wrong.
+    #[error("wrong master password")]
+    WrongPassword,
+    /// The keeper does not support the account's key derivation.
+    #[error("the key derivation is not supported")]
+    Unsupported,
+    /// Any other failure.
+    #[error("the key keeper failed")]
+    Failed,
+}
+
+/// Key handover: telling the keeper of the user key to take or drop it.
+pub trait KeyCustody {
+    /// Drop the key.
+    ///
+    /// # Errors
+    ///
+    /// [`CustodyError`] when the keeper cannot confirm it dropped the key.
+    fn lock(&mut self) -> Result<(), CustodyError>;
+}
+
+/// What `auth status` reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountStatus {
+    /// Whether a session exists.
+    pub logged_in: bool,
+    /// The account, kept across logout.
+    pub account: Option<Account>,
+}
+
+/// Report the account and whether it is logged in. A session without an account is unreadable.
+///
+/// # Errors
+///
+/// [`StateError`] from the state; [`StateError::Unreadable`] for a session without an account.
+pub fn account_status(state: &impl LocalState) -> Result<AccountStatus, StateError> {
+    let account = state.load_account()?;
+    let logged_in = state.load_session()?.is_some();
+    if logged_in && account.is_none() {
+        return Err(StateError::Unreadable);
+    }
+    Ok(AccountStatus { logged_in, account })
+}
+
+/// Why signing out failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SignOutError {
+    /// There is no session.
+    #[error("not signed in")]
+    NotSignedIn,
+    /// The state could not be used.
+    #[error(transparent)]
+    State(#[from] StateError),
+    /// The key could not be dropped; nothing was deleted.
+    #[error(transparent)]
+    Custody(#[from] CustodyError),
+}
+
+/// Sign out: with a `custody`, lock first and stop on its error with nothing deleted; then delete
+/// the session. The account is never touched (`TM-MEM-4`).
+///
+/// # Errors
+///
+/// [`SignOutError::NotSignedIn`] with no session; the lock error; the state error.
+pub fn sign_out(
+    state: &mut impl LocalState,
+    custody: Option<&mut impl KeyCustody>,
+) -> Result<(), SignOutError> {
+    if state.load_session()?.is_none() {
+        return Err(SignOutError::NotSignedIn);
+    }
+    if let Some(custody) = custody {
+        custody.lock()?;
+    }
+    state.delete_session()?;
+    Ok(())
+}
