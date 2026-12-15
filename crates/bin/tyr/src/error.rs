@@ -234,6 +234,8 @@ fixed! {
     /// The state directory or a file in it fails the ownership and mode rules (`TM-DISK-5`,
     /// `TM-DISK-7`).
     state_unsafe => Internal, "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
+    /// The process could not disable its core dumps (`TM-MEM-11`).
+    core_dumps_on => Internal, "cannot disable core dumps";
     /// The state is corrupt, of another version, or has no usable directory.
     state_unreadable => Internal, "the tyr state is unreadable. Remove the state directory and log in again.";
 }

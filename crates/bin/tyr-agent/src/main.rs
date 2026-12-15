@@ -52,6 +52,11 @@ fn init_logging(default: LevelFilter) {
 }
 
 fn main() -> ExitCode {
+    // Before anything else: no argument parsing, logging, runtime, socket or directory yet. No
+    // flag, variable or build turns this off (`TM-MEM-6`, `TM-MEM-7`).
+    if let Err(error) = harden() {
+        return fail(error.message());
+    }
     let args = Args::parse();
     init_logging(LevelFilter::INFO);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -81,6 +86,10 @@ async fn run(args: Args) -> ExitCode {
         Ok(server) => server,
         Err(error) => return fail(&error.to_string()),
     };
+    // Still locked and not yet serving: the slot that will hold the user key is protected once
+    // (`TM-MEM-9`, `TM-MEM-10`); a failure warns and the agent goes on.
+    let pages = server.with_key_memory(tyr_hardening::protect_pages);
+    log_hardening(pages);
     tracing::info!(socket = %socket.display(), "listening, locked");
     server
         .serve(async {
@@ -94,6 +103,43 @@ async fn run(args: Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// A hardening step that must succeed for the agent to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HardenFailure {
+    CoreDumps,
+    Inspection,
+}
+
+impl HardenFailure {
+    const fn message(self) -> &'static str {
+        match self {
+            Self::CoreDumps => "cannot disable core dumps",
+            Self::Inspection => "cannot deny debugger attach",
+        }
+    }
+}
+
+/// Disable core dumps, then deny inspection. The OS error text is not kept (`TM-LEAK-1`).
+fn harden() -> Result<(), HardenFailure> {
+    tyr_hardening::disable_core_dumps().map_err(|_| HardenFailure::CoreDumps)?;
+    tyr_hardening::deny_inspection().map_err(|_| HardenFailure::Inspection)
+}
+
+/// The start-up line and, for each page protection that failed, one warning.
+fn log_hardening(pages: tyr_hardening::PageProtection) {
+    if pages.mlock == tyr_hardening::Outcome::Failed {
+        tracing::warn!("mlock of the key pages failed; they may reach swap");
+    }
+    if pages.dont_dump == tyr_hardening::Outcome::Failed {
+        tracing::warn!("MADV_DONTDUMP of the key pages failed");
+    }
+    tracing::info!(
+        "hardening: core_dumps=off inspection=denied mlock={} dontdump={}",
+        pages.mlock.as_str(),
+        pages.dont_dump.as_str()
+    );
+}
+
 fn fail(message: &str) -> ExitCode {
     eprintln!("tyr-agent: {message}");
     ExitCode::FAILURE
@@ -102,6 +148,18 @@ fn fail(message: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_hardening_failure_has_its_fixed_message() {
+        assert_eq!(
+            HardenFailure::CoreDumps.message(),
+            "cannot disable core dumps"
+        );
+        assert_eq!(
+            HardenFailure::Inspection.message(),
+            "cannot deny debugger attach"
+        );
+    }
 
     #[test]
     fn the_minimum_of_one_second_applies_after_parsing() {
