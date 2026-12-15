@@ -16,7 +16,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-tyr-cipherstring.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true
 ureq.workspace = true

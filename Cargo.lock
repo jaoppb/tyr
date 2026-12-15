@@ -1408,7 +1408,6 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
- "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
  "ureq",
