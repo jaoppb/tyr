@@ -1019,6 +1019,8 @@ dependencies = [
  "thiserror",
  "tokio",
  "tyr-agent-server",
+ "tyr-identity",
+ "tyr-identity-domain",
  "tyr-ipc",
  "tyr-keyring",
  "tyr-keyring-domain",

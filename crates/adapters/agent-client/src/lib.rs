@@ -5,6 +5,7 @@
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
 //! caller owns the password and drops it (`TM-MEM-12`).
 
+mod blocking;
 mod split;
 
 use std::future::Future;
@@ -23,6 +24,7 @@ use tyr_ipc::{
     encode_unlock, socket_dir,
 };
 
+pub use blocking::BlockingAgent;
 pub use tyr_ipc::{DecryptGroup, ErrorBody, ItemAnswer, LockState, SecretBytes, SecretText};
 
 /// Time allowed to connect, and for each response.
