@@ -9,7 +9,7 @@ mod line;
 mod stdin;
 mod terminal;
 
-pub use stdin::{NoPrompt, Stdin};
+pub use stdin::{Fd0, NoPrompt, Stdin};
 pub use terminal::Terminal;
 
 /// The longest line accepted, in bytes. A longer one is [`tyr_identity::PromptError::TooLong`].

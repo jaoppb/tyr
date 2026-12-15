@@ -6,6 +6,7 @@
 //! the output with [`harness::assert_valid`] against a `$defs` entry of
 //! `docs/architecture/cli-output.schema.json`.
 
+mod auth_login;
 mod auth_logout;
 mod auth_status;
 mod errors;

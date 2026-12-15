@@ -15,7 +15,9 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_agent_client::{ConnectError, RequestError};
-use tyr_identity::{CustodyError, SignOutError, StateError};
+use tyr_identity::{
+    CustodyError, PromptError, RefreshError, ServerError, SignInError, SignOutError, StateError,
+};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,11 +59,15 @@ pub enum ErrorCode {
     AgentVersionMismatch,
     /// The item has no such field.
     FieldAbsent,
+    /// The server is limiting sign-in attempts.
+    RateLimited,
+    /// The user cancelled at a prompt (Ctrl-C).
+    Cancelled,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -80,6 +86,8 @@ impl ErrorCode {
         Self::AgentUnavailable,
         Self::AgentVersionMismatch,
         Self::FieldAbsent,
+        Self::RateLimited,
+        Self::Cancelled,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -92,13 +100,14 @@ impl ErrorCode {
             Self::VaultLocked => 4,
             Self::WrongPassword | Self::WrongTotpCode | Self::UnsupportedTwoFactor => 5,
             Self::SessionExpired => 6,
-            Self::ServerUnreachable | Self::SyncFailed => 7,
+            Self::ServerUnreachable | Self::RateLimited | Self::SyncFailed => 7,
             Self::NoMatch => 8,
             Self::AmbiguousMatch => 9,
             Self::PromptRequired => 10,
             Self::AgentUnavailable => 11,
             Self::AgentVersionMismatch => 12,
             Self::FieldAbsent => 13,
+            Self::Cancelled => 130,
         }
     }
 }
@@ -202,6 +211,26 @@ fixed! {
     agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it and start it again: tyr-agent";
     /// The item has no such field.
     field_absent => FieldAbsent, "the item has no such field. Run: tyr item get <item>";
+    /// The server is limiting sign-in attempts.
+    rate_limited => RateLimited, "the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login";
+    /// The user cancelled at a prompt.
+    cancelled => Cancelled, "cancelled.";
+    /// A line typed or piped is longer than the limit.
+    input_too_long => Usage, "the input line is too long.";
+    /// `--server` is not an accepted URL.
+    server_url_invalid => Usage, "--server must be an https URL (http is accepted for localhost only). Run: tyr auth login --help";
+    /// `--email` is not an email address.
+    email_invalid => Usage, "--email must be an email address. Run: tyr auth login --help";
+    /// `--ca-file` is not a usable PEM file.
+    ca_file_invalid => Usage, "--ca-file must be a PEM file with at least one certificate. Run: tyr auth login --help";
+    /// A first login has no server.
+    server_required => Usage, "--server is required on the first login. Run: tyr auth login --help";
+    /// The server cannot be reached while logging in.
+    login_unreachable => ServerUnreachable, "cannot reach the server. Check the network and --server, then run: tyr auth login";
+    /// The server's certificate was not accepted.
+    certificate_rejected => ServerUnreachable, "the server's certificate was not accepted. For a private CA run: tyr auth login --ca-file <PATH>";
+    /// The server's answer is not one `tyr` understands.
+    answer_not_understood => ServerUnreachable, "the server answered something tyr does not understand. Check --server, then run: tyr auth login";
     /// The state directory or a file in it fails the ownership and mode rules (`TM-DISK-5`,
     /// `TM-DISK-7`).
     state_unsafe => Internal, "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
@@ -382,6 +411,58 @@ pub fn from_sign_out_error(error: SignOutError) -> CliError {
         SignOutError::NotSignedIn => CliError::not_logged_in(),
         SignOutError::State(error) => from_state_error(error),
         SignOutError::Custody(error) => from_custody_error(error),
+    }
+}
+
+/// Map a failure to ask for a value to an error. What was typed is never forwarded.
+#[must_use]
+pub fn from_prompt_error(error: PromptError) -> CliError {
+    match error {
+        PromptError::Unavailable => CliError::prompt_required(),
+        PromptError::Cancelled => CliError::cancelled(),
+        PromptError::TooLong => CliError::input_too_long(),
+        PromptError::Failed => CliError::internal(),
+    }
+}
+
+/// Map a failure of the server to an error at login. The server's text is never forwarded.
+#[must_use]
+pub fn from_server_error(error: ServerError) -> CliError {
+    match error {
+        ServerError::RateLimited => CliError::rate_limited(),
+        ServerError::Unreachable => CliError::login_unreachable(),
+        ServerError::Certificate => CliError::certificate_rejected(),
+        // A `400` is read by the use case; one that reaches here has no known meaning.
+        ServerError::Rejected | ServerError::NotUnderstood => CliError::answer_not_understood(),
+    }
+}
+
+/// Map a failed sign-in to an error.
+#[must_use]
+pub fn from_sign_in_error(error: SignInError) -> CliError {
+    match error {
+        SignInError::AlreadySignedIn => CliError::already_logged_in(),
+        SignInError::ServerRequired => CliError::server_required(),
+        SignInError::InvalidEmail => CliError::email_invalid(),
+        SignInError::State(error) => from_state_error(error),
+        SignInError::Prompt(error) => from_prompt_error(error),
+        SignInError::Server(error) => from_server_error(error),
+        SignInError::WrongPassword => CliError::wrong_password(),
+        SignInError::WrongTotpCode => CliError::wrong_totp_code(),
+        SignInError::UnsupportedSecondFactor => CliError::unsupported_two_factor(),
+        SignInError::KeyRejected => CliError::internal(),
+        SignInError::Custody(error) => from_custody_error(error),
+    }
+}
+
+/// Map a failed token refresh to an error (used by `vault sync`, #35).
+#[must_use]
+pub fn from_refresh_error(error: RefreshError) -> CliError {
+    match error {
+        RefreshError::NotSignedIn => CliError::not_logged_in(),
+        RefreshError::SessionExpired => CliError::session_expired(),
+        RefreshError::Server(error) => from_server_error(error),
+        RefreshError::State(error) => from_state_error(error),
     }
 }
 

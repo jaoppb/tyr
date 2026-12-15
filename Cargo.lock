@@ -1438,9 +1438,14 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tyr-agent-client",
+ "tyr-agent-server",
+ "tyr-api",
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-ipc",
+ "tyr-keyring",
+ "tyr-keyring-domain",
+ "tyr-prompt",
  "tyr-store",
 ]
 
@@ -1527,6 +1532,7 @@ dependencies = [
 name = "tyr-store"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.4.4",
  "rustix",
  "serde",
  "serde_json",
