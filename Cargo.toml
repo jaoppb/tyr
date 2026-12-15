@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/kernel/cipherstring",
+    "crates/kernel/crypto",
     "crates/adapters/ipc",
     "crates/adapters/agent-server",
     "crates/adapters/agent-client",
@@ -21,18 +23,29 @@ publish = false
 # Every external crate is declared here once, pinned exactly. Members opt in with
 # `workspace = true` and enable only the features they use.
 [workspace.dependencies]
+aes = { version = "=0.9.4", default-features = false }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+base64ct = { version = "=1.8.3", default-features = false, features = ["alloc"] }
+cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
 clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false }
+pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
 serde = { version = "=1.0.230", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+sha2 = { version = "=0.11.3", default-features = false }
+subtle = { version = "=2.6.1", default-features = false }
 thiserror = { version = "=2.0.21", default-features = false }
 tokio = { version = "=1.54.2", default-features = false }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 # The workspace's own crates.
 tyr-agent-client = { path = "crates/adapters/agent-client" }
 tyr-agent-server = { path = "crates/adapters/agent-server" }
+tyr-cipherstring = { path = "crates/kernel/cipherstring" }
 tyr-ipc = { path = "crates/adapters/ipc" }
 tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }
@@ -49,3 +62,20 @@ cargo = { level = "deny", priority = -1 }
 # Transitive dependencies pull duplicate versions the workspace cannot control; cargo-deny reports
 # them as warnings instead.
 multiple_crate_versions = "allow"
+
+# The vectors run the full KDF parameters (650,000 PBKDF2 iterations, Argon2id at 32 MiB) on every
+# `just test`; unoptimised hashing makes that many times slower, so optimise these crates in dev.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.cbc]
+opt-level = 3
