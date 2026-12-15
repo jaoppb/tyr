@@ -17,6 +17,7 @@ use serde::Serialize;
 use tyr_agent_client::{ConnectError, RequestError};
 use tyr_identity::{
     CustodyError, PromptError, RefreshError, ServerError, SignInError, SignOutError, StateError,
+    UnlockError,
 };
 use tyr_vault::{StoreError, SyncError};
 
@@ -422,6 +423,17 @@ pub fn from_sign_out_error(error: SignOutError) -> CliError {
         SignOutError::NotSignedIn => CliError::not_logged_in(),
         SignOutError::State(error) => from_state_error(error),
         SignOutError::Custody(error) => from_custody_error(error),
+    }
+}
+
+/// Map a failed unlock to an error.
+#[must_use]
+pub fn from_unlock_error(error: UnlockError) -> CliError {
+    match error {
+        UnlockError::NotSignedIn => CliError::not_logged_in(),
+        UnlockError::State(error) => from_state_error(error),
+        UnlockError::Prompt(error) => from_prompt_error(error),
+        UnlockError::Custody(error) => from_custody_error(error),
     }
 }
 

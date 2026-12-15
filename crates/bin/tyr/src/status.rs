@@ -1,11 +1,16 @@
-//! `tyr vault status`: the one command of this slice. It never fails because the agent is
-//! absent or incompatible; that is its answer.
+//! `tyr vault status` (`cli-surface.md` section 3.7). It reads the local state first (the last
+//! sync), then the agent. It never fails because the agent is absent or incompatible; that is
+//! its answer.
 
 use std::io::Write;
 
 use tyr_agent_client::{Agent, ConnectError, RequestError, Unavailable};
 
-use crate::error::{CliError, from_connect_error, from_request_error};
+use tyr_store::StateDir;
+
+use crate::error::{
+    CliError, from_connect_error, from_request_error, from_state_error, from_store_error,
+};
 use crate::globals::Globals;
 use crate::output::{AgentState, VaultStatus, warn};
 
@@ -13,12 +18,17 @@ use crate::output::{AgentState, VaultStatus, warn};
 ///
 /// # Errors
 ///
-/// `internal` when the runtime cannot start, the agent breaks the protocol or stdout fails.
+/// `internal` (`state_unsafe`, `state_unreadable`) when the state or the cache is unsafe or
+/// unreadable, before the agent is contacted; `internal` when the runtime cannot start, the agent breaks the protocol or stdout fails.
 pub fn vault_status(
     globals: Globals,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
+    let state = StateDir::from_env().map_err(from_state_error)?;
+    let last_sync = tyr_vault::last_sync(&state)
+        .map_err(from_store_error)?
+        .map(|time| time.to_rfc3339());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -29,9 +39,9 @@ pub fn vault_status(
     let socket = tyr_ipc::socket_path_from_env();
     let status = match runtime.block_on(Agent::connect(&socket)) {
         Ok(mut agent) => match runtime.block_on(agent.status()) {
-            Ok(status) => VaultStatus::reachable(status.state, status.idle_timeout_secs),
+            Ok(status) => VaultStatus::reachable(status.state, status.idle_timeout_secs, last_sync),
             Err(RequestError::Timeout | RequestError::Closed) => {
-                VaultStatus::without_agent(AgentState::Unreachable)
+                VaultStatus::without_agent(AgentState::Unreachable, last_sync)
             }
             Err(error) => {
                 tracing::debug!(%error, "request error");
@@ -46,10 +56,10 @@ pub fn vault_status(
                     stderr,
                 );
             }
-            VaultStatus::without_agent(AgentState::Unreachable)
+            VaultStatus::without_agent(AgentState::Unreachable, last_sync)
         }
         Err(ConnectError::VersionMismatch { .. }) => {
-            VaultStatus::without_agent(AgentState::Incompatible)
+            VaultStatus::without_agent(AgentState::Incompatible, last_sync)
         }
         Err(error @ ConnectError::Protocol(_)) => {
             tracing::debug!(%error, "protocol error");

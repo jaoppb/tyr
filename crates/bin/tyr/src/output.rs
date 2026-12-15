@@ -34,30 +34,34 @@ pub struct VaultStatus {
     agent: AgentState,
     state: Option<LockState>,
     idle_timeout_secs: Option<u64>,
-    /// Always null in this slice: no cache exists yet.
+    /// The cache's `synced_at`, RFC 3339 UTC; null when there is no cache.
     last_sync: Option<String>,
 }
 
 impl VaultStatus {
     /// A reachable agent and its answer.
     #[must_use]
-    pub const fn reachable(state: LockState, idle_timeout_secs: u64) -> Self {
+    pub const fn reachable(
+        state: LockState,
+        idle_timeout_secs: u64,
+        last_sync: Option<String>,
+    ) -> Self {
         Self {
             agent: AgentState::Reachable,
             state: Some(state),
             idle_timeout_secs: Some(idle_timeout_secs),
-            last_sync: None,
+            last_sync,
         }
     }
 
     /// No agent answer: only why.
     #[must_use]
-    pub const fn without_agent(agent: AgentState) -> Self {
+    pub const fn without_agent(agent: AgentState, last_sync: Option<String>) -> Self {
         Self {
             agent,
             state: None,
             idle_timeout_secs: None,
-            last_sync: None,
+            last_sync,
         }
     }
 
@@ -79,7 +83,46 @@ impl VaultStatus {
             writeln!(out, "state: {state}")?;
             writeln!(out, "idle timeout: {secs}s")?;
         }
-        writeln!(out, "last sync: never")
+        match &self.last_sync {
+            Some(time) => writeln!(out, "last sync: {time}"),
+            None => writeln!(out, "last sync: never"),
+        }
+    }
+}
+
+/// The `vault_unlock` document.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct VaultUnlock;
+
+impl VaultUnlock {
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, r#"{{"state":"unlocked"}}"#);
+        }
+        writeln!(out, "unlocked")
+    }
+}
+
+/// The `vault_lock` document.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct VaultLock;
+
+impl VaultLock {
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, r#"{{"state":"locked"}}"#);
+        }
+        writeln!(out, "locked")
     }
 }
 
