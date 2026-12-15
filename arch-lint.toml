@@ -57,6 +57,10 @@ name = "tyr-prompt"
 paths = ["crates/adapters/prompt/**"]
 
 [[scopes]]
+name = "tyr-hardening"
+paths = ["crates/adapters/hardening/**"]
+
+[[scopes]]
 name = "tyr-ipc"
 paths = ["crates/adapters/ipc/**"]
 
@@ -139,6 +143,11 @@ to = ["tyr-identity-domain", "tyr-identity"]
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]
+from = "tyr-hardening"
+to = []
+name = "allow-dep:tyr-hardening"
+
+[[allow-dep]]
 from = "tyr-ipc"
 to = []
 name = "allow-dep:tyr-ipc"
@@ -155,12 +164,12 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-otp"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]
 from = "tyr-agent"
-to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-cipherstring"]
+to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring"]
 name = "allow-dep:tyr-agent"
 
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.
@@ -196,3 +205,11 @@ name = "no-child-process"
 files = ["crates/**/src/**"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "tyr starts no child process (TM-LEAK-5)."
+
+# `unsafe` and the raw memory and process calls live in `tyr-hardening` only (TM-MEM-9,
+# TM-MEM-10; crate-layout.md section 6).
+[[restrict-use]]
+name = "os-memory-in-hardening-only"
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/bin/**"]
+deny = ["rustix::mm::**", "libc::**"]
+message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."

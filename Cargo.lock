@@ -1362,6 +1362,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tyr-agent-server",
+ "tyr-hardening",
  "tyr-ipc",
  "tyr-keyring",
  "tyr-keyring-domain",
@@ -1439,6 +1440,7 @@ dependencies = [
  "tyr-agent-client",
  "tyr-agent-server",
  "tyr-api",
+ "tyr-hardening",
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-ipc",
@@ -1466,6 +1468,15 @@ dependencies = [
  "thiserror",
  "tyr-cipherstring",
  "zeroize",
+]
+
+[[package]]
+name = "tyr-hardening"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "thiserror",
 ]
 
 [[package]]

@@ -147,6 +147,30 @@ jobs:
       - name: Run just deny
         run: nix develop --command just deny
 
+  # Not a required check and not in the aggregate's `needs`: it runs the hardening tests on a
+  # hosted macOS runner, which is where the `PT_DENY_ATTACH` outcome of threat-model.md section 4
+  # is observed (#33).
+  macos-hardening:
+    name: macOS Hardening
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Print the macOS version and architecture
+        run: |
+          sw_vers
+          uname -m
+
+      - name: Test tyr-hardening and tyr-agent
+        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent --locked --no-capture
+
   workspace:
     name: Workspace Check & Test
     needs: [markdown, workflows, cli-contract, repo-audit, rust-lint, dependency-audit]

@@ -123,6 +123,13 @@ impl Server {
         StateProbe(Arc::clone(&self.shared))
     }
 
+    /// Run `use_keyring` on the keyring in its resident slot, under its mutex. The slot's address
+    /// does not change while the server lives, so the caller can protect the memory that holds the
+    /// key (`TM-MEM-9`, `TM-MEM-10`). Call it before [`Server::serve`].
+    pub fn with_key_memory<R>(&self, use_keyring: impl FnOnce(&Keyring) -> R) -> R {
+        self.shared.with(|keyring| use_keyring(keyring))
+    }
+
     /// Accept connections until `shutdown` completes, then lock the keyring (`TM-MEM-5`), stop
     /// the idle watcher and remove the socket file.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {

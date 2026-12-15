@@ -255,6 +255,13 @@ foreground, logs to stderr (level from `TYR_LOG`, default `info`), and exits on 
 (`TM-MEM-5`: exit zeroizes like lock). The CLI never spawns it (`ipc-contract.md` section 8), and
 `tyr` has no start or stop command. The agent starts locked.
 
+The agent hardens itself first thing at start: it sets `RLIMIT_CORE` to 0 and makes the process
+non-dumpable (Linux) or denies debugger attach (macOS), and it refuses to start when either fails
+(`TM-MEM-6`, `TM-MEM-7`). It prints `tyr-agent: cannot disable core dumps` or `tyr-agent: cannot
+deny debugger attach` on stderr and exits 1, before it touches the socket. No flag or variable
+turns this off. `tyr` does the first step too and fails with the `internal` error of
+[section 8](#8-errors) when it cannot (`TM-MEM-11`).
+
 - `--idle-timeout` is the name of the idle timeout setting that `TM-MEM-2` leaves to this issue.
   The default is 15 minutes (`TM-MEM-2`). The value is an integer with a unit `s`, `m`, or `h`,
   for example `15m` (decided here). The timer restarts on each successful use (`ipc-contract.md`
@@ -473,12 +480,14 @@ The cases the issue names:
 | Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
 | Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
 
-Two messages cover the local state (`local-state.md`), both `internal` with exit 1:
+Three messages are `internal` with exit 1: the two of the local state (`local-state.md`) and the
+refusal to run without disabled core dumps (`TM-MEM-11`):
 
 | Case | Message (human mode) |
 | :-- | :-- |
 | Unsafe state | `tyr: the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.` |
 | Unreadable state | `tyr: the tyr state is unreadable. Remove the state directory and log in again.` |
+| Core dumps cannot be disabled | `tyr: cannot disable core dumps` |
 
 Message rules:
 

@@ -11,6 +11,7 @@ mod auth_logout;
 mod auth_status;
 mod errors;
 mod globals;
+mod hardening;
 mod harness;
 mod leak;
 mod preflight;

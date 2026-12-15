@@ -21,6 +21,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tyr-agent-server.workspace = true
+tyr-hardening.workspace = true
 tyr-ipc.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true

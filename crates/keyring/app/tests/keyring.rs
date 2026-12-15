@@ -243,6 +243,19 @@ fn decrypt_while_locked_is_locked() {
 }
 
 #[test]
+fn a_verified_protected_key_that_is_not_64_bytes_is_invalid_not_a_wrong_password() {
+    let account = support::pbkdf2();
+    // The MAC verifies (so it is not `WrongPassword`) and the plaintext is 32 bytes.
+    let result = derive_user_key(
+        account.password.as_bytes(),
+        &account.email,
+        params(account.kdf),
+        support::SHORT_PROTECTED_KEY,
+    );
+    assert!(matches!(result, Err(UnlockError::InvalidProtectedKey)));
+}
+
+#[test]
 fn unlock_errors_have_their_codes() {
     let account = support::pbkdf2();
     let kdf = params(account.kdf);

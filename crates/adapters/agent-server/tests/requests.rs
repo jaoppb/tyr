@@ -215,6 +215,26 @@ async fn invalid_unlock_requests_are_refused() {
 }
 
 #[tokio::test]
+async fn a_protected_key_that_verifies_but_is_not_64_bytes_is_invalid_and_the_agent_stays_locked() {
+    let account = vectors::pbkdf2();
+    let running = start().await;
+    let mut client = Client::greeted(&running.sock).await;
+    let answer = client
+        .ask(&unlock_with(
+            &account,
+            &account.password,
+            vectors::SHORT_PROTECTED_KEY,
+        ))
+        .await;
+    assert_eq!(code(&answer), "invalid_request");
+    assert_eq!(answer["error"]["message"], "the protected key is invalid");
+    assert_eq!(client.status().await, "locked");
+    assert!(!running.probe.holds_key());
+    drop(client);
+    running.finish().await;
+}
+
+#[tokio::test]
 async fn an_unknown_kdf_kind_is_unsupported() {
     let account = vectors::pbkdf2();
     let running = start().await;

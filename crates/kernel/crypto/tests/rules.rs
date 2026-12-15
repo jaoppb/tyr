@@ -97,6 +97,40 @@ fn rule_5_unwrapped_keys_must_be_64_bytes() {
     );
 }
 
+/// The protected key of the wrong-length test of the keyring and the agent server
+/// (`crates/keyring/app/tests/support/mod.rs`, `SHORT_PROTECTED_KEY`).
+const SHORT_PROTECTED_KEY: &str = "2.oKGio6SlpqeoqaqrrK2urw==|MrQWZJze0Df9fxdjGCNA0uO6lp+K9nDbRWeL8kyrHvpC2qeao0sIlTIKenA/xR2p|YkjMCCE2F9QsupG35SdZ54JXDFxQ+udIK0MpiC/aSzQ=";
+
+#[test]
+fn a_protected_key_with_a_valid_mac_and_a_32_byte_plaintext_is_an_invalid_key_length() {
+    use aes::Aes256;
+    use cbc::Encryptor;
+    use cbc::cipher::block_padding::Pkcs7;
+    use cbc::cipher::{BlockModeEncrypt, KeyIvInit};
+
+    let vector = case("stretched_master_key_pbkdf2");
+    let encryption = hex(vector["expected"]["encryption_key_hex"]
+        .as_str()
+        .expect("encryption key"));
+    let mac_key = hex(vector["expected"]["mac_key_hex"].as_str().expect("mac key"));
+    let iv: Vec<u8> = (0xa0..=0xaf).collect();
+    let plaintext: Vec<u8> = (0x40..=0x5f).collect();
+    let ciphertext = Encryptor::<Aes256>::new_from_slices(&encryption, &iv)
+        .expect("key and iv")
+        .encrypt_padded_vec::<Pkcs7>(&plaintext);
+    let rebuilt = wire(&iv, &ciphertext, &mac_over(&mac_key, &iv, &ciphertext));
+    let protected: CipherString = SHORT_PROTECTED_KEY.parse().expect("well formed");
+    assert_eq!(rebuilt.iv(), protected.iv());
+    assert_eq!(rebuilt.ciphertext(), protected.ciphertext());
+    assert_eq!(rebuilt.mac(), protected.mac());
+
+    let stretched = StretchedMasterKey::from_bytes(&[encryption, mac_key].concat()).expect("key");
+    assert_eq!(
+        stretched.unwrap_user_key(&protected).err(),
+        Some(DecryptError::InvalidKeyLength)
+    );
+}
+
 #[test]
 fn rule_5_keys_are_built_from_exact_lengths_only() {
     for length in [0, 63, 65, 32] {
