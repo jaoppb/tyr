@@ -13,6 +13,9 @@
         {
           "path": "src/api/core/accounts.rs",
           "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "171-registration-without-mail",
+            "172-kdf-parameters-at-registration",
             "5-prelogin"
           ]
         },
@@ -20,12 +23,21 @@
           "path": "src/api/core/ciphers.rs",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "175-creating-a-login-cipher",
             "9-sync"
+          ]
+        },
+        {
+          "path": "src/api/core/folders.rs",
+          "sections": [
+            "174-creating-a-folder"
           ]
         },
         {
           "path": "src/api/core/two_factor/authenticator.rs",
           "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "173-enabling-the-authenticator-second-factor",
             "71-totp-the-only-provider-v010-sends",
             "72-remember-device-documented-not-used-in-v010"
           ]
@@ -34,6 +46,7 @@
           "path": "src/api/identity.rs",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "171-registration-without-mail",
             "3-conventions",
             "4-client-identity-and-device-headers",
             "5-prelogin",
@@ -44,11 +57,30 @@
           ]
         },
         {
+          "path": "src/api/mod.rs",
+          "sections": [
+            "173-enabling-the-authenticator-second-factor"
+          ]
+        },
+        {
           "path": "src/auth.rs",
           "sections": [
+            "171-registration-without-mail",
             "4-client-identity-and-device-headers",
             "6-identity-token-password-grant",
             "8-token-refresh"
+          ]
+        },
+        {
+          "path": "src/auth/two_factor.rs",
+          "sections": [
+            "173-enabling-the-authenticator-second-factor"
+          ]
+        },
+        {
+          "path": "src/config.rs",
+          "sections": [
+            "177-container-settings-the-fixture-relies-on"
           ]
         },
         {
@@ -74,6 +106,12 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "72-remember-device-documented-not-used-in-v010"
+          ]
+        },
+        {
+          "path": "src/ratelimit.rs",
+          "sections": [
+            "177-container-settings-the-fixture-relies-on"
           ]
         }
       ]
