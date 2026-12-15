@@ -16,5 +16,7 @@ mod harness;
 mod leak;
 mod preflight;
 mod state_errors;
+mod vault_lock;
 mod vault_status;
 mod vault_sync;
+mod vault_unlock;
