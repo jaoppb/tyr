@@ -4,6 +4,7 @@
 //! `docs/architecture/ipc-contract.md`.
 
 mod connection;
+mod state;
 
 use std::fs::{self, DirBuilder};
 use std::future::Future;
@@ -18,7 +19,10 @@ use tokio::net::{UnixListener, UnixStream};
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
 use tyr_keyring::Keyring;
 
+use crate::state::{Shared, spawn_watcher};
+
 pub use connection::peer_allowed;
+pub use state::TokioClock;
 
 /// Why the agent could not start listening.
 #[derive(Debug, Error)]
@@ -43,7 +47,19 @@ pub enum StartError {
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
-    keyring: Arc<Keyring>,
+    shared: Arc<Shared>,
+}
+
+/// A read-only view of the keyring state, for tests that watch the key without sending a request.
+#[derive(Clone)]
+pub struct StateProbe(Arc<Shared>);
+
+impl StateProbe {
+    /// Whether the agent holds the user key, without reading the clock or applying the deadline.
+    #[must_use]
+    pub fn holds_key(&self) -> bool {
+        self.0.with(|keyring| keyring.holds_key())
+    }
 }
 
 /// Bind the agent socket at `path`.
@@ -96,21 +112,29 @@ pub async fn bind(path: &Path, keyring: Keyring) -> Result<Server, StartError> {
     Ok(Server {
         listener,
         path: path.to_owned(),
-        keyring: Arc::new(keyring),
+        shared: Shared::new(keyring),
     })
 }
 
 impl Server {
-    /// Accept connections until `shutdown` completes, then remove the socket file.
+    /// A view of the keyring state that does not send a request.
+    #[must_use]
+    pub fn probe(&self) -> StateProbe {
+        StateProbe(Arc::clone(&self.shared))
+    }
+
+    /// Accept connections until `shutdown` completes, then lock the keyring (`TM-MEM-5`), stop
+    /// the idle watcher and remove the socket file.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {
         let own_uid = current_uid();
+        let watcher = spawn_watcher(Arc::clone(&self.shared));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 () = &mut shutdown => break,
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.keyring)));
+                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.shared)));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "accept failed");
@@ -119,6 +143,9 @@ impl Server {
                 },
             }
         }
+        // The key goes first; a KDF still running finishes on its thread and its result is dropped.
+        self.shared.stop();
+        watcher.abort();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = fs::remove_file(&self.path) {

@@ -2,8 +2,10 @@
 //! `cli-examples/error-exit-*.json`, and the agent errors map as `cli-surface.md` section 8.
 
 use serde_json::json;
-use tyr_agent_client::{ClientError, Unavailable};
-use tyr_cli::error::{CliError, ErrorCode, ItemId, from_agent_code, from_client_error, report};
+use tyr_agent_client::{ConnectError, RequestError, Unavailable};
+use tyr_cli::error::{
+    CliError, ErrorCode, ItemId, from_agent_code, from_connect_error, from_request_error, report,
+};
 
 use crate::harness::{assert_error, assert_valid, example, json_of, no_socket, tyr};
 
@@ -137,27 +139,51 @@ fn item_ids_are_lower_case_uuids() {
 }
 
 #[test]
-fn client_errors_map_as_documented() {
+fn connect_errors_map_as_documented() {
     let unavailable = [
         Unavailable::NoAgent,
         Unavailable::Timeout,
         Unavailable::Closed,
     ];
     for cause in unavailable {
-        let error = from_client_error(&ClientError::Unavailable(cause));
+        let error = from_connect_error(&ConnectError::Unavailable(cause));
         assert_eq!(error.code(), ErrorCode::AgentUnavailable);
         assert_eq!(error.exit_code(), 11);
     }
-    let mismatch = from_client_error(&ClientError::VersionMismatch { agent_protocol: 9 });
+    let mismatch = from_connect_error(&ConnectError::VersionMismatch { agent_protocol: 9 });
     assert_eq!(
         (mismatch.code(), mismatch.exit_code()),
         (ErrorCode::AgentVersionMismatch, 12)
     );
-    let protocol = from_client_error(&ClientError::Protocol("sentinel"));
+    let protocol = from_connect_error(&ConnectError::Protocol("sentinel"));
     assert_eq!(
         (protocol.code(), protocol.exit_code()),
         (ErrorCode::Internal, 1)
     );
+}
+
+#[test]
+fn request_errors_map_as_documented() {
+    for unreachable in [RequestError::Timeout, RequestError::Closed] {
+        let error = from_request_error(&unreachable);
+        assert_eq!(
+            (error.code(), error.exit_code()),
+            (ErrorCode::AgentUnavailable, 11)
+        );
+    }
+    for internal in [RequestError::Protocol("sentinel"), RequestError::Oversized] {
+        let error = from_request_error(&internal);
+        assert_eq!((error.code(), error.exit_code()), (ErrorCode::Internal, 1));
+    }
+    let refused = from_request_error(&RequestError::Agent {
+        code: tyr_ipc::ErrorCode::WrongPassword,
+        message: "SENTINEL".into(),
+    });
+    assert_eq!(
+        (refused.code(), refused.exit_code()),
+        (ErrorCode::WrongPassword, 5)
+    );
+    assert!(!refused.human_line().contains("SENTINEL"));
 }
 
 #[test]

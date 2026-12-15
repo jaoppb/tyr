@@ -47,6 +47,7 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 tyr-agent-client = { path = "crates/adapters/agent-client" }
 tyr-agent-server = { path = "crates/adapters/agent-server" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
+tyr-crypto = { path = "crates/kernel/crypto" }
 tyr-ipc = { path = "crates/adapters/ipc" }
 tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }

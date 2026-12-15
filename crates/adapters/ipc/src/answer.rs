@@ -1,0 +1,524 @@
+//! Responses of the protocol, version 1 (`ipc-contract.md` sections 4, 6 and 7).
+
+use std::fmt;
+use std::io::{self, Write};
+
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::framing::{LineBuffer, LineTooLong};
+use crate::message::{Id, decode_secret};
+use crate::secret::{SecretBytes, SecretText};
+
+/// Stable error codes (`ipc-contract.md` section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The agent is locked.
+    Locked,
+    /// The master password was wrong.
+    WrongPassword,
+    /// The request was malformed.
+    InvalidRequest,
+    /// The request type is not implemented.
+    Unsupported,
+    /// The request line, or the answer to it, exceeded the size bound.
+    TooLarge,
+    /// An unexpected failure in the agent.
+    Internal,
+}
+
+/// The `error` object of a response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// The stable error code.
+    pub code: ErrorCode,
+    /// A human-readable message.
+    pub message: String,
+}
+
+/// The `ok` payload of `hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloOk {
+    /// The protocol version the agent speaks.
+    pub protocol: u32,
+    /// The agent build identifier.
+    pub build: String,
+    /// The request types the agent implements.
+    pub capabilities: Vec<String>,
+}
+
+/// The lock state reported by `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockState {
+    /// The agent does not hold the user key.
+    Locked,
+    /// The agent holds the user key.
+    Unlocked,
+}
+
+/// The `ok` payload of `status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusOk {
+    /// Whether the agent is locked.
+    pub state: LockState,
+    /// The idle timeout in seconds.
+    pub idle_timeout_secs: u64,
+}
+
+/// One result of a `decrypt` answer.
+pub enum ItemAnswer {
+    /// The decrypted bytes.
+    Value(SecretBytes),
+    /// The cipherstring was refused.
+    Error(ErrorBody),
+}
+
+impl fmt::Debug for ItemAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(_) => f.write_str("Value"),
+            Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
+        }
+    }
+}
+
+/// The results of one group, in request order.
+pub struct GroupAnswer {
+    /// One result per cipherstring.
+    pub results: Vec<ItemAnswer>,
+}
+
+/// The `ok` payload of `decrypt`.
+pub struct DecryptOk {
+    /// One entry per request group.
+    pub groups: Vec<GroupAnswer>,
+}
+
+/// The `ok` payload of a response.
+pub enum Payload {
+    /// `{}`: `unlock` and `lock`.
+    Empty,
+    /// The `hello` answer.
+    Hello(HelloOk),
+    /// The `status` answer.
+    Status(StatusOk),
+    /// The `password-hash` answer.
+    PasswordHash(SecretText),
+    /// The `decrypt` answer.
+    Decrypt(DecryptOk),
+}
+
+impl fmt::Debug for Payload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "Empty",
+            Self::Hello(_) => "Hello",
+            Self::Status(_) => "Status",
+            Self::PasswordHash(_) => "PasswordHash",
+            Self::Decrypt(_) => "Decrypt",
+        })
+    }
+}
+
+/// Success or failure of one request.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The request succeeded with this payload.
+    Ok(Payload),
+    /// The request failed.
+    Error(ErrorBody),
+}
+
+/// A response line. `id` is `None` (`null` on the wire) when the request's `id` was unreadable.
+#[derive(Debug)]
+pub struct Response {
+    /// The id of the request answered.
+    pub id: Option<Id>,
+    /// The result.
+    pub outcome: Outcome,
+}
+
+impl Response {
+    /// A success carrying `payload`.
+    #[must_use]
+    pub const fn ok(id: Option<Id>, payload: Payload) -> Self {
+        Self {
+            id,
+            outcome: Outcome::Ok(payload),
+        }
+    }
+
+    /// A failure with a human message that never carries secret material.
+    #[must_use]
+    pub fn error(id: Option<Id>, code: ErrorCode, message: &str) -> Self {
+        Self {
+            id,
+            outcome: Outcome::Error(ErrorBody {
+                code,
+                message: message.to_owned(),
+            }),
+        }
+    }
+}
+
+fn json<W: Write, T: Serialize + ?Sized>(writer: &mut W, value: &T) -> io::Result<()> {
+    serde_json::to_writer(writer, value).map_err(io::Error::from)
+}
+
+fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
+    match payload {
+        Payload::Empty => line.write_all(b"{}"),
+        Payload::Hello(hello) => json(line, hello),
+        Payload::Status(status) => json(line, status),
+        Payload::PasswordHash(hash) => {
+            line.write_all(b"{\"hash\":\"")?;
+            line.write_all(hash.expose_str().as_bytes())?;
+            line.write_all(b"\"}")
+        }
+        Payload::Decrypt(decrypt) => {
+            line.write_all(b"{\"groups\":[")?;
+            for (index, group) in decrypt.groups.iter().enumerate() {
+                if index > 0 {
+                    line.write_all(b",")?;
+                }
+                line.write_all(b"{\"results\":[")?;
+                for (position, result) in group.results.iter().enumerate() {
+                    if position > 0 {
+                        line.write_all(b",")?;
+                    }
+                    match result {
+                        ItemAnswer::Value(value) => {
+                            line.write_all(b"{\"value\":\"")?;
+                            line.push_base64(value.expose_bytes())
+                                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+                            line.write_all(b"\"}")?;
+                        }
+                        ItemAnswer::Error(body) => {
+                            line.write_all(b"{\"error\":")?;
+                            json(line, body)?;
+                            line.write_all(b"}")?;
+                        }
+                    }
+                }
+                line.write_all(b"]}")?;
+            }
+            line.write_all(b"]}")
+        }
+    }
+}
+
+/// Encode a response as one line, newline included. The line never passes the 1 MiB limit.
+///
+/// # Errors
+///
+/// [`LineTooLong`] when the encoded answer would pass the limit; the caller answers `too_large`
+/// instead (`ipc-contract.md` section 6.6).
+pub fn encode_response(response: &Response) -> Result<LineBuffer, LineTooLong> {
+    let mut line = LineBuffer::new();
+    let result = (|| {
+        line.write_all(b"{\"id\":")?;
+        json(&mut line, &response.id)?;
+        match &response.outcome {
+            Outcome::Ok(payload) => {
+                line.write_all(b",\"ok\":")?;
+                write_payload(&mut line, payload)?;
+            }
+            Outcome::Error(body) => {
+                line.write_all(b",\"error\":")?;
+                json(&mut line, body)?;
+            }
+        }
+        line.write_all(b"}")
+    })();
+    result.map_err(|_| LineTooLong)?;
+    line.finish()?;
+    Ok(line)
+}
+
+/// A response line that does not follow the contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the response is not a valid protocol response")]
+pub struct MalformedResponse;
+
+/// Which payload the client expects in an `ok` answer: the one of the request it sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// `{}`.
+    Empty,
+    /// The `hello` answer.
+    Hello,
+    /// The `status` answer.
+    Status,
+    /// The `password-hash` answer.
+    PasswordHash,
+    /// The `decrypt` answer.
+    Decrypt,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    id: Option<Id>,
+    ok: Option<IgnoredAny>,
+    error: Option<ErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct EmptyOk {}
+
+#[derive(Deserialize)]
+struct Ok<T> {
+    ok: T,
+}
+
+#[derive(Deserialize)]
+struct HashWire<'a> {
+    #[serde(borrow)]
+    hash: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ItemWire<'a> {
+    #[serde(borrow)]
+    value: Option<&'a str>,
+    error: Option<ErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct GroupWire<'a> {
+    #[serde(borrow)]
+    results: Vec<ItemWire<'a>>,
+}
+
+#[derive(Deserialize)]
+struct DecryptWire<'a> {
+    #[serde(borrow)]
+    groups: Vec<GroupWire<'a>>,
+}
+
+fn payload<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, MalformedResponse> {
+    serde_json::from_slice::<Ok<T>>(line)
+        .map(|wrapper| wrapper.ok)
+        .map_err(|_| MalformedResponse)
+}
+
+fn decode_decrypt(wire: DecryptWire<'_>) -> Result<DecryptOk, MalformedResponse> {
+    let mut groups = Vec::with_capacity(wire.groups.len());
+    for group in wire.groups {
+        let mut results = Vec::with_capacity(group.results.len());
+        for item in group.results {
+            results.push(match (item.value, item.error) {
+                (Some(value), None) => {
+                    ItemAnswer::Value(decode_secret(value).ok_or(MalformedResponse)?)
+                }
+                (None, Some(error)) => ItemAnswer::Error(error),
+                _ => return Err(MalformedResponse),
+            });
+        }
+        groups.push(GroupAnswer { results });
+    }
+    Ok(DecryptOk { groups })
+}
+
+/// Parse one response line (without its newline). `expect` names the payload of an `ok` answer;
+/// an `error` answer is read whatever the request was.
+///
+/// # Errors
+///
+/// Returns [`MalformedResponse`] when the line is not a valid response of the expected shape.
+pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, MalformedResponse> {
+    let head: Head = serde_json::from_slice(line).map_err(|_| MalformedResponse)?;
+    let outcome = match (head.ok, head.error) {
+        (None, Some(body)) => Outcome::Error(body),
+        (Some(_), None) => Outcome::Ok(match expect {
+            Expect::Empty => {
+                payload::<EmptyOk>(line)?;
+                Payload::Empty
+            }
+            Expect::Hello => Payload::Hello(payload(line)?),
+            Expect::Status => Payload::Status(payload(line)?),
+            Expect::PasswordHash => {
+                let wire: HashWire<'_> = payload(line)?;
+                Payload::PasswordHash(SecretText::new(wire.hash.to_owned()))
+            }
+            Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
+        }),
+        _ => return Err(MalformedResponse),
+    };
+    Ok(Response {
+        id: head.id,
+        outcome,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(line: &LineBuffer) -> &str {
+        std::str::from_utf8(line.as_bytes()).unwrap().trim_end()
+    }
+
+    fn hello() -> HelloOk {
+        HelloOk {
+            protocol: 1,
+            build: "0.1.0".into(),
+            capabilities: vec![],
+        }
+    }
+
+    #[test]
+    fn hello_response_matches_the_contract_example() {
+        let response = Response::ok(Some(Id::Int(1)), Payload::Hello(hello()));
+        let line = encode_response(&response).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":1,"ok":{"protocol":1,"build":"0.1.0","capabilities":[]}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Hello).unwrap();
+        let Outcome::Ok(Payload::Hello(back)) = decoded.outcome else {
+            panic!("not a hello")
+        };
+        assert_eq!(back, hello());
+    }
+
+    #[test]
+    fn status_response_round_trips() {
+        let status = StatusOk {
+            state: LockState::Locked,
+            idle_timeout_secs: 900,
+        };
+        let line = encode_response(&Response::ok(
+            Some(Id::Int(2)),
+            Payload::Status(status.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":2,"ok":{"state":"locked","idle_timeout_secs":900}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Status).unwrap();
+        let Outcome::Ok(Payload::Status(back)) = decoded.outcome else {
+            panic!("not a status")
+        };
+        assert_eq!(back, status);
+    }
+
+    #[test]
+    fn empty_answers_round_trip() {
+        let line = encode_response(&Response::ok(Some(Id::Int(3)), Payload::Empty)).unwrap();
+        assert_eq!(text(&line), r#"{"id":3,"ok":{}}"#);
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Empty).unwrap();
+        assert!(matches!(decoded.outcome, Outcome::Ok(Payload::Empty)));
+    }
+
+    #[test]
+    fn the_hash_answer_matches_the_contract_example() {
+        let hash = SecretText::new("ZXhhbXBsZS1oYXNo".into());
+        let line =
+            encode_response(&Response::ok(Some(Id::Int(5)), Payload::PasswordHash(hash))).unwrap();
+        assert_eq!(text(&line), r#"{"id":5,"ok":{"hash":"ZXhhbXBsZS1oYXNo"}}"#);
+        let decoded =
+            decode_response(line.as_bytes().trim_ascii_end(), Expect::PasswordHash).unwrap();
+        let Outcome::Ok(Payload::PasswordHash(back)) = decoded.outcome else {
+            panic!("not a hash")
+        };
+        assert_eq!(back.expose_str(), "ZXhhbXBsZS1oYXNo");
+    }
+
+    #[test]
+    fn the_decrypt_answer_matches_the_contract_example() {
+        let answer = DecryptOk {
+            groups: vec![GroupAnswer {
+                results: vec![
+                    ItemAnswer::Value(SecretBytes::new(b"example".to_vec())),
+                    ItemAnswer::Error(ErrorBody {
+                        code: ErrorCode::InvalidRequest,
+                        message: "malformed cipherstring".into(),
+                    }),
+                ],
+            }],
+        };
+        let line =
+            encode_response(&Response::ok(Some(Id::Int(6)), Payload::Decrypt(answer))).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":6,"ok":{"groups":[{"results":[{"value":"ZXhhbXBsZQ=="},{"error":{"code":"invalid_request","message":"malformed cipherstring"}}]}]}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Decrypt).unwrap();
+        let Outcome::Ok(Payload::Decrypt(back)) = decoded.outcome else {
+            panic!("not a decrypt answer")
+        };
+        let results = &back.groups[0].results;
+        assert!(matches!(&results[0], ItemAnswer::Value(v) if v.expose_bytes() == b"example"));
+        assert!(matches!(&results[1], ItemAnswer::Error(e) if e.code == ErrorCode::InvalidRequest));
+    }
+
+    #[test]
+    fn an_empty_decrypt_answer_round_trips() {
+        let answer = DecryptOk { groups: vec![] };
+        let line =
+            encode_response(&Response::ok(Some(Id::Int(6)), Payload::Decrypt(answer))).unwrap();
+        assert_eq!(text(&line), r#"{"id":6,"ok":{"groups":[]}}"#);
+    }
+
+    #[test]
+    fn an_answer_over_the_limit_is_refused() {
+        let value = SecretBytes::new(vec![0; crate::MAX_LINE_BYTES]);
+        let answer = DecryptOk {
+            groups: vec![GroupAnswer {
+                results: vec![ItemAnswer::Value(value)],
+            }],
+        };
+        let response = Response::ok(Some(Id::Int(1)), Payload::Decrypt(answer));
+        assert_eq!(encode_response(&response).err(), Some(LineTooLong));
+    }
+
+    #[test]
+    fn error_response_has_a_null_id_when_unreadable() {
+        let line =
+            encode_response(&Response::error(None, ErrorCode::TooLarge, "too long")).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":null,"error":{"code":"too_large","message":"too long"}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Hello).unwrap();
+        assert_eq!(decoded.id, None);
+        assert!(matches!(decoded.outcome, Outcome::Error(_)));
+    }
+
+    #[test]
+    fn malformed_responses_are_rejected() {
+        let cases: [(&[u8], Expect); 8] = [
+            (b"{}", Expect::Empty),
+            (b"nope", Expect::Empty),
+            (
+                br#"{"id":1,"ok":{},"error":{"code":"internal","message":"m"}}"#,
+                Expect::Empty,
+            ),
+            (br#"{"id":1,"ok":{"protocol":"x"}}"#, Expect::Hello),
+            (br#"{"id":1,"ok":{}}"#, Expect::PasswordHash),
+            (
+                br#"{"id":1,"ok":{"groups":[{"results":[{"value":"!!"}]}]}}"#,
+                Expect::Decrypt,
+            ),
+            (
+                br#"{"id":1,"ok":{"groups":[{"results":[{}]}]}}"#,
+                Expect::Decrypt,
+            ),
+            (
+                br#"{"id":1,"error":{"code":"bogus","message":"m"}}"#,
+                Expect::Empty,
+            ),
+        ];
+        for (line, expect) in cases {
+            assert!(
+                decode_response(line, expect).is_err(),
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+        }
+    }
+}

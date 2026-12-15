@@ -3,9 +3,9 @@
 
 use std::io::Write;
 
-use tyr_agent_client::{ClientError, Unavailable, fetch_status};
+use tyr_agent_client::{Agent, ConnectError, RequestError, Unavailable};
 
-use crate::error::{CliError, from_client_error};
+use crate::error::{CliError, from_connect_error, from_request_error};
 use crate::globals::Globals;
 use crate::output::{AgentState, VaultStatus, warn};
 
@@ -27,9 +27,18 @@ pub fn vault_status(
             CliError::internal()
         })?;
     let socket = tyr_ipc::socket_path_from_env();
-    let status = match runtime.block_on(fetch_status(&socket)) {
-        Ok(status) => VaultStatus::reachable(status.state, status.idle_timeout_secs),
-        Err(ClientError::Unavailable(unavailable)) => {
+    let status = match runtime.block_on(Agent::connect(&socket)) {
+        Ok(mut agent) => match runtime.block_on(agent.status()) {
+            Ok(status) => VaultStatus::reachable(status.state, status.idle_timeout_secs),
+            Err(RequestError::Timeout | RequestError::Closed) => {
+                VaultStatus::without_agent(AgentState::Unreachable)
+            }
+            Err(error) => {
+                tracing::debug!(%error, "request error");
+                return Err(from_request_error(&error));
+            }
+        },
+        Err(ConnectError::Unavailable(unavailable)) => {
             if let Unavailable::UnsafeLocation(reason) = &unavailable {
                 warn(
                     &format!("not connecting to the agent: {reason}"),
@@ -39,12 +48,12 @@ pub fn vault_status(
             }
             VaultStatus::without_agent(AgentState::Unreachable)
         }
-        Err(ClientError::VersionMismatch { .. }) => {
+        Err(ConnectError::VersionMismatch { .. }) => {
             VaultStatus::without_agent(AgentState::Incompatible)
         }
-        Err(error @ ClientError::Protocol(_)) => {
+        Err(error @ ConnectError::Protocol(_)) => {
             tracing::debug!(%error, "protocol error");
-            return Err(from_client_error(&error));
+            return Err(from_connect_error(&error));
         }
     };
     status.write(globals.json, stdout).map_err(|error| {

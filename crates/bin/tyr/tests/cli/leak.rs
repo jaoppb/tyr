@@ -1,8 +1,8 @@
 //! `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-3`, `TM-LEAK-6`: nothing the user typed or the agent said
 //! reaches stdout or stderr; errors never touch stdout.
 
-use tyr_agent_client::ClientError;
-use tyr_cli::error::{CliError, ErrorCode, ItemId, from_client_error, report};
+use tyr_agent_client::ConnectError;
+use tyr_cli::error::{CliError, ErrorCode, ItemId, from_connect_error, report};
 
 use crate::harness::{no_socket, tyr_env};
 
@@ -43,7 +43,7 @@ fn debug_and_display_of_every_error_hold_no_sentinel() {
     let errors = [
         CliError::internal(),
         CliError::ambiguous_match(first, second, vec![]),
-        from_client_error(&ClientError::Protocol("a static string")),
+        from_connect_error(&ConnectError::Protocol("a static string")),
     ];
     for error in errors {
         for text in [
