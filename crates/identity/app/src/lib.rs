@@ -1,10 +1,19 @@
-//! Identity use cases and ports: report the account, sign out.
+//! Identity use cases and ports: report the account, sign in, refresh the session, sign out.
 //!
 //! Pure: no I/O. Every port is a blocking trait; the adapters (`tyr-store`, `tyr-agent-client`)
 //! implement them. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
 use thiserror::Error;
-use tyr_identity_domain::{Account, Session};
+use tyr_identity_domain::{Account, Email, KdfParams, MasterPassword, ProtectedUserKey, Session};
+
+mod server;
+mod sign_in;
+
+pub use server::{
+    CredentialPrompt, DeviceIds, Endpoint, GrantOutcome, PasswordHasher, PromptError, ServerAccess,
+    ServerError,
+};
+pub use sign_in::{RefreshError, SignInError, SignInRequest, SignedIn, refresh_session, sign_in};
 
 /// Why the local state could not be used. Carries no path and no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -77,6 +86,21 @@ pub enum CustodyError {
 
 /// Key handover: telling the keeper of the user key to take or drop it.
 pub trait KeyCustody {
+    /// Hand the keeper the password and the protected user key, so it derives and holds the key.
+    /// The password is borrowed; the caller owns it and drops it.
+    ///
+    /// # Errors
+    ///
+    /// [`CustodyError::WrongPassword`] when the key does not verify under the password;
+    /// [`CustodyError`] otherwise when the keeper cannot do it.
+    fn unlock(
+        &mut self,
+        password: &MasterPassword,
+        email: &Email,
+        kdf: &KdfParams,
+        protected_key: &ProtectedUserKey,
+    ) -> Result<(), CustodyError>;
+
     /// Drop the key.
     ///
     /// # Errors
