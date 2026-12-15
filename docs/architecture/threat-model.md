@@ -169,11 +169,13 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
 - `mlock` can fail when the `RLIMIT_MEMLOCK` limit is too low ([`mlock(2)`][man-mlock]); that
   is why it is best-effort. `MADV_DONTDUMP` is Linux-only ([`madvise(2)`][man-madvise]).
 - On macOS, `PT_DENY_ATTACH` is documented in [`ptrace(2)`][man-ptrace-macos]: it denies later
-  traces by the parent. This document could confirm only what the man page says. Whether the
-  call is still honoured on the current macOS releases was **not tested** by this spike. The
-  agent's feature issue MUST test it. If it proves ineffective on a supported release,
-  `TM-MEM-7` becomes best-effort on macOS, with the reason recorded here, and the change follows
-  `TM-REL-2`.
+  traces by the parent. **Tested on 2026-12-15** by the `macOS Hardening` job of CI (#33) on
+  macOS 26.7.3 (build 25G342), arm64: the test starts the real `tyr-agent` and runs
+  `lldb --batch -p <pid>`. The attach to the agent failed (`error: attach failed: lost
+  connection`), while the same command attached to an unprotected control process (`sleep`).
+  Outcome: attach **denied**, so `TM-MEM-7` stays mandatory on macOS. The test runs on every pull
+  request; if a later macOS release makes it fail, `TM-MEM-7` becomes best-effort on macOS, with
+  the reason recorded here, and the change follows `TM-REL-2`.
 
 ## 5. Disk
 
@@ -375,10 +377,10 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-MEM-4` | Logout deletes token file and cache | mandatory | all | `v0.1.0` |
 | `TM-MEM-5` | Exit zeroizes like lock | mandatory | all | `v0.1.0` |
 | `TM-MEM-6` | Core dumps disabled; refuse to start otherwise | mandatory | Linux, macOS | `v0.1.0` |
-| `TM-MEM-7` | Non-dumpable and no debugger attach; refuse to start otherwise | mandatory | Linux, macOS (macOS untested, see section 4) | `v0.1.0` |
+| `TM-MEM-7` | Non-dumpable and no debugger attach; refuse to start otherwise | mandatory | Linux, macOS (tested on macOS 26.7.3, see section 4) | `v0.1.0` |
 | `TM-MEM-8` | Secret types zeroize on drop, no exposing traits | mandatory | all | `v0.1.0` |
 | `TM-MEM-9` | `mlock` on key pages | best-effort | Linux, macOS | `v0.1.0` |
-| `TM-MEM-10` | `MADV_DONTDUMP` on key pages | best-effort | Linux | `v0.1.0` |
+| `TM-MEM-10` | `MADV_DONTDUMP` on key pages | best-effort | Linux (absent on macOS) | `v0.1.0` |
 | `TM-MEM-11` | CLI disables core dumps and obeys the type rule | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-MEM-12` | Master password buffers zeroized on both ends | mandatory | all | `v0.1.0` |
 | `TM-DISK-1` | Cache is server ciphertext | mandatory | all | `v0.1.0` |
@@ -417,6 +419,22 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-CRYPTO-5` | Pins on the current major or minor | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-6` | `rustls` with the `aws-lc-rs` provider, no `ring` | mandatory | all | `v0.1.0` |
 | `TM-SSH-1` to `TM-SSH-4` | SSH agent constraints (section 11) | mandatory | Linux, macOS | `not yet` |
+
+### Platform status
+
+`TM-MEM-13`: the protections of section 4 on each platform, as the code does them.
+
+| ID | Linux | macOS |
+| :-- | :-- | :-- |
+| `TM-MEM-6` | enforced | enforced |
+| `TM-MEM-7` | enforced | enforced (`PT_DENY_ATTACH` tested, see section 4) |
+| `TM-MEM-9` | best-effort: `mlock` can fail under `RLIMIT_MEMLOCK` | best-effort: `mlock` can fail under `RLIMIT_MEMLOCK` |
+| `TM-MEM-10` | best-effort: `madvise` can fail | absent: macOS has no `MADV_DONTDUMP` |
+| `TM-MEM-11` | enforced | enforced |
+
+Other platforms do not build (`tyr-hardening` fails to compile). The release issue (#41) copies
+every cell that is not `enforced` under **Security status** in the release notes. The `info` line
+the agent logs at start (section 4) states the run-time outcome of `TM-MEM-9` and `TM-MEM-10`.
 
 ## 11. Constraints for later milestones
 
