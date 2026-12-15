@@ -136,6 +136,26 @@ holds the user key.
   above are absent on each platform. The protection table (section 10) lists each with its tier
   and platform.
 
+### Key pages
+
+"The pages that hold key material" of `TM-MEM-9` and `TM-MEM-10` are the pages of the **resident
+slot**: the `Keyring` value (it contains `Custody`, which contains the user key) inside the
+shared state of `tyr-agent-server`. Its address does not change while the agent runs. The agent
+protects it once, at start, after it binds the socket and before it serves, while it is still
+locked (`tyr-hardening`, `protect_pages`). The range is the bytes of the value rounded out to
+whole pages, so other heap data on those pages is locked and excluded from dumps as well. Each
+failure logs one `warn` line and the agent continues; neither call is retried. The agent logs one
+`info` line when it starts, `hardening: core_dumps=off inspection=denied mlock=<outcome>
+dontdump=<outcome>`, with `applied`, `failed` or `unsupported` as the outcome: the run-time
+counterpart of the platform table in section 10.
+
+**Recorded limit.** Transient copies are neither locked nor marked: the stack and heap of the
+unlock worker (the master password, the master key, the stretched key and the user key on its way
+to the slot), the Argon2 memory, decrypted values and the IPC buffers. They live briefly and are
+zeroized on drop (`TM-MEM-8`, `TM-MEM-12`). Core dumps are prevented for the whole process by
+`TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret allocator,
+no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
+
 ### Facts checked against the man pages
 
 - `PR_SET_DUMPABLE` set to a value other than 1 changes the ownership of the `/proc/<pid>/*`

@@ -60,12 +60,13 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`); also Identity's device-identifier port |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin and none |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
+| `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt port and Identity's password-hash and key-handover ports over IPC |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
 
-That is 17 crates. `tyr-agent` is the minimal agent that `v0.1.0` ships; its split of work with
+That is 18 crates. `tyr-agent` is the minimal agent that `v0.1.0` ships; its split of work with
 the CLI is `ipc-contract.md` section 2. `tyr-ipc` holds only the protocol types and framing; the
 message set, framing, socket path, and lifecycle are owned by #5.
 
@@ -91,13 +92,15 @@ the domain and the application crate of that context.
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-prompt` | Identity |
 | `tyr-ipc` | nothing |
+| `tyr-hardening` | nothing |
 | `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
 | `tyr-agent-server` | `tyr-ipc`, Keyring, `tyr-cipherstring` |
-| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-cipherstring`, `tyr-otp` |
-| `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-cipherstring` |
+| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-otp` |
+| `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring` |
 
-The table has 52 edges once Identity, Vault, and Keyring are expanded to both crates. The stub
-workspace of section 8 has exactly these edges, and `arch-lint graph` reports 52 edges for it.
+The table has 54 edges once Identity, Vault, and Keyring are expanded to both crates. The stub
+workspace of section 8 has exactly these edges, and `arch-lint graph` reported 52 edges for it
+before `tyr-hardening` (#33) added two.
 
 ### Test-only edges
 
@@ -140,10 +143,11 @@ move into the agent):
 
 | Side  | Crates linked in `v0.1.0` | Binary |
 | :-- | :-- | :-- |
-| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`, `tyr-otp`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
-| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
+| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`, `tyr-otp`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
+| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
 
-Shared by both: `tyr-cipherstring` and `tyr-ipc`. They are context-free and key-free.
+Shared by both: `tyr-cipherstring`, `tyr-ipc` and `tyr-hardening`. They are context-free; the first
+two are also key-free, and `tyr-hardening` depends on no `tyr-*` crate.
 
 | Rule | Class | After `v0.4.0` |
 | :-- | :-- | :-- |
@@ -173,6 +177,14 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   provisional list taken from that allowlist's primitive rows (`pbkdf2`, `argon2`, `hkdf`, `aes`,
   `cbc`, `hmac`, `sha2`, `sha1`) and is **replaced by #6's list** when it changes. `tyr-otp` is
   under `crates/kernel/` and may use `hmac` and `sha1` for TOTP, as the allowlist permits.
+- **`unsafe`.** `[workspace.lints.rust] unsafe_code = "forbid"` stays for every crate but one.
+  `tyr-hardening` does not inherit the workspace lints: its own `[lints]` tables repeat them with
+  `unsafe_code = "deny"` and add `clippy::undocumented_unsafe_blocks = "deny"`. Exactly three call
+  sites carry `#[allow(unsafe_code)]` and a `// SAFETY:` comment: `rustix::mm::mlock`,
+  `rustix::mm::madvise` (`Advice::LinuxDontDump`) and, on macOS, `libc::ptrace(PT_DENY_ATTACH)`.
+  The rule `os-memory-in-hardening-only` denies `rustix::mm::**` and `libc::**` everywhere else
+  (`TM-MEM-9`, `TM-MEM-10`). `libc` is a dependency of `tyr-hardening` on macOS only, pinned to the
+  version of `Cargo.lock`.
 - `subtle`, `zeroize`, `base64ct`, `getrandom`, and the TLS crates are on the allowlist but are
   not primitives in this rule's sense; they are not in the deny list.
 - Enforcing the allowlist as a whole (which crates may be used at all) is `cargo-deny`, owned by
@@ -270,6 +282,10 @@ name = "tyr-prompt"
 paths = ["crates/adapters/prompt/**"]
 
 [[scopes]]
+name = "tyr-hardening"
+paths = ["crates/adapters/hardening/**"]
+
+[[scopes]]
 name = "tyr-ipc"
 paths = ["crates/adapters/ipc/**"]
 
@@ -352,6 +368,11 @@ to = ["tyr-identity-domain", "tyr-identity"]
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]
+from = "tyr-hardening"
+to = []
+name = "allow-dep:tyr-hardening"
+
+[[allow-dep]]
 from = "tyr-ipc"
 to = []
 name = "allow-dep:tyr-ipc"
@@ -368,12 +389,12 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-otp"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]
 from = "tyr-agent"
-to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-cipherstring"]
+to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring"]
 name = "allow-dep:tyr-agent"
 
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.
@@ -409,6 +430,14 @@ name = "no-child-process"
 files = ["crates/**/src/**"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "tyr starts no child process (TM-LEAK-5)."
+
+# `unsafe` and the raw memory and process calls live in `tyr-hardening` only (TM-MEM-9,
+# TM-MEM-10; crate-layout.md section 6).
+[[restrict-use]]
+name = "os-memory-in-hardening-only"
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/bin/**"]
+deny = ["rustix::mm::**", "libc::**"]
+message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."
 ```
 
 ## 8. Proof run
