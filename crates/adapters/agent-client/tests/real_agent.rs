@@ -187,7 +187,9 @@ async fn a_wrong_password_is_reported_as_the_agent_answered() {
     running.finish().await;
 }
 
-#[tokio::test]
+// Paused time: the clock only moves when the runtime is idle, so the 2 s client timeout cannot
+// fire while the agent is busy decrypting, however loaded the machine is.
+#[tokio::test(start_paused = true)]
 async fn a_batch_over_one_mib_is_split_and_answered_in_order() {
     let account = vectors::argon2id();
     let running = start().await;
