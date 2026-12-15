@@ -34,7 +34,8 @@ any other version is "unreadable". The set of fields is closed by `TM-DISK-3`.
 | `vault.json` | The vault cache, below | Replaced by each sync, deleted by logout |
 
 `session.json` is "the refresh token file" of `TM-MEM-4`. The KDF and the protected key are stored
-because a refresh never re-delivers them and `tyr vault unlock` must work offline.
+because a refresh never re-delivers them and `tyr vault unlock` must work offline: it reads the
+email, `kdf` and `protected_key`. `tyr vault status` reads `synced_at` from `vault.json`.
 
 The access token has no place in any file, and no function of `tyr-store` accepts one
 (`TM-DISK-4`).
@@ -109,5 +110,8 @@ until the next logout.
 | Absent | no directory or no file | not an error: no account, or logged out |
 | Unsafe | a directory or file fails the rules of section 2 or 4 | `internal`, exit 1, message `state_unsafe` |
 | Unreadable | corrupt JSON, another `version`, a session without an account, a file over its limit (64 KiB; `vault.json`: 64 MiB), no usable directory | `internal`, exit 1, message `state_unreadable` |
+
+Every command that reads the state fails this way on an unsafe or unreadable state, `tyr vault
+status` (the cache) and `tyr vault unlock` among them; `tyr vault lock` never reads it.
 
 The errors carry no path and no file content (`TM-LEAK-1`, `TM-LEAK-2`).

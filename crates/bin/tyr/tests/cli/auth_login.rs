@@ -5,11 +5,11 @@
 //! Synthetic values only (`TM-LEAK-7`).
 
 #[path = "../../../../adapters/api/tests/support/sync_fixture.rs"]
-mod fixture;
+pub mod fixture;
 #[path = "../../../../adapters/api/tests/support/mock.rs"]
 pub mod mock;
 #[path = "../../../../keyring/app/tests/support/mod.rs"]
-mod vectors;
+pub mod vectors;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -17,24 +17,15 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use serde_json::{Value, json};
-use tokio::sync::oneshot;
-use tyr_cli::error::{CliError, report};
-// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_agent_server::{TokioClock, bind};
-// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_keyring::Keyring;
-// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_keyring_domain::IdleTimeout;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::harness::{
-    StateHome, assert_error, assert_valid, error_of, example, fake_agent, json_of, no_socket,
-    scratch, tyr_stdin,
+    RealAgent, StateHome, assert_error, assert_valid, error_of, example, fake_agent, json_of,
+    no_socket, scratch, tyr_stdin,
 };
 use mock::{Mock, Reply, Request};
+use serde_json::{Value, json};
+use tyr_cli::error::{CliError, report};
 use vectors::{Account, Kdf};
 
 const ACCESS: &str = "SYNTHETIC-ACCESS-TOKEN-1";
@@ -42,63 +33,6 @@ const REFRESH: &str = "SYNTHETIC-REFRESH-TOKEN-1";
 const CODE: &str = "123456";
 const REFRESHED_ACCESS: &str = "SYNTHETIC-ACCESS-TOKEN-2";
 const REFRESHED_REFRESH: &str = "SYNTHETIC-REFRESH-TOKEN-2";
-
-/// The real agent, serving on a scratch socket from a thread of this process.
-struct RealAgent {
-    dir: PathBuf,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl RealAgent {
-    fn start() -> Self {
-        let dir = scratch();
-        let sock = dir.join("agent.sock");
-        let (stop, rx) = oneshot::channel::<()>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let thread = thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async {
-                let keyring = Keyring::new(
-                    IdleTimeout::new(Duration::from_mins(15)).unwrap(),
-                    Arc::new(TokioClock),
-                );
-                let server = bind(&sock, keyring).await.unwrap();
-                ready_tx.send(()).unwrap();
-                server
-                    .serve(async {
-                        let _ = rx.await;
-                    })
-                    .await;
-            });
-        });
-        ready_rx.recv().unwrap();
-        Self {
-            dir,
-            stop: Some(stop),
-            thread: Some(thread),
-        }
-    }
-
-    fn sock(&self) -> PathBuf {
-        self.dir.join("agent.sock")
-    }
-}
-
-impl Drop for RealAgent {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap();
-        }
-        fs::remove_dir_all(&self.dir).ok();
-    }
-}
 
 /// What the mock does at the token endpoint.
 #[derive(Debug, Clone, Copy)]

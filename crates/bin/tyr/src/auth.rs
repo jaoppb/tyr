@@ -10,19 +10,17 @@ use std::path::PathBuf;
 
 use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
 use tyr_api::HttpServer;
-use tyr_identity::{
-    CredentialPrompt, PromptError, SignInRequest, account_status, sign_in, sign_out,
-};
-use tyr_identity_domain::{CaFile, Email, MasterPassword, ServerUrl, TotpCode};
-use tyr_prompt::{Fd0, NoPrompt, Stdin, Terminal};
+use tyr_identity::{SignInRequest, account_status, sign_in, sign_out};
+use tyr_identity_domain::{CaFile, Email, ServerUrl};
 use tyr_store::{RandomDeviceIds, StateDir};
 
 use crate::error::{
     CliError, from_connect_error, from_sign_in_error, from_sign_out_error, from_state_error,
 };
-use crate::globals::{Globals, prompt_possible};
+use crate::globals::Globals;
 use crate::output::{AuthLogin, AuthLogout, AuthStatus, dropped_message, warn};
 use crate::preflight::{self, Needs, StateProbes};
+use crate::prompter::Prompter;
 use crate::vault::{CacheCleanup, first_sync};
 
 fn state_dir() -> Result<StateDir, CliError> {
@@ -116,53 +114,6 @@ pub struct LoginOptions {
 impl std::fmt::Debug for LoginOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LoginOptions(..)")
-    }
-}
-
-/// Where the credentials come from, chosen once (`cli-surface.md` section 5).
-enum Prompter {
-    Stdin(Stdin<Fd0>),
-    Terminal(Terminal),
-    None(NoPrompt),
-}
-
-impl Prompter {
-    fn choose(globals: Globals, password_stdin: bool) -> Self {
-        if password_stdin {
-            return Self::Stdin(Stdin::fd0());
-        }
-        let terminal = Terminal::new();
-        if prompt_possible(globals.no_prompt, terminal.can_open()) {
-            Self::Terminal(terminal)
-        } else {
-            Self::None(NoPrompt)
-        }
-    }
-}
-
-impl CredentialPrompt for Prompter {
-    fn email(&mut self) -> Result<String, PromptError> {
-        match self {
-            Self::Stdin(prompt) => prompt.email(),
-            Self::Terminal(prompt) => prompt.email(),
-            Self::None(prompt) => prompt.email(),
-        }
-    }
-
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
-        match self {
-            Self::Stdin(prompt) => prompt.master_password(),
-            Self::Terminal(prompt) => prompt.master_password(),
-            Self::None(prompt) => prompt.master_password(),
-        }
-    }
-
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
-        match self {
-            Self::Stdin(prompt) => prompt.totp_code(),
-            Self::Terminal(prompt) => prompt.totp_code(),
-            Self::None(prompt) => prompt.totp_code(),
-        }
     }
 }
 

@@ -8,12 +8,14 @@ use tyr_identity_domain::{Account, Email, KdfParams, MasterPassword, ProtectedUs
 
 mod server;
 mod sign_in;
+mod unlock;
 
 pub use server::{
     CredentialPrompt, DeviceIds, Endpoint, GrantOutcome, PasswordHasher, PromptError, ServerAccess,
     ServerError,
 };
 pub use sign_in::{RefreshError, SignInError, SignInRequest, SignedIn, refresh_session, sign_in};
+pub use unlock::{UnlockError, unlock};
 
 /// Why the local state could not be used. Carries no path and no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

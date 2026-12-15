@@ -9,6 +9,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
+use crate::lock::{vault_lock, vault_unlock};
 use crate::status::vault_status;
 use crate::usage;
 use crate::vault::vault_sync;
@@ -82,10 +83,21 @@ struct VaultArgs {
 
 #[derive(Debug, Subcommand)]
 enum VaultCommand {
-    /// Report whether the agent is reachable and locked.
+    /// Report whether the agent is reachable and locked, and the time of the last sync.
     Status,
+    /// Ask for the master password and unlock the vault in the agent.
+    Unlock(UnlockArgs),
+    /// Lock the vault: the agent drops the key.
+    Lock,
     /// Fetch the vault from the server into the local cache.
     Sync,
+}
+
+#[derive(Debug, Args)]
+struct UnlockArgs {
+    /// Read the master password from line 1 of stdin.
+    #[arg(long)]
+    password_stdin: bool,
 }
 
 /// Run `tyr` with `args` (the first is the program name), writing on `stdout` and `stderr`.
@@ -141,6 +153,12 @@ pub fn run(
         Command::Vault(VaultArgs {
             command: VaultCommand::Status,
         }) => vault_status(globals, stdout, stderr),
+        Command::Vault(VaultArgs {
+            command: VaultCommand::Unlock(args),
+        }) => vault_unlock(globals, args.password_stdin, stdout, stderr),
+        Command::Vault(VaultArgs {
+            command: VaultCommand::Lock,
+        }) => vault_lock(globals, stdout, stderr),
         Command::Vault(VaultArgs {
             command: VaultCommand::Sync,
         }) => vault_sync(globals, stdout, stderr),

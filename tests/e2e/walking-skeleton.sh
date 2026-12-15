@@ -29,6 +29,9 @@ trap 'exit 1' INT TERM HUP
 
 TYR_AGENT_SOCK=$TMP/agent.sock
 export TYR_AGENT_SOCK
+# `vault status` reads the state directory: never the developer's own.
+XDG_STATE_HOME=$TMP/state
+export XDG_STATE_HOME
 # The default log level of both binaries must not depend on the caller's environment.
 unset TYR_LOG
 
@@ -75,6 +78,14 @@ grep -qF '"state":"locked"' "$TMP/out" || fail "expected locked: $(cat "$TMP/out
 grep -qF '"idle_timeout_secs":900' "$TMP/out" || fail "expected 900: $(cat "$TMP/out")"
 valid vault_status "$TMP/out"
 
+step "3b lock on the running agent, unlock with no account"
+expect 0 "$TYR" vault lock --json
+grep -qF '"state":"locked"' "$TMP/out" || fail "expected locked: $(cat "$TMP/out")"
+valid vault_lock "$TMP/out"
+expect 3 "$TYR" vault unlock --no-prompt --json
+[ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
+
 step "4 usage error under --json"
 expect 2 "$TYR" --json vault bogus
 [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
@@ -92,5 +103,7 @@ AGENT_PID=
 step "6 agent absent again"
 expect 0 "$TYR" vault status --json
 grep -qF '"agent":"unreachable"' "$TMP/out" || fail "expected unreachable: $(cat "$TMP/out")"
+expect 11 "$TYR" vault lock --json
+grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavailable: $(cat "$TMP/err")"
 
 echo "walking skeleton: ok"

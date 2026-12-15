@@ -18,15 +18,26 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+use tyr_agent_server::{TokioClock, bind};
 use tyr_identity::LocalState;
 use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
 };
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+use tyr_keyring::Keyring;
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+use tyr_keyring_domain::IdleTimeout;
 use tyr_store::StateDir;
+
+use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 
 /// A fresh scratch directory with mode 0700.
 pub fn scratch() -> PathBuf {
@@ -235,6 +246,111 @@ pub fn fake_agent_locking(dir: &Path, protocol: u32, on_lock: OnLock) -> JoinHan
     })
 }
 
+/// The real agent, serving on a scratch socket from a thread of this process.
+pub struct RealAgent {
+    dir: PathBuf,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RealAgent {
+    pub fn start() -> Self {
+        let dir = scratch();
+        let sock = dir.join("agent.sock");
+        let (stop, rx) = oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let keyring = Keyring::new(
+                    IdleTimeout::new(Duration::from_mins(15)).unwrap(),
+                    Arc::new(TokioClock),
+                );
+                let server = bind(&sock, keyring).await.unwrap();
+                ready_tx.send(()).unwrap();
+                server
+                    .serve(async {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+        });
+        ready_rx.recv().unwrap();
+        Self {
+            dir,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    pub fn sock(&self) -> PathBuf {
+        self.dir.join("agent.sock")
+    }
+}
+
+impl Drop for RealAgent {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+        fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// What the scripted agent does when it receives `unlock`.
+#[derive(Debug, Clone, Copy)]
+pub enum OnUnlock {
+    /// Answer success.
+    Ok,
+    /// Close the connection without answering.
+    Close,
+    /// Answer an error with this code.
+    Error(&'static str),
+}
+
+/// A fake agent speaking protocol 1 on `dir/agent.sock` that handles `unlock` as `on_unlock`
+/// says and counts the `unlock` requests it receives. Every other request is answered as by
+/// [`fake_agent`].
+pub fn fake_agent_unlocking(dir: &Path, on_unlock: OnUnlock) -> (JoinHandle<()>, Arc<AtomicUsize>) {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&seen);
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            line.clear();
+            let id = request["id"].clone();
+            let answer = match request["type"].as_str().unwrap() {
+                "hello" => json!({"id": id, "ok": {
+                    "protocol": 1, "build": "0.0.0", "capabilities": []}}),
+                "unlock" => {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    match on_unlock {
+                        OnUnlock::Ok => json!({"id": id, "ok": {}}),
+                        OnUnlock::Close => return,
+                        OnUnlock::Error(code) => {
+                            json!({"id": id, "error": {"code": code, "message": "m"}})
+                        }
+                    }
+                }
+                _ => json!({"id": id, "ok": {"state": "locked", "idle_timeout_secs": 900}}),
+            };
+            writeln!(writer, "{answer}").unwrap();
+        }
+    });
+    (handle, seen)
+}
+
 /// A scratch `XDG_STATE_HOME`: the state directory is `path()/tyr`.
 pub struct StateHome {
     dir: PathBuf,
@@ -295,6 +411,31 @@ impl StateHome {
         account.server = ServerUrl::parse(server).unwrap();
         let mut session = session(refresh_token);
         session.protected_key = protected_key.parse::<ProtectedUserKey>().unwrap();
+        self.ensure_dir();
+        let mut store = self.store();
+        store.save_account(&account).unwrap();
+        store.save_session(&session).unwrap();
+    }
+
+    /// Write the account and the session of a `vectors.json` account: its email, KDF and
+    /// protected key, so that a real agent can unlock with its password.
+    pub fn seed_vector_account(&self, vector: &VectorAccount) {
+        let mut account = account();
+        account.email = Email::parse(&vector.email).unwrap();
+        let mut session = session(REFRESH_SENTINEL);
+        session.kdf = match vector.kdf {
+            VectorKdf::Pbkdf2 { iterations } => KdfParams::Pbkdf2 { iterations },
+            VectorKdf::Argon2id {
+                iterations,
+                memory_mib,
+                parallelism,
+            } => KdfParams::Argon2id {
+                iterations,
+                memory_mib,
+                parallelism,
+            },
+        };
+        session.protected_key = vector.protected_key.parse::<ProtectedUserKey>().unwrap();
         self.ensure_dir();
         let mut store = self.store();
         store.save_account(&account).unwrap();

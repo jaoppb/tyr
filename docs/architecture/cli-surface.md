@@ -188,12 +188,26 @@ logged in as user@example.test, 3 items, 1 folder
 
 - Sends the master password to the agent, which runs the KDF and holds the user key. Prompts on the
   terminal, or reads line 1 of stdin under `--password-stdin`.
-- Exit codes: 3, 5, 10, 11, 12, 1. JSON: `vault_unlock`.
+- It always asks and sends, also when the agent is already unlocked: the agent verifies the
+  password, replaces the key and restarts the idle timer (`ipc-contract.md` section 6.3). A wrong
+  password on an unlocked agent is exit 5 and the agent keeps the old key.
+- Check order after usage: the local state (unsafe or unreadable is exit 1; no session, or an
+  account without a session, is `not_logged_in`); then the agent (exit 11 or 12, before any input
+  is read; an unsafe socket location prints the warning of section 3.7, then exit 11); then the
+  password; then one `unlock`, with no retry. `tyr` never starts the agent.
+- It sends the password with the email, KDF parameters and protected key read from `account.json`
+  and `session.json`: it works offline and writes nothing to disk.
+- Exit codes: 2, 3, 5, 10, 11, 12, 130, 1. JSON: `vault_unlock`.
 
 ### 3.5 `tyr vault lock`
 
 - Drops the key in the agent (`TM-MEM-3`). It succeeds when already locked.
-- Needs the agent. Exit codes: 11, 12, 1. JSON: `vault_lock`.
+- Needs the agent: no agent is exit 11, unlike `auth logout`, because a lock that reported success
+  without reaching an agent could hide a wrong `TYR_AGENT_SOCK`. An unsafe socket location prints
+  the warning of section 3.7, then exit 11.
+- It never reads the state directory, so it works logged out and with an unsafe or unreadable
+  state: nothing on disk can prevent locking.
+- Exit codes: 11, 12, 1. JSON: `vault_lock`.
 
 ### 3.6 `tyr vault sync`
 
@@ -222,6 +236,9 @@ logged in as user@example.test, 3 items, 1 folder
 
 - Reports the agent as `reachable`, `unreachable` (no answer), or `incompatible` (protocol version
   differs), the lock state and idle timeout when reachable, and the last sync time.
+- `last_sync` is the `synced_at` of the cache, RFC 3339 UTC, or `null` when there is no cache. The
+  local state is read first: an unsafe or unreadable state directory or cache is exit 1 and the
+  agent is not contacted. It never reads `account.json` or `session.json`.
 - Exit 0 whenever it can report, including when the agent is unreachable or incompatible: that
   state is part of the output. It does not restart the idle timer (`ipc-contract.md` section 6.2).
 - When the socket directory or file fails the safety check (`TM-SOCK-9`), `tyr` does not connect,

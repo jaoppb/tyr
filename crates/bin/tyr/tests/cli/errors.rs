@@ -349,3 +349,58 @@ fn the_sync_rate_limit_has_its_own_message_under_the_same_code() {
     assert_valid("error", &value);
     assert_eq!(value["error"]["code"], "rate_limited");
 }
+
+#[test]
+fn unlock_errors_map_to_fixed_errors() {
+    use tyr_cli::error::from_unlock_error;
+    use tyr_identity::{CustodyError, PromptError, StateError, UnlockError};
+
+    for (error, expected) in [
+        (UnlockError::NotSignedIn, CliError::not_logged_in()),
+        (
+            UnlockError::State(StateError::Unsafe),
+            CliError::state_unsafe(),
+        ),
+        (
+            UnlockError::State(StateError::Unreadable),
+            CliError::state_unreadable(),
+        ),
+        (UnlockError::State(StateError::Io), CliError::internal()),
+        (
+            UnlockError::Prompt(PromptError::Unavailable),
+            CliError::prompt_required(),
+        ),
+        (
+            UnlockError::Prompt(PromptError::Cancelled),
+            CliError::cancelled(),
+        ),
+        (
+            UnlockError::Prompt(PromptError::TooLong),
+            CliError::input_too_long(),
+        ),
+        (
+            UnlockError::Prompt(PromptError::Failed),
+            CliError::internal(),
+        ),
+        (
+            UnlockError::Custody(CustodyError::Unavailable),
+            CliError::agent_unavailable(),
+        ),
+        (
+            UnlockError::Custody(CustodyError::WrongPassword),
+            CliError::wrong_password(),
+        ),
+        (
+            UnlockError::Custody(CustodyError::Unsupported),
+            CliError::unsupported(),
+        ),
+        (
+            UnlockError::Custody(CustodyError::Failed),
+            CliError::internal(),
+        ),
+    ] {
+        assert_eq!(from_unlock_error(error), expected);
+    }
+    assert_eq!(CliError::cancelled().exit_code(), 130);
+    assert_eq!(CliError::input_too_long().exit_code(), 2);
+}

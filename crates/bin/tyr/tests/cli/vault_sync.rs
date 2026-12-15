@@ -2,9 +2,6 @@
 //! account's `/sync` body. No agent runs: the command never opens the socket. Synthetic values
 //! only (`TM-LEAK-7`).
 
-#[path = "../../../../adapters/api/tests/support/sync_fixture.rs"]
-mod fixture;
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
@@ -16,6 +13,7 @@ use tyr_store::StateDir;
 use tyr_vault::SnapshotStore;
 use tyr_vault_domain::{Folder, FolderId, RevisionDate, Snapshot, SyncTime};
 
+use crate::auth_login::fixture;
 use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::harness::{
     StateHome, assert_error, assert_valid, error_of, json_of, make_dir, no_socket, stderr_lines,

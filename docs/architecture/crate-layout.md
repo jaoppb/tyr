@@ -110,7 +110,8 @@ are not edges of the table above: no `src/` file of `tyr-agent-client` may use t
 never sees them, because dev-dependencies do not reach dependants.
 
 `tyr-cli` likewise declares `tyr-agent-server`, `tyr-keyring` and `tyr-keyring-domain` under
-`[dev-dependencies]` only, for `tests/cli/auth_login.rs`, which runs the real agent in process.
+`[dev-dependencies]` only, for `tests/cli/harness.rs`, which holds the real agent that
+`auth_login.rs`, `vault_unlock.rs`, `vault_lock.rs` and `vault_status.rs` run in process.
 The same comment on each such `use`, and the same `cargo tree` gate, apply.
 
 `arch-lint` cannot guard these three edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
