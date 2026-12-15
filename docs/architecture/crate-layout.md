@@ -145,7 +145,9 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   the crates the walking skeleton (#23) chose: `tokio`, `rustix`, `clap`, `tracing`,
   `tracing-subscriber` and `serde_json`. `serde` and `thiserror` stay allowed in pure crates. The
   HTTP client names (`reqwest`, `hyper`, `ureq`) stay provisional until the `tyr-api` issue
-  chooses its client.
+  chooses its client. The rule covers shipped code, the `src/` directory of each crate; files under
+  a crate's `tests/` may use JSON and file access (the known-answer vector tests read
+  `vectors.json`).
 - **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
   `crates/kernel/` (`TM-CRYPTO-3` in [threat-model.md](threat-model.md): block-cipher modes, MACs,
   and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of
@@ -153,8 +155,8 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   provisional list taken from that allowlist's primitive rows (`pbkdf2`, `argon2`, `hkdf`, `aes`,
   `cbc`, `hmac`, `sha2`, `sha1`) and is **replaced by #6's list** when it changes. `tyr-otp` is
   under `crates/kernel/` and may use `hmac` and `sha1` for TOTP, as the allowlist permits.
-- `subtle`, `zeroize`, `getrandom`, and the TLS crates are on the allowlist but are not
-  primitives in this rule's sense; they are not in the deny list.
+- `subtle`, `zeroize`, `base64ct`, `getrandom`, and the TLS crates are on the allowlist but are
+  not primitives in this rule's sense; they are not in the deny list.
 - Enforcing the allowlist as a whole (which crates may be used at all) is `cargo-deny`, owned by
   #3 and #12. This document adds no configuration for it.
 
@@ -365,7 +367,7 @@ severity = "error"
 # its client. `serde` and `thiserror` are allowed in pure crates.
 [[restrict-use]]
 name = "pure-core"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**"]
+files = ["crates/kernel/*/src/**", "crates/identity/*/src/**", "crates/vault/*/src/**", "crates/keyring/*/src/**"]
 deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**"]
 message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP, async-runtime, argument, logging and JSON access belongs in adapters and binaries."
 

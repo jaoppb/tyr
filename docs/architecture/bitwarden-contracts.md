@@ -331,9 +331,10 @@ HMAC-SHA256, encrypt-then-MAC): the text after the dot is three base64 parts sep
 
 The plaintext is UTF-8 text for fields and raw bytes for keys.
 
-Rejected types, each with a class (section 12): type 0 (AES-CBC with no MAC), type 1 (an id the
-current client enum no longer defines), types 3 to 6 (RSA forms) and type 7 (the COSE encoding,
-carrying XChaCha20 keys) are "unsupported"; any other number is "unknown". A string with no
+Rejected types, each with a class (section 12): type 0 (AES-CBC with no MAC), types 3 to 6 (RSA
+forms) and type 7 (the COSE encoding, carrying XChaCha20 keys) are "unsupported"; any other
+number is "unknown", type 1 included (an id the current client enum no longer defines, which the
+vectors classify as `unknown_type`). A string with no
 numeric type, a missing part, bad base64 or wrong part lengths is "malformed".
 
 Observed on Vaultwarden `1.37.5` with its bundled web vault: for a freshly registered account the
