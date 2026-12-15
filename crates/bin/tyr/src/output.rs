@@ -128,6 +128,25 @@ impl<'a> AuthStatus<'a> {
     }
 }
 
+/// The `auth_login` document, as far as `auth login` can fill it before the first sync exists
+/// (#35 completes it with `items`, `folders` and `synced_at`).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct AuthLogin;
+
+impl AuthLogin {
+    /// Write the document, or `logged in as <email>`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(email: &str, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, r#"{{"logged_in":true,"state":"unlocked"}}"#);
+        }
+        writeln!(out, "logged in as {email}")
+    }
+}
+
 /// The `auth_logout` document.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct AuthLogout;

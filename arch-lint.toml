@@ -168,12 +168,12 @@ name = "allow-dep:tyr-agent"
 severity = "error"
 
 # Deny list from the walking skeleton (#23): the std I/O modules and the I/O, runtime, argument,
-# logging and JSON crates it chose. The HTTP client names stay provisional until `tyr-api` picks
-# its client. `serde` and `thiserror` are allowed in pure crates.
+# logging and JSON crates it chose, the HTTP client (`ureq`, chosen by #34) and the TLS and random
+# source crates. `serde` and `thiserror` are allowed in pure crates.
 [[restrict-use]]
 name = "pure-core"
 files = ["crates/kernel/*/src/**", "crates/identity/*/src/**", "crates/vault/*/src/**", "crates/keyring/*/src/**"]
-deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**"]
+deny = ["std::fs::**", "std::net::**", "std::os::unix::net::**", "std::process::**", "std::env::**", "tokio::**", "rustix::**", "clap::**", "tracing::**", "tracing_subscriber::**", "serde_json::**", "reqwest::**", "hyper::**", "ureq::**", "rustls::**", "getrandom::**"]
 message = "Kernel, domain, and application crates do no I/O; filesystem, network, process, environment, HTTP, async-runtime, argument, logging and JSON access belongs in adapters and binaries."
 
 # Provisional list, replaced by #6's list (threat-model.md, TM-CRYPTO-1).
@@ -182,3 +182,17 @@ name = "crypto-in-kernel-only"
 files = ["crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/**", "crates/bin/**"]
 deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
 message = "Cryptographic primitives may be imported only under crates/kernel/ (TM-CRYPTO-3); call them through tyr-crypto."
+
+# The HTTP client and its TLS stack live in `tyr-api` only (#34).
+[[restrict-use]]
+name = "http-in-api-only"
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/bin/**"]
+deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
+message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
+
+# `tyr` starts no child process, so no secret can reach one (TM-LEAK-5).
+[[restrict-use]]
+name = "no-child-process"
+files = ["crates/**/src/**"]
+deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
+message = "tyr starts no child process (TM-LEAK-5)."

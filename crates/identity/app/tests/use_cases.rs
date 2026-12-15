@@ -7,7 +7,8 @@ use tyr_identity::{
     CustodyError, KeyCustody, LocalState, SignOutError, StateError, account_status, sign_out,
 };
 use tyr_identity_domain::{
-    Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
+    Account, DeviceId, Email, KdfParams, MasterPassword, ProtectedUserKey, RefreshToken, ServerUrl,
+    Session,
 };
 
 const KEY: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -73,6 +74,16 @@ struct Custody {
 }
 
 impl KeyCustody for Custody {
+    fn unlock(
+        &mut self,
+        _: &MasterPassword,
+        _: &Email,
+        _: &KdfParams,
+        _: &ProtectedUserKey,
+    ) -> Result<(), CustodyError> {
+        self.log.borrow_mut().push("unlock");
+        self.result
+    }
     fn lock(&mut self) -> Result<(), CustodyError> {
         self.log.borrow_mut().push("lock");
         self.result

@@ -17,7 +17,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 
@@ -76,6 +76,39 @@ pub fn tyr_state_env(
         command.env(key, value);
     }
     command.output().unwrap()
+}
+
+/// Run the `tyr` binary with `stdin` piped to it, `state_home` as `XDG_STATE_HOME` and extra
+/// environment variables. Tests that can reach a prompt pass `--password-stdin` or
+/// `--no-prompt`, so `/dev/tty` is never opened.
+pub fn tyr_stdin(
+    sock: &Path,
+    state_home: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tyr"));
+    command
+        .args(args)
+        .env_remove("TYR_LOG")
+        .env_remove("NO_COLOR")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("HOME")
+        .env("XDG_STATE_HOME", state_home)
+        .env("TYR_AGENT_SOCK", sock)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    // The process may exit before it reads; a broken pipe is then expected.
+    pipe.write_all(stdin).ok();
+    drop(pipe);
+    child.wait_with_output().unwrap()
 }
 
 /// A socket path nothing listens on.

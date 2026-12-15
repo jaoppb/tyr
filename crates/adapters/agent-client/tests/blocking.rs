@@ -11,7 +11,8 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
 use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
-use tyr_identity::{CustodyError, KeyCustody};
+use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
+use tyr_identity_domain::{Email, Kdf, KdfParams, MasterPassword};
 
 fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -120,5 +121,87 @@ fn connect_reports_a_missing_agent_and_a_version_mismatch() {
         "{error}"
     );
     agent.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A fake that answers the requests of a login: it records each request and answers `answers`
+/// in turn, after the `hello`.
+fn recording(dir: &std::path::Path, answers: Vec<Value>) -> JoinHandle<Vec<Value>> {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let answer = json!({"id": hello["id"], "ok": {
+            "protocol": 1, "build": "0.0.0", "capabilities": []}});
+        writeln!(writer, "{answer}").unwrap();
+        let mut seen = Vec::new();
+        for mut answer in answers {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            answer["id"] = request["id"].clone();
+            seen.push(request);
+            writeln!(writer, "{answer}").unwrap();
+        }
+        seen
+    })
+}
+
+#[test]
+fn the_hash_and_the_unlock_carry_the_password_the_kdf_and_the_key() {
+    let dir = scratch();
+    let agent = recording(
+        &dir,
+        vec![
+            json!({"ok": {"hash": "aGFzaA=="}}),
+            json!({"ok": {}}),
+            json!({"error": {"code": "unsupported", "message": "m"}}),
+        ],
+    );
+    let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+    let password = MasterPassword::new(b"synthetic-password".to_vec());
+    let email = Email::parse("user@example.test").unwrap();
+    let pbkdf2 = KdfParams::Pbkdf2 {
+        iterations: 600_000,
+    };
+    let hash = blocking
+        .password_hash(&password, &email, &Kdf::Known(pbkdf2))
+        .unwrap();
+    assert_eq!(hash.expose_str(), "aGFzaA==");
+    let key = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let argon = KdfParams::Argon2id {
+        iterations: 3,
+        memory_mib: 64,
+        parallelism: 4,
+    };
+    blocking
+        .unlock(&password, &email, &argon, &key.parse().unwrap())
+        .unwrap();
+    // An unknown KDF goes to the agent as `unknown`, which answers `unsupported`.
+    assert_eq!(
+        blocking
+            .password_hash(&password, &email, &Kdf::Unknown)
+            .unwrap_err(),
+        CustodyError::Unsupported
+    );
+    let seen = agent.join().unwrap();
+    assert_eq!(seen[0]["type"], "password-hash");
+    assert_eq!(seen[0]["password"], "c3ludGhldGljLXBhc3N3b3Jk");
+    assert_eq!(seen[0]["email"], "user@example.test");
+    assert_eq!(
+        seen[0]["kdf"],
+        json!({"kind": "pbkdf2", "params": {"iterations": 600_000}})
+    );
+    assert_eq!(seen[1]["type"], "unlock");
+    assert_eq!(seen[1]["protected_key"], key);
+    assert_eq!(
+        seen[1]["kdf"],
+        json!({"kind": "argon2id", "params": {"iterations": 3, "memory_mib": 64, "parallelism": 4}})
+    );
+    assert_eq!(seen[2]["kdf"], json!({"kind": "unknown", "params": {}}));
     fs::remove_dir_all(dir).unwrap();
 }

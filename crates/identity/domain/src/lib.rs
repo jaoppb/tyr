@@ -11,6 +11,54 @@
 //! ```
 //!
 //! ```compile_fail
+//! // `MasterPassword` cannot be cloned.
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<tyr_identity_domain::MasterPassword>();
+//! ```
+//!
+//! ```compile_fail
+//! // `MasterPassword` cannot be displayed.
+//! fn needs_display<T: std::fmt::Display>() {}
+//! needs_display::<tyr_identity_domain::MasterPassword>();
+//! ```
+//!
+//! ```compile_fail
+//! // `MasterPasswordHash` cannot be cloned.
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<tyr_identity_domain::MasterPasswordHash>();
+//! ```
+//!
+//! ```compile_fail
+//! // `MasterPasswordHash` cannot be displayed.
+//! fn needs_display<T: std::fmt::Display>() {}
+//! needs_display::<tyr_identity_domain::MasterPasswordHash>();
+//! ```
+//!
+//! ```compile_fail
+//! // `TotpCode` cannot be cloned.
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<tyr_identity_domain::TotpCode>();
+//! ```
+//!
+//! ```compile_fail
+//! // `TotpCode` cannot be displayed.
+//! fn needs_display<T: std::fmt::Display>() {}
+//! needs_display::<tyr_identity_domain::TotpCode>();
+//! ```
+//!
+//! ```compile_fail
+//! // `AccessToken` cannot be cloned.
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<tyr_identity_domain::AccessToken>();
+//! ```
+//!
+//! ```compile_fail
+//! // `AccessToken` cannot be displayed.
+//! fn needs_display<T: std::fmt::Display>() {}
+//! needs_display::<tyr_identity_domain::AccessToken>();
+//! ```
+//!
+//! ```compile_fail
 //! // A refresh token cannot be displayed.
 //! fn needs_display<T: std::fmt::Display>() {}
 //! needs_display::<tyr_identity_domain::RefreshToken>();
@@ -337,6 +385,101 @@ impl fmt::Debug for RefreshToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("RefreshToken(..)")
     }
+}
+
+/// The master password, as typed. SECRET: it is zeroized on drop, and has no `Clone`, `Display`,
+/// serde or derived `Debug` (`TM-MEM-8`, `TM-MEM-12`).
+pub struct MasterPassword(Vec<u8>);
+
+impl MasterPassword {
+    /// Take ownership of `bytes`.
+    #[must_use]
+    pub const fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes, for the one place that hands them to the agent.
+    #[must_use]
+    pub fn expose_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for MasterPassword {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for MasterPassword {}
+
+impl fmt::Debug for MasterPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MasterPassword(..)")
+    }
+}
+
+macro_rules! secret_text {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        pub struct $name(String);
+
+        impl $name {
+            /// Take ownership of `text`.
+            #[must_use]
+            pub const fn new(text: String) -> Self {
+                Self(text)
+            }
+
+            /// The text, for the one place that sends it.
+            #[must_use]
+            pub fn expose_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl Drop for $name {
+            fn drop(&mut self) {
+                self.0.zeroize();
+            }
+        }
+
+        impl ZeroizeOnDrop for $name {}
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
+}
+
+secret_text! {
+    /// The master password hash sent to the server (base64). SECRET: zeroized on drop, no
+    /// `Clone`, `Display`, serde or derived `Debug` (`TM-MEM-8`).
+    MasterPasswordHash
+}
+
+secret_text! {
+    /// A two-factor code, as typed. SECRET: zeroized on drop, no `Clone`, `Display`, serde or
+    /// derived `Debug` (`TM-MEM-8`).
+    TotpCode
+}
+
+secret_text! {
+    /// The access token. SECRET: zeroized on drop, no `Clone`, `Display`, serde or derived `Debug`
+    /// (`TM-MEM-8`). It is never stored (`TM-DISK-4`).
+    AccessToken
+}
+
+/// The key derivation the server reported at prelogin: one `tyr` can store, or one it cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kdf {
+    /// Parameters of a KDF type `tyr` knows.
+    Known(KdfParams),
+    /// Another KDF type: passed to the agent, which answers `unsupported`. It cannot be stored in
+    /// a [`Session`].
+    Unknown,
 }
 
 /// The path of an extra CA file was not absolute.

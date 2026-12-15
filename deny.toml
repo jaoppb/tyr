@@ -27,6 +27,12 @@ confidence-threshold = 0.93
 # The allow list is the policy, not a list of what the tree uses today.
 unused-allowed-license = "allow"
 
+# The bundled trust roots (`TM-NET-6`) carry the Community Data License Agreement, which is
+# permissive but not on the list above. It is allowed for this one crate only.
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-roots"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

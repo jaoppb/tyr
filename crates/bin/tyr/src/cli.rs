@@ -2,10 +2,11 @@
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
-use crate::auth::{auth_logout, auth_status};
+use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
 use crate::status::vault_status;
@@ -41,10 +42,35 @@ struct AuthArgs {
 
 #[derive(Debug, Subcommand)]
 enum AuthCommand {
+    /// Log in and unlock.
+    Login(LoginArgs),
     /// Lock, then delete the session; the account is kept.
     Logout,
     /// Show whether an account is logged in.
     Status,
+}
+
+#[derive(Args)]
+struct LoginArgs {
+    /// The server, `https://...` (`http://` only for localhost). Required on the first login.
+    #[arg(long, value_name = "URL")]
+    server: Option<String>,
+    /// The account's email address. Asked for when it is not stored and not given.
+    #[arg(long, value_name = "ADDR")]
+    email: Option<String>,
+    /// A PEM file of extra certificates to trust, for a server behind a private CA.
+    #[arg(long, value_name = "PATH")]
+    ca_file: Option<PathBuf>,
+    /// Read the master password from line 1 of stdin and the two-factor code from line 2.
+    #[arg(long)]
+    password_stdin: bool,
+}
+
+// The email is PRIVATE (`TM-LEAK-2`): its `Debug` prints no content.
+impl std::fmt::Debug for LoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LoginArgs(..)")
+    }
 }
 
 #[derive(Debug, Args)]
@@ -90,6 +116,18 @@ pub fn run(
         ),
     };
     let result: Result<(), CliError> = match cli.command {
+        Command::Auth(AuthArgs {
+            command: AuthCommand::Login(args),
+        }) => auth_login(
+            globals,
+            LoginOptions {
+                server: args.server,
+                email: args.email,
+                ca_file: args.ca_file,
+                password_stdin: args.password_stdin,
+            },
+            stdout,
+        ),
         Command::Auth(AuthArgs {
             command: AuthCommand::Logout,
         }) => auth_logout(globals, stdout, stderr),

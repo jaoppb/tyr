@@ -7,6 +7,7 @@
 //! only (`TM-LEAK-2`); errors carry no path and no content.
 
 mod check;
+mod device;
 mod format;
 
 use std::ffi::{CString, OsStr};
@@ -22,6 +23,7 @@ use tyr_identity_domain::{Account, Session};
 use zeroize::Zeroizing;
 
 pub use check::{EntryKind, check_entry};
+pub use device::RandomDeviceIds;
 
 use format::{AccountFile, SessionRead, SessionWrite, VERSION};
 

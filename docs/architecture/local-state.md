@@ -39,6 +39,18 @@ because a refresh never re-delivers them and `tyr vault unlock` must work offlin
 The access token has no place in either file, and no function of `tyr-store` accepts one
 (`TM-DISK-4`).
 
+Who writes each field, and when:
+
+| Field | Written by | When |
+| :-- | :-- | :-- |
+| `server`, `email` | `tyr auth login` | At a successful login, from the flags, else the stored values, else (the email only) the prompt |
+| `device_id` | `tyr auth login` | At the first successful login: 16 random bytes from the OS, formatted as a version 4 UUID (`TM-ASSET-2`). Every later login reuses it, so the server sees one device |
+| `ca_file` | `tyr auth login` | At a successful login: the absolute path of `--ca-file`. When the command names a server, exactly what it says (none if absent); otherwise the flag if given, else the stored one |
+| `refresh_token`, `kdf`, `protected_key` | `tyr auth login` | At a successful login, after the agent holds the key. A token refresh (#35) replaces the token and keeps the other two |
+
+Login writes `account.json`, then `session.json`, and only once the agent holds the key: a login
+that fails earlier leaves both files as they were.
+
 **Logged in** means `session.json` exists. A `session.json` without an `account.json` is
 "unreadable".
 
