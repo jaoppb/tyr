@@ -61,6 +61,7 @@ Examples of ports wired from outside:
 | Credential prompt (Identity)       | `tyr-prompt`         | Mechanism owned by #7                        |
 | Server access (Identity, Vault)    | `tyr-api`            | HTTP towards the Vaultwarden server          |
 | Local state (Identity, Vault)      | `tyr-store`          | What may be stored is owned by #6            |
+| Key handover (Identity)            | `tyr-agent-client`   | Over IPC, `unlock` and `lock` requests       |
 | Access-token source (Vault)        | `tyr-cli`            | Reads the token Identity obtained            |
 
 The last row is the pattern for any cross-context need: Vault declares that it needs an access
@@ -95,7 +96,8 @@ Responsibility: knowing who the user is towards a server and proving it.
   written to disk (`tyr-store`, #6).
 - `v0.1.0` use cases: sign in, sign out, report the signed-in account.
 - Ports it declares: server access for sign-in and token refresh, credential prompt, local state
-  for the account and refresh token, password hash (a KDF result produced elsewhere).
+  for the account and refresh token, password hash (a KDF result produced elsewhere), key handover
+  (telling the key's keeper to take or drop the user key).
 
 ### Vault
 

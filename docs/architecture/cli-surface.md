@@ -21,6 +21,7 @@ Companion files, all under `docs/architecture/`:
 | `cli-output.schema.json` | Normative JSON Schema (draft 2020-12) for every `--json` document |
 | `cli-examples/*.json` | One synthetic example per command and one per exit code |
 | `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
+| `local-state.md` | The state directory and the account and session files that `auth` commands read and write |
 
 | Definition of Done line | Section |
 | :-- | :-- |
@@ -65,7 +66,8 @@ names are lower-case ASCII and stable once released.
 Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`.
 
 Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ipc-contract.md`
-section 3, which also reads `XDG_RUNTIME_DIR`), `TYR_LOG` (the log level: `error`, `warn`, `info`,
+section 3, which also reads `XDG_RUNTIME_DIR`), `XDG_STATE_HOME` and `HOME` (the state directory
+of `local-state.md`), `TYR_LOG` (the log level: `error`, `warn`, `info`,
 `debug` or `trace`; default `warn`; logs go to stderr only) and `NO_COLOR`. No other variable
 changes `tyr`'s behaviour. There is no `config` noun and no user-edited configuration file in
 `v0.1.0`.
@@ -132,14 +134,24 @@ logged in as user@example.test, 3 items, 1 folder
 - It does not need the agent to succeed (decided here): when no agent answers, no key is in memory
   and the local deletion still proceeds. When the agent answers, it is told to lock first.
 - Logging out when not logged in is exit 3.
-- Exit codes: 3, 12, 1. JSON: `auth_logout`.
+- Order (decided in #78): read the state (no session is exit 3), then connect to the agent, then
+  `lock`, then delete the session file.
+  - No socket, connection refused, or a socket location that fails the safety check (with the
+    same warning line as `vault status`): no key is in memory, so it continues without locking.
+  - A protocol version mismatch is exit 12, and a timeout, a closed connection or a protocol error
+    while connecting is exit 11 or 1; in all of these nothing is deleted.
+  - A failed `lock` maps to its error and nothing is deleted, because the agent may still hold the
+    key.
+- The cache does not exist yet; the issue that adds it adds its deletion here.
+- Exit codes: 3, 11, 12, 1. JSON: `auth_logout`.
 
 ### 3.3 `tyr auth status`
 
 - Reads local state only; no agent and no network. Prints whether an account is logged in, with
   the server and email. After `auth logout` it reports `logged_in` false and still shows the kept
   server and email; before the first login they are null.
-- Exit 0 whenever it can read the local state. JSON: `auth_status`.
+- Exit 0 whenever it can read the local state. An unsafe or unreadable state (`local-state.md`
+  section 5) is exit 1. JSON: `auth_status`.
 
 ### 3.4 `tyr vault unlock`
 
@@ -376,7 +388,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | Exit | Class | `code` strings | When |
 | --: | :-- | :-- | :-- |
 | 0 | Success | | |
-| 1 | Internal or unexpected | `internal`, `unsupported` | Unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, and an unknown KDF |
+| 1 | Internal or unexpected | `internal`, `unsupported` | Unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, an unknown KDF, and an unsafe or unreadable state directory or file |
 | 2 | Usage error | `usage`, `already_logged_in` | Bad flags or arguments |
 | 3 | Not logged in | `not_logged_in` | Any command that needs an account |
 | 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
@@ -423,6 +435,13 @@ The cases the issue names:
 | Non-TTY, no stdin flag | 10 | `tyr: a prompt is needed but not possible. Use --password-stdin or run from a terminal.` |
 | Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
 | Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
+
+Two messages cover the local state (`local-state.md`), both `internal` with exit 1:
+
+| Case | Message (human mode) |
+| :-- | :-- |
+| Unsafe state | `tyr: the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.` |
+| Unreadable state | `tyr: the tyr state is unreadable. Remove the state directory and log in again.` |
 
 Message rules:
 
