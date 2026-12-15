@@ -99,7 +99,8 @@ Responsibility: knowing who the user is towards a server and proving it.
 - Does not own: running a KDF (Keyring), keeping or using the user key (Keyring), the sync of
   vault data (Vault), how the master password is read from the user (`tyr-prompt`, #7), what is
   written to disk (`tyr-store`, #6).
-- `v0.1.0` use cases: sign in, sign out, report the signed-in account.
+- `v0.1.0` use cases: sign in, sign out, report the signed-in account, unlock (hand the master
+  password and the protected key to the key's keeper).
 - Ports it declares: server access for sign-in and token refresh, credential prompt, local state
   for the account and refresh token, password hash (a KDF result produced elsewhere), key handover
   (telling the key's keeper to take or drop the user key), sign-out cleanup (data to forget at
@@ -113,7 +114,7 @@ Responsibility: the user's encrypted data and how it is listed and read.
   the item TOTP code.
 - Does not own: decryption (Keyring), tokens (Identity), HTTP (`tyr-api`), cache storage
   (`tyr-store`), the TOTP algorithm (`tyr-otp` in the kernel).
-- `v0.1.0` use cases: sync, list items, get an item, get an item TOTP code.
+- `v0.1.0` use cases: sync, report the last sync, list items, get an item, get an item TOTP code.
 - Ports it declares: server access for sync, a snapshot store, an account-key check, a clock,
   decrypt, and an access-token source.
 

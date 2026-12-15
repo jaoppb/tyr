@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `tyr-agent` and `tyr` disable core dumps and refuse to start if they cannot; `tyr-agent` also
   denies debugger attach and keeps the page holding the vault key out of swap and dumps where the
   system allows.
+- `tyr vault unlock` (with `--password-stdin`) and `tyr vault lock`; `tyr vault status` now
+  reports the time of the last sync.
 
 ### Changed
 
