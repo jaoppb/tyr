@@ -79,12 +79,13 @@ by #30 and reused.
 | :-- | :-- |
 | #30 | `error` |
 | #34 | `auth_logout`, `auth_status` |
-| #35 | `vault_sync`, `auth_login` |
+| #35 | `vault_sync` |
+| #84 | `auth_login` |
 | #36 | `vault_unlock`, `vault_lock`, `vault_status` |
 | #37 | `item_list`, `folder_list` |
 | #38 | `item_get`, `item_totp` |
 
-`auth login` is delivered by #34 without the first sync; #35 wires the first sync in and owns the
+`auth login` is delivered by #34 without the first sync; #84 wires the first sync in and owns the
 `auth_login` document.
 
 ### Exit condition

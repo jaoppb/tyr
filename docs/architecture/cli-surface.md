@@ -104,10 +104,8 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
 
 - Ends with the account logged in, the vault unlocked, and the first sync done. It prompts for the
   master password once, and for the second-factor code when the server asks for one.
-  **Until #84 wires the first sync in, the first sync is not done**: `auth login` ends logged in
-  and unlocked, prints `logged in as <email>`, and under `--json` the partial document
-  `{"logged_in": true, "state": "unlocked"}`, which `auth_login` does not accept until #84 adds
-  `items`, `folders` and `synced_at`.
+  The document is `{"logged_in": true, "state": "unlocked", "items": N, "folders": N,
+  "synced_at": "..."}` and the human line is `logged in as <email>, 3 items, 1 folder`.
 - Needs the agent: every KDF run happens there (`ipc-contract.md` section 2). An absent agent is
   exit 11 and the message names `tyr-agent` as the command to run.
 - `--server` and `--email` are required on the first login. The server has no default, because
@@ -135,8 +133,13 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   from the flag or the state is exit 2 with `--server is required on the first login. Run: tyr
   auth login --help`); then the agent (exit 11 or 12, before any input is read and before any
   network use); then the sign-in.
-- Login is all or nothing: nothing is written until the agent holds the key, and any failure
-  before that leaves the disk as it was.
+- The sign-in is all or nothing: nothing is written until the agent holds the key, and any failure
+  before that leaves the disk as it was. The first sync comes after and can fail on its own. Any
+  cache left from before the login is deleted first. A failed first sync **keeps the login**:
+  the session stays written and the agent stays unlocked, with no second KDF run and no second
+  TOTP code. stdout is empty, the error keeps the code of [section 8](#8-errors), and every exit 7
+  case prints `logged in, but the first sync failed. Run: tyr vault sync` (`session_expired`
+  keeps its message). Running `auth login` again is `already_logged_in`; run `tyr vault sync`.
 - `--password-stdin` reads the master password from line 1 of stdin and, when the server asks for a
   second factor, the TOTP code from line 2 ([section 5](#5-prompting-and-non-interactive-use)).
   Under it nothing is ever asked on the terminal, so an email that is needed and not given is
@@ -489,6 +492,7 @@ The cases the issue names:
 | Rate limited, at sync | 7 | `tyr: the server is limiting requests. Wait a minute, then run: tyr vault sync` |
 | Cancelled | 130 | `tyr: cancelled.` |
 | Input line too long | 2 | `tyr: the input line is too long.` |
+| First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
 | Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
 | Empty result | 0 | none: `item list` prints nothing (`[]` under `--json`) |
 | No match | 8 | `tyr: no item matches. Run: tyr item list` |
