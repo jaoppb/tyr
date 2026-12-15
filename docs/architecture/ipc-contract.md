@@ -88,7 +88,8 @@ through `TYR_AGENT_SOCK`.
 - The maximum line length is 1 MiB (1,048,576 bytes), newline included. Reason: the largest
   expected message is a `decrypt` batch, and 1 MiB holds thousands of cipherstrings while bounding
   the agent's memory per connection. A longer line is answered with `too_large` and the connection
-  is closed. The CLI splits large batches into several requests.
+  is closed. The CLI splits large batches into several requests. The same limit binds an answer:
+  see 6.6.
 - Every request is an object with `id` (a string or integer chosen by the CLI) and `type` (the
   request name). The response echoes the same `id`.
 - Responses are objects with `id` and either `ok` (an object) or `error` (an object with `code` and
@@ -107,9 +108,8 @@ through `TYR_AGENT_SOCK`.
 Each connection opens with a `hello` exchange before any other request. A non-`hello` request
 before it is answered with `invalid_request`. `hello` needs an integer `protocol`, otherwise it is
 `invalid_request`. A second `hello` on the same connection is answered again by the same rules.
-After `hello`, a well-formed request whose `type` the agent does not implement (including `unlock`,
-`lock`, `password-hash` and `decrypt` while they are not built, and any unknown name) is answered
-with `unsupported` and the connection stays open.
+After `hello`, a well-formed request whose `type` the agent does not implement (any unknown name)
+is answered with `unsupported` and the connection stays open.
 
 - The protocol version is one integer. This document defines version `1`.
 - The `hello` response carries the agent's protocol version, its build version string, and a
@@ -147,29 +147,55 @@ Carries nothing. Returns whether the agent is locked and the configured idle tim
 {"id": 2, "ok": {"state": "locked", "idle_timeout_secs": 900}}
 ```
 
-`state` is `locked` or `unlocked`. The value `900` is an example only; the default is decided in
-issue #6. `status` does not restart the idle timer.
+`state` is `locked` or `unlocked`. The value `900` is the default of 15 minutes. `status` does not
+restart the idle timer.
 
 Errors: `invalid_request`.
 
 ### 6.3 `unlock`
 
-Carries the master password, the KDF parameters, the salt, and the protected user key. The agent
-runs the KDF, unwraps the user key, and holds it in memory. The KDF parameter fields and the
-protected key format are defined by #15.
+Carries the master password, the KDF, the account email, and the protected user key. The agent
+runs the KDF, unwraps the user key, and holds it in memory (`bitwarden-contracts.md` sections
+10.1 and 10.4).
+
+- `password`: standard padded base64 of the master password's UTF-8 bytes. It is never a plain
+  JSON string: base64 needs no JSON escape, so no copy of the password escapes the buffers that
+  both ends wipe (`TM-MEM-12`, `TM-SOCK-7`).
+- `kdf`: `{"kind": "pbkdf2", "params": {"iterations": N}}` or
+  `{"kind": "argon2id", "params": {"iterations": N, "memory_mib": N, "parallelism": N}}`. Each
+  number is a JSON integer that fits an unsigned 32-bit integer.
+- `email`: the account email as a plain JSON string. It replaces the salt: the agent trims and
+  lowercases it and builds the salt itself (`bitwarden-contracts.md` section 10.1).
+- `protected_key`: the protected user key, a cipherstring as a plain JSON string.
 
 ```json
-{"id": 3, "type": "unlock", "password": "example-password",
- "kdf": {"kind": "example", "params": {}}, "salt": "ZXhhbXBsZS1zYWx0",
- "protected_key": "ZXhhbXBsZS1rZXk="}
+{"id": 3, "type": "unlock", "password": "ZXhhbXBsZS1wYXNzd29yZA==",
+ "kdf": {"kind": "pbkdf2", "params": {"iterations": 600000}},
+ "email": "user@example.com",
+ "protected_key": "2.example-iv|example-ciphertext|example-mac"}
 {"id": 3, "ok": {}}
 ```
 
-(Request lines are shown wrapped here; on the wire each is one line.)
+(Request lines are shown wrapped here; on the wire each is one line. The protected key above is a
+placeholder, not a valid cipherstring.)
 
-`unlock` while unlocked re-verifies and replaces the held keys. It starts the idle timer.
+`unlock` while unlocked replaces the held key only after the new one verified. A failed `unlock`
+changes nothing: the agent keeps the old key and the old deadline. A successful one starts the
+idle timer.
 
-Errors: `wrong_password`, `invalid_request`, `unsupported` (unknown KDF), `too_large`, `internal`.
+Every check that needs no key (the KDF kind and bounds, the protected key syntax and type) runs
+before any derivation.
+
+| Case                                                                                  | Code              |
+| ------------------------------------------------------------------------------------- | ----------------- |
+| MAC mismatch on the protected key                                                     | `wrong_password`  |
+| Unknown `kdf.kind`                                                                    | `unsupported`     |
+| A KDF parameter outside the floor or ceiling of `bitwarden-contracts.md` section 12   | `unsupported`; the message names the parameter and the bound |
+| Protected key of a type other than 2 (unsupported or unknown)                         | `unsupported`     |
+| Missing field, wrong JSON type, number not a `u32`, bad base64, malformed protected key, or a protected key whose MAC verifies but is not a 64-byte key | `invalid_request` |
+| The KDF failed at run time, or the worker panicked                                    | `internal`        |
+
+Errors: `wrong_password`, `invalid_request`, `unsupported`, `too_large`, `internal`.
 
 ### 6.4 `lock`
 
@@ -185,13 +211,15 @@ Errors: `invalid_request`, `internal`.
 
 ### 6.5 `password-hash`
 
-Carries the master password, the KDF parameters, and the salt. Returns the master password hash
-used for login. It is stateless and works while locked; it does not unlock and does not restart the
-idle timer. On login the KDF therefore runs twice: once for the hash, once for `unlock`.
+Carries `password`, `kdf` and `email`, defined as in 6.3, with the same KDF errors. Returns the
+master password hash used for login (`bitwarden-contracts.md` section 10.3). It is stateless and
+works while locked; it does not unlock and does not restart the idle timer. On login the KDF
+therefore runs twice: once for the hash, once for `unlock`.
 
 ```json
-{"id": 5, "type": "password-hash", "password": "example-password",
- "kdf": {"kind": "example", "params": {}}, "salt": "ZXhhbXBsZS1zYWx0"}
+{"id": 5, "type": "password-hash", "password": "ZXhhbXBsZS1wYXNzd29yZA==",
+ "kdf": {"kind": "argon2id", "params": {"iterations": 3, "memory_mib": 64, "parallelism": 4}},
+ "email": "user@example.com"}
 {"id": 5, "ok": {"hash": "ZXhhbXBsZS1oYXNo"}}
 ```
 
@@ -200,26 +228,47 @@ Errors: `invalid_request`, `unsupported`, `too_large`, `internal`.
 ### 6.6 `decrypt`
 
 Carries a batch of groups. Each group has a list of cipherstrings and an optional wrapped item key.
-When the item key is present, the agent unwraps it with the user key and decrypts the group's
-cipherstrings with it; otherwise it uses the user key. Whether `v0.1.0` uses the wrapped item key
-follows #15; the field is defined either way.
+`item_key` and every entry of `items` are cipherstrings as plain JSON strings. When `item_key` is
+present and not `null`, the agent unwraps it with the user key and decrypts the group's
+cipherstrings with it; absent or `null` means the user key. `groups: []` and `items: []` are valid.
 
-Returns one result per cipherstring, in request order: `value` (base64 of the plaintext bytes) or
-`error` (an object with `code` and `message`). A per-item failure does not fail the batch.
+Returns one result per cipherstring, in request order: `value` (base64 of the plaintext bytes; the
+agent does not check UTF-8) or `error` (an object with `code` and `message`). A per-item failure
+does not fail the batch.
 
 ```json
 {"id": 6, "type": "decrypt", "groups": [
-  {"item_key": null, "items": ["example-cipherstring-1", "example-cipherstring-2"]}]}
+  {"item_key": null, "items": ["2.example-iv|example-ciphertext|example-mac", "not-a-cipherstring"]}]}
 {"id": 6, "ok": {"groups": [
   {"results": [{"value": "ZXhhbXBsZQ=="},
                {"error": {"code": "invalid_request", "message": "malformed cipherstring"}}]}]}}
 ```
 
-A successful `decrypt` restarts the idle timer. While locked, the whole request fails with
-`locked`.
+Per-item errors carry fixed messages:
+
+| Failure                          | Code              | Message                         |
+| -------------------------------- | ----------------- | ------------------------------- |
+| Malformed cipherstring           | `invalid_request` | `malformed cipherstring`        |
+| Unsupported type (0, 3 to 7)     | `unsupported`     | `unsupported cipherstring type` |
+| Unknown type                     | `unsupported`     | `unknown cipherstring type`     |
+| MAC mismatch                     | `invalid_request` | `MAC mismatch`                  |
+| Invalid padding                  | `invalid_request` | `invalid padding`               |
+| Unwrapped item key not 64 bytes  | `invalid_request` | `invalid key length`            |
+
+When a group's `item_key` fails, every result of that group carries that error, with the message
+prefixed `item key: `; other groups are unaffected.
+
+The idle timer restarts only when at least one cipherstring of the request was decrypted and the
+answer was sent as `ok`. An empty batch, or one whose items all failed, does not restart it. While
+locked, the whole request fails with `locked`.
+
+The 1 MiB limit binds the answer too. If the encoded answer would exceed it, the agent answers
+that request with a request-level `too_large` (the `id` echoed, no partial results), closes the
+connection, and does not restart the timer. Valid cipherstrings cannot trigger this, because a
+decrypted value is never longer than its cipherstring.
 
 Errors (request level): `locked`, `invalid_request`, `too_large`, `internal`. Per-item errors:
-`invalid_request`, `unsupported`, `internal`.
+`invalid_request`, `unsupported`.
 
 ### 6.7 Reserved account field
 
@@ -238,7 +287,7 @@ material (the rule is owned by #6). Wording shown to the user is owned by #7.
 | `wrong_password`  | The password did not verify against the protected user key.          |
 | `invalid_request` | Malformed, missing fields, wrong types, or sent before `hello`.      |
 | `unsupported`     | Valid request using something the agent does not implement.          |
-| `too_large`       | The line exceeded the maximum length; the connection is closed.      |
+| `too_large`       | The request line, or the answer to it, exceeded the maximum length; the connection is closed. |
 | `internal`        | Unexpected agent failure.                                            |
 
 Per-request codes are listed in section 6. Every request can return `too_large`, and every request
@@ -252,19 +301,23 @@ can return `invalid_request`.
 - **Discovery.** The CLI computes the socket path with the rule in section 3 and connects. There is
   no registry and no discovery beyond the path.
 - **Absent agent.** If no agent answers (connection refused, no such file, a failed safety check,
-  no answer within 2 seconds, or a closed connection), the CLI fails with a clear error. The CLI
-  waits at most 2 seconds to connect and 2 seconds for each response. The exit code and the way
-  the user starts the agent are decided in #7.
+  no answer within the time below, or a closed connection), the CLI fails with a clear error. The
+  CLI waits at most 2 seconds to connect and 2 seconds for each response, except for `unlock` and
+  `password-hash`, where it waits 60 seconds because they run a KDF. A timeout is still "agent not
+  answering". The agent runs one KDF at a time; a second `unlock` or `password-hash` waits its
+  turn. The exit code and the way the user starts the agent are decided in #7.
 - **Stale socket.** On start, the agent probes an existing socket file. A live agent answers, so
   the new agent refuses to start. A dead file is replaced. A CLI that finds a dead file treats it
   as an absent agent.
 - **Version mismatch.** Described in section 5: the CLI stops with an error telling the user to
   restart the agent.
 - **Explicit lock.** `lock` drops the keys immediately; the agent keeps running, locked.
-- **Idle timeout.** The timer restarts on every successful `decrypt` (and starts on `unlock`).
-  `hello`, `status`, and `password-hash` do not restart it. On expiry the agent drops the keys and
-  keeps running in the locked state. The timeout is set when the agent starts and reported by
-  `status`. Its default value is decided in #6.
+- **Idle timeout.** The timer starts on a successful `unlock` (also a re-unlock) and restarts as
+  6.6 says. `hello`, `status`, and `password-hash` do not restart it. The agent checks the
+  deadline before every request that reads the lock state, `status` included, and also locks at
+  the deadline when no request arrives. On expiry the agent drops the keys and keeps running in
+  the locked state. The timeout is set when the agent starts (`--idle-timeout`, syntax in
+  `cli-surface.md` section 4) and reported by `status`. Its default is 15 minutes.
 - **Agent exit or crash.** The keys are lost. The next agent starts locked, and the CLI must
   `unlock` again.
 
@@ -293,7 +346,6 @@ Open points:
 - Absent-agent exit code, how the user starts the agent, command names, and how the password and
   TOTP code are prompted: #7.
 - Crate layout and where the protocol types live: #14.
-- KDF parameter fields, cipherstring format, and whether `decrypt` uses the wrapped item key: #15.
 - Maximum line length: 1 MiB proposed here; adjust only with a stated reason.
 
 Risks:
