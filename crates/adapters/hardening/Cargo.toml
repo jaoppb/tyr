@@ -1,0 +1,29 @@
+[package]
+name = "tyr-hardening"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The only crate of the workspace that may contain `unsafe` (crate-layout.md section 6). It cannot
+# inherit `[workspace.lints]`: these tables repeat them, with `unsafe_code` lowered from `forbid`
+# to `deny` so that three audited call sites can opt in.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+multiple_crate_versions = "allow"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+rustix = { workspace = true, features = ["mm", "param", "process"] }
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

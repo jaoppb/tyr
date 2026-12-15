@@ -11,6 +11,7 @@ members = [
     "crates/adapters/store",
     "crates/adapters/api",
     "crates/adapters/prompt",
+    "crates/adapters/hardening",
     "crates/keyring/domain",
     "crates/keyring/app",
     "crates/bin/tyr-agent",
@@ -37,6 +38,7 @@ getrandom = { version = "=0.4.4", default-features = false }
 hkdf = { version = "=0.13.0", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
 jsonschema = { version = "=0.66.1", default-features = false }
+libc = { version = "=0.2.191", default-features = false }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
@@ -58,6 +60,7 @@ tyr-agent-server = { path = "crates/adapters/agent-server" }
 tyr-api = { path = "crates/adapters/api" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
 tyr-crypto = { path = "crates/kernel/crypto" }
+tyr-hardening = { path = "crates/adapters/hardening" }
 tyr-identity = { path = "crates/identity/app" }
 tyr-identity-domain = { path = "crates/identity/domain" }
 tyr-ipc = { path = "crates/adapters/ipc" }
