@@ -8,6 +8,7 @@
 
 mod client;
 mod form;
+mod sync_wire;
 mod wire;
 
 use std::path::Path;
@@ -15,11 +16,14 @@ use std::path::Path;
 use serde::Serialize;
 use tyr_identity::{Endpoint, GrantOutcome, ServerAccess, ServerError};
 use tyr_identity_domain::{
-    AccessToken, DeviceId, Email, Kdf, MasterPasswordHash, RefreshToken, TotpCode,
+    AccessToken, CaFile, DeviceId, Email, Kdf, MasterPasswordHash, RefreshToken, ServerUrl,
+    TotpCode,
 };
+use tyr_vault::{FetchError, Fetched, ServerFailure, VaultServer};
+use zeroize::Zeroizing;
 
 pub use client::CaFileError;
-use client::{Answer, post, read_ca_file};
+use client::{Answer, MAX_SYNC_ANSWER, get, post, read_ca_file};
 use form::Form;
 
 /// The device type of the command-line client class on this platform (`bitwarden-contracts.md`
@@ -166,6 +170,79 @@ impl ServerAccess for HttpServer {
             200 => wire::refreshed(&answer.body),
             400 => Err(ServerError::Rejected),
             other => Err(wire::other_status(other)),
+        }
+    }
+}
+
+/// The HTTP client of Vault's server port: `GET /api/sync`.
+#[derive(Debug, Clone)]
+pub struct HttpVault {
+    server: ServerUrl,
+    ca_file: Option<CaFile>,
+    max_answer: usize,
+}
+
+impl HttpVault {
+    /// A client for `server`, trusting `ca_file` in addition to the bundled roots (`TM-NET-4`).
+    #[must_use]
+    pub const fn new(server: ServerUrl, ca_file: Option<CaFile>) -> Self {
+        Self {
+            server,
+            ca_file,
+            max_answer: MAX_SYNC_ANSWER,
+        }
+    }
+
+    /// The same client reading at most `max_answer` bytes (64 MiB otherwise), so a test can show
+    /// the limit without sending that much.
+    #[must_use]
+    pub const fn with_max_answer(mut self, max_answer: usize) -> Self {
+        self.max_answer = max_answer;
+        self
+    }
+}
+
+const fn failure_of(error: ServerError) -> ServerFailure {
+    match error {
+        ServerError::RateLimited => ServerFailure::RateLimited,
+        ServerError::Unreachable => ServerFailure::Unreachable,
+        ServerError::Certificate => ServerFailure::Certificate,
+        ServerError::Rejected | ServerError::NotUnderstood => ServerFailure::NotUnderstood,
+    }
+}
+
+impl VaultServer<AccessToken> for HttpVault {
+    fn fetch(&mut self, token: &AccessToken) -> Result<Fetched, FetchError> {
+        let failure = |error: ServerError| FetchError::Failure(failure_of(error));
+        let ca = self
+            .ca_file
+            .as_ref()
+            .map(|file| read_ca_file(file.as_path()))
+            .transpose()
+            // An unusable CA file is the certificate error of a later command.
+            .map_err(|_| FetchError::Failure(ServerFailure::Certificate))?;
+        let url = format!("{}/api/sync?excludeDomains=true", self.server.as_str());
+        // The header value holds the access token: it is built in a zeroizing buffer.
+        let mut authorization = Zeroizing::new(String::with_capacity(
+            "Bearer ".len() + token.expose_str().len(),
+        ));
+        authorization.push_str("Bearer ");
+        authorization.push_str(token.expose_str());
+        let answer = get(&url, &authorization, self.max_answer, ca).map_err(failure)?;
+        tracing::debug!(host = %self.server.as_str(), path = "/api/sync", status = answer.status, "server answered");
+        match answer.status {
+            200 => {
+                let fetched = sync_wire::fetched(&answer.body).map_err(FetchError::Failure)?;
+                tracing::debug!(
+                    folders = fetched.folders.len(),
+                    items = fetched.items.len(),
+                    dropped = fetched.dropped,
+                    "sync answer read"
+                );
+                Ok(fetched)
+            }
+            401 => Err(FetchError::Unauthorized),
+            other => Err(failure(wire::other_status(other))),
         }
     }
 }
