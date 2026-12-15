@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# The live contract test (#87): start a throwaway Vaultwarden, seed the two-account fixture, and
+# drive the real `tyr` and `tyr-agent` binaries against it.
+#
+# Usage: tests/live/run.sh <image>      for example vaultwarden/server:1.37.5
+#
+# Environment:
+#   CONTAINER_ENGINE  docker (default) or podman, taken from the host PATH
+#   TYR_BIN           the tyr binary (default: target/debug/tyr)
+#   TYR_AGENT_BIN     the tyr-agent binary (default: target/debug/tyr-agent)
+#   LIVE_RESULT       when set, a file that gets one JSON object on every exit:
+#                     image, server_version (null if unknown), outcome (pass, fail, infra) and
+#                     step (the failed step, null on pass). Nothing else goes into it.
+#
+# The script does not build the binaries (`just live-contract` does).
+#
+# Exit codes (the scheduled workflow of #20 relies on them):
+#   0  pass
+#   1  contract failure: the seeder or the driver failed against a running server
+#   3  infrastructure failure: no engine, a missing binary or tool, the pull failed, the container
+#      did not start or did not answer in time
+#
+# Nothing secret is printed: the seeder and the driver print step names only. The container has no
+# volume (its /data is a tmpfs), publishes on 127.0.0.1 only, and is removed on every exit, signals
+# included, together with the scratch directory.
+set -euo pipefail
+
+# The fixed list of step names. contract.py reports one of the last seven.
+STEPS=(engine binaries pull start ready seed login-wrong-password login status sync decrypt logout leak-check)
+
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
+TYR=${TYR_BIN:-$ROOT/target/debug/tyr}
+TYR_AGENT=${TYR_AGENT_BIN:-$ROOT/target/debug/tyr-agent}
+ENGINE=${CONTAINER_ENGINE:-docker}
+
+IMAGE=${1:-}
+OUTCOME=infra
+STEP=
+SERVER_VERSION=
+CONTAINER=
+SCRATCH=
+
+write_result() {
+  [[ -n ${LIVE_RESULT:-} ]] || return 0
+  jq -n --arg image "$IMAGE" --arg version "$SERVER_VERSION" --arg outcome "$OUTCOME" \
+    --arg step "$STEP" \
+    '{image: $image,
+      server_version: (if $version == "" then null else $version end),
+      outcome: $outcome,
+      step: (if $step == "" then null else $step end)}' > "$LIVE_RESULT" || true
+}
+
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [[ -n $CONTAINER ]]; then
+    "$ENGINE" rm --force --volumes "$CONTAINER" > /dev/null 2>&1 || true
+  fi
+  if [[ -n $SCRATCH ]]; then
+    rm -rf "$SCRATCH"
+  fi
+  write_result
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 3' INT TERM HUP
+
+infra() {
+  STEP=$1
+  OUTCOME=infra
+  echo "live-contract: infrastructure failure at $1: $2" >&2
+  exit 3
+}
+
+contract_failure() {
+  STEP=$1
+  OUTCOME=fail
+  echo "live-contract: contract failure at $1" >&2
+  exit 1
+}
+
+[[ -n $IMAGE && $# -eq 1 ]] || {
+  echo "usage: tests/live/run.sh <image>" >&2
+  exit 2
+}
+
+command -v "$ENGINE" > /dev/null 2>&1 \
+  || infra engine "$ENGINE is not on PATH (set CONTAINER_ENGINE to docker or podman)"
+for binary in "$TYR" "$TYR_AGENT"; do
+  [[ -x $binary ]] || infra binaries "$binary is missing: run cargo build first"
+done
+for tool in python3 jq check-jsonschema; do
+  command -v "$tool" > /dev/null 2>&1 || infra binaries "$tool is not on PATH: run inside the dev shell"
+done
+
+SCRATCH=$(mktemp -d)
+chmod 700 "$SCRATCH"
+
+echo "live-contract: pull $IMAGE"
+"$ENGINE" pull --quiet "$IMAGE" > /dev/null 2> "$SCRATCH/pull.err" \
+  || infra pull "could not pull the image"
+
+# No volume: /data is a tmpfs, so the fixture vanishes with the container. The sign-in rate limit
+# is raised because the test signs in many times from one address (bitwarden-contracts.md 17.7).
+echo "live-contract: start the container"
+CONTAINER=$("$ENGINE" run --detach --tmpfs /data --publish 127.0.0.1::80 \
+  --env SIGNUPS_ALLOWED=true --env LOGIN_RATELIMIT_SECONDS=1 --env LOGIN_RATELIMIT_MAX_BURST=1000 \
+  "$IMAGE" 2> "$SCRATCH/run.err") || infra start "the container did not start"
+
+port_line=$("$ENGINE" port "$CONTAINER" 80/tcp 2> /dev/null | head -n 1) || true
+PORT=${port_line##*:}
+[[ $PORT =~ ^[0-9]+$ ]] || infra start "no published port"
+SERVER=http://127.0.0.1:$PORT
+
+# Wait for the server, bounded (60 s), with no fixed sleep: a short poll of /alive.
+echo "live-contract: wait for the server"
+ready=0
+for _ in $(seq 1 120); do
+  if python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=2)' \
+    "$SERVER/alive" > /dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  [[ $("$ENGINE" inspect --format '{{.State.Running}}' "$CONTAINER" 2> /dev/null) == true ]] \
+    || infra start "the container stopped"
+  sleep 0.5
+done
+((ready)) || infra ready "the server did not answer within 60 seconds"
+
+version_line=$("$ENGINE" exec "$CONTAINER" /vaultwarden --version 2> /dev/null | head -n 1) || true
+if [[ $version_line =~ ^Vaultwarden[[:space:]]+([0-9][0-9A-Za-z._+-]*)$ ]]; then
+  SERVER_VERSION=${BASH_REMATCH[1]}
+fi
+
+echo "live-contract: seed"
+export PYTHONDONTWRITEBYTECODE=1
+OUTCOME=fail
+STEP=seed
+python3 "$HERE/seed.py" "$SERVER" "$SCRATCH/fixture.json" || contract_failure seed
+
+echo "live-contract: drive"
+step_file=$SCRATCH/step
+rc=0
+LIVE_STEP_FILE=$step_file TYR_BIN=$TYR TYR_AGENT_BIN=$TYR_AGENT \
+  python3 "$HERE/contract.py" "$SCRATCH/fixture.json" || rc=$?
+if ((rc != 0)); then
+  failed=driver
+  if [[ -s $step_file ]]; then
+    candidate=$(cat "$step_file")
+    for known in "${STEPS[@]}"; do
+      [[ $candidate == "$known" ]] && failed=$known
+    done
+  fi
+  contract_failure "$failed"
+fi
+
+OUTCOME=pass
+STEP=
+echo "live-contract: pass ($IMAGE${SERVER_VERSION:+, $SERVER_VERSION})"
