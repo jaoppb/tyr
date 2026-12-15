@@ -1064,7 +1064,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tyr-agent-client",
+ "tyr-identity",
+ "tyr-identity-domain",
  "tyr-ipc",
+ "tyr-store",
 ]
 
 [[package]]

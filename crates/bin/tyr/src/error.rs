@@ -15,6 +15,7 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_agent_client::{ConnectError, RequestError};
+use tyr_identity::{CustodyError, SignOutError, StateError};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -201,6 +202,11 @@ fixed! {
     agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it and start it again: tyr-agent";
     /// The item has no such field.
     field_absent => FieldAbsent, "the item has no such field. Run: tyr item get <item>";
+    /// The state directory or a file in it fails the ownership and mode rules (`TM-DISK-5`,
+    /// `TM-DISK-7`).
+    state_unsafe => Internal, "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
+    /// The state is corrupt, of another version, or has no usable directory.
+    state_unreadable => Internal, "the tyr state is unreadable. Remove the state directory and log in again.";
 }
 
 impl CliError {
@@ -345,6 +351,37 @@ pub fn from_request_error(error: &RequestError) -> CliError {
         RequestError::Timeout | RequestError::Closed => CliError::agent_unavailable(),
         RequestError::Agent { code, .. } => from_agent_code(*code),
         RequestError::Protocol(_) | RequestError::Oversized => CliError::internal(),
+    }
+}
+
+/// Map a failure of the local state to an error. The cause is never forwarded (`TM-LEAK-2`).
+#[must_use]
+pub fn from_state_error(error: StateError) -> CliError {
+    match error {
+        StateError::Unsafe => CliError::state_unsafe(),
+        StateError::Unreadable => CliError::state_unreadable(),
+        StateError::Io => CliError::internal(),
+    }
+}
+
+/// Map a failure of the key handover to an error.
+#[must_use]
+pub fn from_custody_error(error: CustodyError) -> CliError {
+    match error {
+        CustodyError::Unavailable => CliError::agent_unavailable(),
+        CustodyError::WrongPassword => CliError::wrong_password(),
+        CustodyError::Unsupported => CliError::unsupported(),
+        CustodyError::Failed => CliError::internal(),
+    }
+}
+
+/// Map a failed sign-out to an error.
+#[must_use]
+pub fn from_sign_out_error(error: SignOutError) -> CliError {
+    match error {
+        SignOutError::NotSignedIn => CliError::not_logged_in(),
+        SignOutError::State(error) => from_state_error(error),
+        SignOutError::Custody(error) => from_custody_error(error),
     }
 }
 

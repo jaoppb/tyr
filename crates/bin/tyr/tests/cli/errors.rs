@@ -227,3 +227,79 @@ fn usage_errors_from_the_real_binary_are_valid_exit_2() {
         }
     }
 }
+
+#[test]
+fn the_state_errors_are_internal_with_exit_1_and_valid_documents() {
+    for (error, message) in [
+        (
+            CliError::state_unsafe(),
+            "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.",
+        ),
+        (
+            CliError::state_unreadable(),
+            "the tyr state is unreadable. Remove the state directory and log in again.",
+        ),
+    ] {
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.message(), message);
+        assert_eq!(error.human_line(), format!("tyr: {message}"));
+        let doc = document(&error);
+        assert_valid("error", &doc);
+        assert_eq!(doc["error"]["code"], "internal");
+        assert_eq!(doc["error"]["exit_code"], 1);
+    }
+    // The default `internal` message is unchanged.
+    assert_ne!(
+        CliError::internal().message(),
+        CliError::state_unsafe().message()
+    );
+    assert_ne!(
+        CliError::state_unsafe().message(),
+        CliError::state_unreadable().message()
+    );
+}
+
+#[test]
+fn state_and_custody_errors_map_to_fixed_errors() {
+    use tyr_cli::error::{from_custody_error, from_sign_out_error, from_state_error};
+    use tyr_identity::{CustodyError, SignOutError, StateError};
+
+    assert_eq!(
+        from_state_error(StateError::Unsafe),
+        CliError::state_unsafe()
+    );
+    assert_eq!(
+        from_state_error(StateError::Unreadable),
+        CliError::state_unreadable()
+    );
+    assert_eq!(from_state_error(StateError::Io), CliError::internal());
+    assert_eq!(
+        from_custody_error(CustodyError::Unavailable),
+        CliError::agent_unavailable()
+    );
+    assert_eq!(
+        from_custody_error(CustodyError::WrongPassword),
+        CliError::wrong_password()
+    );
+    assert_eq!(
+        from_custody_error(CustodyError::Unsupported),
+        CliError::unsupported()
+    );
+    assert_eq!(
+        from_custody_error(CustodyError::Failed),
+        CliError::internal()
+    );
+    assert_eq!(
+        from_sign_out_error(SignOutError::NotSignedIn),
+        CliError::not_logged_in()
+    );
+    assert_eq!(
+        from_sign_out_error(SignOutError::State(StateError::Unsafe)),
+        CliError::state_unsafe()
+    );
+    assert_eq!(
+        from_sign_out_error(SignOutError::Custody(CustodyError::Unavailable)),
+        CliError::agent_unavailable()
+    );
+}

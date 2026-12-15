@@ -114,3 +114,50 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         }
     }
 }
+
+#[test]
+fn a_seeded_refresh_token_never_reaches_any_output() {
+    use crate::harness::{
+        OnLock, REFRESH_SENTINEL, StateHome, fake_agent_locking, scratch, tyr_state_env,
+    };
+    let runs: [(&[&str], &[Option<OnLock>]); 4] = [
+        (&["auth", "status"], &[None]),
+        (&["auth", "status", "--json"], &[None]),
+        (
+            &["auth", "logout"],
+            &[None, Some(OnLock::Ok), Some(OnLock::Close)],
+        ),
+        (
+            &["auth", "logout", "--json"],
+            &[None, Some(OnLock::Ok), Some(OnLock::Close)],
+        ),
+    ];
+    for (args, locks) in runs {
+        for &lock in locks {
+            let home = StateHome::new();
+            home.seed_logged_in();
+            let dir = scratch();
+            let agent = lock.map(|lock| fake_agent_locking(&dir, 1, lock));
+            let out = tyr_state_env(
+                &dir.join("agent.sock"),
+                home.path(),
+                args,
+                &[("TYR_LOG", "trace")],
+            );
+            let all = [out.stdout.as_slice(), out.stderr.as_slice()].concat();
+            let text = String::from_utf8_lossy(&all);
+            assert!(
+                !text.contains(REFRESH_SENTINEL),
+                "{args:?} {lock:?}: {text}"
+            );
+            assert!(
+                !text.contains("AAAAAAAAAAAAAAAAAAAAAA"),
+                "{args:?} {lock:?}: {text}"
+            );
+            if let Some(agent) = agent {
+                agent.join().unwrap();
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
