@@ -94,10 +94,23 @@ verify = ["just check", "just issues-check"]
 [release.changelog]
 file = "CHANGELOG.md"
 
-# The main ruleset: merge commits only, no force-push or deletion, and the two gates required.
+# The archive of one target (`tools release package`, #40): tyr-<tag>-<target>.tar.gz and its .sha256.
+# static = false until #96 adopts a per-target check (jaoppb/tools#243): the check would also run
+# on the macOS binary, which is never static; the release workflow checks the musl binaries itself
+# (`just release-verify`).
+[release.package]
+name = "tyr"
+binaries = ["target/{target}/release/tyr", "target/{target}/release/tyr-agent"]
+extra = ["LICENSE", "README.md"]
+static = false
+
+# The main ruleset: merge commits only, no force-push or deletion, and the three gates required.
 # Job names are the status check contexts reported by .github/workflows (frozen, see AGENTS.md).
+# `unmanaged = "warn"` because the `v*` tag ruleset (.github/rulesets/tags.json) is applied by
+# hand: tools v0.5.0 cannot declare tag rulesets (jaoppb/tools#242). #96 declares it here and
+# restores "error".
 [github.rulesets]
-unmanaged = "error"
+unmanaged = "warn"
 items = [
     { name = "main", include = ["~DEFAULT_BRANCH"], bypass_actors = [
         # The repository admin role: jaoppb is the only admin. Bypass only through a pull request.
@@ -107,5 +120,6 @@ items = [
     ], required_approving_review_count = 0, dismiss_stale_reviews_on_push = true }, required_status_checks = { strict = false, checks = [
         "Workspace Check & Test",
         "Changelog Entry",
+        "CLI Acceptance",
     ] } } },
 ]

@@ -18,7 +18,6 @@
       forDevShellSystems = nixpkgs.lib.genAttrs [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       pkgsFor = system: import nixpkgs {
@@ -42,9 +41,18 @@
             doCheck = false;
             meta.mainProgram = "arch-lint";
           };
+          # The release builds (#40): the musl targets need a musl C compiler for aws-lc-sys, which
+          # the nixpkgs binary cache serves natively on both Linux systems. No CMake, Go or zig.
+          muslCc = pkgs.pkgsStatic.stdenv.cc;
+          muslTriple = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+          muslEnvName = builtins.replaceStrings [ "-" ] [ "_" ] muslTriple;
+          muslEnv = nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            "CC_${muslEnvName}" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+            "CARGO_TARGET_${nixpkgs.lib.toUpper muslEnvName}_LINKER" = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+          };
         in
         {
-          default = pkgs.mkShell {
+          default = pkgs.mkShell ({
             packages = [
               rustToolchain
               pkgs.cargo-nextest
@@ -58,12 +66,15 @@
               pkgs.check-jsonschema
               pkgs.shellcheck
               pkgs.oath-toolkit
+            ] ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.binutils
+            ] ++ [
               (pkgs.python3.withPackages (ps: [ ps.cryptography ps.argon2-cffi ]))
               arch-lint
               tools.packages.${system}.default
             ];
             TYR_DEVSHELL = "1";
-          };
+          } // muslEnv);
         });
     };
 }

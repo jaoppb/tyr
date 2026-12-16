@@ -1,0 +1,213 @@
+name: Release
+
+# Builds the three release targets, packages them with a SHA-256 checksum each, attests them and,
+# for a real release only, publishes them (#40, docs/release.md).
+#
+# - workflow_call (from tag-release.yml, with `tag`): a real release of that tag.
+# - workflow_dispatch: a rehearsal with attestation, nothing published.
+# - pull_request (paths below): a rehearsal without attestation, nothing published.
+#
+# Nothing public is created unless every build, check, attestation and verification passed. The
+# job names are new and are not required checks. No cargo cache is used: published binaries come
+# from clean builds (only the Nix store is cached).
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z or vX.Y.Z-rc.N), checked out and released
+        required: true
+        type: string
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/tag-release.yml
+      - .github/actions/nix-devshell/**
+      - scripts/release-*.sh
+      - tools.toml
+      - flake.nix
+      - flake.lock
+      - rust-toolchain.toml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**/Cargo.toml
+      - justfile
+
+# A newer pull request run cancels the older one; every other run has a group of its own and is
+# never cancelled (a release is serialized by the caller's `release-<tag>` group).
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('release-pr-{0}', github.ref) || format('release-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Release Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+
+      - name: Check the runner architecture
+        run: |
+          arch=$(uname -m)
+          [ "$arch" = arm64 ] && arch=aarch64
+          if [ "$arch" != "${TARGET%%-*}" ]; then
+            echo "::error::the runner is $arch, the target is $TARGET"
+            exit 1
+          fi
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Check the tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: nix develop --command scripts/release-tag.sh "$INPUT_TAG"
+
+      - name: Build
+        run: nix develop --command just release-build "$TARGET"
+
+      - name: Verify the build (TM-CRYPTO-6, static linking, the binaries start)
+        run: nix develop --command just release-verify "$TARGET"
+
+      - name: Upload the binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/tyr
+            target/${{ matrix.target }}/release/tyr-agent
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    name: Release Attest
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          persist-credentials: false
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: binaries
+
+      - name: Package the archives and check their checksums
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: nix develop --command bash -euo pipefail {0}
+        run: |
+          tag=$(scripts/release-tag.sh "$INPUT_TAG")
+          for dir in binaries/bin-*; do
+            target=${dir#binaries/bin-}
+            mkdir -p "target/$target/release"
+            install -m 0755 "$dir/tyr" "$dir/tyr-agent" "target/$target/release/"
+            tools release package "$tag" "$target" dist
+          done
+          cd dist
+          sha256sum -c ./*.sha256
+          ls -l
+
+      - name: Upload the archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      # Skipped on pull requests, so pull request code never uses the signing permissions.
+      - name: Attest the archives
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Verify the attestations
+        if: github.event_name != 'pull_request'
+        shell: nix develop --command bash -euo pipefail {0}
+        run: |
+          for archive in dist/*.tar.gz; do
+            gh attestation verify "$archive" --repo jaoppb/tyr \
+              --signer-workflow jaoppb/tyr/.github/workflows/release.yml
+          done
+
+  publish:
+    name: Release Publish
+    needs: attest
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Write the notes and check them (TM-REL-3)
+        shell: nix develop --command bash -euo pipefail {0}
+        run: |
+          tools release notes "$TAG" --output release-notes.md
+          scripts/release-notes-guard.sh "${TAG#v}"
+
+      # Published at once, not a draft. A release candidate is a pre-release and never the latest.
+      - name: Create the release
+        shell: nix develop --command bash -euo pipefail {0}
+        run: |
+          flags=()
+          case "$TAG" in *-rc.*) flags+=(--prerelease --latest=false) ;; esac
+          gh release create "$TAG" --verify-tag --title "$TAG" \
+            --notes-file release-notes.md "${flags[@]}" dist/*

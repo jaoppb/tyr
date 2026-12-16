@@ -19,7 +19,7 @@ fmt: markdown rust-fmt
 lint: workflows rust-lint live-lint
 
 # Tests and contract checks
-test: cli-contract upstream-watch live-contract-watch rust-test
+test: cli-contract upstream-watch live-contract-watch release-notes-guard rust-test
 
 # Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
@@ -111,3 +111,58 @@ issues-check:
 # Fail when the change since `base` touches shipped code without CHANGELOG.md (waived by the skip-changelog label in `labels`, comma-separated)
 changelog-check base labels="":
     tools changelog check --base "{{base}}" --labels "{{labels}}" --skip-label skip-changelog --changelog CHANGELOG.md --watch crates/ --watch Cargo.toml --watch Cargo.lock
+
+# The PATH of the release build: the dev shell's own entries only (/nix/store), so a CMake or Go that a
+# CI runner image keeps in /usr/bin cannot reach the build (TM-CRYPTO-6)
+release_path := `printf '%s' "$PATH" | tr ':' '\n' | grep '^/nix/store' | paste -sd: -`
+
+# Build the release binaries of one target (#40): the same command locally and in the Release workflow
+release-build target:
+    PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent
+
+# Verify one release target on a runner of its own architecture (#40): TM-CRYPTO-6 (no FIPS `aws-lc-rs`,
+# no `ring`, no CMake or Go on the PATH), a static ELF file for the musl targets, and each binary starts
+release-verify target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH='{{release_path}}'
+    target='{{target}}'
+    tree=$(cargo tree --workspace --target "$target" -e normal,build --locked --prefix none)
+    if grep -E '^(aws-lc-fips-sys|ring) ' <<<"$tree"; then
+        echo "TM-CRYPTO-6: the dependency tree of $target has aws-lc-fips-sys or ring" >&2
+        exit 1
+    fi
+    if cargo tree --workspace --target "$target" -e features --locked -i aws-lc-rs | grep -i 'fips'; then
+        echo "TM-CRYPTO-6: aws-lc-rs has the fips feature on $target" >&2
+        exit 1
+    fi
+    for tool in cmake go; do
+        if command -v "$tool" >/dev/null; then
+            echo "TM-CRYPTO-6: $tool is on the PATH of the dev shell" >&2
+            exit 1
+        fi
+    done
+    version=$(cargo pkgid -p tyr-cli --locked | sed 's/.*[#@]//')
+    for bin in tyr tyr-agent; do
+        path="target/$target/release/$bin"
+        case "$target" in
+            *-linux-musl)
+                if readelf -lW "$path" | grep -q 'INTERP'; then
+                    echo "$bin: has a program interpreter, it is not static" >&2
+                    exit 1
+                fi
+                if readelf -dW "$path" 2>/dev/null | grep -q '(NEEDED)'; then
+                    echo "$bin: has NEEDED entries, it is not static" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+        out=$("$path" --version)
+        [ "$out" = "$bin $version" ] || { echo "$bin --version printed '$out', expected '$bin $version'" >&2; exit 1; }
+        echo "$out"
+    done
+
+# Lint and test the release notes guard (#40) on canned changelogs
+release-notes-guard:
+    shellcheck scripts/release-notes-guard.sh scripts/release-tag.sh tests/release-notes-guard.sh
+    tests/release-notes-guard.sh
