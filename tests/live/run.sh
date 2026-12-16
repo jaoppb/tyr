@@ -103,7 +103,7 @@ chmod 700 "$SCRATCH"
 
 echo "live-contract: pull $IMAGE"
 "$ENGINE" pull --quiet "$IMAGE" > /dev/null 2> "$SCRATCH/pull.err" \
-  || infra pull "could not pull the image"
+  || { cat "$SCRATCH/pull.err" >&2; df -h / >&2; infra pull "could not pull the image"; }
 
 # No volume: /data is a tmpfs, so the fixture vanishes with the container. The sign-in rate limit
 # is raised because the test signs in many times from one address (bitwarden-contracts.md 17.7).
