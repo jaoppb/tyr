@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--server`, `--email`, `--ca-file` (a private CA) and `--password-stdin`. It ends logged in,
   unlocked and synced.
 - The error codes `rate_limited` (exit 7) and `cancelled` (exit 130, Ctrl-C at a prompt).
+- `tyr item list` (with `--folder` and `--name`) and `tyr folder list`, which decrypt names
+  through the agent and ask for the master password on the terminal when the vault is locked; the
+  error code `not_synced` (exit 14) when the vault was never synced.
 - `tyr vault sync` fetches the vault from the server into a local cache that holds only encrypted
   fields; `tyr auth logout` deletes the cache.
 - `tyr-agent` and `tyr` disable core dumps and refuse to start if they cannot; `tyr-agent` also

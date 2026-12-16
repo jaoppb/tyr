@@ -4,8 +4,10 @@
 use serde_json::json;
 use tyr_agent_client::{ConnectError, RequestError, Unavailable};
 use tyr_cli::error::{
-    CliError, ErrorCode, ItemId, from_agent_code, from_connect_error, from_request_error, report,
+    CliError, ErrorCode, ItemId, from_agent_code, from_connect_error, from_list_error,
+    from_load_error, from_request_error, report,
 };
+use tyr_vault::{ListError, LoadError, StoreError};
 
 use crate::harness::{assert_error, assert_valid, example, json_of, no_socket, tyr};
 
@@ -39,6 +41,7 @@ fn defaults() -> Vec<CliError> {
         CliError::field_absent(),
         CliError::rate_limited(),
         CliError::cancelled(),
+        CliError::not_synced(),
     ]
 }
 
@@ -54,7 +57,7 @@ fn document(error: &CliError) -> serde_json::Value {
 #[test]
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
-        1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130,
+        1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -80,7 +83,7 @@ fn the_default_documents_equal_their_examples() {
         .map(|n| n.trim_end_matches(".json").to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 15);
     let all = defaults();
     for name in names {
         let expected = example(&name);
@@ -403,4 +406,38 @@ fn unlock_errors_map_to_fixed_errors() {
     }
     assert_eq!(CliError::cancelled().exit_code(), 130);
     assert_eq!(CliError::input_too_long().exit_code(), 2);
+}
+
+#[test]
+fn load_errors_map_to_fixed_errors() {
+    assert_eq!(
+        from_load_error(LoadError::NotSynced),
+        CliError::not_synced()
+    );
+    for (error, expected) in [
+        (StoreError::Unsafe, CliError::state_unsafe()),
+        (StoreError::Unreadable, CliError::state_unreadable()),
+        (StoreError::Io, CliError::internal()),
+    ] {
+        assert_eq!(from_load_error(LoadError::Store(error)), expected);
+    }
+    assert_eq!(CliError::not_synced().exit_code(), 14);
+}
+
+#[test]
+fn list_errors_map_to_fixed_errors() {
+    for (error, expected) in [
+        (ListError::Locked, CliError::vault_locked()),
+        (ListError::Unavailable, CliError::agent_unavailable()),
+        (ListError::Failed, CliError::internal()),
+        (ListError::Undecryptable, CliError::undecryptable()),
+    ] {
+        assert_eq!(from_list_error(error), expected);
+    }
+    let undecryptable = CliError::undecryptable();
+    assert_eq!(undecryptable.code(), ErrorCode::Internal);
+    assert_eq!(
+        undecryptable.message(),
+        "the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock"
+    );
 }

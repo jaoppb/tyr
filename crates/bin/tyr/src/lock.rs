@@ -22,7 +22,12 @@ fn write_failed(error: &std::io::Error) -> CliError {
     CliError::internal()
 }
 
-fn connect(globals: Globals, stderr: &mut impl Write) -> Result<BlockingAgent, CliError> {
+/// Connect to the agent. A socket location that fails the safety check (`TM-SOCK-9`) prints a
+/// warning first. `tyr` never starts the agent.
+pub(crate) fn connect(
+    globals: Globals,
+    stderr: &mut impl Write,
+) -> Result<BlockingAgent, CliError> {
     let socket = tyr_ipc::socket_path_from_env();
     BlockingAgent::connect(&socket).map_err(|error| {
         if let ConnectError::Unavailable(Unavailable::UnsafeLocation(reason)) = &error {

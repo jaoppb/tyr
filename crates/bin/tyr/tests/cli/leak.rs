@@ -106,6 +106,7 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::field_absent(),
         CliError::rate_limited(),
         CliError::cancelled(),
+        CliError::not_synced(),
     ];
     assert_eq!(errors.len(), ErrorCode::ALL.len());
     for error in &errors {
@@ -200,5 +201,145 @@ fn a_password_given_to_unlock_reaches_no_output_even_at_trace() {
             handle.join().unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+mod lists {
+    //! `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-3`, `TM-LEAK-6` for `item list` and `folder list`: the
+    //! master password, the TOTP seed, the password and every cipherstring of the cache appear
+    //! on neither stream, and the decrypted names and usernames appear on stdout only.
+
+    use std::process::Output;
+
+    use crate::auth_login::vectors::{self, Account};
+    use crate::harness::{
+        OnDecrypt, StateHome, fake_agent_reading, plain, scratch, tyr_stdin, vector_snapshot,
+    };
+    use crate::item_list::World;
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    /// What must never appear anywhere: the cache's ciphertext and the secrets of the item.
+    fn forbidden(account: &Account) -> Vec<String> {
+        let mut all = vec![
+            account.password.clone(),
+            plain(account, "password"),
+            plain(account, "totp_secret"),
+            plain(account, "notes"),
+            plain(account, "uri"),
+        ];
+        all.extend(account.item_fields.iter().map(|f| f.1.clone()));
+        all.push(account.folder_cipher.clone());
+        all.push(account.wrapped_item_key.clone());
+        all
+    }
+
+    fn assert_clean(out: &Output, account: &Account, names_on_stdout_only: bool) {
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        for secret in forbidden(account) {
+            assert!(!stdout.contains(&secret), "stdout holds a secret");
+            assert!(!stderr.contains(&secret), "stderr holds a secret");
+        }
+        if names_on_stdout_only {
+            for private in [
+                plain(account, "name"),
+                plain(account, "username"),
+                account.folder_plain.clone(),
+            ] {
+                assert!(
+                    !stderr.contains(&private),
+                    "stderr holds a private value: {stderr}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_secret_leaves_on_success_and_names_stay_on_stdout() {
+        let account = vectors::pbkdf2();
+        let world = World::new(account.clone(), true);
+        for log in [None, Some("trace")] {
+            for args in [
+                &["item", "list"][..],
+                &["item", "list", "--json"],
+                &["folder", "list"],
+                &["folder", "list", "--json"],
+                &["item", "list", "--name", "SYNTHETIC-SENTINEL-4f9a"],
+                &[
+                    "item",
+                    "list",
+                    "--folder",
+                    "SYNTHETIC-SENTINEL-4f9a",
+                    "--json",
+                ],
+            ] {
+                let mut all = vec!["--no-prompt"];
+                all.extend(args);
+                let env: Vec<(&str, &str)> = log.map(|l| ("TYR_LOG", l)).into_iter().collect();
+                let out = tyr_stdin(&world.agent.sock(), world.home.path(), &all, &env, b"");
+                assert_eq!(out.status.code(), Some(0), "{args:?}");
+                assert_clean(&out, &account, true);
+                // A flag value is never echoed (`TM-LEAK-2`).
+                assert!(!text(&out.stderr).contains("SENTINEL"), "{args:?} {log:?}");
+                assert!(!text(&out.stdout).contains("SENTINEL"), "{args:?} {log:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_secret_leaves_on_the_failures() {
+        let account = vectors::pbkdf2();
+        // Locked, with no prompt.
+        let locked = World::new(account.clone(), false);
+        // Another account's cache: nothing decrypted.
+        let other = World::with_snapshot(
+            account.clone(),
+            &vector_snapshot(&vectors::argon2id()),
+            true,
+        );
+        for world in [&locked, &other] {
+            for json in [false, true] {
+                let mut args = vec!["--no-prompt", "item", "list"];
+                if json {
+                    args.push("--json");
+                }
+                let out = tyr_stdin(
+                    &world.agent.sock(),
+                    world.home.path(),
+                    &args,
+                    &[("TYR_LOG", "trace")],
+                    b"",
+                );
+                assert_ne!(out.status.code(), Some(0));
+                assert!(out.stdout.is_empty());
+                assert_clean(&out, &account, true);
+                assert_clean(&out, &vectors::argon2id(), true);
+            }
+        }
+        // A scripted agent that fails the decrypt, with a message that must not be forwarded.
+        for answer in ["locked", "internal", "too_large"] {
+            let home = StateHome::new();
+            home.seed_vector_account(&account);
+            home.seed_snapshot(&vector_snapshot(&account));
+            let dir = scratch();
+            let (agent, _) = fake_agent_reading(&dir, "unlocked", OnDecrypt::Error(answer));
+            let out = tyr_stdin(
+                &dir.join("agent.sock"),
+                home.path(),
+                &["--no-prompt", "folder", "list", "--json"],
+                &[("TYR_LOG", "trace")],
+                b"",
+            );
+            assert!(out.stdout.is_empty());
+            assert_clean(&out, &account, true);
+            assert!(
+                !text(&out.stderr).contains("\"m\""),
+                "the agent's message is forwarded"
+            );
+            drop(agent);
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 }

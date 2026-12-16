@@ -114,7 +114,8 @@ Responsibility: the user's encrypted data and how it is listed and read.
   the item TOTP code.
 - Does not own: decryption (Keyring), tokens (Identity), HTTP (`tyr-api`), cache storage
   (`tyr-store`), the TOTP algorithm (`tyr-otp` in the kernel).
-- `v0.1.0` use cases: sync, report the last sync, list items, get an item, get an item TOTP code.
+- `v0.1.0` use cases: sync, report the last sync, list items, list folders, get an item, get an
+  item TOTP code (get and the TOTP code are not implemented yet).
 - Ports it declares: server access for sync, a snapshot store, an account-key check, a clock,
   decrypt, and an access-token source.
 
