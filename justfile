@@ -19,7 +19,7 @@ fmt: markdown rust-fmt
 lint: workflows rust-lint live-lint
 
 # Tests and contract checks
-test: cli-contract upstream-watch rust-test
+test: cli-contract upstream-watch live-contract-watch rust-test
 
 # Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
@@ -50,6 +50,11 @@ cli-contract:
 upstream-watch:
     shellcheck scripts/upstream-watch.sh tests/upstream-watch.sh tests/upstream-watch/gh-stub.sh
     tests/upstream-watch.sh
+
+# Lint and test the live contract drift alarm (#20) against canned API answers and a stub test
+live-contract-watch:
+    shellcheck scripts/live-contract-watch.sh tests/live-contract-watch.sh tests/live-contract-watch/gh-stub.sh tests/live-contract-watch/run-stub.sh
+    tests/live-contract-watch.sh
 
 # Check the Rust formatting
 rust-fmt:

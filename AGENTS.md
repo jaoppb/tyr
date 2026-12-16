@@ -37,7 +37,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | --- | --- |
 | `just fmt` | Formatting checks (Markdown, `cargo fmt --check`) |
 | `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, Keyring, `tyr-agent-server` and `ring` out of `tyr-cli`) |
-| `just test` | Tests and contracts (CLI schema, examples, acceptance script, Rust tests and end-to-end script) |
+| `just test` | Tests and contracts (CLI schema, examples, acceptance script, the offline tests of the upstream and live-contract watchers, Rust tests and end-to-end script) |
 | `just deny` | Dependency audit with `cargo deny` (advisories, licenses, bans, sources); needs the network |
 | `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |
 | `just check` | `check-offline`, `deny` and `repo-check`: the full gate |
@@ -53,6 +53,12 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 `CLI Contract`, `Repo Audit`, `Audit Issue Workflow Rules`, `Rust Lint`, `Dependency Audit`,
 `Workspace Check & Test` and `Changelog Entry`. The ruleset requires only
 `Workspace Check & Test` and `Changelog Entry`; renaming a job needs a ruleset update.
+
+The `Live Contract` workflow (#20) runs the real `tyr` and `tyr-agent` against a throwaway
+Vaultwarden on the newest upstream release and the pinned one, daily at 06:30 UTC, on manual
+dispatch, and on pull requests that touch its files (those runs never write an issue). Its job,
+`Vaultwarden Live Contract`, is not a required check and is not in `tools.toml`; a failure on the
+newest release is tracked in one issue, which a person closes.
 
 `Repo Audit` reads the ruleset's bypass actors, which `GITHUB_TOKEN` cannot (admin-only), so it
 uses the `REPO_AUDIT_TOKEN` repository secret: a fine-grained PAT owned by jaoppb, limited to

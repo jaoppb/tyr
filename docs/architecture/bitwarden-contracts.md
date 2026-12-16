@@ -541,8 +541,9 @@ contract work starts by bumping the pins.
 
 The values of this table are watched by `scripts/upstream-watch.sh` (#19), which compares the cited
 paths between the pins and the newest release tags, and exercised against a live server by the
-contract test of #87 (`just live-contract`), which #20 runs on a schedule against the newest
-Vaultwarden image. Rows dated 2026-12-15 were observed by that test's seeder on `1.37.5`.
+contract test of #87 (`just live-contract`), which the `Live Contract` workflow (#20) runs daily
+against the newest Vaultwarden image and the pinned one, tracking a failure in one issue.
+Rows dated 2026-12-15 were observed by that test's seeder on `1.37.5`.
 
 ## 16. Document the protocol first
 
