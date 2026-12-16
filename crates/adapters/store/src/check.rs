@@ -29,7 +29,7 @@ pub enum EntryKind {
 pub const fn check_entry(
     kind: EntryKind,
     owner: u32,
-    mode: u32,
+    mode: rustix::fs::RawMode,
     expected_uid: u32,
 ) -> Result<(), StateError> {
     if owner != expected_uid {

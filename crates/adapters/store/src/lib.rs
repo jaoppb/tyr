@@ -221,7 +221,7 @@ fn write_temporary(dir: &OwnedFd, name: &str, contents: &[u8]) -> Result<(), Sta
     file.sync_all().map_err(|_| StateError::Io)
 }
 
-const fn kind_of(mode: u32) -> EntryKind {
+const fn kind_of(mode: rustix::fs::RawMode) -> EntryKind {
     match FileType::from_raw_mode(mode) {
         FileType::Directory => EntryKind::Directory,
         FileType::RegularFile => EntryKind::File,
