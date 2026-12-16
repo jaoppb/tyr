@@ -493,8 +493,9 @@ struct ItemDocument<'a> {
     has_totp: bool,
 }
 
+/// The text of a value; the callers checked that it is UTF-8 (the use cases fail otherwise).
 fn utf8(plain: &Plaintext) -> &str {
-    plain.as_utf8().unwrap_or_default()
+    plain.as_utf8().map_or("", |text| text)
 }
 
 /// Write the `item_get` document: one line, the values exact.
@@ -599,7 +600,7 @@ pub fn write_item_human(detail: &ItemDetail, out: &mut impl Write) -> std::io::R
     }
     for uri in &detail.uris {
         buffer.extend_from_slice(b"\nuri: ");
-        push_printable(&mut buffer, uri.as_utf8().unwrap_or_default());
+        push_printable(&mut buffer, utf8(uri));
     }
     if let Some(folder) = &summary.folder {
         buffer.extend_from_slice(b"\nfolder: ");
@@ -612,7 +613,7 @@ pub fn write_item_human(detail: &ItemDetail, out: &mut impl Write) -> std::io::R
     });
     if let Some(notes) = &detail.notes {
         buffer.extend_from_slice(b"\nnotes: ");
-        push_notes(&mut buffer, notes.as_utf8().unwrap_or_default());
+        push_notes(&mut buffer, utf8(notes));
     }
     buffer.push(b'\n');
     write_once(buffer, out)
@@ -633,7 +634,7 @@ pub fn write_totp(
     if !json {
         return write_value(code.code.expose_bytes(), newline, stdout_is_terminal, out);
     }
-    let text = code.code.as_utf8().unwrap_or_default();
+    let text = utf8(&code.code);
     // The agent answers digits or Steam letters; nothing else may be put in a string unescaped.
     if !text.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(std::io::Error::other("unexpected code"));

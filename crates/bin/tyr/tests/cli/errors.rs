@@ -470,7 +470,7 @@ fn selection_errors_map_to_fixed_errors() {
         ),
         (
             SelectError::Ambiguous {
-                candidates: vec![first.clone(), second.clone()],
+                candidates: vec![first, second],
                 skipped_items: 0,
                 skipped_folders: 0,
             },

@@ -535,9 +535,14 @@ pub fn from_select_error(error: SelectError) -> CliError {
         SelectError::ItemUndecryptable { .. } => CliError::item_undecryptable(),
         SelectError::NoMatch { .. } => CliError::no_match(),
         SelectError::Ambiguous { candidates, .. } => {
-            let mut ids = candidates
-                .iter()
-                .filter_map(|id| ItemId::parse(id.as_str()).ok());
+            let mut ids = Vec::with_capacity(candidates.len());
+            for id in &candidates {
+                match ItemId::parse(id.as_str()) {
+                    Ok(id) => ids.push(id),
+                    Err(InvalidItemId) => return CliError::internal(),
+                }
+            }
+            let mut ids = ids.into_iter();
             match (ids.next(), ids.next()) {
                 (Some(first), Some(second)) => {
                     CliError::ambiguous_match(first, second, ids.collect())

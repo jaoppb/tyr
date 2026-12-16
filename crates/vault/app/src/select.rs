@@ -124,6 +124,8 @@ pub fn select_item<'a>(
     let skipped_items = decoded.skipped_ids.len();
     let skipped_folders = decoded.skipped_folders;
 
+    // Not the shape of a UUID is an answer here (a name), not an error to report.
+    // arch-lint: allow(no-silent-result-drop)
     let by_id: Option<ItemId> = ItemId::parse(&selector.item).ok();
     let mut candidates: Vec<&Row<'_>> = Vec::new();
     let mut by_id_found = false;
