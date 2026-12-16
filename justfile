@@ -112,15 +112,20 @@ issues-check:
 changelog-check base labels="":
     tools changelog check --base "{{base}}" --labels "{{labels}}" --skip-label skip-changelog --changelog CHANGELOG.md --watch crates/ --watch Cargo.toml --watch Cargo.lock
 
+# The PATH of the release build: the dev shell's own entries only (/nix/store), so a CMake or Go that a
+# CI runner image keeps in /usr/bin cannot reach the build (TM-CRYPTO-6)
+release_path := `printf '%s' "$PATH" | tr ':' '\n' | grep '^/nix/store' | paste -sd: -`
+
 # Build the release binaries of one target (#40): the same command locally and in the Release workflow
 release-build target:
-    cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent
+    PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent
 
 # Verify one release target on a runner of its own architecture (#40): TM-CRYPTO-6 (no FIPS `aws-lc-rs`,
 # no `ring`, no CMake or Go on the PATH), a static ELF file for the musl targets, and each binary starts
 release-verify target:
     #!/usr/bin/env bash
     set -euo pipefail
+    export PATH='{{release_path}}'
     target='{{target}}'
     tree=$(cargo tree --workspace --target "$target" -e normal,build --locked --prefix none)
     if grep -E '^(aws-lc-fips-sys|ring) ' <<<"$tree"; then
