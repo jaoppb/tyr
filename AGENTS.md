@@ -45,6 +45,9 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just issues-check` | `tools issues check`: issue structure audit |
 | `just changelog-check <base> [labels]` | The CHANGELOG.md gate CI runs on pull requests |
 | `just acceptance [image]` | The CLI acceptance scenario (`docs/architecture/cli-acceptance.sh`, #39) for both KDF accounts, with the live contract driver, against a throwaway Vaultwarden (default: the pinned `VW` tag); CI job `CLI Acceptance`; needs docker or podman, the network and a minute or two; not part of `just check` |
+| `just release-build <target>` | `cargo build --release --locked` of `tyr` and `tyr-agent` for one release target (#40) |
+| `just release-verify <target>` | The `TM-CRYPTO-6` tree checks, static linking (musl) and `--version` of both binaries, on a runner of that architecture (#40) |
+| `just release-notes-guard` | Lints and tests the pre-1.0 `Security status` guard of the release notes (part of `just test`) |
 | `just live-contract [image]` | The same run as `just acceptance`, kept for the drift alarm (#20); not part of `just check` |
 
 Hooks are offline only: pre-commit runs `just fmt` and `just lint` on matching staged files,
@@ -52,11 +55,16 @@ pre-push runs `just check-offline`.
 
 CI job names are the status check contexts and are frozen: `Markdown Lint`, `Workflow Lint`,
 `CLI Contract`, `Repo Audit`, `Audit Issue Workflow Rules`, `Rust Lint`, `Dependency Audit`,
-`Workspace Check & Test` and `Changelog Entry`. The ruleset requires only
-`Workspace Check & Test` and `Changelog Entry`; renaming a job needs a ruleset update.
+`Workspace Check & Test` and `Changelog Entry`. The ruleset requires `Workspace Check & Test`,
+`Changelog Entry` and `CLI Acceptance`; renaming a job needs a ruleset update.
 
 The `CLI Acceptance` job (#39) runs `just acceptance` on every pull request and on `main`. It is
-not in the aggregate's needs and not required yet; it joins the ruleset once it is green on `main`.
+not in the aggregate's needs; it is a required check since #40.
+
+The `Tag Release` workflow (job `Tag Release Version`) tags a merged version bump, and `Release`
+(jobs `Release Build (<target>)`, `Release Attest`, `Release Publish`) builds, attests and
+publishes the archives (#40). They are not required checks. `Release` also runs as a rehearsal on
+pull requests that touch its files. See `docs/release.md`; nobody tags or publishes by hand.
 
 The `Live Contract` workflow (#20) runs the real `tyr` and `tyr-agent` against a throwaway
 Vaultwarden on the newest upstream release and the pinned one, daily at 06:30 UTC, on manual

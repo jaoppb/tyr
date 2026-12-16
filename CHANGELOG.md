@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Prebuilt release archives of `tyr` and `tyr-agent` (Linux x86_64 and aarch64, static; macOS on
+  Apple Silicon), each with a SHA-256 checksum file and a build provenance attestation.
 - `tyr-agent` serves `totp`: it computes an item's one-time code from the encrypted secret, so
   the seed never leaves the agent.
 - `tyr-agent`, which answers `hello` and `status` on its UNIX socket, and `tyr vault status`,

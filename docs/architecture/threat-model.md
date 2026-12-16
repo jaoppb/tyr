@@ -328,7 +328,8 @@ builds (the default) never need CMake and need a C or C++ compiler only
 ([README][awslc-readme]). `ring` also needs only a C compiler. Both therefore build with what
 the dev shell has, so the `rustls` default applies; the [rustls README][rustls-readme] says
 the `aws-lc-rs` provider is the default and the one the team recommends. The FIPS feature of
-`aws-lc-rs` MUST NOT be enabled, because it needs CMake and Go.
+`aws-lc-rs` MUST NOT be enabled, because it needs CMake and Go. The release workflow checks this
+per target: no `aws-lc-fips-sys`, no `ring`, no `fips` feature, and no CMake or Go on the `PATH`.
 
 ## 9. Transport
 
@@ -365,6 +366,11 @@ fact. `TM-REL-2` covers the response.
   release notes under the fixed heading **Security status**.
 - `TM-REL-4` (mandatory, `v0.1.0`): The README MUST state that `tyr` is pre-1.0 and has had no
   security audit.
+- `TM-REL-5` (mandatory, `v0.1.0`): Release archives MUST be built by the release workflow from
+  the tagged commit and MUST carry SHA-256 checksums and a build provenance attestation that the
+  workflow verified before publishing (`docs/release.md`).
+- `TM-REL-6` (mandatory, `v0.1.0`): Release tags (`v*`) MUST NOT be movable or deletable; a bad
+  tag is fixed by the next patch version.
 
 This spike records these as requirements only. It does not edit `README.md` or `CHANGELOG.md`.
 The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
@@ -421,6 +427,8 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-CRYPTO-4` | RSA, organisation and SSH signature crates unvetted, not used | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-5` | Pins on the current major or minor | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-6` | `rustls` with the `aws-lc-rs` provider, no `ring` | mandatory | all | `v0.1.0` |
+| `TM-REL-5` | Release archives built by the release workflow, with SHA-256 checksums and verified build provenance | mandatory | all | `v0.1.0` |
+| `TM-REL-6` | Release tags cannot be moved or deleted | mandatory | all | `v0.1.0` |
 | `TM-SSH-1` to `TM-SSH-4` | SSH agent constraints (section 11) | mandatory | Linux, macOS | `not yet` |
 
 ### Platform status
