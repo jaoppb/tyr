@@ -1538,6 +1538,7 @@ dependencies = [
  "tyr-cipherstring",
  "tyr-crypto",
  "tyr-keyring-domain",
+ "tyr-otp",
 ]
 
 [[package]]

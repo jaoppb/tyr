@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 
 use support::{Account, Kdf};
 use tyr_keyring::{
-    Clock, Group, GroupOutcome, Keyring, LockState, UnlockPlan, derive_user_key, password_hash,
+    Clock, Group, GroupOutcome, Keyring, LockState, UnlockPlan, WallClock, derive_user_key,
+    password_hash,
 };
-use tyr_keyring_domain::{IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, UnlockError};
+use tyr_keyring_domain::{
+    IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, TotpError, UnlockError,
+};
 
 struct FakeClock(Mutex<Instant>);
 
@@ -542,4 +545,318 @@ mod secret_types {
             "Keyring { custody: Custody { state: Locked, .. }, .. }"
         );
     }
+}
+
+// Item TOTP codes (#92). The known answers were computed with an independent script that first
+// reproduced RFC 6238 Appendix B.
+
+struct FixedWall(Mutex<Option<u64>>);
+
+impl FixedWall {
+    fn at(secs: u64) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Some(secs))))
+    }
+
+    fn set(&self, secs: Option<u64>) {
+        *self.0.lock().unwrap() = secs;
+    }
+}
+
+impl WallClock for FixedWall {
+    fn unix_secs(&self) -> Option<u64> {
+        *self.0.lock().unwrap()
+    }
+}
+
+fn with_wall(clock: &Arc<FakeClock>, wall: &Arc<FixedWall>, secs: u64) -> Keyring {
+    keyring(clock, secs).with_wall_clock(Arc::clone(wall) as Arc<dyn WallClock>)
+}
+
+fn code_at(
+    keyring: &mut Keyring,
+    wall: &FixedWall,
+    item_key: Option<&str>,
+    secret: &str,
+    unix: u64,
+) -> Result<(String, u32, u32), TotpError> {
+    wall.set(Some(unix));
+    keyring
+        .totp(item_key, secret)
+        .expect("unlocked")
+        .map(|totp| {
+            (
+                totp.code.expose_str().to_owned(),
+                totp.period,
+                totp.remaining_secs,
+            )
+        })
+}
+
+fn answer(code: &str, period: u32, remaining: u32) -> (String, u32, u32) {
+    (code.to_owned(), period, remaining)
+}
+
+fn totp_secret<'a>(account: &'a Account) -> &'a str {
+    &account
+        .item_fields
+        .iter()
+        .find(|field| field.0 == "totp_secret")
+        .expect("the totp field")
+        .1
+}
+
+#[test]
+fn the_item_key_secrets_of_both_accounts_give_the_known_codes() {
+    let wall = FixedWall::at(0);
+    let table = [
+        (support::pbkdf2(), 0, "282760", 30),
+        (support::pbkdf2(), 59, "996554", 1),
+        (support::pbkdf2(), 1_700_000_000, "324550", 10),
+        (support::pbkdf2(), 1_700_000_030, "367665", 10),
+        (support::pbkdf2(), 2_000_000_000, "890699", 10),
+        (support::argon2id(), 1_700_000_000, "017492", 10),
+        (support::argon2id(), 2_000_000_000, "068722", 10),
+    ];
+    for (account, unix, code, remaining) in table {
+        let clock = FakeClock::new();
+        let mut keyring = with_wall(&clock, &wall, 600);
+        unlocked(&account, &mut keyring);
+        let result = code_at(
+            &mut keyring,
+            &wall,
+            Some(&account.wrapped_item_key),
+            totp_secret(&account),
+            unix,
+        );
+        assert_eq!(
+            result,
+            Ok(answer(code, 30, remaining)),
+            "{} {unix}",
+            account.suffix
+        );
+    }
+}
+
+#[test]
+fn the_user_key_secrets_give_the_known_codes() {
+    let wall = FixedWall::at(0);
+    for (account, secret, code) in [
+        (support::pbkdf2(), support::totp::PBKDF2_USER_KEY, "324550"),
+        (
+            support::argon2id(),
+            support::totp::ARGON2ID_USER_KEY,
+            "017492",
+        ),
+    ] {
+        let clock = FakeClock::new();
+        let mut keyring = with_wall(&clock, &wall, 600);
+        unlocked(&account, &mut keyring);
+        let result = code_at(&mut keyring, &wall, None, secret, 1_700_000_000);
+        assert_eq!(result, Ok(answer(code, 30, 10)), "{}", account.suffix);
+    }
+}
+
+#[test]
+fn otpauth_and_steam_secrets_give_the_known_codes() {
+    let wall = FixedWall::at(0);
+    let pbkdf2 = support::pbkdf2();
+    let argon2id = support::argon2id();
+    let table = [
+        (
+            &pbkdf2,
+            support::totp::PBKDF2_SHA256,
+            1_700_000_000,
+            "71205722",
+            60,
+            40,
+        ),
+        (
+            &pbkdf2,
+            support::totp::PBKDF2_SHA512,
+            1_700_000_000,
+            "4045688",
+            30,
+            10,
+        ),
+        (
+            &pbkdf2,
+            support::totp::PBKDF2_STEAM,
+            1_700_000_000,
+            "2KM2P",
+            30,
+            10,
+        ),
+        (
+            &pbkdf2,
+            support::totp::PBKDF2_STEAM,
+            2_000_000_000,
+            "HNCVQ",
+            30,
+            10,
+        ),
+        (
+            &argon2id,
+            support::totp::ARGON2ID_STEAM,
+            1_700_000_000,
+            "D9HRB",
+            30,
+            10,
+        ),
+    ];
+    for (account, secret, unix, code, period, remaining) in table {
+        let clock = FakeClock::new();
+        let mut keyring = with_wall(&clock, &wall, 600);
+        unlocked(account, &mut keyring);
+        let result = code_at(
+            &mut keyring,
+            &wall,
+            Some(&account.wrapped_item_key),
+            secret,
+            unix,
+        );
+        assert_eq!(result, Ok(answer(code, period, remaining)), "{secret}");
+    }
+}
+
+#[test]
+fn totp_failures_have_their_errors() {
+    let wall = FixedWall::at(1_700_000_000);
+    let account = support::pbkdf2();
+    let clock = FakeClock::new();
+    let mut keyring = with_wall(&clock, &wall, 600);
+    unlocked(&account, &mut keyring);
+    let item_key = Some(account.wrapped_item_key.as_str());
+    let run = |keyring: &mut Keyring, item_key, secret: &str| {
+        keyring.totp(item_key, secret).expect("unlocked").err()
+    };
+
+    assert_eq!(
+        run(&mut keyring, item_key, "garbage"),
+        Some(TotpError::Secret(ItemError::Malformed))
+    );
+    assert_eq!(
+        run(&mut keyring, item_key, "0.a|b|c"),
+        Some(TotpError::Secret(ItemError::UnsupportedType))
+    );
+    assert_eq!(
+        run(&mut keyring, item_key, "99.a|b|c"),
+        Some(TotpError::Secret(ItemError::UnknownType))
+    );
+    // A damaged secret: the MAC no longer matches.
+    let damaged = &account.item_negatives[0];
+    assert_eq!(
+        run(&mut keyring, item_key, &damaged.cipherstring),
+        Some(TotpError::Secret(expected_error(&damaged.class)))
+    );
+    // An item-key field sent without its key sits under the wrong key.
+    assert_eq!(
+        run(&mut keyring, None, totp_secret(&account)),
+        Some(TotpError::Secret(ItemError::MacMismatch))
+    );
+    // A damaged item key.
+    assert_eq!(
+        run(&mut keyring, Some("2.bad"), totp_secret(&account)),
+        Some(TotpError::ItemKey(ItemError::Malformed))
+    );
+    assert_eq!(
+        run(
+            &mut keyring,
+            Some(&account.under_user_key_rejected),
+            totp_secret(&account)
+        ),
+        Some(TotpError::ItemKey(ItemError::MacMismatch))
+    );
+    // Decrypts fine, but is not a TOTP secret: a password, a folder name, an HOTP secret.
+    let password = &account
+        .item_fields
+        .iter()
+        .find(|f| f.0 == "password")
+        .unwrap()
+        .1;
+    assert_eq!(
+        run(&mut keyring, item_key, password),
+        Some(TotpError::Unsupported)
+    );
+    assert_eq!(
+        run(&mut keyring, None, &account.folder_cipher),
+        Some(TotpError::Unsupported)
+    );
+    assert_eq!(
+        run(&mut keyring, item_key, support::totp::PBKDF2_HOTP),
+        Some(TotpError::Unsupported)
+    );
+    // A clock before the epoch, or none.
+    wall.set(None);
+    assert_eq!(
+        run(&mut keyring, item_key, totp_secret(&account)),
+        Some(TotpError::Internal)
+    );
+    let mut without = keyring_without_wall(&clock, &account);
+    assert_eq!(
+        without
+            .totp(item_key, totp_secret(&account))
+            .expect("unlocked")
+            .err(),
+        Some(TotpError::Internal)
+    );
+}
+
+fn keyring_without_wall(clock: &Arc<FakeClock>, account: &Account) -> Keyring {
+    let mut keyring = keyring(clock, 600);
+    unlocked(account, &mut keyring);
+    keyring
+}
+
+#[test]
+fn totp_while_locked_is_locked() {
+    let wall = FixedWall::at(1_700_000_000);
+    let clock = FakeClock::new();
+    let mut keyring = with_wall(&clock, &wall, 60);
+    assert_eq!(keyring.totp(None, "2.a|b|c").err(), Some(Locked));
+}
+
+#[test]
+fn the_idle_timer_restarts_on_a_confirmed_code_only() {
+    let wall = FixedWall::at(1_700_000_000);
+    let account = support::pbkdf2();
+    let clock = FakeClock::new();
+    let mut keyring = with_wall(&clock, &wall, 100);
+    unlocked(&account, &mut keyring);
+    let deadline = keyring.deadline();
+    let item_key = Some(account.wrapped_item_key.as_str());
+
+    // A failure moves nothing: the use case itself never moves the deadline.
+    clock.advance(10);
+    for secret in ["garbage", support::totp::PBKDF2_HOTP] {
+        assert!(keyring.totp(item_key, secret).unwrap().is_err());
+        assert_eq!(keyring.deadline(), deadline);
+    }
+    // A computed code does not move it until the answer is confirmed...
+    assert!(
+        keyring
+            .totp(item_key, totp_secret(&account))
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(keyring.deadline(), deadline);
+    // ...and then it restarts from now.
+    keyring.confirm_totp();
+    assert_ne!(keyring.deadline(), deadline);
+    clock.advance(95);
+    assert_eq!(keyring.report_status().state, LockState::Unlocked);
+}
+
+#[test]
+fn a_totp_after_the_deadline_is_locked() {
+    let wall = FixedWall::at(1_700_000_000);
+    let account = support::pbkdf2();
+    let clock = FakeClock::new();
+    let mut keyring = with_wall(&clock, &wall, 10);
+    unlocked(&account, &mut keyring);
+    clock.advance(11);
+    let item_key = Some(account.wrapped_item_key.as_str());
+    assert_eq!(
+        keyring.totp(item_key, totp_secret(&account)).err(),
+        Some(Locked)
+    );
 }

@@ -155,6 +155,24 @@ pub enum ItemError {
     InvalidKeyLength,
 }
 
+/// Why an item TOTP code was not computed. The messages are fixed and carry no data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum TotpError {
+    /// The TOTP cipherstring could not be parsed or decrypted.
+    #[error("{0}")]
+    Secret(ItemError),
+    /// The item key could not be unwrapped.
+    #[error("item key: {0}")]
+    ItemKey(ItemError),
+    /// The decrypted secret is not one of the forms of `bitwarden-contracts.md` section 18.
+    #[error("unsupported TOTP secret")]
+    Unsupported,
+    /// The wall clock is missing or reads a time before the UNIX epoch, or the digest could not
+    /// be formatted.
+    #[error("the code could not be computed")]
+    Internal,
+}
+
 /// The request needs the user key and the agent is locked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the agent is locked")]
