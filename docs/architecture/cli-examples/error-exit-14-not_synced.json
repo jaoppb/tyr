@@ -1,0 +1,1 @@
+{"error": {"code": "not_synced", "message": "the vault has not been synced. Run: tyr vault sync", "exit_code": 14}}

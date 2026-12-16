@@ -182,11 +182,11 @@
                 "vault_locked", "wrong_password", "wrong_totp_code", "unsupported_two_factor",
                 "session_expired", "server_unreachable", "sync_failed", "no_match",
                 "ambiguous_match", "prompt_required", "agent_unavailable",
-                "agent_version_mismatch", "field_absent", "rate_limited", "cancelled"
+                "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
-            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 130] },
+            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 130] },
             "candidates": {
               "description": "Item IDs; only on ambiguous_match.",
               "type": "array",
@@ -209,6 +209,7 @@
             { "properties": { "code": { "const": "agent_unavailable" }, "exit_code": { "const": 11 } } },
             { "properties": { "code": { "const": "agent_version_mismatch" }, "exit_code": { "const": 12 } } },
             { "properties": { "code": { "const": "field_absent" }, "exit_code": { "const": 13 } } },
+            { "properties": { "code": { "const": "not_synced" }, "exit_code": { "const": 14 } } },
             { "properties": { "code": { "const": "cancelled" }, "exit_code": { "const": 130 } } }
           ]
         }
