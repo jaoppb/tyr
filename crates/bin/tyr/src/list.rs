@@ -27,9 +27,10 @@ pub struct Read {
     pub agent: BlockingAgent,
 }
 
-/// The shared preparation of the read commands: the local state (the state directory, the
-/// account and session, the whole cache), then the agent, then the key, in the order of
-/// `cli-surface.md` section 3. A locked vault is unlocked through the terminal prompt when one
+/// The shared preparation of the read commands.
+///
+/// The local state (the state directory, the account and session, the whole cache), then the
+/// agent, then the key, in the order of `cli-surface.md` section 3. A locked vault is unlocked through the terminal prompt when one
 /// is possible. #38's commands reuse it.
 ///
 /// # Errors

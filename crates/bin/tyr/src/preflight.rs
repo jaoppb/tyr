@@ -122,8 +122,9 @@ impl LockQuery for BlockingAgent {
     }
 }
 
-/// The key probe (`cli-surface.md` section 3.8, step 3): one `status` request. Unlocked: done.
-/// Locked and `prompt_possible`: ask for the master password and unlock on the same connection,
+/// The key probe (`cli-surface.md` section 3.8, step 3).
+///
+/// One `status` request. Unlocked: done. Locked and `prompt_possible`: ask for the master password and unlock on the same connection,
 /// one attempt. Locked and no prompt: `vault_locked`, and nothing is asked or sent.
 ///
 /// # Errors
@@ -167,7 +168,7 @@ pub struct ReadProbes<'a, E> {
 
 impl<'a, E: Write> ReadProbes<'a, E> {
     /// Probes over `state`, warning on `stderr` when the socket location is unsafe.
-    pub fn new(state: &'a StateDir, globals: Globals, stderr: &'a mut E) -> Self {
+    pub const fn new(state: &'a StateDir, globals: Globals, stderr: &'a mut E) -> Self {
         Self {
             state,
             globals,

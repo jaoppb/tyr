@@ -313,7 +313,7 @@ mod lists {
                     b"",
                 );
                 assert_ne!(out.status.code(), Some(0));
-                assert!(out.stdout.is_empty());
+                assert_eq!(out.stdout, [] as [u8; 0]);
                 assert_clean(&out, &account, true);
                 assert_clean(&out, &vectors::argon2id(), true);
             }
@@ -332,7 +332,7 @@ mod lists {
                 &[("TYR_LOG", "trace")],
                 b"",
             );
-            assert!(out.stdout.is_empty());
+            assert_eq!(out.stdout, [] as [u8; 0]);
             assert_clean(&out, &account, true);
             assert!(
                 !text(&out.stderr).contains("\"m\""),

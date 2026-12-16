@@ -310,8 +310,9 @@ pub fn list_items(
     })
 }
 
-/// List the folders of `snapshot` with decrypted names, in one decrypt call under the user key.
-/// A folder whose name cannot be decrypted is left out and counted. The decryptor is not called
+/// List the folders of `snapshot` with decrypted names.
+///
+/// One decrypt call under the user key. A folder whose name cannot be decrypted is left out and counted. The decryptor is not called
 /// when there are no folders.
 ///
 /// # Errors

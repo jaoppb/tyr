@@ -98,7 +98,7 @@ struct Fake<'w> {
 }
 
 impl<'w> Fake<'w> {
-    fn new(world: &'w World) -> Self {
+    const fn new(world: &'w World) -> Self {
         Self {
             world,
             fail: None,
@@ -459,14 +459,10 @@ fn an_empty_snapshot_does_not_call_the_decryptor() {
     let w = World::default();
     let snap = snapshot(vec![], vec![]);
     let mut fake = Fake::new(&w);
-    assert!(
-        list_items(&snap, &mut fake, &ItemFilter::default())
-            .unwrap()
-            .items
-            .is_empty()
-    );
-    assert!(list_folders(&snap, &mut fake).unwrap().folders.is_empty());
-    assert!(fake.calls.is_empty());
+    let items = list_items(&snap, &mut fake, &ItemFilter::default()).unwrap();
+    let folders = list_folders(&snap, &mut fake).unwrap();
+    assert_eq!((items.items.len(), folders.folders.len()), (0, 0));
+    assert_eq!(fake.calls.len(), 0);
 }
 
 #[test]

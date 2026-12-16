@@ -197,7 +197,7 @@ fn an_unlocked_agent_asks_nothing() {
         let mut asker = Asker::typing(b"x");
         ensure_unlocked(&mut agent, &Fixed, &mut asker, possible).unwrap();
         assert_eq!(asker.asked, 0);
-        assert!(agent.unlocks.is_empty());
+        assert_eq!(agent.unlocks.len(), 0);
     }
 }
 
@@ -218,7 +218,7 @@ fn a_locked_agent_without_a_prompt_is_exit_4_and_nothing_is_asked_or_sent() {
     assert_eq!(error.code(), ErrorCode::VaultLocked);
     assert_eq!(error.exit_code(), 4);
     assert_eq!(asker.asked, 0);
-    assert!(agent.unlocks.is_empty());
+    assert_eq!(agent.unlocks.len(), 0);
 }
 
 #[test]
