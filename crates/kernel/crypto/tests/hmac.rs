@@ -1,10 +1,14 @@
 //! HMAC for one-time codes against the published test cases: RFC 2202 (SHA-1) and RFC 4231
 //! (SHA-256, SHA-512). Every value is a public RFC test case (`TM-LEAK-7`).
 
-mod support;
-
-use support::hex;
 use tyr_crypto::{HmacAlgorithm, hmac};
+
+fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("ascii"), 16).expect("hex"))
+        .collect()
+}
 
 struct Case {
     key: Vec<u8>,

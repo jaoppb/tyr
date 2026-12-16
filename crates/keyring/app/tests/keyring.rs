@@ -596,7 +596,7 @@ fn answer(code: &str, period: u32, remaining: u32) -> (String, u32, u32) {
     (code.to_owned(), period, remaining)
 }
 
-fn totp_secret<'a>(account: &'a Account) -> &'a str {
+fn totp_secret(account: &Account) -> &str {
     &account
         .item_fields
         .iter()

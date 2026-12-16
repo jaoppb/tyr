@@ -35,8 +35,9 @@ impl ZeroizeOnDrop for HmacDigest {}
 
 fn mac_of<M: Mac + KeyInit>(key: &[u8], message: &[u8]) -> Zeroizing<Vec<u8>> {
     // HMAC accepts a key of any length, so `new_from_slice` cannot fail here.
-    let mut mac = <M as KeyInit>::new_from_slice(key)
-        .unwrap_or_else(|_| unreachable!("HMAC accepts a key of any length"));
+    let Ok(mut mac) = <M as KeyInit>::new_from_slice(key) else {
+        unreachable!("HMAC accepts a key of any length")
+    };
     mac.update(message);
     Zeroizing::new(mac.finalize().into_bytes().to_vec())
 }

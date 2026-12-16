@@ -88,7 +88,10 @@ impl TotpSecret {
     pub fn remaining_secs(&self, unix_secs: u64) -> u32 {
         let period = u64::from(self.period.get());
         // The remainder is below `period`, so the difference is in 1..=period and fits a `u32`.
-        u32::try_from(period - unix_secs % period).unwrap_or_else(|_| self.period.get())
+        let Ok(remaining) = u32::try_from(period - unix_secs % period) else {
+            return self.period.get();
+        };
+        remaining
     }
 }
 
@@ -120,8 +123,11 @@ pub fn parse(text: &[u8]) -> Result<TotpSecret, NotSupported> {
     }
 }
 
-fn period_of(seconds: u32) -> NonZeroU32 {
-    NonZeroU32::new(seconds).unwrap_or(NonZeroU32::MIN)
+const fn period_of(seconds: u32) -> NonZeroU32 {
+    match NonZeroU32::new(seconds) {
+        Some(period) => period,
+        None => NonZeroU32::MIN,
+    }
 }
 
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -141,8 +147,10 @@ fn decimal(text: &[u8]) -> Option<u32> {
 
 fn parse_otpauth(rest: &str) -> Result<TotpSecret, NotSupported> {
     let (path, query) = rest.split_once('?').ok_or(NotSupported)?;
-    let kind = path.split('/').next().unwrap_or_default();
-    if !kind.eq_ignore_ascii_case("totp") || !path.contains('/') {
+    let Some((kind, _label)) = path.split_once('/') else {
+        return Err(NotSupported);
+    };
+    if !kind.eq_ignore_ascii_case("totp") {
         return Err(NotSupported);
     }
 
@@ -151,7 +159,9 @@ fn parse_otpauth(rest: &str) -> Result<TotpSecret, NotSupported> {
     let mut digits = None;
     let mut period = None;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let (name, value) = pair
+            .split_once('=')
+            .map_or((pair, ""), |(name, value)| (name, value));
         let slot = if name.eq_ignore_ascii_case("secret") {
             &mut secret
         } else if name.eq_ignore_ascii_case("algorithm") {
@@ -179,10 +189,10 @@ fn parse_otpauth(rest: &str) -> Result<TotpSecret, NotSupported> {
     };
     let digits = match digits {
         None => 6,
-        Some(text) => decimal(&text)
-            .filter(|digits| (6..=8).contains(digits))
-            .and_then(|digits| u8::try_from(digits).ok())
-            .ok_or(NotSupported)?,
+        Some(text) => match u8::try_from(decimal(&text).ok_or(NotSupported)?) {
+            Ok(digits) if (6..=8).contains(&digits) => digits,
+            _ => return Err(NotSupported),
+        },
     };
     let period = match period {
         None => DEFAULT_PERIOD,

@@ -902,7 +902,7 @@ mod tests {
             br#"{"id":7,"type":"totp","secret":["2.a|b|c"]}"#,
             br#"{"id":7,"type":"totp","item_key":5,"secret":"2.a|b|c"}"#,
         ] {
-            let invalid = parse_request(line).err().expect("invalid");
+            let invalid = parse_request(line).expect_err("invalid");
             assert_eq!(
                 invalid.id,
                 Some(Id::Int(7)),

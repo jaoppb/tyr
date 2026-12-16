@@ -38,24 +38,26 @@ fn truncate(digest: &[u8]) -> Option<u32> {
 #[must_use]
 pub fn format_code(digest: &[u8], output: Output) -> Option<Code> {
     let mut value = truncate(digest)?;
-    let mut text = Zeroizing::new(Vec::with_capacity(8));
     match output {
         Output::Digits(digits) => {
+            // The capacity is final, so nothing is reallocated and no copy is left behind.
+            let mut text = Zeroizing::new(String::with_capacity(usize::from(digits)));
             for _ in 0..digits {
-                text.push(b'0' + u8::try_from(value % 10).ok()?);
+                text.insert(0, char::from_digit(value % 10, 10)?);
                 value /= 10;
             }
+            Some(Code(text))
         }
         Output::Steam => {
+            let mut text = Zeroizing::new(String::with_capacity(STEAM_LENGTH));
             for _ in 0..STEAM_LENGTH {
-                text.push(STEAM_ALPHABET[usize::try_from(value % 26).ok()?]);
+                let Ok(index) = usize::try_from(value % 26) else {
+                    return None;
+                };
+                text.push(char::from(*STEAM_ALPHABET.get(index)?));
                 value /= 26;
             }
+            Some(Code(text))
         }
     }
-    if matches!(output, Output::Digits(_)) {
-        text.reverse();
-    }
-    let text = Zeroizing::new(String::from_utf8(text.to_vec()).ok()?);
-    Some(Code(text))
 }

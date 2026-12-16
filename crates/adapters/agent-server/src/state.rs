@@ -26,10 +26,11 @@ pub struct SystemWallClock;
 
 impl WallClock for SystemWallClock {
     fn unix_secs(&self) -> Option<u64> {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .map(|elapsed| elapsed.as_secs())
+        // A clock before the epoch gives no second.
+        let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return None;
+        };
+        Some(elapsed.as_secs())
     }
 }
 

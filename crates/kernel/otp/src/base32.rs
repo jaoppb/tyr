@@ -42,7 +42,10 @@ pub fn decode(text: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            out.push(u8::try_from((buffer >> bits) & 0xff).ok()?);
+            let Ok(byte) = u8::try_from((buffer >> bits) & 0xff) else {
+                return None;
+            };
+            out.push(byte);
             buffer &= (1 << bits) - 1;
         }
     }
