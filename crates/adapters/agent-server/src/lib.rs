@@ -22,7 +22,7 @@ use tyr_keyring::Keyring;
 use crate::state::{Shared, spawn_watcher};
 
 pub use connection::peer_allowed;
-pub use state::TokioClock;
+pub use state::{SystemWallClock, TokioClock};
 
 /// Why the agent could not start listening.
 #[derive(Debug, Error)]

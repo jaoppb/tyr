@@ -13,14 +13,17 @@ use tokio::task::JoinError;
 use tyr_ipc::{
     DecryptGroup, DecryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec,
     LineReader, LockState, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SecretBytes,
-    SecretText, StatusOk, Step, encode_response, parse_request,
+    SecretText, StatusOk, Step, TotpOk, encode_response, parse_request,
 };
 use tyr_keyring::{Group, GroupOutcome, Plaintext, UnlockPlan, password_hash};
 use tyr_keyring_domain::{
-    ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked, UnlockError,
+    ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked, TotpError, UnlockError,
 };
 
 use crate::state::Shared;
+
+/// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
+const CAPABILITIES: [&str; 1] = ["totp"];
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -106,7 +109,7 @@ async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
             Ok(request) => answer(request, &mut greeted, shared).await,
         };
         let closes = outcome.close;
-        let confirm = outcome.confirm_decrypt;
+        let confirm = outcome.confirm;
         let Ok(line) = encode_response(&outcome.response) else {
             let too_large = Response::error(
                 outcome.response.id.clone(),
@@ -116,9 +119,16 @@ async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
             write_closing(&mut writer, &too_large).await?;
             return Ok(());
         };
-        if confirm {
-            shared.with(tyr_keyring::Keyring::confirm_decrypt);
-            shared.rearm();
+        match confirm {
+            Confirm::No => {}
+            Confirm::Decrypt => {
+                shared.with(tyr_keyring::Keyring::confirm_decrypt);
+                shared.rearm();
+            }
+            Confirm::Totp => {
+                shared.with(tyr_keyring::Keyring::confirm_totp);
+                shared.rearm();
+            }
         }
         writer.write_all(line.as_bytes()).await?;
         if closes {
@@ -127,12 +137,21 @@ async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
     }
 }
 
-/// What to do after one request: the response, whether the connection closes after it, and whether
-/// the idle timer restarts once the response was encoded within the limit.
+/// Whether, and by which use case, the idle timer restarts once the response was encoded within
+/// the limit.
+#[derive(Clone, Copy)]
+enum Confirm {
+    No,
+    Decrypt,
+    Totp,
+}
+
+/// What to do after one request: the response, whether the connection closes after it, and
+/// whether the idle timer restarts.
 struct Answer {
     response: Response,
     close: bool,
-    confirm_decrypt: bool,
+    confirm: Confirm,
 }
 
 impl Answer {
@@ -140,7 +159,7 @@ impl Answer {
         Self {
             response,
             close: false,
-            confirm_decrypt: false,
+            confirm: Confirm::No,
         }
     }
 }
@@ -349,7 +368,43 @@ fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared) -> Answe
     Answer {
         response: Response::ok(id, Payload::Decrypt(DecryptOk { groups: answers })),
         close: false,
-        confirm_decrypt: decrypted,
+        confirm: if decrypted {
+            Confirm::Decrypt
+        } else {
+            Confirm::No
+        },
+    }
+}
+
+const fn totp_code(error: TotpError) -> ErrorCode {
+    match error {
+        TotpError::Secret(error) | TotpError::ItemKey(error) => item_code(error),
+        TotpError::Unsupported => ErrorCode::Unsupported,
+        TotpError::Internal => ErrorCode::Internal,
+    }
+}
+
+fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared) -> Answer {
+    let computed = shared.with(|keyring| keyring.totp(totp.item_key.as_deref(), &totp.secret));
+    match computed {
+        Err(Locked) => Answer::reply(Response::error(
+            id,
+            ErrorCode::Locked,
+            "the agent is locked",
+        )),
+        Ok(Err(error)) => Answer::reply(Response::error(id, totp_code(error), &error.to_string())),
+        Ok(Ok(computed)) => Answer {
+            response: Response::ok(
+                id,
+                Payload::Totp(TotpOk {
+                    code: SecretText::new(computed.code.expose_str().to_owned()),
+                    period: computed.period,
+                    remaining_secs: computed.remaining_secs,
+                }),
+            ),
+            close: false,
+            confirm: Confirm::Totp,
+        },
     }
 }
 
@@ -361,14 +416,14 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
             let hello = HelloOk {
                 protocol: PROTOCOL_VERSION,
                 build: env!("CARGO_PKG_VERSION").to_owned(),
-                capabilities: Vec::new(),
+                capabilities: CAPABILITIES.iter().map(|name| (*name).to_owned()).collect(),
             };
             let matches = protocol == i64::from(PROTOCOL_VERSION);
             *greeted = matches;
             Answer {
                 response: Response::ok(id, Payload::Hello(hello)),
                 close: !matches,
-                confirm_decrypt: false,
+                confirm: Confirm::No,
             }
         }
         _ if !*greeted => Answer::reply(Response::error(
@@ -398,6 +453,7 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
         }
         RequestKind::PasswordHash(request) => do_password_hash(id, request, shared).await,
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
+        RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
@@ -434,5 +490,23 @@ mod tests {
             item_code(ItemError::InvalidKeyLength),
             ErrorCode::InvalidRequest
         );
+    }
+
+    #[test]
+    fn totp_errors_map_to_the_codes_of_the_contract() {
+        assert_eq!(
+            totp_code(TotpError::Secret(ItemError::Malformed)),
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            totp_code(TotpError::Secret(ItemError::UnknownType)),
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            totp_code(TotpError::ItemKey(ItemError::MacMismatch)),
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(totp_code(TotpError::Unsupported), ErrorCode::Unsupported);
+        assert_eq!(totp_code(TotpError::Internal), ErrorCode::Internal);
     }
 }

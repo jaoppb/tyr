@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tyr_ipc::{
     Expect, Id, KdfSpec, LockState, Outcome, Payload, Request, RequestKind, SecretBytes,
-    decode_response, encode_request, encode_unlock,
+    decode_response, encode_request, encode_totp, encode_unlock,
 };
 
 #[path = "../../../keyring/app/tests/support/mod.rs"]
@@ -197,5 +197,99 @@ fn unlock_over_the_socket_then_status_is_unlocked_and_sigterm_exits_0() {
     let status = child.wait().unwrap();
     assert!(status.success(), "SIGTERM exits 0, got {status}");
     assert!(!sock.exists(), "the socket file is removed");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
+    let account = vectors::pbkdf2();
+    let vectors::Kdf::Pbkdf2 { iterations } = account.kdf else {
+        panic!("not pbkdf2")
+    };
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let child = Command::new(env!("CARGO_BIN_EXE_tyr-agent"))
+        .env("TYR_AGENT_SOCK", &sock)
+        .env("TYR_LOG", "trace")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&sock);
+
+    let mut session = Session::open(&sock);
+    // The agent announces the capability.
+    let hello = session.next(|id| {
+        encode_request(&Request {
+            id,
+            kind: RequestKind::Hello { protocol: 1 },
+        })
+        .unwrap()
+    });
+    let Outcome::Ok(Payload::Hello(hello)) = session.answer(&hello, Expect::Hello) else {
+        panic!("not a hello answer")
+    };
+    assert_eq!(hello.capabilities, ["totp"]);
+
+    let password = SecretBytes::new(account.password.clone().into_bytes());
+    let line = session.next(|id| {
+        encode_unlock(
+            &id,
+            &password,
+            KdfSpec::Pbkdf2 { iterations },
+            &account.email,
+            &account.protected_key,
+        )
+        .unwrap()
+    });
+    assert!(matches!(
+        session.answer(&line, Expect::Empty),
+        Outcome::Ok(Payload::Empty)
+    ));
+
+    // The system clock decides the code, so the code is only checked for its shape. A Steam secret
+    // is used because five characters of its alphabet cannot be mistaken for a timestamp.
+    let line = session.next(|id| {
+        encode_totp(
+            &id,
+            Some(&account.wrapped_item_key),
+            vectors::totp::PBKDF2_STEAM,
+        )
+        .unwrap()
+    });
+    let Outcome::Ok(Payload::Totp(answer)) = session.answer(&line, Expect::Totp) else {
+        panic!("not a totp answer")
+    };
+    let code = answer.code.expose_str().to_owned();
+    assert_eq!(code.len(), 5);
+    assert!(
+        code.bytes()
+            .all(|byte| b"23456789BCDFGHJKMNPQRTVWXY".contains(&byte))
+    );
+    assert_eq!(answer.period, 30);
+    assert!((1..=30).contains(&answer.remaining_secs));
+
+    let kill = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        log.contains("listening"),
+        "the agent logged at trace: {log}"
+    );
+    for secret in [
+        code.as_str(),
+        "JBSWY3DPEHPK3PXP",
+        "steam://",
+        vectors::totp::PBKDF2_STEAM,
+        account.wrapped_item_key.as_str(),
+        account.password.as_str(),
+    ] {
+        assert!(!log.contains(secret), "the log holds {secret}: {log}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
