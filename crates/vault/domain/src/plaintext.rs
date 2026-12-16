@@ -24,6 +24,8 @@ impl Plaintext {
     /// The bytes as text, or `None` when they are not valid UTF-8.
     #[must_use]
     pub fn as_utf8(&self) -> Option<&str> {
+        // Not UTF-8 is an answer here (`None`), not an error to report.
+        // arch-lint: allow(no-silent-result-drop)
         core::str::from_utf8(&self.0).ok()
     }
 }

@@ -161,11 +161,10 @@ type Answers = Vec<Vec<Result<Plaintext, FieldError>>>;
 
 /// A usable value: decrypted, and text.
 fn text(answer: &Result<Plaintext, FieldError>) -> Option<String> {
-    answer
-        .as_ref()
-        .ok()
-        .and_then(Plaintext::as_utf8)
-        .map(str::to_owned)
+    match answer {
+        Ok(plain) => plain.as_utf8().map(str::to_owned),
+        Err(FieldError) => None,
+    }
 }
 
 /// Check the answer has the shape of the request.
