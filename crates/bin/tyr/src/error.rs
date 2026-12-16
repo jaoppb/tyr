@@ -19,7 +19,7 @@ use tyr_identity::{
     CustodyError, PromptError, RefreshError, ServerError, SignInError, SignOutError, StateError,
     UnlockError,
 };
-use tyr_vault::{ListError, LoadError, StoreError, SyncError};
+use tyr_vault::{GetError, ListError, LoadError, SelectError, StoreError, SyncError, TotpError};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,11 +67,13 @@ pub enum ErrorCode {
     Cancelled,
     /// The vault was never synced: there is no cache.
     NotSynced,
+    /// The item's TOTP secret is in a format `tyr` does not support.
+    TotpUnsupported,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -93,6 +95,7 @@ impl ErrorCode {
         Self::RateLimited,
         Self::Cancelled,
         Self::NotSynced,
+        Self::TotpUnsupported,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -113,6 +116,7 @@ impl ErrorCode {
             Self::AgentVersionMismatch => 12,
             Self::FieldAbsent => 13,
             Self::NotSynced => 14,
+            Self::TotpUnsupported => 15,
             Self::Cancelled => 130,
         }
     }
@@ -227,6 +231,10 @@ fixed! {
     not_synced => NotSynced, "the vault has not been synced. Run: tyr vault sync";
     /// A vault nothing of which could be decrypted with the key the agent holds.
     undecryptable => Internal, "the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock";
+    /// The item's TOTP secret is in a format `tyr` does not support.
+    totp_unsupported => TotpUnsupported, "the item's TOTP secret is in a format tyr does not support.";
+    /// A field of the chosen item could not be decrypted.
+    item_undecryptable => Internal, "the item could not be decrypted. Run: tyr vault sync";
     /// A line typed or piped is longer than the limit.
     input_too_long => Usage, "the input line is too long.";
     /// `--server` is not an accepted URL.
@@ -513,6 +521,60 @@ pub fn from_list_error(error: ListError) -> CliError {
         ListError::Unavailable => CliError::agent_unavailable(),
         ListError::Failed => CliError::internal(),
         ListError::Undecryptable => CliError::undecryptable(),
+    }
+}
+
+/// Map a failed selection to an error. No name is ever forwarded (`TM-LEAK-2`).
+#[must_use]
+pub fn from_select_error(error: SelectError) -> CliError {
+    match error {
+        SelectError::Locked => CliError::vault_locked(),
+        SelectError::Unavailable => CliError::agent_unavailable(),
+        SelectError::Failed => CliError::internal(),
+        SelectError::Undecryptable => CliError::undecryptable(),
+        SelectError::ItemUndecryptable { .. } => CliError::item_undecryptable(),
+        SelectError::NoMatch { .. } => CliError::no_match(),
+        SelectError::Ambiguous { candidates, .. } => {
+            let mut ids = Vec::with_capacity(candidates.len());
+            for id in &candidates {
+                match ItemId::parse(id.as_str()) {
+                    Ok(id) => ids.push(id),
+                    Err(InvalidItemId) => return CliError::internal(),
+                }
+            }
+            let mut ids = ids.into_iter();
+            match (ids.next(), ids.next()) {
+                (Some(first), Some(second)) => {
+                    CliError::ambiguous_match(first, second, ids.collect())
+                }
+                _ => CliError::internal(),
+            }
+        }
+    }
+}
+
+/// Map a failed read of the chosen item to an error.
+#[must_use]
+pub fn from_get_error(error: GetError) -> CliError {
+    match error {
+        GetError::Locked => CliError::vault_locked(),
+        GetError::Unavailable => CliError::agent_unavailable(),
+        GetError::Failed => CliError::internal(),
+        GetError::FieldAbsent => CliError::field_absent(),
+        GetError::ItemUndecryptable => CliError::item_undecryptable(),
+    }
+}
+
+/// Map a failed TOTP code to an error. Nothing the agent said is forwarded (`TM-LEAK-3`).
+#[must_use]
+pub fn from_totp_error(error: TotpError) -> CliError {
+    match error {
+        TotpError::FieldAbsent => CliError::field_absent(),
+        TotpError::Locked => CliError::vault_locked(),
+        TotpError::Unavailable => CliError::agent_unavailable(),
+        TotpError::Unsupported => CliError::totp_unsupported(),
+        TotpError::Undecryptable => CliError::item_undecryptable(),
+        TotpError::Failed => CliError::internal(),
     }
 }
 

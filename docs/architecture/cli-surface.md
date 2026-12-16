@@ -94,8 +94,8 @@ state, the cache included, is read before any socket or network use.
 | `tyr vault sync` | Fetch the vault and replace the cache | none |
 | `tyr vault status` | Show agent reachability, locked or unlocked, idle timeout, last sync | none |
 | `tyr item list` | List login items | `--folder <NAME or ID>`, `--name <NAME>` |
-| `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>` |
-| `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>` |
+| `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>`, `--newline`, `--no-newline` |
+| `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>`, `--newline`, `--no-newline` |
 | `tyr folder list` | List folders | none |
 | `tyr-agent` | Run the agent in the foreground | `--idle-timeout <DURATION>` |
 
@@ -292,22 +292,95 @@ $ tyr item list --folder example-folder
 
 ### 3.9 `tyr item get <item>`
 
-- Shows one item. `<item>` selection is in [section 6](#6-item-selection-and-ambiguity).
-- Human output prints the whole item with the password masked: name, username, URIs, folder, notes,
-  and whether a TOTP is configured.
-- `--field <FIELD>` prints that one value followed by a newline and nothing else. Fields: `id`,
-  `name`, `username`, `password`, `uri` (the first URI), `notes`, `folder` (decided here for the
-  default list). The TOTP code is not a field; it comes from `item totp`.
-- `--field` on a field the item does not have is exit 13.
-- Exit codes: 3, 4, 8, 9, 11, 12, 13, 1. JSON: `item_get`, secrets unmasked.
+```text
+tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>] [--newline | --no-newline]
+```
+
+- Shows one item. `<item>` is required, exactly one; each flag at most once. Selection is in
+  [section 6](#6-item-selection-and-ambiguity). The values of `<item>`, `--username` and
+  `--folder` are never echoed, logged or put in an error (`TM-LEAK-2`).
+
+- Usage errors (exit 2): `--field` with `--json`; `--newline` with `--no-newline`; either of them
+  with `--json`; either of them without `--field`; a `--field` value that is not listed below.
+
+- Check order, after usage: (1) the one of [section 3.8](#38-tyr-item-list) (local state,
+  `not_synced`, the agent, the key and the prompt); (2) the selection: one `decrypt` request for
+  the names and usernames exactly as `item list`, then the warnings for skipped entries, then
+  exit 8 or 9; (3) the absent check, from the cache alone with no request (exit 13); (4) a second
+  `decrypt` request for the chosen item only, then the output. A `locked` answer after step 1 is
+  exit 4 with no second prompt. The command never uses the network and never syncs.
+
+- What is decrypted for the chosen item, by mode (`item get` never sends the TOTP secret to the
+  agent; `has_totp` and the password mask are read from the cache):
+
+  | Mode | Second `decrypt` request | Output |
+  | :-- | :-- | :-- |
+  | human | every URI and the notes | the labelled view below |
+  | `--json` | the password, every URI and the notes | `item_get` |
+  | `--field password`, `--field notes` | that field | the value |
+  | `--field uri` | the first URI only | the value |
+  | `--field id`, `name`, `username`, `folder` | none | the value from the selection |
+
+  The request is not sent when there is nothing to decrypt.
+
+- Human output: `label: value` lines in this order, a line only for what the item has: `id`,
+  `name`, `username`, `password: ********` (eight asterisks, whatever the length), `uri` (one line
+  per URI), `folder`, `totp: yes` or `totp: no` (always), `notes`. Control characters print as
+  `?`; in notes a line break starts a new line indented by two spaces. No colour. Always ends with
+  a newline. The password is not decrypted in this mode.
+
+- `--field <FIELD>` prints that one value and nothing else: its exact bytes, never sanitized and
+  never masked, then the newline rule below. Fields: `id`, `name`, `username`, `password`, `uri`
+  (the first URI), `notes`, `folder`. The TOTP secret is not a field and is never printed; the
+  code comes from `item totp`.
+
+- `--field` is exit 13 when the item has none: `username`, `password` or `notes` absent; `uri`
+  with no URI; `folder` when the folder is `null` (no folder, a folder missing from the cache, or
+  a folder whose name could not be decrypted). It is decided before the second request.
+
+- Damaged: when a field of the second request cannot be decrypted or is not UTF-8, the command is
+  exit 1 `internal` (`item_undecryptable`, [section 8](#8-errors)) and stdout is empty. No partial
+  item is printed, so `null` always means that the item has none.
+
+- `--json`: one line with the `item_get` document, then a newline. `username`, `password` and
+  `notes` are `null` when absent; `uris` is every URI in the stored order, `[]` when none;
+  `folder` is the name or `null`, as in `item list`.
+
+- Trailing newline of a single value (`item get --field` and the human output of `item totp`): a
+  newline when stdout is a terminal, nothing after the value when it is not (a pipe, a file), so
+  `tyr item get x --field password | wl-copy` copies the value alone. `--newline` always writes it
+  and `--no-newline` never does. JSON documents and the human view of `item get` always end with
+  a newline.
+
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 130, 2, 1. JSON: `item_get`, secrets unmasked.
 
 ### 3.10 `tyr item totp <item>`
 
-- Prints the current code and a newline. The code follows RFC 6238; the parameters in the item's
-  TOTP secret are parsed as #15 specifies, and the agent computes the code (`ipc-contract.md`
-  section 2).
-- An item with no TOTP is exit 13.
-- Exit codes: 3, 4, 8, 9, 11, 12, 13, 1. JSON: `item_totp` (`code`, `period`, `remaining_secs`).
+```text
+tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --no-newline]
+```
+
+- Prints the current code. The code follows RFC 6238; the agent computes it from the item's TOTP
+  secret (`ipc-contract.md` section 2), so the secret never reaches the `tyr` process. Only the
+  code, the period and the remaining seconds cross the socket.
+- The supported secret forms are those of `bitwarden-contracts.md`: a bare Base32 key, and
+  `otpauth://totp/` with SHA1, SHA256 or SHA512, 6 to 8 digits and a period of 1 s or more, and
+  `steam://` (5 characters of the Steam alphabet). Strict: a bad or out-of-range parameter is
+  exit 15, never a silent default.
+- Check order, after usage (`--newline` with `--no-newline`, or either with `--json`, is exit 2):
+  (1) the one of [section 3.8](#38-tyr-item-list); (2) the agent must announce the `totp`
+  capability, otherwise exit 12 with the usual message, before any `decrypt` request; (3) the
+  selection and the warnings of `item get`; (4) an item with no TOTP secret is exit 13, with no
+  request; (5) one `totp` request with the item's TOTP cipherstring and its wrapped item key.
+- Mapping of the answer: `ok` is the output; `locked` is exit 4; `unsupported` is
+  `totp_unsupported`, exit 15; `invalid_request` is exit 1 `internal` (`item_undecryptable`);
+  `too_large` and `internal` are exit 1; a timeout or closed connection is exit 11.
+- Output: the code and the newline rule of [3.9](#39-tyr-item-get-item). Under `--json` the
+  `item_totp` document and a newline. `remaining_secs` runs from `period` down to 1. `code` is 6
+  to 8 digits, or 5 characters of the Steam alphabet for a `steam://` secret. The code is SECRET:
+  never logged, never on stderr.
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 130, 2, 1. JSON: `item_totp` (`code`, `period`,
+  `remaining_secs`).
 
 ### 3.11 `tyr folder list`
 
@@ -422,18 +495,31 @@ plugins cannot unlock in `v0.1.0`, because there is no terminal and no pinentry.
 ## 6. Item selection and ambiguity
 
 - `<item>` is an item ID (a UUID) or an exact, case-insensitive name. There is no substring or
-  fuzzy matching in `v0.1.0`.
-- `--username` and `--folder` narrow the match. There is no `--uri` flag in `v0.1.0`.
+  fuzzy matching in `v0.1.0`. When `<item>` has the shape of a UUID (hex of either case) the
+  candidates are the items with that ID, and only if no item has that ID is it tried as a name.
+  A name matches when both sides are equal after `str::to_lowercase()`, with no trimming and no
+  normalization.
+- `--username` and `--folder` narrow the match, always, also after a match by ID. `--username`
+  keeps candidates whose username equals the value after lower-casing (an item without a username
+  never matches; an empty value matches nothing). `--folder` is the rule of
+  [section 3.8](#38-tyr-item-list). There is no `--uri` flag in `v0.1.0`.
+- Items whose item key, name or username cannot be decrypted are not candidates, and the count
+  warnings of `item list` are written on stderr whatever the outcome. When something was sent and
+  nothing was usable the command is exit 1 `internal` (`undecryptable`), with no warning. An ID
+  whose item is in the cache but was skipped is not "no match": it is exit 1 `internal`
+  (`item_undecryptable`), with no fallback to a name.
 - Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one.
-- The ambiguity message prints the number of matches, the candidate IDs, and the hint
-  `tyr item list --name <NAME>`. It does not print names, usernames, or folders, and it does not
-  echo the typed name, because `TM-LEAK-2` forbids PRIVATE data in an error shown by default. Under
-  `--json` the error object carries the candidate IDs in `candidates`.
+- The ambiguity message prints the number of matches and the hint to narrow with `--username` or
+  `--folder` or to run `tyr item list --name <NAME>`. In human mode the line also lists the
+  candidate IDs; the JSON `message` does not, the IDs are in `candidates`, in the order of
+  `item list` (lower-cased name, name, username, ID). It does not print names, usernames, or
+  folders, and it does not echo the typed name, because `TM-LEAK-2` forbids PRIVATE data in an
+  error shown by default.
 - The no-match message does not echo the typed name either, for the same reason.
 - `item list` is the way to see which items collided, at the cost of a second command.
 
 ```text
-tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03. Run: tyr item list --name <NAME>
+tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03. Narrow with --username or --folder, or run: tyr item list --name <NAME>
 ```
 
 ## 7. Output
@@ -453,9 +539,9 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   | `vault status` | `vault_status`: `agent`, `state`, `idle_timeout_secs`, `last_sync` |
   | `item list` | `item_list`: array of `id`, `name`, `username`, `folder` |
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
-  | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` |
+  | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` (`code` is 6 to 8 digits, or 5 characters for a Steam secret) |
   | `folder list` | `folder_list`: array of `id`, `name` |
-  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 14, or 130 for `cancelled`), and `candidates` |
+  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 15, or 130 for `cancelled`), and `candidates` |
 
 - Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
   RFC 3339 in UTC.
@@ -512,7 +598,8 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
 | 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
-| 14 | Vault not synced | `not_synced` | `item list`, `folder list` (and `item get`, `item totp`) when logged in and `vault.json` is absent |
+| 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent |
+| 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
@@ -524,7 +611,9 @@ Mapping of the agent error codes (`ipc-contract.md` section 7) to this table:
 | `locked` | 4 | `vault_locked`, after the prompt path of section 5 fails or is not possible; also from `decrypt` after the key probe (no second prompt) |
 | `wrong_password` | 5 | `wrong_password` |
 | `unsupported` (unknown KDF) | 1 | `unsupported` |
+| `unsupported` (from `totp`: the secret's format or cipherstring type) | 15 | `totp_unsupported` |
 | `invalid_request` | 1 | `internal` |
+| `invalid_request` (from `totp`: the secret or its key could not be decrypted) | 1 | `internal`, the `item_undecryptable` message |
 | `too_large` | 1 | `internal` |
 | `internal` | 1 | `internal` |
 
@@ -551,6 +640,7 @@ The cases the issue names:
 | First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
 | Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
 | Vault not synced | 14 | `tyr: the vault has not been synced. Run: tyr vault sync` |
+| TOTP secret not supported | 15 | `tyr: the item's TOTP secret is in a format tyr does not support.` |
 | Empty result | 0 | none: `item list` prints nothing (`[]` under `--json`) |
 | No match | 8 | `tyr: no item matches. Run: tyr item list` |
 | Ambiguous result | 9 | see [section 6](#6-item-selection-and-ambiguity) |
@@ -558,9 +648,9 @@ The cases the issue names:
 | Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
 | Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
 
-Four messages are `internal` with exit 1: the two of the local state (`local-state.md`), the
-refusal to run without disabled core dumps (`TM-MEM-11`) and a vault nothing of which could be
-decrypted:
+Five messages are `internal` with exit 1: the two of the local state (`local-state.md`), the
+refusal to run without disabled core dumps (`TM-MEM-11`), a vault nothing of which could be
+decrypted and an item that could not be decrypted:
 
 | Case | Message (human mode) |
 | :-- | :-- |
@@ -568,6 +658,7 @@ decrypted:
 | Unreadable state | `tyr: the tyr state is unreadable. Remove the state directory and log in again.` |
 | Core dumps cannot be disabled | `tyr: cannot disable core dumps` |
 | Nothing decrypted | `tyr: the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock` |
+| Item undecryptable | `tyr: the item could not be decrypted. Run: tyr vault sync` |
 
 Message rules:
 
@@ -628,9 +719,11 @@ Steps, in order:
 4. `vault sync` is exit 0.
 5. `item list --json` and `folder list --json` contain the fixture; `item list --name` with no
    match is exit 0 and `[]`.
-6. `item get <unique> --field password` equals the fixture password; the default human output does
-   not contain it; `item get --json` validates against the schema.
-7. `item totp <item>` equals `oathtool` for the fixture seed (retry once across a period boundary).
+6. `item get <unique> --field password` equals the fixture password (on a non-terminal it has no
+   trailing newline unless `--newline` is given); the default human output does not contain it;
+   `item get --json` validates against the schema.
+7. `item totp <item>` equals `oathtool` for the fixture seed (retry once across a period boundary;
+   no trailing newline on a non-terminal unless `--newline` is given).
 8. `item get <missing>` is exit 8; `item get <duplicate>` is exit 9, and with `--username` exit 0;
    `item totp` on the item without a seed is exit 13.
 9. `auth logout`; `item list` is exit 3.

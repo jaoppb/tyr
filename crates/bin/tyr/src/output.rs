@@ -5,7 +5,8 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_ipc::LockState;
-use tyr_vault::{FolderSummary, ItemSummary};
+use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, TotpCode};
+use tyr_vault_domain::Plaintext;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -421,6 +422,232 @@ impl<'a> FolderListing<'a> {
         }
         Ok(())
     }
+}
+
+/// The trailing newline of a single value: `--newline`, `--no-newline`, or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewlineFlag {
+    /// Neither flag: a newline only when stdout is a terminal.
+    Default,
+    /// `--newline`.
+    Always,
+    /// `--no-newline`.
+    Never,
+}
+
+impl NewlineFlag {
+    /// Whether a newline follows the value.
+    #[must_use]
+    pub const fn applies(self, stdout_is_terminal: bool) -> bool {
+        match self {
+            Self::Default => stdout_is_terminal,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
+/// Write `buffer` once. The buffer is wiped on drop (`TM-MEM-12`).
+fn write_once(buffer: Vec<u8>, out: &mut impl Write) -> std::io::Result<()> {
+    let buffer = Plaintext::new(buffer);
+    out.write_all(buffer.expose_bytes())?;
+    out.flush()
+}
+
+/// Write one value, exactly its bytes, then a newline when `newline` says so. The value is
+/// copied once, into a buffer of the final size that is wiped on drop (`TM-MEM-12`).
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_value(
+    value: &[u8],
+    newline: NewlineFlag,
+    stdout_is_terminal: bool,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
+    let newline = newline.applies(stdout_is_terminal);
+    let mut buffer = Vec::with_capacity(value.len() + 1);
+    buffer.extend_from_slice(value);
+    if newline {
+        buffer.push(b'\n');
+    }
+    write_once(buffer, out)
+}
+
+/// The most bytes serde's escaping can make of `len` bytes of a string.
+const fn escaped_max(len: usize) -> usize {
+    len * 6 + 2
+}
+
+/// The `item_get` document.
+#[derive(Serialize)]
+struct ItemDocument<'a> {
+    id: &'a str,
+    name: &'a str,
+    username: Option<&'a str>,
+    password: Option<&'a str>,
+    uris: Vec<&'a str>,
+    folder: Option<&'a str>,
+    notes: Option<&'a str>,
+    has_totp: bool,
+}
+
+/// The text of a value; the callers checked that it is UTF-8 (the use cases fail otherwise).
+fn utf8(plain: &Plaintext) -> &str {
+    plain.as_utf8().map_or("", |text| text)
+}
+
+/// Write the `item_get` document: one line, the values exact.
+///
+/// The buffer is sized for the worst case first, so it is never reallocated and no copy of a
+/// value is left behind; it is wiped on drop (`TM-MEM-12`).
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_item_json(detail: &ItemDetail, out: &mut impl Write) -> std::io::Result<()> {
+    let document = ItemDocument {
+        id: detail.summary.id.as_str(),
+        name: &detail.summary.name,
+        username: detail.summary.username.as_deref(),
+        password: detail.password.as_ref().map(utf8),
+        uris: detail.uris.iter().map(utf8).collect(),
+        folder: detail.summary.folder.as_deref(),
+        notes: detail.notes.as_ref().map(utf8),
+        has_totp: detail.has_totp,
+    };
+    let strings = [
+        detail.summary.name.len(),
+        detail.summary.username.as_ref().map_or(0, String::len),
+        detail.summary.folder.as_ref().map_or(0, String::len),
+        detail
+            .password
+            .as_ref()
+            .map_or(0, |p| p.expose_bytes().len()),
+        detail.notes.as_ref().map_or(0, |p| p.expose_bytes().len()),
+    ];
+    let uris: usize = detail
+        .uris
+        .iter()
+        .map(|u| escaped_max(u.expose_bytes().len()))
+        .sum();
+    let capacity =
+        512 + strings.iter().map(|len| escaped_max(*len)).sum::<usize>() + uris + detail.uris.len();
+    let mut buffer = Vec::with_capacity(capacity);
+    serde_json::to_writer(&mut buffer, &document).map_err(std::io::Error::other)?;
+    buffer.push(b'\n');
+    write_once(buffer, out)
+}
+
+/// Append `text` to `buffer`, every control character as `?`.
+fn push_printable(buffer: &mut Vec<u8>, text: &str) {
+    let mut encoded = [0_u8; 4];
+    for c in text.chars() {
+        let c = if c.is_control() { '?' } else { c };
+        buffer.extend_from_slice(c.encode_utf8(&mut encoded).as_bytes());
+    }
+}
+
+/// Append `text` with a line break starting a new line indented by two spaces; the other control
+/// characters are `?`.
+fn push_notes(buffer: &mut Vec<u8>, text: &str) {
+    let mut encoded = [0_u8; 4];
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' => buffer.extend_from_slice(b"\n  "),
+            c if c.is_control() => buffer.push(b'?'),
+            c => buffer.extend_from_slice(c.encode_utf8(&mut encoded).as_bytes()),
+        }
+    }
+}
+
+/// Write the labelled human view of an item: a line for what the item has, the password masked
+/// (it is not decrypted), `totp: yes` or `totp: no` always, no colour, ending in a newline.
+///
+/// Built in one buffer, sized for the worst case, wiped on drop (`TM-MEM-12`).
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_item_human(detail: &ItemDetail, out: &mut impl Write) -> std::io::Result<()> {
+    let summary = &detail.summary;
+    let mut capacity = 256 + summary.name.len() * 4;
+    capacity += summary.username.as_ref().map_or(0, |v| v.len() * 4);
+    capacity += summary.folder.as_ref().map_or(0, |v| v.len() * 4);
+    capacity += detail
+        .uris
+        .iter()
+        .map(|u| u.expose_bytes().len() * 4 + 16)
+        .sum::<usize>();
+    capacity += detail
+        .notes
+        .as_ref()
+        .map_or(0, |n| n.expose_bytes().len() * 4 + 16);
+    let mut buffer: Vec<u8> = Vec::with_capacity(capacity);
+    buffer.extend_from_slice(b"id: ");
+    buffer.extend_from_slice(summary.id.as_str().as_bytes());
+    buffer.extend_from_slice(b"\nname: ");
+    push_printable(&mut buffer, &summary.name);
+    if let Some(username) = &summary.username {
+        buffer.extend_from_slice(b"\nusername: ");
+        push_printable(&mut buffer, username);
+    }
+    if detail.has_password {
+        buffer.extend_from_slice(b"\npassword: ********");
+    }
+    for uri in &detail.uris {
+        buffer.extend_from_slice(b"\nuri: ");
+        push_printable(&mut buffer, utf8(uri));
+    }
+    if let Some(folder) = &summary.folder {
+        buffer.extend_from_slice(b"\nfolder: ");
+        push_printable(&mut buffer, folder);
+    }
+    buffer.extend_from_slice(if detail.has_totp {
+        b"\ntotp: yes"
+    } else {
+        b"\ntotp: no"
+    });
+    if let Some(notes) = &detail.notes {
+        buffer.extend_from_slice(b"\nnotes: ");
+        push_notes(&mut buffer, utf8(notes));
+    }
+    buffer.push(b'\n');
+    write_once(buffer, out)
+}
+
+/// The `item_totp` document and its human form.
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_totp(
+    code: &TotpCode,
+    json: bool,
+    newline: NewlineFlag,
+    stdout_is_terminal: bool,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
+    if !json {
+        return write_value(code.code.expose_bytes(), newline, stdout_is_terminal, out);
+    }
+    let text = utf8(&code.code);
+    // The agent answers digits or Steam letters; nothing else may be put in a string unescaped.
+    if !text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(std::io::Error::other("unexpected code"));
+    }
+    let mut buffer = Vec::with_capacity(96 + text.len());
+    buffer.extend_from_slice(br#"{"code":""#);
+    buffer.extend_from_slice(text.as_bytes());
+    buffer.extend_from_slice(br#"","period":"#);
+    buffer.extend_from_slice(code.period.to_string().as_bytes());
+    buffer.extend_from_slice(br#","remaining_secs":"#);
+    buffer.extend_from_slice(code.remaining_secs.to_string().as_bytes());
+    buffer.extend_from_slice(b"}\n");
+    write_once(buffer, out)
 }
 
 #[cfg(test)]

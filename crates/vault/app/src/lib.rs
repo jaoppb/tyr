@@ -1,18 +1,24 @@
-//! Vault use cases and ports: sync the vault into the encrypted cache, and list its items and
-//! folders.
+//! Vault use cases and ports: sync the vault into the encrypted cache, list its items and
+//! folders, select one item and read it or its TOTP code.
 //!
 //! Pure: no I/O. Every port is a blocking trait; the adapters (`tyr-api`, `tyr-store`) and the
 //! composition root implement them. Vault names no Identity type: the access token is an opaque
 //! associated type. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
 mod decrypt;
+mod get;
 mod list;
+mod select;
+mod totp;
 
 pub use decrypt::{DecryptError, DecryptGroup, Decryptor, FieldError};
+pub use get::{Field, GetError, ItemDetail, Want, get_item};
 pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
     list_folders, list_items, load_snapshot,
 };
+pub use select::{SelectError, Selection, Selector, select_item};
+pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;

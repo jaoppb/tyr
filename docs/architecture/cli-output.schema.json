@@ -144,13 +144,13 @@
       "additionalProperties": false
     },
     "item_totp": {
-      "description": "tyr item totp (RFC 6238 code, 6 to 8 digits).",
+      "description": "tyr item totp: an RFC 6238 code of 6 to 8 digits, or the 5 characters of the Steam alphabet for a steam:// secret.",
       "type": "object",
       "required": ["code", "period", "remaining_secs"],
       "properties": {
-        "code": { "type": "string", "pattern": "^[0-9]{6,8}$" },
+        "code": { "type": "string", "pattern": "^([0-9]{6,8}|[2-9BCDFGHJKMNPQRTVWXY]{5})$" },
         "period": { "type": "integer", "minimum": 1 },
-        "remaining_secs": { "type": "integer", "minimum": 0 }
+        "remaining_secs": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
     },
@@ -182,11 +182,12 @@
                 "vault_locked", "wrong_password", "wrong_totp_code", "unsupported_two_factor",
                 "session_expired", "server_unreachable", "sync_failed", "no_match",
                 "ambiguous_match", "prompt_required", "agent_unavailable",
-                "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced"
+                "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced",
+                "totp_unsupported"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
-            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 130] },
+            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 130] },
             "candidates": {
               "description": "Item IDs; only on ambiguous_match.",
               "type": "array",
@@ -210,6 +211,7 @@
             { "properties": { "code": { "const": "agent_version_mismatch" }, "exit_code": { "const": 12 } } },
             { "properties": { "code": { "const": "field_absent" }, "exit_code": { "const": 13 } } },
             { "properties": { "code": { "const": "not_synced" }, "exit_code": { "const": 14 } } },
+            { "properties": { "code": { "const": "totp_unsupported" }, "exit_code": { "const": 15 } } },
             { "properties": { "code": { "const": "cancelled" }, "exit_code": { "const": 130 } } }
           ]
         }

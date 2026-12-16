@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::{FolderId, ItemId, Plaintext, Snapshot};
+use tyr_vault_domain::{FolderId, ItemId, LoginItem, Plaintext, Snapshot};
 
 use crate::{DecryptError, DecryptGroup, Decryptor, FieldError, SnapshotStore, StoreError};
 
@@ -216,22 +216,42 @@ fn folder_group(snapshot: &Snapshot) -> Option<DecryptGroup<'_>> {
     })
 }
 
-/// List the login items of `snapshot` with decrypted names, usernames and folder names.
-///
-/// One decrypt call: a group of the folder names under the user key, and one group per item
-/// with the item's key holding its name and its username. Nothing else is sent. The filters are
-/// applied after decryption. An item with an undecryptable key, name or username is left out and
-/// counted; a folder with an undecryptable name is counted and its items show no folder. The
-/// counts are of the whole cache. The decryptor is not called when there is nothing to decrypt.
-///
-/// # Errors
-///
-/// [`ListError`].
-pub fn list_items(
-    snapshot: &Snapshot,
+/// One item whose key, name and username were decrypted.
+pub struct Row<'a> {
+    pub item: &'a LoginItem,
+    pub name: String,
+    pub username: Option<String>,
+    pub folder: Option<String>,
+}
+
+impl Row<'_> {
+    pub fn summary(&self) -> ItemSummary {
+        ItemSummary {
+            id: self.item.id.clone(),
+            name: self.name.clone(),
+            username: self.username.clone(),
+            folder: self.folder.clone(),
+        }
+    }
+}
+
+/// The decrypted names and usernames of a whole snapshot, and what was left out.
+pub struct Decoded<'a> {
+    pub rows: Vec<Row<'a>>,
+    /// The items left out because a field could not be decrypted.
+    pub skipped_ids: Vec<&'a ItemId>,
+    pub skipped_folders: usize,
+}
+
+/// Decrypt what `item list` shows, in one call: a group of the folder names under the user key,
+/// and one group per item with the item's key holding its name and its username. Nothing else
+/// is sent. An item with an undecryptable key, name or username is left out and counted; a
+/// folder with an undecryptable name is counted and its items show no folder. The decryptor is
+/// not called when there is nothing to decrypt.
+pub fn decode<'a>(
+    snapshot: &'a Snapshot,
     decryptor: &mut impl Decryptor,
-    filter: &ItemFilter,
-) -> Result<ItemList, ListError> {
+) -> Result<Decoded<'a>, ListError> {
     let mut groups: Vec<DecryptGroup<'_>> = Vec::new();
     groups.extend(folder_group(snapshot));
     let offset = groups.len();
@@ -253,10 +273,8 @@ pub fn list_items(
         .collect();
     let skipped_folders = names.iter().filter(|name| name.is_none()).count();
 
-    let name_filter = filter.name.as_deref().map(str::to_lowercase);
-    let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
-    let mut items = Vec::new();
-    let mut skipped_items = 0;
+    let mut rows = Vec::new();
+    let mut skipped_ids = Vec::new();
     for (item, answer) in snapshot.items.iter().zip(answers.iter().skip(offset)) {
         let name = answer.first().and_then(text);
         let username = if item.username.is_some() {
@@ -265,35 +283,45 @@ pub fn list_items(
             Some(None)
         };
         let (Some(name), Some(username)) = (name, username) else {
-            skipped_items += 1;
+            skipped_ids.push(&item.id);
             continue;
         };
         let folder = item
             .folder_id
             .as_ref()
-            .and_then(|id| folder_name.get(id).copied().flatten());
-        if let Some(wanted) = &name_filter
-            && name.to_lowercase() != *wanted
-        {
-            continue;
-        }
-        if let Some(wanted) = &folder_filter {
-            let by_id = item
-                .folder_id
-                .as_ref()
-                .is_some_and(|id| id.as_str() == wanted);
-            let by_name = folder.is_some_and(|name| name.to_lowercase() == *wanted);
-            if !by_id && !by_name {
-                continue;
-            }
-        }
-        items.push(ItemSummary {
-            id: item.id.clone(),
+            .and_then(|id| folder_name.get(id).copied().flatten())
+            .map(str::to_owned);
+        rows.push(Row {
+            item,
             name,
             username,
-            folder: folder.map(str::to_owned),
+            folder,
         });
     }
+    Ok(Decoded {
+        rows,
+        skipped_ids,
+        skipped_folders,
+    })
+}
+
+/// Whether `folder` is the folder of `row`: its ID, or its name after lower-casing. `wanted` is
+/// already lower-cased.
+pub fn in_folder(row: &Row<'_>, wanted: &str) -> bool {
+    let by_id = row
+        .item
+        .folder_id
+        .as_ref()
+        .is_some_and(|id| id.as_str() == wanted);
+    let by_name = row
+        .folder
+        .as_ref()
+        .is_some_and(|name| name.to_lowercase() == wanted);
+    by_id || by_name
+}
+
+/// The order of every listing: lower-cased name, name, username (none first), ID.
+pub fn sort_summaries(items: &mut [ItemSummary]) {
     items.sort_by(|a, b| {
         (a.name.to_lowercase(), &a.name, &a.username, a.id.as_str()).cmp(&(
             b.name.to_lowercase(),
@@ -302,10 +330,44 @@ pub fn list_items(
             b.id.as_str(),
         ))
     });
+}
+
+/// List the login items of `snapshot` with decrypted names, usernames and folder names.
+///
+/// One decrypt call (see [`decode`]). The filters are applied after decryption. The counts are
+/// of the whole cache.
+///
+/// # Errors
+///
+/// [`ListError`].
+pub fn list_items(
+    snapshot: &Snapshot,
+    decryptor: &mut impl Decryptor,
+    filter: &ItemFilter,
+) -> Result<ItemList, ListError> {
+    let decoded = decode(snapshot, decryptor)?;
+    let name_filter = filter.name.as_deref().map(str::to_lowercase);
+    let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
+    let mut items: Vec<ItemSummary> = decoded
+        .rows
+        .iter()
+        .filter(|row| {
+            name_filter
+                .as_deref()
+                .is_none_or(|wanted| row.name.to_lowercase() == wanted)
+        })
+        .filter(|row| {
+            folder_filter
+                .as_deref()
+                .is_none_or(|wanted| in_folder(row, wanted))
+        })
+        .map(Row::summary)
+        .collect();
+    sort_summaries(&mut items);
     Ok(ItemList {
         items,
-        skipped_items,
-        skipped_folders,
+        skipped_items: decoded.skipped_ids.len(),
+        skipped_folders: decoded.skipped_folders,
     })
 }
 

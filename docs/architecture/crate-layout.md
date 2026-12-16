@@ -61,7 +61,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin and none |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
-| `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt port and Identity's password-hash and key-handover ports over IPC |
+| `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |

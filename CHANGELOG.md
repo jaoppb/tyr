@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--server`, `--email`, `--ca-file` (a private CA) and `--password-stdin`. It ends logged in,
   unlocked and synced.
 - The error codes `rate_limited` (exit 7) and `cancelled` (exit 130, Ctrl-C at a prompt).
+- `tyr item get` (with `--field`, `--username`, `--folder`) and `tyr item totp`, which select one
+  item by ID or name; a single value is printed without a trailing newline when stdout is not a
+  terminal (`--newline` and `--no-newline` force it); the error code `totp_unsupported` (exit 15).
 - `tyr item list` (with `--folder` and `--name`) and `tyr folder list`, which decrypt names
   through the agent and ask for the master password on the terminal when the vault is locked; the
   error code `not_synced` (exit 14) when the vault was never synced.

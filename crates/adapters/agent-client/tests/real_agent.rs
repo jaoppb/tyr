@@ -498,4 +498,73 @@ mod blocking {
         );
         assert!(agent.status().is_err());
     }
+
+    #[test]
+    fn the_blocking_agent_is_a_code_source_with_the_known_answers() {
+        use tyr_vault::{CodeError, CodeSource};
+
+        for (account, expected) in [
+            (vectors::pbkdf2(), "324550"),
+            (vectors::argon2id(), "017492"),
+        ] {
+            let served = serve(Some(&account));
+            let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+            assert!(agent.supports_totp());
+            let key = cs(&account.wrapped_item_key);
+            let totp = cs(&account
+                .item_fields
+                .iter()
+                .find(|field| field.0 == "totp_secret")
+                .unwrap()
+                .1);
+            let code = CodeSource::totp(&mut agent, Some(&key), &totp).unwrap();
+            assert_eq!(code.code.as_utf8(), Some(expected));
+            assert_eq!((code.period, code.remaining_secs), (30, 10));
+
+            // A secret that is not TOTP text: unsupported. A damaged one: undecryptable.
+            let not_totp = cs(&account.item_fields[2].1);
+            assert_eq!(
+                CodeSource::totp(&mut agent, Some(&key), &not_totp).err(),
+                Some(CodeError::Unsupported)
+            );
+            let hotp = cs(vectors::totp::PBKDF2_HOTP);
+            if account.suffix == "pbkdf2" {
+                assert_eq!(
+                    CodeSource::totp(&mut agent, Some(&key), &hotp).err(),
+                    Some(CodeError::Unsupported)
+                );
+            }
+            let wrong_key = cs(&account.under_user_key_rejected);
+            assert_eq!(
+                CodeSource::totp(&mut agent, None, &wrong_key).err(),
+                Some(CodeError::Undecryptable)
+            );
+            drop(agent);
+            served.finish();
+        }
+    }
+
+    #[test]
+    fn a_locked_or_closed_agent_is_locked_or_unavailable_as_a_code_source() {
+        use tyr_vault::{CodeError, CodeSource};
+
+        let account = vectors::pbkdf2();
+        let secret = cs(vectors::totp::PBKDF2_USER_KEY);
+        let served = serve(None);
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        assert_eq!(
+            CodeSource::totp(&mut agent, None, &secret).err(),
+            Some(CodeError::Locked)
+        );
+        drop(agent);
+        served.finish();
+
+        let served = serve(Some(&account));
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        served.finish();
+        assert_eq!(
+            CodeSource::totp(&mut agent, None, &secret).err(),
+            Some(CodeError::Unavailable)
+        );
+    }
 }
