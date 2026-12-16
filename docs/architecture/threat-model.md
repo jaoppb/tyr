@@ -34,7 +34,9 @@ or a crate layout; section 12 lists who owns those.
 | Master password | Memory of the process that reads it, then the agent | Zeroized as soon as the user key is unwrapped |
 | Master key, stretched master key, master password hash | Memory only | Zeroized as soon as the user key is unwrapped (the hash: as soon as the login request is sent) |
 | User key (64 bytes) | Agent memory only | Until lock, logout, agent exit, or idle timeout |
-| Decrypted field values, TOTP seeds and codes | Agent or CLI memory only | Zeroized after use; never written to disk |
+| Decrypted field values | Agent or CLI memory only | Zeroized after use; never written to disk |
+| TOTP seeds | Agent memory only | Zeroized after use; never written to disk; never sent to the CLI |
+| TOTP codes | Agent or CLI memory only | Zeroized after use; never written to disk |
 | Access token | Memory only | Until it expires, or logout |
 | Refresh token | Disk, in a `tyr`-owned state file | Until logout |
 | Cached vault | Disk, as server ciphertext only | Until logout |
@@ -294,7 +296,7 @@ informational notices are named separately.
 | `cbc` | CBC mode | 0.2 | MIT OR Apache-2.0 | None found ([repository][rc-bm]) | None |
 | `hmac` | HMAC | 0.13 | MIT OR Apache-2.0 | None found ([repository][rc-macs]) | None |
 | `sha2` | SHA-256 and SHA-512 | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. [RUSTSEC-2021-0100][ra-sha2] is patched in 0.9.8 |
-| `sha1` | HMAC-SHA1 for TOTP only ([RFC 6238][rfc6238]) | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. Not for any other use |
+| `sha1` | HMAC-SHA1 for TOTP only ([RFC 6238][rfc6238]) | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. Not for any other use. Pin `0.11` confirmed for #92 (2026-12-16); called from `tyr-crypto` only |
 | `subtle` | Constant-time comparison | 2 (2.6) | BSD-3-Clause | None found ([repository][subtle]) | None |
 | `base64ct` | Base64 of cipherstring parts, the master password hash and IPC payloads | 1 (1.8) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
 | `zeroize` | Zeroization on drop | 1 (1.9) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |

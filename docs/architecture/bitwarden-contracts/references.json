@@ -150,6 +150,13 @@
           ]
         },
         {
+          "path": "libs/common/src/vault/services/totp.service.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "18-item-totp-secret-formats"
+          ]
+        },
+        {
           "path": "libs/legacy-crypto/src/enums/encryption-type.enum.ts",
           "sections": [
             "11-cipherstring-format",
@@ -209,6 +216,13 @@
           "path": "crates/bitwarden-crypto/src/keys/utils.rs",
           "sections": [
             "104-stretched-master-key-and-user-key"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-vault/src/totp.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "18-item-totp-secret-formats"
           ]
         }
       ]

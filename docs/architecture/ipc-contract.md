@@ -12,7 +12,8 @@ Status: proposed, protocol version `1`.
 In scope for `v0.1.0`:
 
 - Transport, framing, encoding, and versioning.
-- The six requests `hello`, `status`, `unlock`, `lock`, `password-hash`, and `decrypt`.
+- The seven requests `hello`, `status`, `unlock`, `lock`, `password-hash`, `decrypt`, and `totp`
+  (the last one a capability, section 5).
 - Error codes, agent lifecycle, and the split of work between CLI and agent.
 - The extension path for `v0.4.0` and `v0.5.0`.
 
@@ -42,14 +43,15 @@ The agent decrypts. The user key never crosses the socket and never exists in th
 | Login and token handling                   | CLI            | agent         |
 | Sync                                       | CLI            | agent         |
 | Reading and writing the encrypted cache    | CLI            | agent         |
-| Computing the TOTP code from its secret    | CLI            | CLI           |
+| Computing the TOTP code from its secret    | agent          | agent         |
 | Every KDF run                              | agent          | agent         |
 | Unwrapping and holding the user key        | agent          | agent         |
 | Decrypting cipherstrings                   | agent          | agent         |
 | The lock timer                             | agent          | agent         |
 
-In `v0.1.0` the agent has no network access and no disk access. The CLI computes the TOTP code
-from the secret that the agent decrypted.
+In `v0.1.0` the agent has no network access and no disk access. The agent computes the TOTP code
+from the item's encrypted TOTP secret (`totp`, section 6.7) and the CLI receives the code only: the
+seed never leaves the agent, and the CLI never links `tyr-crypto` (`TM-CRYPTO-3`).
 
 Planned shift: in `v0.4.0` sync, tokens, and the cache move into the agent and the CLI stops doing
 them. This is a committed change, not merely a possibility; `v0.1.0` stays simple. Epic #1 does not
@@ -118,8 +120,10 @@ is answered with `unsupported` and the connection stays open.
   agent. The agent also closes the connection after answering `hello` with a mismatch.
 - Additive changes are new capabilities and ignored unknown fields, with no version bump. The
   version is bumped only for a change that would break an existing receiver.
-- Capabilities in `v0.1.0`: none are required; the list may be empty. Later capabilities (for
-  example `sync`, `events`, `account`) are announced here.
+- Capabilities in `v0.1.0`: none are required. `totp` (section 6.7) is announced by an agent that
+  serves it; an agent built before it answers `totp` with `unsupported` and announces no such
+  capability, so a client reads the list to tell the two apart before sending. Later capabilities
+  (for example `sync`, `events`, `account`) are announced here.
 
 ## 6. Requests and responses
 
@@ -133,7 +137,7 @@ capabilities.
 
 ```json
 {"id": 1, "type": "hello", "protocol": 1}
-{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": []}}
+{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp"]}}
 ```
 
 Errors: `invalid_request`.
@@ -270,7 +274,37 @@ decrypted value is never longer than its cipherstring.
 Errors (request level): `locked`, `invalid_request`, `too_large`, `internal`. Per-item errors:
 `invalid_request`, `unsupported`.
 
-### 6.7 Reserved account field
+### 6.7 `totp`
+
+Carries the item's TOTP cipherstring and returns its current one-time code. The agent decrypts the
+secret as `decrypt` does (`item_key` present and not `null`: unwrap it with the user key and use it;
+absent or `null`: the user key), parses it as `bitwarden-contracts.md` section 18 says, and
+computes the code from its own wall clock. The seed never leaves the agent. The request carries no
+time, so a peer can only ever get the current code.
+
+```json
+{"id": 7, "type": "totp", "item_key": null, "secret": "2.example-iv|example-ciphertext|example-mac"}
+{"id": 7, "ok": {"code": "123456", "period": 30, "remaining_secs": 17}}
+```
+
+- `secret` is the item's TOTP cipherstring, a plain JSON string; a missing or non-string `secret`
+  is `invalid_request`.
+- `code` is a string (leading zeros kept; five Steam characters for `steam://`). `period` is in
+  seconds. `remaining_secs` is `period - (unix_seconds mod period)`, from `period` down to 1.
+- Errors: `locked`; `invalid_request` with the fixed messages of the per-item table of 6.6
+  (malformed cipherstring, MAC mismatch, invalid padding, invalid key length, and the `item key:`
+  prefix) when the secret or its key cannot be decrypted; `unsupported` with `unsupported
+  cipherstring type` or `unknown cipherstring type` as in 6.6, and with the fixed message
+  `unsupported TOTP secret` when the decrypted secret is not one of the forms of
+  `bitwarden-contracts.md` section 18; `too_large`; `internal` (also a wall clock before the UNIX
+  epoch).
+- The idle timer restarts only when a code was computed and the answer was sent as `ok`.
+- Capability `totp`, no version bump (section 5): the protocol stays `1`, `hello` announces
+  `"capabilities": ["totp"]`.
+- The `code` of the answer is SECRET (`threat-model.md` section 7): never logged.
+- The timeout is the ordinary 2 seconds.
+
+### 6.8 Reserved account field
 
 No request has an account field in `v0.1.0`. An optional `account` field is reserved on every
 request so multi-account can arrive as a capability (see section 9). Agents ignore it until that
@@ -313,7 +347,7 @@ can return `invalid_request`.
   restart the agent.
 - **Explicit lock.** `lock` drops the keys immediately; the agent keeps running, locked.
 - **Idle timeout.** The timer starts on a successful `unlock` (also a re-unlock) and restarts as
-  6.6 says. `hello`, `status`, and `password-hash` do not restart it. The agent checks the
+  6.6 and 6.7 say. `hello`, `status`, and `password-hash` do not restart it. The agent checks the
   deadline before every request that reads the lock state, `status` included, and also locks at
   the deadline when no request arrives. On expiry the agent drops the keys and keeps running in
   the locked state. The timeout is set when the agent starts (`--idle-timeout`, syntax in
@@ -355,12 +389,18 @@ Risks:
 - The master password crosses the socket on `unlock` and `password-hash`; its protection rests
   entirely on the socket rules of #6.
 - `decrypt` is a general decryption service for any process allowed on the socket while unlocked.
+- `totp` hands the current code of any TOTP cipherstring to any process allowed on the socket while
+  unlocked. This is no wider than `decrypt`, which already returns the seed.
+- A new `tyr` against an agent started before `totp` existed finds no `totp` capability and must
+  tell the user to restart the agent.
+- The code depends on the agent's wall clock: a wrong system clock gives wrong codes with no error.
 
 References:
 
 - Epic #1 and issues #6, #7, #14, #15.
 - `unix(7)`, Linux manual page, for UNIX stream sockets.
 - XDG Base Directory Specification, for `XDG_RUNTIME_DIR`.
+- RFC 6238, TOTP: Time-Based One-Time Password Algorithm, and RFC 4226, HOTP.
 - RFC 8259, The JavaScript Object Notation (JSON) Data Interchange Format.
 - JSON Lines (<https://jsonlines.org>) and NDJSON conventions.
 - IETF `draft-ietf-sshm-ssh-agent`, SSH Agent Protocol.

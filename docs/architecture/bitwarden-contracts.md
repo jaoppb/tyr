@@ -534,6 +534,7 @@ Every value below was taken from a reference at its pin, or observed on `1.37.5`
 | Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-15 |
 | Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-15 |
 | Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-15 |
+| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-16 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and regenerates the vectors against the new server. Each later milestone's
@@ -685,3 +686,68 @@ All of it follows sections 10 and 11, written independently of `tyr-crypto`:
 | `DATA_FOLDER` (the `/data` volume of the image) | a tmpfs mount, no volume | The fixture lives only as long as the container |
 
 Source: `VW:src/config.rs` (the settings above) and `VW:src/ratelimit.rs`.
+
+## 18. Item TOTP secret formats
+
+`tyr item totp` (#38) prints the current code of a login item's TOTP secret, and the agent computes
+it (#92; `ipc-contract.md` section 6.7). The decrypted secret is the text an official client stores
+in the item's TOTP field. This section states which texts `tyr` accepts, how it turns them into a
+code, and where it is stricter than the official clients. Verified on 2026-12-16 at the pins of
+section 2. The server only stores the cipherstring; it never reads the secret, so there is no
+server behaviour to document.
+
+### 18.1 What the references do
+
+- `CL:libs/common/src/vault/services/totp.service.ts` does no parsing: it hands the stored text
+  to the SDK once a second.
+- `SDK:crates/bitwarden-vault/src/totp.rs` does the work. It lowercases the whole text, then
+  recognizes `otpauth://` (query parameters `secret`, `algorithm`, `digits`, `period`, `issuer`,
+  a label that may hold `issuer:account`), the prefix `steam://` followed by a Base32 key, and
+  anything else as a bare Base32 key. A missing algorithm, digits or period, or one that does not
+  parse, becomes the default (SHA-1, 6 digits, 30 seconds); digits are clamped to 0 to 10 and a
+  period below 1 becomes 1. A missing `secret` is an error. The Base32 reader upper-cases the text
+  and skips every character outside the alphabet. The counter is the Unix time divided by the
+  period, as 8 bytes big-endian; the code is the dynamic truncation of the HMAC digest (RFC 4226
+  section 5.3, 31 bits) reduced modulo ten to the digits. The Steam form uses HMAC-SHA-1 and the
+  same truncation, then emits 5 characters: each is the value modulo 26 as an index into
+  `23456789BCDFGHJKMNPQRTVWXY`, the value being divided by 26 after each character.
+- The alphabet and its order above are the ones `tyr` uses; the references agree with the
+  independent script that produced the known answers (`TM-LEAK-7`: synthetic secrets only).
+
+### 18.2 What `tyr` accepts
+
+After trimming ASCII white space at both ends of the decrypted text, exactly these forms:
+
+| Form | Recognized by | Algorithm | Digits | Period |
+| :-- | :-- | :-- | :-- | :-- |
+| Bare Base32 key | anything without a `://` | SHA-1 | 6 | 30 s |
+| `otpauth://totp/<label>?secret=<Base32>&...` | the prefix, compared without regard to case | `algorithm`: `SHA1` (default), `SHA256`, `SHA512`, without regard to case | `digits`: 6, 7 or 8 (default 6) | `period`: a decimal from 1 to 86400 (default 30) |
+| `steam://<Base32>` | the prefix, compared without regard to case | SHA-1 | 5 characters of the Steam alphabet | 30 s |
+
+- **Base32** is the RFC 4648 alphabet: letters of either case; ASCII spaces and `-` are removed;
+  trailing `=` padding is optional. Any other character, an impossible length, or a key of zero
+  bytes is refused.
+- **`otpauth`**: the query is split on `&` and `=`, and values are percent-decoded. `secret` is
+  required. Unknown parameters (`issuer` and others) and the label are ignored. One of the four
+  known parameters given twice is refused. A value that is empty or out of range is refused.
+- **Steam**: RFC 4226 truncation over the 30-second counter, then five characters as in 18.1.
+- **Code**: counter `T = floor(unix_seconds / period)` as 8 bytes big-endian; HMAC with the key;
+  dynamic truncation to 31 bits; the value modulo `10^digits`, left-padded with zeros (RFC 6238
+  over RFC 4226). The seconds remaining are `period - (unix_seconds mod period)`, from `period`
+  down to 1.
+
+### 18.3 Where `tyr` is stricter
+
+Anything else is "not supported": `otpauth://hotp/`, another scheme, an unknown algorithm, digits
+outside 6 to 8, a period of 0 or above 86400, bad Base32, text that is not UTF-8. The official
+clients fall back to defaults in several of these cases, skip bad Base32 characters and clamp
+digits and period; `tyr` does not, because a wrong code that looks right is worse than an error.
+Secrets that only work in the official apps through those fallbacks are therefore refused.
+
+### 18.4 Known answers
+
+The known answers of #92 were computed with an independent script that first reproduced RFC 6238
+Appendix B; they are tests of `tyr-otp` and the agent, not committed vectors. The two bare keys are
+the TOTP secrets of `vectors.json` (`field_decrypt_item_key_totp_secret_*`).
+
+Source: `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts`.

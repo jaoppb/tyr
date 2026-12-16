@@ -304,7 +304,7 @@ $ tyr item list --folder example-folder
 ### 3.10 `tyr item totp <item>`
 
 - Prints the current code and a newline. The code follows RFC 6238; the parameters in the item's
-  TOTP secret are parsed as #15 specifies, and the CLI computes the code (`ipc-contract.md`
+  TOTP secret are parsed as #15 specifies, and the agent computes the code (`ipc-contract.md`
   section 2).
 - An item with no TOTP is exit 13.
 - Exit codes: 3, 4, 8, 9, 11, 12, 13, 1. JSON: `item_totp` (`code`, `period`, `remaining_secs`).
