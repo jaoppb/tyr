@@ -687,8 +687,8 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 
 `docs/architecture/cli-acceptance.sh` is the pass condition of the `v0.1.0` epic: login, unlock,
 sync, list, get, and the item's TOTP code, scripted. It is `#!/bin/sh`, POSIX, `set -eu`, with
-the executable bit set. It cannot run yet (no binary and no fixture); it was checked with `sh -n`
-and `shellcheck` only, and its first real run may show mistakes in the script itself.
+the executable bit set. CI runs it (#39) through `tests/live/run.sh` against a throwaway
+vaultwarden, once per account (`just acceptance`).
 
 It uses `jq`, `oathtool(1)`, and `check-jsonschema` (to validate `--json` output against the
 schema). It takes the server URL and the fixture values from documented environment variables,
@@ -733,9 +733,9 @@ The script also checks that no step puts the master password on stderr.
 Not covered by the script, and left to the feature issues: exit 6 (session expired), exit 7
 (server unreachable), exit 12 (version mismatch).
 
-Not decided here: how the vaultwarden instance is seeded, and where the script is wired into CI.
-Both belong to the `v0.1.0` acceptance-test issue that #16 creates. If that issue does not exist,
-the script stays unrunnable and the pass condition of the epic stays unmet.
+The vaultwarden instance is seeded by `tests/live/seed.py` (#87) and the script runs in the
+`CLI Acceptance` CI job (#39). It takes a per-run `XDG_STATE_HOME`, and its account login code is
+always one the server has not seen (`TYR_ACC_TOTP_LAST_STEP`).
 
 ## 11. Non-goals and follow-ups
 
@@ -761,7 +761,6 @@ Risks:
   terminal; such scripts must pass `--no-prompt`.
 - Ambiguity errors show only IDs, so a human needs a second command.
 - The schema precedes the code, so the first feature issue may find a field it cannot produce.
-- The acceptance script is committed unrun.
 - One attempt per prompt means a typo in the master password fails the whole command.
 
 ## 12. What other documents own, and references

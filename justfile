@@ -81,6 +81,14 @@ live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.sho
     cargo build --locked -p tyr-cli -p tyr-agent
     tests/live/run.sh {{image}}
 
+# The CLI acceptance scenario (#39): the real tyr and tyr-agent through docs/architecture/cli-acceptance.sh
+# against a throwaway Vaultwarden, once per KDF account. It is the same run as live-contract (one
+# container, one seed, the driver, then the scenario). Needs docker or podman and the network, so it
+# is not part of check, check-offline, test or the hooks. CI runs it as the `CLI Acceptance` job
+acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
+    cargo build --locked -p tyr-cli -p tyr-agent
+    tests/live/run.sh {{image}}
+
 # Build without warnings, run the Rust tests, then the end-to-end walking skeleton
 rust-test:
     shellcheck tests/e2e/walking-skeleton.sh

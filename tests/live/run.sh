@@ -12,6 +12,10 @@
 #                     image, server_version (null if unknown), outcome (pass, fail, infra) and
 #                     step (the failed step, null on pass). Nothing else goes into it.
 #
+# After the driver, it runs docs/architecture/cli-acceptance.sh (#39) once per account, with the
+# TYR_ACC_* variables taken from the seeder's fixture. Those values live only in this process's
+# environment and in the 0600 fixture file in the scratch directory.
+#
 # The script does not build the binaries (`just live-contract` does).
 #
 # Exit codes (the scheduled workflow of #20 relies on them):
@@ -25,8 +29,8 @@
 # included, together with the scratch directory.
 set -euo pipefail
 
-# The fixed list of step names. contract.py reports one of the last seven.
-STEPS=(engine binaries pull start ready seed login-wrong-password login status sync decrypt logout leak-check)
+# The fixed list of step names. contract.py reports one of the middle seven; `acceptance` is the acceptance scenario.
+STEPS=(engine binaries pull start ready seed login-wrong-password login status sync items logout leak-check acceptance)
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
@@ -90,7 +94,7 @@ command -v "$ENGINE" > /dev/null 2>&1 \
 for binary in "$TYR" "$TYR_AGENT"; do
   [[ -x $binary ]] || infra binaries "$binary is missing: run cargo build first"
 done
-for tool in python3 jq check-jsonschema; do
+for tool in python3 jq check-jsonschema oathtool; do
   command -v "$tool" > /dev/null 2>&1 || infra binaries "$tool is not on PATH: run inside the dev shell"
 done
 
@@ -154,6 +158,39 @@ if ((rc != 0)); then
   fi
   contract_failure "$failed"
 fi
+
+# The acceptance scenario, once per account. Its output is step names and failures with no secret.
+# TYR_ACC_* are exported inside a subshell only, never by this shell.
+echo "live-contract: acceptance"
+OUTCOME=fail
+STEP=acceptance
+for label in $(jq -r '.accounts | keys[]' "$SCRATCH/fixture.json"); do
+  echo "live-contract: acceptance: $label"
+  acc=".accounts[\"$label\"]"
+  fx() { jq -r "$acc$1" "$SCRATCH/fixture.json"; }
+  rc=0
+  # A subshell exports the values for the script alone and keeps them off every command line.
+  (
+    export TYR_ACC_SERVER="$SERVER"
+    TYR_ACC_EMAIL=$(fx .email)
+    TYR_ACC_PASSWORD=$(fx .password)
+    TYR_ACC_ACCOUNT_TOTP_SEED=$(fx .totp_seed)
+    TYR_ACC_TOTP_LAST_STEP=$(fx .totp_last_step)
+    TYR_ACC_FOLDER=$(fx .folder)
+    TYR_ACC_UNIQUE_NAME=$(fx .items.unique.name)
+    TYR_ACC_UNIQUE_PASSWORD=$(fx .items.unique.password)
+    TYR_ACC_UNIQUE_TOTP_SEED=$(fx .items.unique.totp)
+    TYR_ACC_DUP_NAME=$(fx '.items["dup-a"].name')
+    TYR_ACC_DUP_USER_A=$(fx '.items["dup-a"].username')
+    TYR_ACC_DUP_USER_B=$(fx '.items["dup-b"].username')
+    export TYR_ACC_EMAIL TYR_ACC_PASSWORD TYR_ACC_ACCOUNT_TOTP_SEED TYR_ACC_TOTP_LAST_STEP \
+      TYR_ACC_FOLDER TYR_ACC_UNIQUE_NAME TYR_ACC_UNIQUE_PASSWORD TYR_ACC_UNIQUE_TOTP_SEED \
+      TYR_ACC_DUP_NAME TYR_ACC_DUP_USER_A TYR_ACC_DUP_USER_B
+    export TYR_BIN="$TYR" TYR_AGENT_BIN="$TYR_AGENT"
+    exec sh "$ROOT/docs/architecture/cli-acceptance.sh"
+  ) || rc=$?
+  ((rc == 0)) || contract_failure acceptance
+done
 
 OUTCOME=pass
 STEP=

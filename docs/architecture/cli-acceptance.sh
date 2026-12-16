@@ -1,7 +1,7 @@
 #!/bin/sh
 # tyr v0.1.0 acceptance scenario: login -> unlock -> sync -> list -> get -> totp.
-# Specified in docs/architecture/cli-surface.md section 10. Committed unrun: no binary and no
-# fixture exist yet, so its first real execution may reveal mistakes in this script.
+# Specified in docs/architecture/cli-surface.md section 10. CI runs it through tests/live/run.sh
+# (`just acceptance`, #39) against a throwaway Vaultwarden, once per account.
 #
 # Run it once per account: once against a PBKDF2 account, once against an Argon2id account.
 # The no-terminal case of step 3 uses `setsid -w` and is skipped where setsid is absent.
@@ -26,6 +26,9 @@
 #   TYR_ACC_DUP_NAME          the shared name of dup-a and dup-b
 #   TYR_ACC_DUP_USER_A        username of dup-a
 #   TYR_ACC_DUP_USER_B        username of dup-b
+#   TYR_ACC_TOTP_LAST_STEP    30-second step of the last account code already used at the server
+#                             (default: 0); a login code is never reused, so the script waits for a
+#                             newer step
 #   TYR_BIN                   tyr binary (default: tyr)
 #   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent)
 #
@@ -53,7 +56,11 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 TYR_AGENT_SOCK=$TMP/agent.sock
-export TYR_AGENT_SOCK
+# Every vault command reads the state (#36): a per-run directory keeps the user's own untouched.
+XDG_STATE_HOME=$TMP/state
+mkdir -m 700 "$XDG_STATE_HOME"
+export TYR_AGENT_SOCK XDG_STATE_HOME
+echo "${TYR_ACC_TOTP_LAST_STEP:-0}" > "$TMP/last_step"
 STEP=
 IN=/dev/null
 
@@ -85,14 +92,25 @@ valid() {
     || fail "$2 does not validate against \$defs/$1"
 }
 
-account_code() { oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED"; }
+# A code the server has not seen: wait for a 30-second step newer than the last one used.
+account_code() {
+  last=$(cat "$TMP/last_step")
+  now=$(( $(date +%s) / 30 ))
+  while [ "$now" -le "$last" ]; do
+    sleep 1
+    now=$(( $(date +%s) / 30 ))
+  done
+  echo "$now" > "$TMP/last_step"
+  oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED"
+}
 login_args="--server $TYR_ACC_SERVER --email $TYR_ACC_EMAIL --password-stdin"
 
 step "1 agent absent"
 expect 0 "$TYR" vault status --json
 jq -e '.agent == "unreachable" and .state == null' "$TMP/out" > /dev/null || fail "status json"
 valid vault_status "$TMP/out"
-feed "$TYR_ACC_PASSWORD" "$(account_code)"
+# The agent is absent, so the server never sees this code: it does not count as used.
+feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
 expect 11 "$TYR" auth login $login_args
 grep -q 'tyr-agent' "$TMP/err" || fail "message does not name tyr-agent"
@@ -157,8 +175,13 @@ expect 0 "$TYR" item list --name "$MISSING_NAME" --json
 jq -e '. == []' "$TMP/out" > /dev/null || fail "empty list is not []"
 
 step "6 get"
+# The captured stdout is a file, not a terminal: a single value has no trailing newline (#38).
 expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_NAME" --field password
-printf '%s\n' "$TYR_ACC_UNIQUE_PASSWORD" | cmp -s - "$TMP/out" || fail "--field password output"
+printf '%s' "$TYR_ACC_UNIQUE_PASSWORD" | cmp -s - "$TMP/out" || fail "--field password output"
+expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_NAME" --field password --newline
+printf '%s\n' "$TYR_ACC_UNIQUE_PASSWORD" | cmp -s - "$TMP/out" || fail "--newline output"
+expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_NAME" --field password --no-newline
+printf '%s' "$TYR_ACC_UNIQUE_PASSWORD" | cmp -s - "$TMP/out" || fail "--no-newline output"
 expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_NAME"
 if grep -qF -- "$TYR_ACC_UNIQUE_PASSWORD" "$TMP/out"; then fail "human output shows the password"; fi
 expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_NAME" --json
@@ -170,12 +193,16 @@ step "7 totp"
 ok=0
 for _ in 1 2; do
   expect 0 "$TYR" item totp "$TYR_ACC_UNIQUE_NAME"
-  if [ "$(cat "$TMP/out")" = "$(oathtool --totp -b "$TYR_ACC_UNIQUE_TOTP_SEED")" ]; then
+  # $(...) drops the newline of the expected code; the pipe output has none, so they are equal.
+  if [ "$(cat "$TMP/out")" = "$(oathtool --totp -b "$TYR_ACC_UNIQUE_TOTP_SEED")" ] \
+      && [ "$(wc -l < "$TMP/out")" -eq 0 ]; then
     ok=1; break
   fi
   sleep 1 # a period boundary may fall between the two computations
 done
 [ "$ok" -eq 1 ] || fail "item totp differs from oathtool"
+expect 0 "$TYR" item totp "$TYR_ACC_UNIQUE_NAME" --newline
+[ "$(wc -l < "$TMP/out")" -eq 1 ] || fail "item totp --newline has no newline"
 expect 0 "$TYR" item totp "$TYR_ACC_UNIQUE_NAME" --json
 valid item_totp "$TMP/out"
 
