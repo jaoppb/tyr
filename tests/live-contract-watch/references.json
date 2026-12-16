@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "references": [
+    {
+      "short_name": "CL",
+      "repo": "acme/clients",
+      "tag": "web-v2026.1.0",
+      "sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "cited_paths": [{ "path": "lib/x.ts", "sections": ["6-x"] }]
+    },
+    {
+      "short_name": "VW",
+      "repo": "acme/vault",
+      "tag": "1.0.0",
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "cited_paths": [{ "path": "src/one.rs", "sections": ["3-one"] }]
+    }
+  ]
+}
