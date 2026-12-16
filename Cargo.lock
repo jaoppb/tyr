@@ -1577,6 +1577,7 @@ version = "0.0.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
+ "zeroize",
 ]
 
 [[package]]
