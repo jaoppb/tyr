@@ -4,13 +4,16 @@ use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use tyr_vault::Field;
 
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
+use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
+use crate::output::NewlineFlag;
 use crate::status::vault_status;
 use crate::usage;
 use crate::vault::vault_sync;
@@ -51,6 +54,10 @@ struct ItemArgs {
 enum ItemCommand {
     /// List the login items: ID, name, username and folder.
     List(ItemListArgs),
+    /// Show one item, or one value of it with --field.
+    Get(ItemGetArgs),
+    /// Print the item's current TOTP code.
+    Totp(ItemTotpArgs),
 }
 
 #[derive(Args)]
@@ -67,6 +74,98 @@ struct ItemListArgs {
 impl std::fmt::Debug for ItemListArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ItemListArgs(..)")
+    }
+}
+
+/// The values `item get --field` can print. The TOTP secret is not one of them.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FieldArg {
+    Id,
+    Name,
+    Username,
+    Password,
+    Uri,
+    Notes,
+    Folder,
+}
+
+impl From<FieldArg> for Field {
+    fn from(field: FieldArg) -> Self {
+        match field {
+            FieldArg::Id => Self::Id,
+            FieldArg::Name => Self::Name,
+            FieldArg::Username => Self::Username,
+            FieldArg::Password => Self::Password,
+            FieldArg::Uri => Self::Uri,
+            FieldArg::Notes => Self::Notes,
+            FieldArg::Folder => Self::Folder,
+        }
+    }
+}
+
+#[derive(Args)]
+struct ItemGetArgs {
+    /// The item: its ID, or its exact name (case-insensitive).
+    #[arg(value_name = "ITEM")]
+    item: String,
+    /// Print only this value, without a label.
+    #[arg(long, value_enum, value_name = "FIELD")]
+    field: Option<FieldArg>,
+    /// Keep the items whose username is this (case-insensitive).
+    #[arg(long, value_name = "NAME")]
+    username: Option<String>,
+    /// Keep the items in the folder with this ID or name (case-insensitive).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// End a single value with a newline even when stdout is not a terminal.
+    #[arg(long)]
+    newline: bool,
+    /// Never end a single value with a newline.
+    #[arg(long)]
+    no_newline: bool,
+}
+
+// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ItemGetArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemGetArgs(..)")
+    }
+}
+
+#[derive(Args)]
+struct ItemTotpArgs {
+    /// The item: its ID, or its exact name (case-insensitive).
+    #[arg(value_name = "ITEM")]
+    item: String,
+    /// Keep the items whose username is this (case-insensitive).
+    #[arg(long, value_name = "NAME")]
+    username: Option<String>,
+    /// Keep the items in the folder with this ID or name (case-insensitive).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// End the code with a newline even when stdout is not a terminal.
+    #[arg(long)]
+    newline: bool,
+    /// Never end the code with a newline.
+    #[arg(long)]
+    no_newline: bool,
+}
+
+// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ItemTotpArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemTotpArgs(..)")
+    }
+}
+
+/// The newline flags as one value, or the usage error of their combination.
+fn newline_flag(newline: bool, no_newline: bool, json: bool) -> Result<NewlineFlag, CliError> {
+    match (newline, no_newline) {
+        (true, true) => Err(usage::newline_conflict()),
+        (_, _) if json && (newline || no_newline) => Err(usage::newline_with_json()),
+        (true, false) => Ok(NewlineFlag::Always),
+        (false, true) => Ok(NewlineFlag::Never),
+        (false, false) => Ok(NewlineFlag::Default),
     }
 }
 
@@ -146,6 +245,61 @@ struct UnlockArgs {
     password_stdin: bool,
 }
 
+fn run_item_get(
+    args: ItemGetArgs,
+    globals: Globals,
+    stdout_is_terminal: bool,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    if args.field.is_some() && globals.json {
+        return Err(usage::field_with_json());
+    }
+    let flag = newline_flag(args.newline, args.no_newline, globals.json)?;
+    if args.field.is_none() && flag != NewlineFlag::Default {
+        return Err(usage::newline_without_field());
+    }
+    item_get(
+        globals,
+        ItemTarget {
+            item: args.item,
+            username: args.username,
+            folder: args.folder,
+        },
+        args.field.map(Field::from),
+        Ending {
+            flag,
+            stdout_is_terminal,
+        },
+        stdout,
+        stderr,
+    )
+}
+
+fn run_item_totp(
+    args: ItemTotpArgs,
+    globals: Globals,
+    stdout_is_terminal: bool,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    let flag = newline_flag(args.newline, args.no_newline, globals.json)?;
+    item_totp_command(
+        globals,
+        ItemTarget {
+            item: args.item,
+            username: args.username,
+            folder: args.folder,
+        },
+        Ending {
+            flag,
+            stdout_is_terminal,
+        },
+        stdout,
+        stderr,
+    )
+}
+
 /// Run `tyr` with `args` (the first is the program name), writing on `stdout` and `stderr`.
 /// `json` is the pre-scanned `--json` ([`crate::globals::scan_json`]). Returns the exit code.
 pub fn run(
@@ -176,6 +330,7 @@ pub fn run(
             std::env::var_os("NO_COLOR").as_deref(),
         ),
     };
+    let stdout_is_terminal = std::io::stdout().is_terminal();
     let result: Result<(), CliError> = match cli.command {
         Command::Auth(AuthArgs {
             command: AuthCommand::Login(args),
@@ -219,6 +374,12 @@ pub fn run(
             stdout,
             stderr,
         ),
+        Command::Item(ItemArgs {
+            command: ItemCommand::Get(args),
+        }) => run_item_get(args, globals, stdout_is_terminal, stdout, stderr),
+        Command::Item(ItemArgs {
+            command: ItemCommand::Totp(args),
+        }) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
         Command::Folder(FolderArgs {
             command: FolderCommand::List,
         }) => folder_list(globals, stdout, stderr),

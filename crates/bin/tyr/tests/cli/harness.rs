@@ -36,7 +36,7 @@ use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
 };
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_keyring::Keyring;
+use tyr_keyring::{Keyring, WallClock};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::StateDir;
@@ -252,6 +252,19 @@ pub fn fake_agent_locking(dir: &Path, protocol: u32, on_lock: OnLock) -> JoinHan
     })
 }
 
+/// The wall second of the real agent of these tests: fixed, so that the TOTP codes are the known
+/// answers of the vectors (`324550` for the PBKDF2 account, `017492` for the Argon2id one, with
+/// 10 s left of the period).
+pub const AGENT_WALL_SECS: u64 = 1_700_000_000;
+
+struct FixedWall;
+
+impl WallClock for FixedWall {
+    fn unix_secs(&self) -> Option<u64> {
+        Some(AGENT_WALL_SECS)
+    }
+}
+
 /// The real agent, serving on a scratch socket from a thread of this process.
 pub struct RealAgent {
     dir: PathBuf,
@@ -274,7 +287,8 @@ impl RealAgent {
                 let keyring = Keyring::new(
                     IdleTimeout::new(Duration::from_mins(15)).unwrap(),
                     Arc::new(TokioClock),
-                );
+                )
+                .with_wall_clock(Arc::new(FixedWall));
                 let server = bind(&sock, keyring).await.unwrap();
                 ready_tx.send(()).unwrap();
                 server
@@ -601,15 +615,39 @@ pub enum OnDecrypt {
     Error(&'static str),
     /// Close the connection without answering.
     Close,
+    /// Answer every cipherstring with the value `x`.
+    Value,
+}
+
+/// What the scripted agent does when it receives `totp`.
+#[derive(Debug, Clone, Copy)]
+pub enum OnTotp {
+    /// Answer an error with this code.
+    Error(&'static str),
+    /// Close the connection without answering.
+    Close,
+    /// Answer the code `123456`, period 30, 7 seconds left.
+    Code,
 }
 
 /// A fake agent speaking protocol 1 on `dir/agent.sock` that answers `status` as `state`
 /// (`"locked"` or `"unlocked"`) and `decrypt` as `on_decrypt` says. It records the type of every
-/// request after `hello`, in order.
+/// request after `hello`, in order. It announces no capability and closes on `totp`.
 pub fn fake_agent_reading(
     dir: &Path,
     state: &'static str,
     on_decrypt: OnDecrypt,
+) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+    fake_agent_scripted(dir, state, &[], on_decrypt, OnTotp::Close)
+}
+
+/// [`fake_agent_reading`] with the capabilities announced by `hello` and the answer to `totp`.
+pub fn fake_agent_scripted(
+    dir: &Path,
+    state: &'static str,
+    capabilities: &'static [&'static str],
+    on_decrypt: OnDecrypt,
+    on_totp: OnTotp,
 ) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
     let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -629,12 +667,37 @@ pub fn fake_agent_reading(
             }
             let answer = match kind.as_str() {
                 "hello" => json!({"id": id, "ok": {
-                    "protocol": 1, "build": "0.0.0", "capabilities": []}}),
+                    "protocol": 1, "build": "0.0.0", "capabilities": capabilities}}),
                 "decrypt" => match on_decrypt {
                     OnDecrypt::Close => return,
                     OnDecrypt::Error(code) => {
                         json!({"id": id, "error": {"code": code, "message": "m"}})
                     }
+                    OnDecrypt::Value => {
+                        let groups: Vec<Value> = request["groups"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|group| {
+                                let results: Vec<Value> = group["items"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|_| json!({"value": "eA=="}))
+                                    .collect();
+                                json!({"results": results})
+                            })
+                            .collect();
+                        json!({"id": id, "ok": {"groups": groups}})
+                    }
+                },
+                "totp" => match on_totp {
+                    OnTotp::Close => return,
+                    OnTotp::Error(code) => {
+                        json!({"id": id, "error": {"code": code, "message": "m"}})
+                    }
+                    OnTotp::Code => json!({"id": id, "ok": {
+                        "code": "123456", "period": 30, "remaining_secs": 7}}),
                 },
                 _ => json!({"id": id, "ok": {"state": state, "idle_timeout_secs": 900}}),
             };

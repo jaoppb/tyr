@@ -4,10 +4,12 @@
 use serde_json::json;
 use tyr_agent_client::{ConnectError, RequestError, Unavailable};
 use tyr_cli::error::{
-    CliError, ErrorCode, ItemId, from_agent_code, from_connect_error, from_list_error,
-    from_load_error, from_request_error, report,
+    CliError, ErrorCode, ItemId, from_agent_code, from_connect_error, from_get_error,
+    from_list_error, from_load_error, from_request_error, from_select_error, from_totp_error,
+    report,
 };
-use tyr_vault::{ListError, LoadError, StoreError};
+use tyr_vault::{GetError, ListError, LoadError, SelectError, StoreError, TotpError};
+use tyr_vault_domain::ItemId as VaultItemId;
 
 use crate::harness::{assert_error, assert_valid, example, json_of, no_socket, tyr};
 
@@ -42,6 +44,7 @@ fn defaults() -> Vec<CliError> {
         CliError::rate_limited(),
         CliError::cancelled(),
         CliError::not_synced(),
+        CliError::totp_unsupported(),
     ]
 }
 
@@ -57,7 +60,7 @@ fn document(error: &CliError) -> serde_json::Value {
 #[test]
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
-        1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14,
+        1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -83,7 +86,7 @@ fn the_default_documents_equal_their_examples() {
         .map(|n| n.trim_end_matches(".json").to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 16);
     let all = defaults();
     for name in names {
         let expected = example(&name);
@@ -439,5 +442,71 @@ fn list_errors_map_to_fixed_errors() {
     assert_eq!(
         undecryptable.message(),
         "the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock"
+    );
+}
+
+#[test]
+fn selection_errors_map_to_fixed_errors() {
+    let first = VaultItemId::parse(FIRST).unwrap();
+    let second = VaultItemId::parse(SECOND).unwrap();
+    for (error, expected) in [
+        (SelectError::Locked, CliError::vault_locked()),
+        (SelectError::Unavailable, CliError::agent_unavailable()),
+        (SelectError::Failed, CliError::internal()),
+        (SelectError::Undecryptable, CliError::undecryptable()),
+        (
+            SelectError::ItemUndecryptable {
+                skipped_items: 1,
+                skipped_folders: 0,
+            },
+            CliError::item_undecryptable(),
+        ),
+        (
+            SelectError::NoMatch {
+                skipped_items: 0,
+                skipped_folders: 2,
+            },
+            CliError::no_match(),
+        ),
+        (
+            SelectError::Ambiguous {
+                candidates: vec![first.clone(), second.clone()],
+                skipped_items: 0,
+                skipped_folders: 0,
+            },
+            CliError::ambiguous_match(id(FIRST), id(SECOND), vec![]),
+        ),
+    ] {
+        assert_eq!(from_select_error(error), expected);
+    }
+}
+
+#[test]
+fn get_and_totp_errors_map_to_fixed_errors() {
+    for (error, expected) in [
+        (GetError::Locked, CliError::vault_locked()),
+        (GetError::Unavailable, CliError::agent_unavailable()),
+        (GetError::Failed, CliError::internal()),
+        (GetError::FieldAbsent, CliError::field_absent()),
+        (GetError::ItemUndecryptable, CliError::item_undecryptable()),
+    ] {
+        assert_eq!(from_get_error(error), expected);
+    }
+    for (error, expected) in [
+        (TotpError::FieldAbsent, CliError::field_absent()),
+        (TotpError::Locked, CliError::vault_locked()),
+        (TotpError::Unavailable, CliError::agent_unavailable()),
+        (TotpError::Unsupported, CliError::totp_unsupported()),
+        (TotpError::Undecryptable, CliError::item_undecryptable()),
+        (TotpError::Failed, CliError::internal()),
+    ] {
+        assert_eq!(from_totp_error(error), expected);
+    }
+    assert_eq!(CliError::totp_unsupported().exit_code(), 15);
+    let damaged = CliError::item_undecryptable();
+    assert_eq!(damaged.code(), ErrorCode::Internal);
+    assert_eq!(
+        damaged.message(),
+        "the item could not be decrypted. Run: tyr vault sync"
     );
 }

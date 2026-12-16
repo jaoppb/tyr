@@ -107,8 +107,10 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::rate_limited(),
         CliError::cancelled(),
         CliError::not_synced(),
+        CliError::totp_unsupported(),
+        CliError::item_undecryptable(),
     ];
-    assert_eq!(errors.len(), ErrorCode::ALL.len());
+    assert_eq!(errors.len(), ErrorCode::ALL.len() + 1);
     for error in &errors {
         for json in [false, true] {
             let mut stderr = Vec::new();
@@ -340,6 +342,159 @@ mod lists {
             );
             drop(agent);
             std::fs::remove_dir_all(dir).ok();
+        }
+    }
+}
+
+mod items {
+    //! `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-3`, `TM-LEAK-6`, `TM-ASSET-1` for `item get` and
+    //! `item totp`: the TOTP seed is on neither stream in any mode, the password, notes, URI and
+    //! code are on stdout only and only in the modes that print them, and no flag value is
+    //! echoed, at `TYR_LOG=trace` too.
+
+    use std::process::Output;
+
+    use crate::auth_login::vectors::{self, Account};
+    use crate::harness::{ITEM_A_ID, plain, tyr_stdin, vector_snapshot};
+    use crate::item_list::World;
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    /// What appears on no stream in any mode: the master password, the seed, every ciphertext.
+    fn never(account: &Account) -> Vec<String> {
+        let mut all = vec![account.password.clone(), plain(account, "totp_secret")];
+        all.extend(account.item_fields.iter().map(|f| f.1.clone()));
+        all.push(account.folder_cipher.clone());
+        all.push(account.wrapped_item_key.clone());
+        all
+    }
+
+    /// What may reach stdout only: decrypted values of the item.
+    fn stdout_only(account: &Account) -> Vec<String> {
+        vec![
+            plain(account, "password"),
+            plain(account, "notes"),
+            plain(account, "uri"),
+            plain(account, "name"),
+            plain(account, "username"),
+            account.folder_plain.clone(),
+        ]
+    }
+
+    fn run(world: &World, args: &[&str], log: Option<&str>) -> Output {
+        let mut all = vec!["--no-prompt"];
+        all.extend(args);
+        let env: Vec<(&str, &str)> = log.map(|l| ("TYR_LOG", l)).into_iter().collect();
+        tyr_stdin(&world.agent.sock(), world.home.path(), &all, &env, b"")
+    }
+
+    #[test]
+    fn on_success_values_are_on_stdout_only_and_the_seed_nowhere() {
+        let account = vectors::pbkdf2();
+        let world = World::new(account.clone(), true);
+        for log in [None, Some("trace")] {
+            for (args, printed) in [
+                (vec!["item", "get", ITEM_A_ID], vec!["name", "uri", "notes"]),
+                (
+                    vec!["item", "get", ITEM_A_ID, "--json"],
+                    vec!["password", "name", "uri", "notes"],
+                ),
+                (
+                    vec!["item", "get", ITEM_A_ID, "--field", "password"],
+                    vec!["password"],
+                ),
+                (
+                    vec!["item", "get", ITEM_A_ID, "--field", "notes"],
+                    vec!["notes"],
+                ),
+                (vec!["item", "totp", ITEM_A_ID], vec![]),
+                (vec!["item", "totp", ITEM_A_ID, "--json"], vec![]),
+            ] {
+                let out = run(&world, &args, log);
+                assert_eq!(out.status.code(), Some(0), "{args:?}");
+                let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+                for secret in never(&account) {
+                    assert!(!stdout.contains(&secret), "{args:?}: stdout holds a secret");
+                    assert!(!stderr.contains(&secret), "{args:?}: stderr holds a secret");
+                }
+                for value in stdout_only(&account) {
+                    assert!(!stderr.contains(&value), "{args:?}: stderr holds a value");
+                }
+                // The password is on stdout only where it is printed.
+                let password = plain(&account, "password");
+                assert_eq!(
+                    stdout.contains(&password),
+                    printed.contains(&"password"),
+                    "{args:?}"
+                );
+                if args[1] == "totp" {
+                    // The code: on stdout only.
+                    assert!(stdout.contains("324550"), "{args:?}");
+                    assert!(!stderr.contains("324550"), "{args:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flag_values_are_never_echoed_on_success_or_on_failure() {
+        let account = vectors::pbkdf2();
+        let world = World::new(account.clone(), true);
+        let sentinel = "SYNTHETIC-SENTINEL-4f9a";
+        let username = plain(&account, "username");
+        for log in [None, Some("trace")] {
+            for args in [
+                vec!["item", "get", ITEM_A_ID, "--username", &username],
+                vec!["item", "get", ITEM_A_ID, "--username", sentinel],
+                vec!["item", "get", sentinel],
+                vec!["item", "get", sentinel, "--folder", sentinel],
+                vec!["item", "totp", ITEM_A_ID, "--folder", sentinel],
+                vec!["item", "totp", sentinel],
+                vec!["--json", "item", "get", sentinel],
+            ] {
+                let out = run(&world, &args, log);
+                let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+                assert!(!stderr.contains(sentinel), "{args:?}: {stderr}");
+                assert!(!stdout.contains(sentinel), "{args:?}");
+                assert!(!stderr.contains(&username), "{args:?}: {stderr}");
+                for secret in never(&account) {
+                    assert!(!stderr.contains(&secret) && !stdout.contains(&secret));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_secret_leaves_on_the_failures() {
+        let account = vectors::pbkdf2();
+        let locked = World::new(account.clone(), false);
+        let other = World::with_snapshot(
+            account.clone(),
+            &vector_snapshot(&vectors::argon2id()),
+            true,
+        );
+        for world in [&locked, &other] {
+            for args in [
+                vec!["item", "get", ITEM_A_ID, "--json"],
+                vec!["item", "get", ITEM_A_ID, "--field", "password"],
+                vec!["item", "totp", ITEM_A_ID],
+                vec!["--json", "item", "totp", ITEM_A_ID],
+            ] {
+                let out = run(world, &args, Some("trace"));
+                assert_ne!(out.status.code(), Some(0), "{args:?}");
+                assert_eq!(out.stdout, [] as [u8; 0]);
+                let stderr = text(&out.stderr);
+                for secret in never(&account)
+                    .into_iter()
+                    .chain(never(&vectors::argon2id()))
+                    .chain(stdout_only(&account))
+                    .chain(stdout_only(&vectors::argon2id()))
+                {
+                    assert!(!stderr.contains(&secret), "{args:?}: stderr holds a value");
+                }
+            }
         }
     }
 }

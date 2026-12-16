@@ -35,6 +35,35 @@ pub fn from_kind(kind: ErrorKind) -> CliError {
     CliError::usage(sentence.to_owned())
 }
 
+/// `--field` was given with `--json`.
+#[must_use]
+pub fn field_with_json() -> CliError {
+    CliError::usage("--field cannot be used with --json. Run: tyr item get --help".to_owned())
+}
+
+/// `--newline` was given with `--no-newline`.
+#[must_use]
+pub fn newline_conflict() -> CliError {
+    CliError::usage(
+        "--newline and --no-newline cannot be used together. Run: tyr item get --help".to_owned(),
+    )
+}
+
+/// `--newline` or `--no-newline` was given with `--json`.
+#[must_use]
+pub fn newline_with_json() -> CliError {
+    CliError::usage(
+        "--newline and --no-newline cannot be used with --json. Run: tyr item get --help"
+            .to_owned(),
+    )
+}
+
+/// `--newline` or `--no-newline` was given to `item get` without `--field`.
+#[must_use]
+pub fn newline_without_field() -> CliError {
+    CliError::usage("--newline and --no-newline need --field. Run: tyr item get --help".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,6 +84,15 @@ mod tests {
         ] {
             let error = from_kind(kind);
             assert_eq!(error.code(), ErrorCode::Usage, "{kind:?}");
+            assert_eq!(error.exit_code(), 2);
+        }
+        for error in [
+            field_with_json(),
+            newline_conflict(),
+            newline_with_json(),
+            newline_without_field(),
+        ] {
+            assert_eq!(error.code(), ErrorCode::Usage);
             assert_eq!(error.exit_code(), 2);
         }
         assert!(is_display(ErrorKind::DisplayHelp));

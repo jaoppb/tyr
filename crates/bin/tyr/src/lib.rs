@@ -7,6 +7,7 @@ pub mod auth;
 pub mod cli;
 pub mod error;
 pub mod globals;
+pub mod item;
 pub mod list;
 pub mod lock;
 pub mod logging;

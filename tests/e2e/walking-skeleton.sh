@@ -93,6 +93,12 @@ for noun in item folder; do
   grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
   valid error "$TMP/err"
 done
+for sub in get totp; do
+  expect 3 "$TYR" item "$sub" x --no-prompt --json
+  [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+  grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
+  valid error "$TMP/err"
+done
 
 step "4 usage error under --json"
 expect 2 "$TYR" --json vault bogus
@@ -117,6 +123,12 @@ grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavail
 step "7 read commands with no account, agent absent"
 for noun in item folder; do
   expect 3 "$TYR" "$noun" list --no-prompt --json
+  [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+  grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
+  valid error "$TMP/err"
+done
+for sub in get totp; do
+  expect 3 "$TYR" item "$sub" x --no-prompt --json
   [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
   grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
   valid error "$TMP/err"
