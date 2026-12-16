@@ -114,7 +114,7 @@ name = "allow-dep:tyr-vault-domain"
 
 [[allow-dep]]
 from = "tyr-vault"
-to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-vault-domain", "tyr-cipherstring"]
 name = "allow-dep:tyr-vault"
 
 [[allow-dep]]
@@ -124,7 +124,7 @@ name = "allow-dep:tyr-keyring-domain"
 
 [[allow-dep]]
 from = "tyr-keyring"
-to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring"]
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp"]
 name = "allow-dep:tyr-keyring"
 
 [[allow-dep]]
@@ -164,7 +164,7 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]

@@ -7,7 +7,8 @@ use core::fmt::{Debug, Display};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tyr_crypto::{
-    ItemKey, MasterKey, MasterPasswordHash, Plaintext, SecretString, StretchedMasterKey, UserKey,
+    HmacDigest, ItemKey, MasterKey, MasterPasswordHash, Plaintext, SecretString,
+    StretchedMasterKey, UserKey,
 };
 use zeroize::ZeroizeOnDrop;
 
@@ -50,6 +51,7 @@ assert_secret!(
     MasterPasswordHash,
     SecretString,
     Plaintext,
+    HmacDigest,
 );
 
 #[test]

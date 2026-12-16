@@ -6,11 +6,13 @@
 //! `Clone`, `Debug`, `Display` or serde trait (`TM-MEM-8`).
 
 mod decrypt;
+mod hmac;
 mod kdf;
 mod keys;
 mod secret;
 
 pub use decrypt::{DecryptError, KeyLengthError};
+pub use hmac::{HmacAlgorithm, HmacDigest, hmac};
 pub use kdf::{
     ARGON2ID_MAX_ITERATIONS, ARGON2ID_MAX_MEMORY_MIB, ARGON2ID_MAX_PARALLELISM,
     ARGON2ID_MIN_ITERATIONS, ARGON2ID_MIN_MEMORY_MIB, ARGON2ID_MIN_PARALLELISM, Kdf, KdfError,
