@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+### Security status
+
+`tyr` is pre-1.0 and has had no security audit. The threat model is
+[docs/architecture/threat-model.md](docs/architecture/threat-model.md).
+
+Protections not delivered yet (`TM-REL-3`):
+
+- `TM-DISK-8`: OS keyring for the refresh token (best-effort, Linux and macOS). The refresh token
+  stays in a state file only the user can read.
+- `TM-SSH-1` to `TM-SSH-4`: SSH agent constraints (mandatory, Linux and macOS), due in `v0.5.0`.
+  There is no SSH agent yet.
+
+Protections absent or best-effort per platform (`TM-MEM-13`):
+
+| Protection | Linux | macOS |
+| :-- | :-- | :-- |
+| `TM-MEM-9` `mlock` on key pages | best-effort: can fail under `RLIMIT_MEMLOCK` | best-effort: can fail under `RLIMIT_MEMLOCK` |
+| `TM-MEM-10` `MADV_DONTDUMP` on key pages | best-effort: `madvise` can fail | absent: macOS has no `MADV_DONTDUMP` |
+
+Other platforms are not supported: they do not build. The `info` line `tyr-agent` logs at start
+states the outcome of `TM-MEM-9` and `TM-MEM-10` on the running system.
+
 ### Added
 
 - Prebuilt release archives of `tyr` and `tyr-agent` (Linux x86_64 and aarch64, static; macOS on
