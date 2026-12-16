@@ -24,10 +24,19 @@ use tyr_ipc::ErrorCode;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_agent_server::{TokioClock, bind};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_keyring::Keyring;
+use tyr_keyring::{Keyring, WallClock};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
 use vectors::Account;
+
+/// The wall clock of the agent in these tests: a fixed second, so that codes are known answers.
+struct FixedWall;
+
+impl WallClock for FixedWall {
+    fn unix_secs(&self) -> Option<u64> {
+        Some(1_700_000_000)
+    }
+}
 
 struct Running {
     dir: PathBuf,
@@ -49,7 +58,8 @@ async fn start() -> Running {
     let keyring = Keyring::new(
         IdleTimeout::new(Duration::from_mins(15)).unwrap(),
         Arc::new(TokioClock),
-    );
+    )
+    .with_wall_clock(Arc::new(FixedWall));
     let server = bind(&sock, keyring).await.unwrap();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
@@ -155,6 +165,108 @@ async fn the_whole_session_works_for_both_accounts() {
         drop(agent);
         running.finish().await;
     }
+}
+
+#[tokio::test]
+async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
+    for (account, secret, expected) in [
+        (vectors::pbkdf2(), None, ("324550", 30, 10)),
+        (vectors::argon2id(), None, ("017492", 30, 10)),
+    ] {
+        let running = start().await;
+        let mut agent = Agent::connect(&running.sock).await.unwrap();
+        assert_eq!(agent.capabilities(), ["totp"]);
+        assert!(agent.supports_totp());
+        let password = SecretBytes::new(account.password.clone().into_bytes());
+        agent
+            .unlock(
+                &password,
+                kdf(&account),
+                &account.email,
+                &account.protected_key,
+            )
+            .await
+            .unwrap();
+        let totp_field: &str = secret.unwrap_or_else(|| {
+            &account
+                .item_fields
+                .iter()
+                .find(|field| field.0 == "totp_secret")
+                .unwrap()
+                .1
+        });
+        let answer = agent
+            .totp(Some(&account.wrapped_item_key), totp_field)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                answer.code.expose_str(),
+                answer.period,
+                answer.remaining_secs
+            ),
+            expected,
+            "{}",
+            account.suffix
+        );
+        // The user-key path and the Steam form.
+        let (user_key, steam) = if account.suffix == "pbkdf2" {
+            (vectors::totp::PBKDF2_USER_KEY, vectors::totp::PBKDF2_STEAM)
+        } else {
+            (
+                vectors::totp::ARGON2ID_USER_KEY,
+                vectors::totp::ARGON2ID_STEAM,
+            )
+        };
+        let by_user_key = agent.totp(None, user_key).await.unwrap();
+        assert_eq!(by_user_key.code.expose_str(), expected.0);
+        let steam_code = agent
+            .totp(Some(&account.wrapped_item_key), steam)
+            .await
+            .unwrap();
+        assert_eq!(steam_code.code.expose_str().len(), 5);
+        // A secret that is not TOTP: the agent's refusal arrives as it answered, and the
+        // connection stays usable.
+        let refused = agent
+            .totp(Some(&account.wrapped_item_key), &account.item_fields[2].1)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(
+                &refused,
+                RequestError::Agent { code: ErrorCode::Unsupported, message }
+                    if message == "unsupported TOTP secret"
+            ),
+            "{refused}"
+        );
+        assert_eq!(agent.status().await.unwrap().state, LockState::Unlocked);
+        drop(agent);
+        running.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn totp_on_a_locked_agent_is_locked() {
+    let running = start().await;
+    let mut agent = Agent::connect(&running.sock).await.unwrap();
+    let error = agent
+        .totp(None, vectors::totp::PBKDF2_USER_KEY)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::Locked,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    drop(agent);
+    running.finish().await;
 }
 
 #[tokio::test]

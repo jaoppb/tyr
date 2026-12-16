@@ -14,7 +14,7 @@ use tyr_ipc::{DecryptGroup as WireGroup, ErrorCode, ItemAnswer, KdfSpec, SecretB
 use tyr_vault::{DecryptError, DecryptGroup, Decryptor, FieldError};
 use tyr_vault_domain::Plaintext;
 
-use crate::{Agent, AgentStatus, ConnectError, RequestError};
+use crate::{Agent, AgentStatus, ConnectError, RequestError, TotpCode};
 
 /// A connected agent that blocks the calling thread on every request.
 pub struct BlockingAgent {
@@ -37,6 +37,22 @@ impl BlockingAgent {
             .map_err(|_| ConnectError::Protocol("cannot start the async runtime"))?;
         let agent = runtime.block_on(Agent::connect(socket))?;
         Ok(Self { agent, runtime })
+    }
+
+    /// Whether the agent announced the `totp` capability, as [`Agent::supports_totp`].
+    #[must_use]
+    pub fn supports_totp(&self) -> bool {
+        self.agent.supports_totp()
+    }
+
+    /// The current code of an item's TOTP secret, as [`Agent::totp`]. Restarts the agent's idle
+    /// timer when it answers a code.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`], as [`Agent::totp`].
+    pub fn totp(&mut self, item_key: Option<&str>, secret: &str) -> Result<TotpCode, RequestError> {
+        self.runtime.block_on(self.agent.totp(item_key, secret))
     }
 
     /// Ask for the agent's state. It does not restart the agent's idle timer.
