@@ -16,7 +16,7 @@ setup:
 fmt: markdown rust-fmt
 
 # Lints
-lint: workflows rust-lint
+lint: workflows rust-lint live-lint
 
 # Tests and contract checks
 test: cli-contract upstream-watch rust-test
@@ -63,6 +63,18 @@ rust-lint:
     arch-lint check .
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(crypto|keyring|keyring-domain|agent-server) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
+
+# Lint the live contract test (#87): shellcheck and a syntax check that leaves no bytecode behind
+live-lint:
+    shellcheck tests/live/run.sh
+    python3 -B -c 'import ast, sys; [ast.parse(open(path).read(), path) for path in sys.argv[1:]]' tests/live/seed.py tests/live/contract.py
+
+# Run the real tyr and tyr-agent against a throwaway Vaultwarden (#87). Needs docker or podman and
+# the network, so it is not part of check, check-offline, test or the hooks. The default image is
+# the Vaultwarden tag pinned in references.json
+live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
+    cargo build --locked -p tyr-cli -p tyr-agent
+    tests/live/run.sh {{image}}
 
 # Build without warnings, run the Rust tests, then the end-to-end walking skeleton
 rust-test:

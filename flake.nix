@@ -57,6 +57,7 @@
               pkgs.actionlint
               pkgs.check-jsonschema
               pkgs.shellcheck
+              (pkgs.python3.withPackages (ps: [ ps.cryptography ps.argon2-cffi ]))
               arch-lint
               tools.packages.${system}.default
             ];

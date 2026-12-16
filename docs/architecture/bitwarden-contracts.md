@@ -16,7 +16,8 @@ Non-goals:
 - bitwarden.com behaviour (client-version rejection, new-device verification, captcha), SSO,
   API-key sign-in and second factors other than TOTP.
 - Organizations and collections, cards, identities, secure notes, SSH keys, attachments, sends.
-- Any vault-mutating request, beyond the short constraint list in section 14.
+- Any vault-mutating request, beyond the short constraint list in section 14 (section 17 lists
+  the requests the test fixture makes; `tyr` does not).
 - Notifications, WebSocket and background sync.
 - Implementing remember-device in `v0.1.0` (it is documented in section 7.2 only).
 - Key lifetime, zeroization, token and device-identifier storage, attacker assumptions (the threat
@@ -530,16 +531,156 @@ Every value below was taken from a reference at its pin, or observed on `1.37.5`
 | `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-12 |
 | Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-12 |
 | Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-12 |
+| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-15 |
+| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-15 |
+| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-15 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and regenerates the vectors against the new server. Each later milestone's
 contract work starts by bumping the pins.
 
-Planned, not part of this document: a scheduled upstream-watch workflow that compares the cited
-paths between the pins and the newest release tags and opens an issue when one changed, and a
-scheduled live contract test against the newest Vaultwarden image.
+The values of this table are watched by `scripts/upstream-watch.sh` (#19), which compares the cited
+paths between the pins and the newest release tags, and exercised against a live server by the
+contract test of #87 (`just live-contract`), which #20 runs on a schedule against the newest
+Vaultwarden image. Rows dated 2026-12-15 were observed by that test's seeder on `1.37.5`.
 
 ## 16. Document the protocol first
 
 The Bitwarden protocol for a feature is documented here, or in that milestone's contract
 document, before any issue implements API integration for it.
+
+## 17. Fixture contracts (used by the test seeder, not by `tyr`)
+
+`tyr` `v0.1.0` calls none of the endpoints in this section. They exist so that the live contract
+test (`tests/live/`, #87) can build a throwaway fixture on a local Vaultwarden: accounts, a second
+factor, a folder and login items. Section 14 still governs any future write path of `tyr`; nothing
+here relaxes it. "Observed" in this section means observed on Vaultwarden `1.37.5`
+(`vaultwarden/server:1.37.5`) on 2026-12-15, by omitting each field in turn and reading the
+status; the fixture itself is the proof that the whole sequence works. Every call is JSON unless
+stated, and the authenticated calls carry `Authorization: Bearer <access_token>` from a section 6
+sign-in. Sources are `VW:` paths at the pin of section 2.
+
+### 17.1 Registration without mail
+
+Two requests, no mail involved when the server has none configured:
+
+1. `POST /identity/accounts/register/send-verification-email`, body `{"email": ...}` (`name` is
+   optional). With signups allowed and no mail configured, the answer is the registration token
+   itself: a JSON string when the request carries `Accept: application/json`, otherwise the same
+   token as plain text. A missing `email` returns `422`. Where mail is configured and signups
+   require verification, the server sends the token by mail and answers `204`; the fixture never
+   runs in that mode.
+
+2. `POST /identity/accounts/register/finish`, body:
+
+   | Field | Value | Observed requirement |
+   | :-- | :-- | :-- |
+   | `email` | the account email | Required (`422` when omitted) |
+   | `emailVerificationToken` | the token from step 1 | Required (`400` when omitted, "Registration is missing required parameters"; an invalid token is `400`) |
+   | `masterPasswordHash` | the hash of section 10.3 | Required (`422`) |
+   | `key` | the protected user key, a type 2 cipherstring (section 10.4) | Required (`422`) |
+   | `kdf`, `kdfIterations`, plus `kdfMemory` and `kdfParallelism` for Argon2id | the KDF of section 5 (`0` or `1`) | `kdf` and `kdfIterations` required (`422`); see 17.2 |
+
+   The answer is `200` with `{"object": "registerFinish"}`. A second registration of the same
+   email is `400` ("Registration not allowed or user already exists").
+
+   The asymmetric key pair (`keys`, with `encryptedPrivateKey` and `publicKey`) is optional: an
+   account registered without it signs in, syncs (`profile.privateKey` is `null`) and decrypts
+   exactly as in sections 6 to 10. The seeder therefore generates no RSA key. This differs from
+   the official web client, which always sends one.
+
+   Read at the pin, not exercised: the server also accepts a newer body shape that nests the hash
+   in a `masterPasswordAuthentication` object and the key in a `masterPasswordUnlock` object. The
+   flat shape above is the one the seeder sends.
+
+Sources: `VW:src/api/identity.rs` (`register_verification_email`, `register_finish`),
+`VW:src/api/core/accounts.rs` (`register`, `RegisterData`), `VW:src/auth.rs` (the registration
+token claims).
+
+### 17.2 KDF parameters at registration
+
+Registration carries the KDF parameters, so a separate request to change them is not needed. The
+server enforces its own bounds, which differ from the client floor of section 12: PBKDF2 needs at
+least 100,000 iterations (`400` below, observed with 99,999); Argon2id needs `kdfIterations` of at
+least 1, `kdfMemory` from 15 to 1024 (MiB) and `kdfParallelism` from 1 to 16, and both of the
+last two are required (`400` when omitted, observed for memory, or outside, observed with 8 MiB).
+The seeder picks values inside both the server bounds and the floor and ceiling of section 12.
+
+Source: `VW:src/api/core/accounts.rs` (`set_kdf_data`).
+
+### 17.3 Enabling the authenticator second factor
+
+Two authenticated requests:
+
+1. `POST /api/two-factor/get-authenticator`, body `{"masterPasswordHash": ...}` (section 10.3;
+   required, `400` when omitted or wrong). The answer holds `authenticator.key`, a fresh base32
+   seed of 32 characters (20 bytes) chosen by the server while the factor is off, and
+   `userVerificationToken`, an opaque token bound to that user and that seed.
+2. `POST /api/two-factor/authenticator`, body `key` (the seed), `token` (a six-digit code of that
+   seed for the current window) and `userVerificationToken`; each is required (`422`). A wrong
+   code, or a `key` other than the one the verification token was issued for, is `400`. The
+   answer is `200` with `authenticator.enabled` true. The server then remembers the window of the
+   accepted code, so the next sign-in needs a code of a later window (section 7.1).
+
+The seed therefore comes from the server, and it is random per call. The code is RFC 6238 TOTP
+over HMAC-SHA-1 with 30-second windows and six digits.
+
+Sources: `VW:src/api/core/two_factor/authenticator.rs` (`generate_authenticator`,
+`activate_authenticator`, `validate_totp_code`), `VW:src/auth/two_factor.rs`
+(`validate_authenticator`), `VW:src/api/mod.rs` (`PasswordOrOtpData`).
+
+### 17.4 Creating a folder
+
+`POST /api/folders`, body `{"name": <type 2 cipherstring under the user key>}` (`422` when
+omitted). The answer has `id`, `name`, `object` and `revisionDate`. The server does not check
+that `name` is a cipherstring.
+
+Source: `VW:src/api/core/folders.rs` (`post_folders`).
+
+### 17.5 Creating a login cipher
+
+`POST /api/ciphers`, body (camelCase):
+
+| Field | Value | Observed requirement |
+| :-- | :-- | :-- |
+| `type` | `1` (login) | Required (`422`) |
+| `name` | cipherstring | Required (`422`) |
+| `encryptedFor` | the user id (`profile.id` of `/sync`, section 9) | Required (`422`); another user's id is `422` |
+| `login` | object with `username`, `password`, `totp` (cipherstrings or `null`) and `uris` (array of `{"uri": cipherstring, "match": null}`) | Required for a login (`400` without it) |
+| `key` | the wrapped item key (section 10.5) or `null` | Optional: the field may be absent, `null`, or a cipherstring |
+| `folderId` | a folder id, or `null` | Optional |
+| `notes` | cipherstring or `null` | Optional |
+| `fields`, `favorite`, `reprompt` | `[]`, `false`, `0` | Optional; sent for parity with the web client |
+
+The answer is `200` with the cipher, including its `id`. Observed: the server accepts a cipher
+with `key: null`, whose fields are then under the user key (section 10.5), and does not check
+that any field is a cipherstring. Section 13 notes that no official client creates the
+`key: null` form today, so a later server may refuse it; the seeder reports that as a seeding
+failure.
+
+Source: `VW:src/api/core/ciphers.rs` (`post_ciphers`, `CipherData`).
+
+### 17.6 How the seeder builds what it sends
+
+All of it follows sections 10 and 11, written independently of `tyr-crypto`:
+
+- The master key, the master password hash and the stretched master key are those of sections
+  10.1, 10.3 and 10.4.
+- The user key is 64 random bytes, wrapped as a type 2 cipherstring under the stretched master
+  key; the result is the `key` of 17.1.
+- An item key is 64 random bytes, wrapped as a type 2 cipherstring under the user key; it is the
+  `key` of 17.5, and the fields of that cipher are type 2 under the item key.
+- A cipher with `key: null` has its fields type 2 under the user key. Folder names are always
+  under the user key.
+- Every type 2 string has a fresh random 16-byte IV, PKCS#7 padding and a MAC over the IV and
+  the ciphertext (section 11).
+
+### 17.7 Container settings the fixture relies on
+
+| Variable | Value | Why |
+| :-- | :-- | :-- |
+| `SIGNUPS_ALLOWED` | `true` (the default) | 17.1 needs signups open; `SIGNUPS_VERIFY` stays `false` and no mail is configured |
+| `LOGIN_RATELIMIT_SECONDS`, `LOGIN_RATELIMIT_MAX_BURST` | `1`, `1000` | The default allows a burst of ten sign-in requests a minute (section 6); the test signs in many times from one address |
+| `DATA_FOLDER` (the `/data` volume of the image) | a tmpfs mount, no volume | The fixture lives only as long as the container |
+
+Source: `VW:src/config.rs` (the settings above) and `VW:src/ratelimit.rs`.
