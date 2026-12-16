@@ -1,0 +1,346 @@
+//! The read use cases: list the items and the folders of the cache with their names decrypted.
+//!
+//! Only names and usernames are decrypted, never a password, a TOTP seed, notes or a URI. Names
+//! and usernames are PRIVATE (`threat-model.md` section 7): the summaries own ordinary strings
+//! copied from the [`Plaintext`] (whose buffers are wiped on drop), and `Debug` prints
+//! identifiers and counts only.
+
+use core::fmt;
+use std::collections::HashMap;
+
+use thiserror::Error;
+use tyr_cipherstring::CipherString;
+use tyr_vault_domain::{FolderId, ItemId, Plaintext, Snapshot};
+
+use crate::{DecryptError, DecryptGroup, Decryptor, FieldError, SnapshotStore, StoreError};
+
+/// Why the snapshot could not be had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum LoadError {
+    /// There is no snapshot: the vault was never synced.
+    #[error("the vault has not been synced")]
+    NotSynced,
+    /// The state could not be used.
+    #[error(transparent)]
+    Store(StoreError),
+}
+
+/// The whole snapshot, validated by the store.
+///
+/// # Errors
+///
+/// [`LoadError::NotSynced`] when there is none, [`LoadError::Store`] otherwise.
+pub fn load_snapshot(store: &impl SnapshotStore) -> Result<Snapshot, LoadError> {
+    store
+        .load()
+        .map_err(LoadError::Store)?
+        .ok_or(LoadError::NotSynced)
+}
+
+/// Why a list failed. No variant carries data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ListError {
+    /// The key is locked.
+    #[error("the vault is locked")]
+    Locked,
+    /// The key's keeper did not answer.
+    #[error("the key's keeper is not available")]
+    Unavailable,
+    /// The request failed.
+    #[error("the request failed")]
+    Failed,
+    /// Something was sent to decrypt and not one value was usable.
+    #[error("nothing could be decrypted")]
+    Undecryptable,
+}
+
+impl From<DecryptError> for ListError {
+    fn from(error: DecryptError) -> Self {
+        match error {
+            DecryptError::Locked => Self::Locked,
+            DecryptError::Unavailable => Self::Unavailable,
+            DecryptError::Failed => Self::Failed,
+        }
+    }
+}
+
+/// What `item list` keeps. Both values are compared after `str::to_lowercase`.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct ItemFilter {
+    /// Keep items whose name matches.
+    pub name: Option<String>,
+    /// Keep items whose folder's ID equals it or whose folder's name matches it.
+    pub folder: Option<String>,
+}
+
+impl fmt::Debug for ItemFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ItemFilter(..)")
+    }
+}
+
+/// One listed item.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ItemSummary {
+    /// The identifier.
+    pub id: ItemId,
+    /// The name. PRIVATE.
+    pub name: String,
+    /// The username. PRIVATE.
+    pub username: Option<String>,
+    /// The name of the folder. PRIVATE. `None` when the item has no folder, or when the folder
+    /// is unknown or its name could not be decrypted.
+    pub folder: Option<String>,
+}
+
+impl fmt::Debug for ItemSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemSummary")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The items listed, in order, and what was left out of the whole cache before the filters.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ItemList {
+    /// The items that were kept.
+    pub items: Vec<ItemSummary>,
+    /// Items left out because a field could not be decrypted.
+    pub skipped_items: usize,
+    /// Folders whose name could not be decrypted.
+    pub skipped_folders: usize,
+}
+
+impl fmt::Debug for ItemList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemList")
+            .field("items", &self.items.len())
+            .field("skipped_items", &self.skipped_items)
+            .field("skipped_folders", &self.skipped_folders)
+            .finish()
+    }
+}
+
+/// One listed folder.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FolderSummary {
+    /// The identifier.
+    pub id: FolderId,
+    /// The name. PRIVATE.
+    pub name: String,
+}
+
+impl fmt::Debug for FolderSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FolderSummary")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The folders listed, in order, and how many were left out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FolderList {
+    /// The folders that were kept.
+    pub folders: Vec<FolderSummary>,
+    /// Folders left out because the name could not be decrypted.
+    pub skipped: usize,
+}
+
+impl fmt::Debug for FolderList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FolderList")
+            .field("folders", &self.folders.len())
+            .field("skipped", &self.skipped)
+            .finish()
+    }
+}
+
+type Answers = Vec<Vec<Result<Plaintext, FieldError>>>;
+
+/// A usable value: decrypted, and text.
+fn text(answer: &Result<Plaintext, FieldError>) -> Option<String> {
+    answer
+        .as_ref()
+        .ok()
+        .and_then(Plaintext::as_utf8)
+        .map(str::to_owned)
+}
+
+/// Check the answer has the shape of the request.
+fn shaped(answers: &Answers, groups: &[DecryptGroup<'_>]) -> bool {
+    answers.len() == groups.len()
+        && answers
+            .iter()
+            .zip(groups)
+            .all(|(answer, group)| answer.len() == group.fields.len())
+}
+
+/// Send `groups` and return the answers; the decryptor is not called when there is nothing to
+/// decrypt. `Undecryptable` when something was sent and not one value was usable.
+fn ask(decryptor: &mut impl Decryptor, groups: &[DecryptGroup<'_>]) -> Result<Answers, ListError> {
+    let sent: usize = groups.iter().map(|group| group.fields.len()).sum();
+    if sent == 0 {
+        return Ok(Vec::new());
+    }
+    let answers = decryptor.decrypt(groups)?;
+    if !shaped(&answers, groups) {
+        return Err(ListError::Failed);
+    }
+    if !answers
+        .iter()
+        .flatten()
+        .any(|answer| text(answer).is_some())
+    {
+        return Err(ListError::Undecryptable);
+    }
+    Ok(answers)
+}
+
+/// The decrypted folder names, in the order of the snapshot, and the answers that follow the
+/// folder group. `answers[0]` is the folder group when there are folders.
+fn folder_names(
+    snapshot: &Snapshot,
+    first: Option<&Vec<Result<Plaintext, FieldError>>>,
+) -> Vec<Option<String>> {
+    match first {
+        Some(answers) if !snapshot.folders.is_empty() => answers.iter().map(text).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn folder_group(snapshot: &Snapshot) -> Option<DecryptGroup<'_>> {
+    (!snapshot.folders.is_empty()).then(|| DecryptGroup {
+        item_key: None,
+        fields: snapshot.folders.iter().map(|folder| &folder.name).collect(),
+    })
+}
+
+/// List the login items of `snapshot` with decrypted names, usernames and folder names.
+///
+/// One decrypt call: a group of the folder names under the user key, and one group per item
+/// with the item's key holding its name and its username. Nothing else is sent. The filters are
+/// applied after decryption. An item with an undecryptable key, name or username is left out and
+/// counted; a folder with an undecryptable name is counted and its items show no folder. The
+/// counts are of the whole cache. The decryptor is not called when there is nothing to decrypt.
+///
+/// # Errors
+///
+/// [`ListError`].
+pub fn list_items(
+    snapshot: &Snapshot,
+    decryptor: &mut impl Decryptor,
+    filter: &ItemFilter,
+) -> Result<ItemList, ListError> {
+    let mut groups: Vec<DecryptGroup<'_>> = Vec::new();
+    groups.extend(folder_group(snapshot));
+    let offset = groups.len();
+    for item in &snapshot.items {
+        let mut fields: Vec<&CipherString> = vec![&item.name];
+        fields.extend(item.username.as_ref());
+        groups.push(DecryptGroup {
+            item_key: item.item_key.as_ref(),
+            fields,
+        });
+    }
+    let answers = ask(decryptor, &groups)?;
+    let names = folder_names(snapshot, answers.first());
+    let folder_name: HashMap<&FolderId, Option<&str>> = snapshot
+        .folders
+        .iter()
+        .zip(&names)
+        .map(|(folder, name)| (&folder.id, name.as_deref()))
+        .collect();
+    let skipped_folders = names.iter().filter(|name| name.is_none()).count();
+
+    let name_filter = filter.name.as_deref().map(str::to_lowercase);
+    let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
+    let mut items = Vec::new();
+    let mut skipped_items = 0;
+    for (item, answer) in snapshot.items.iter().zip(answers.iter().skip(offset)) {
+        let name = answer.first().and_then(text);
+        let username = if item.username.is_some() {
+            answer.get(1).and_then(text).map(Some)
+        } else {
+            Some(None)
+        };
+        let (Some(name), Some(username)) = (name, username) else {
+            skipped_items += 1;
+            continue;
+        };
+        let folder = item
+            .folder_id
+            .as_ref()
+            .and_then(|id| folder_name.get(id).copied().flatten());
+        if let Some(wanted) = &name_filter
+            && name.to_lowercase() != *wanted
+        {
+            continue;
+        }
+        if let Some(wanted) = &folder_filter {
+            let by_id = item
+                .folder_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == wanted);
+            let by_name = folder.is_some_and(|name| name.to_lowercase() == *wanted);
+            if !by_id && !by_name {
+                continue;
+            }
+        }
+        items.push(ItemSummary {
+            id: item.id.clone(),
+            name,
+            username,
+            folder: folder.map(str::to_owned),
+        });
+    }
+    items.sort_by(|a, b| {
+        (a.name.to_lowercase(), &a.name, &a.username, a.id.as_str()).cmp(&(
+            b.name.to_lowercase(),
+            &b.name,
+            &b.username,
+            b.id.as_str(),
+        ))
+    });
+    Ok(ItemList {
+        items,
+        skipped_items,
+        skipped_folders,
+    })
+}
+
+/// List the folders of `snapshot` with decrypted names, in one decrypt call under the user key.
+/// A folder whose name cannot be decrypted is left out and counted. The decryptor is not called
+/// when there are no folders.
+///
+/// # Errors
+///
+/// [`ListError`].
+pub fn list_folders(
+    snapshot: &Snapshot,
+    decryptor: &mut impl Decryptor,
+) -> Result<FolderList, ListError> {
+    let groups: Vec<DecryptGroup<'_>> = folder_group(snapshot).into_iter().collect();
+    let answers = ask(decryptor, &groups)?;
+    let names = folder_names(snapshot, answers.first());
+    let mut folders = Vec::new();
+    let mut skipped = 0;
+    for (folder, name) in snapshot.folders.iter().zip(names) {
+        match name {
+            Some(name) => folders.push(FolderSummary {
+                id: folder.id.clone(),
+                name,
+            }),
+            None => skipped += 1,
+        }
+    }
+    folders.sort_by(|a, b| {
+        (a.name.to_lowercase(), &a.name, a.id.as_str()).cmp(&(
+            b.name.to_lowercase(),
+            &b.name,
+            b.id.as_str(),
+        ))
+    });
+    Ok(FolderList { folders, skipped })
+}
