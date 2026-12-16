@@ -14,7 +14,7 @@ Per account, with a scratch state directory and a scratch agent socket, in order
                         (prelogin, the password grant, the second factor, the key unwrap)
   status                `auth status --json` and `vault status --json` against the schema
   sync                  `vault sync --json`: refresh and /sync (the counts of the fixture)
-  decrypt               the cached cipherstrings, decrypted by the agent, equal the seeded values
+  items                 `item list`, `item get` and `item totp` equal the seeded values
   logout                `auth logout`: exit 0 and the cache is gone
   leak-check            no seeded secret in anything the binaries wrote to stdout or stderr
 
@@ -22,13 +22,10 @@ Exit 0 when every step held for both accounts, 1 on the first failure. A failure
 name, the exit code and tyr's stderr (free of secrets by TM-LEAK-1) and nothing it decrypted.
 """
 
-import base64
 import json
 import os
 import shutil
 import signal
-import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -115,7 +112,9 @@ class Session:
                 self.agent.wait()
         self.agent = None
 
-    def tyr(self, args, stdin=""):
+    def tyr(self, args, stdin="", plaintext=False):
+        # `plaintext` marks a call whose stdout legitimately shows decrypted values (item get/totp):
+        # it stays out of the leak check, which covers everything else.
         proc = subprocess.run(
             [TYR, *args],
             env=self.env(),
@@ -124,7 +123,7 @@ class Session:
             text=True,
             timeout=TIMEOUT,
         )
-        self.captured.extend([proc.stdout, proc.stderr])
+        self.captured.extend([proc.stderr] if plaintext else [proc.stdout, proc.stderr])
         return Run(proc.returncode, proc.stdout, proc.stderr)
 
     def agent_output(self):
@@ -163,26 +162,6 @@ def valid(session, step, definition, document):
     )
     if proc.returncode != 0:
         raise StepFailed(step, f"the output does not validate against $defs/{definition}")
-
-
-# --- The agent's IPC, directly (temporary, see the comment on step_decrypt) -------------------
-
-
-def ipc(sock_path, requests):
-    """Send requests on one connection, `hello` first; return the answers in order."""
-    answers = []
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(30)
-        conn.connect(sock_path)
-        reader = conn.makefile("rwb")
-        for number, request in enumerate(
-            [{"type": "hello", "protocol": 1}, *requests], start=1
-        ):
-            reader.write((json.dumps({"id": number, **request}) + "\n").encode())
-            reader.flush()
-            line = reader.readline(1 << 21)
-            answers.append(json.loads(line))
-    return answers[1:]
 
 
 # --- Steps ----------------------------------------------------------------------------------------
@@ -238,84 +217,43 @@ def step_sync(session, account):
         raise StepFailed("sync", "the sync left entries out", run.err)
 
 
-def step_decrypt(session, account):
-    # This step speaks the agent's IPC directly, and reads vault.json, only because `tyr item get`
-    # does not exist yet. #39 replaces it by `tyr item list` / `tyr item get` / `tyr item totp`
-    # once #37 and #38 are merged, or removes it in favour of cli-acceptance.sh.
-    path = os.path.join(session.state_home, "tyr", "vault.json")
-    try:
-        with open(path) as handle:
-            vault = json.load(handle)
-    except (OSError, ValueError):
-        raise StepFailed("decrypt", "vault.json is missing or unreadable") from None
+def step_items(session, account):
+    """`tyr item list`, `item get` and `item totp` against the seeded values."""
+    run = session.tyr(["item", "list", "--json"])
+    expect("items", run, 0)
+    valid(session, "items", "item_list", run.out)
+    listed = json.loads(run.out)
+    if sorted(entry["name"] for entry in listed) != sorted(
+        item["name"] for item in account["items"].values()
+    ):
+        raise StepFailed("items", "item list does not hold the seeded names")
+    run = session.tyr(["folder", "list", "--json"])
+    expect("items", run, 0)
+    valid(session, "items", "folder_list", run.out)
+    if [entry["name"] for entry in json.loads(run.out)] != [account["folder"]]:
+        raise StepFailed("items", "folder list differs from the seeded folder")
 
-    # One group per item with its item key, one group without a key for the folder names and the
-    # items with no item key. `refs` remembers where each cipherstring came from.
-    groups, refs = [], []
-    keyless = {"items": []}
-    keyless_refs = []
-    for folder in vault["folders"]:
-        keyless["items"].append(folder["name"])
-        keyless_refs.append(("folder", folder["id"], "name"))
-    for item in vault["items"]:
-        fields = [("name", item["name"]), ("notes", item["notes"]),
-                  ("username", item["username"]), ("password", item["password"]),
-                  ("totp", item["totp"])]
-        fields += [("uri", uri) for uri in item["uris"]]
-        fields = [(kind, value) for kind, value in fields if value is not None]
-        if item["key"] is not None:
-            groups.append({"item_key": item["key"], "items": [v for _, v in fields]})
-            refs.append([("item", item["id"], kind) for kind, _ in fields])
-        else:
-            keyless["items"].extend(v for _, v in fields)
-            keyless_refs.extend(("item", item["id"], kind) for kind, _ in fields)
-    groups.append(keyless)
-    refs.append(keyless_refs)
-
-    answer = ipc(session.sock, [{"type": "decrypt", "groups": groups}])[0]
-    if "ok" not in answer:
-        raise StepFailed("decrypt", "the agent refused the decrypt request")
-    plain = {"folder": {}, "item": {}}
-    for group_refs, group in zip(refs, answer["ok"]["groups"], strict=True):
-        for (owner, ident, kind), result in zip(group_refs, group["results"], strict=True):
-            if "value" not in result:
-                raise StepFailed("decrypt", f"the agent could not decrypt the {kind} of a {owner}")
-            text = base64.b64decode(result["value"]).decode()
-            if owner == "folder":
-                plain["folder"][ident] = text
-            else:
-                entry = plain["item"].setdefault(ident, {})
-                if kind == "uri":
-                    entry.setdefault("uris", []).append(text)
-                else:
-                    entry[kind] = text
-
-    if sorted(plain["folder"].values()) != [account["folder"]]:
-        raise StepFailed("decrypt", "the decrypted folder name differs from the seeded one")
-    folder_id = next(iter(plain["folder"]))
-    cached = {item["id"]: item for item in vault["items"]}
-    seeded = {item["username"]: ref for ref, item in account["items"].items()}
-    matched = set()
-    for ident, got in plain["item"].items():
-        ref = seeded.get(got.get("username"))
-        if ref is None:
-            raise StepFailed("decrypt", "a decrypted item matches no seeded item")
-        matched.add(ref)
-        want = account["items"][ref]
+    for ref, want in account["items"].items():
+        # The duplicates share a name: the username picks the item.
+        select = [want["name"], "--username", want["username"]]
+        run = session.tyr(["item", "get", *select, "--json"], plaintext=True)
+        expect("items", run, 0)
+        valid(session, "items", "item_get", run.out)
+        got = json.loads(run.out)
         for kind in ("name", "username", "password"):
             if got.get(kind) != want[kind]:
-                raise StepFailed("decrypt", f"the {kind} of {ref} differs from the seeded value")
-        for kind in ("notes", "totp"):
-            if got.get(kind) != want[kind]:
-                raise StepFailed("decrypt", f"the {kind} of {ref} differs from the seeded value")
-        if got.get("uris", []) != ([want["uri"]] if want["uri"] else []):
-            raise StepFailed("decrypt", f"the uri of {ref} differs from the seeded value")
-        if (cached[ident]["folder_id"] == folder_id) != want["in_folder"]:
-            raise StepFailed("decrypt", f"the folder of {ref} differs from the seeded one")
-        if (cached[ident]["key"] is not None) != want["with_key"]:
-            raise StepFailed("decrypt", f"the item key of {ref} differs from the seeded one")
-    if matched != set(account["items"]):
-        raise StepFailed("decrypt", "the cache does not hold every seeded item")
+                raise StepFailed("items", f"the {kind} of {ref} differs from the seeded value")
+        if got.get("has_totp") is not (want["totp"] is not None):
+            raise StepFailed("items", f"has_totp of {ref} differs from the seeded value")
+
+    unique = account["items"]["unique"]
+    run = session.tyr(["item", "totp", unique["name"], "--json"], plaintext=True)
+    expect("items", run, 0)
+    valid(session, "items", "item_totp", run.out)
+    code = json.loads(run.out)["code"]
+    now = int(time.time()) // 30
+    if code not in {seed.totp_code(unique["totp"], step) for step in (now - 1, now, now + 1)}:
+        raise StepFailed("items", "item totp differs from the code of the seeded secret")
 
 
 def step_logout(session, account):
@@ -349,7 +287,7 @@ def run_account(label, account, server):
             ("login", lambda: step_login(session, account, server)),
             ("status", lambda: step_status(session, account)),
             ("sync", lambda: step_sync(session, account)),
-            ("decrypt", lambda: step_decrypt(session, account)),
+            ("items", lambda: step_items(session, account)),
             ("logout", lambda: step_logout(session, account)),
         ]:
             print(f"contract: {label}: {name}", flush=True)
@@ -371,6 +309,9 @@ def main(argv):
     for label, account in fixture["accounts"].items():
         try:
             run_account(label, account, server)
+            # The acceptance scenario signs in again: tell it which second-factor codes are used.
+            with open(argv[1], "w") as handle:
+                json.dump(fixture, handle)
         except StepFailed as err:
             print(f"contract: FAILED step {err.step}: {err.message}", file=sys.stderr)
             if err.stderr:
