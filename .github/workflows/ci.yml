@@ -147,6 +147,33 @@ jobs:
       - name: Run just deny
         run: nix develop --command just deny
 
+  # The CLI acceptance scenario (#39): the real tyr and tyr-agent against a throwaway Vaultwarden
+  # (the pinned tag), once per KDF account. Not in the aggregate's `needs` and not a required check
+  # yet: the person adds it to the ruleset once it is green on `main`. Docker comes from the
+  # runner image; the build comes from the cache `main` writes (never written here).
+  cli-acceptance:
+    name: CLI Acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the dev shell
+        uses: ./.github/actions/nix-devshell
+
+      - name: Cache the cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
+
+      - name: Run just acceptance
+        run: nix develop --command just acceptance
+
   # Not a required check and not in the aggregate's `needs`: it runs the hardening tests on a
   # hosted macOS runner, which is where the `PT_DENY_ATTACH` outcome of threat-model.md section 4
   # is observed (#33).

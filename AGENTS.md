@@ -44,7 +44,8 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just repo-check` | `tools repo check`: GitHub settings against `tools.toml` |
 | `just issues-check` | `tools issues check`: issue structure audit |
 | `just changelog-check <base> [labels]` | The CHANGELOG.md gate CI runs on pull requests |
-| `just live-contract [image]` | Real `tyr` and `tyr-agent` against a throwaway Vaultwarden container (default: the pinned `VW` tag); needs docker or podman and the network; not part of `just check` |
+| `just acceptance [image]` | The CLI acceptance scenario (`docs/architecture/cli-acceptance.sh`, #39) for both KDF accounts, with the live contract driver, against a throwaway Vaultwarden (default: the pinned `VW` tag); CI job `CLI Acceptance`; needs docker or podman, the network and a minute or two; not part of `just check` |
+| `just live-contract [image]` | The same run as `just acceptance`, kept for the drift alarm (#20); not part of `just check` |
 
 Hooks are offline only: pre-commit runs `just fmt` and `just lint` on matching staged files,
 pre-push runs `just check-offline`.
@@ -53,6 +54,9 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 `CLI Contract`, `Repo Audit`, `Audit Issue Workflow Rules`, `Rust Lint`, `Dependency Audit`,
 `Workspace Check & Test` and `Changelog Entry`. The ruleset requires only
 `Workspace Check & Test` and `Changelog Entry`; renaming a job needs a ruleset update.
+
+The `CLI Acceptance` job (#39) runs `just acceptance` on every pull request and on `main`. It is
+not in the aggregate's needs and not required yet; it joins the ruleset once it is green on `main`.
 
 The `Live Contract` workflow (#20) runs the real `tyr` and `tyr-agent` against a throwaway
 Vaultwarden on the newest upstream release and the pinned one, daily at 06:30 UTC, on manual
