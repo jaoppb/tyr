@@ -497,7 +497,7 @@ a path through an alias bound by `use`). A bare crate name does not reach a scop
 | `tyr-agent` uses `tyr-api` | fires | fires `ALD011` |
 | `tyr-agent` uses `tyr-store` | fires | fires `ALD011` |
 | `tyr-agent` uses `tyr-vault` | fires | fires `ALD011` |
-| `tyr-cli` uses `tyr-otp` | fires | fires `ALD011` |
+| `tyr-cli` uses `tyr-otp` | fires | follows from the allow-list (the stub was not re-run for #92); the `cargo tree` gate of `just rust-lint` guards the manifest |
 | `tyr-vault-domain` uses `tyr-identity-domain` (context to context) | fires | fires `ALD011` |
 | `tyr-vault` uses `tyr-keyring` (application to application) | fires | fires `ALD011` |
 | `tyr-identity-domain` uses `tyr-identity` (domain to application) | fires | fires `ALD011` and `ALD009` |
