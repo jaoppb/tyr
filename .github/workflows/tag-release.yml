@@ -1,0 +1,101 @@
+name: Tag Release
+
+# A merged version bump (opened by `tools release bump`) changes the workspace version on main.
+# This workflow tags that commit and starts the release (#40, docs/release.md). The tag action
+# (jaoppb/tools, the same flow as that repository's own tag-release.yml) tags only when the push
+# itself changed the version, and never moves a tag. Tags pushed with GITHUB_TOKEN start no
+# workflow, so release.yml is called directly; there is no `on: push: tags` anywhere.
+# workflow_dispatch is the recovery path: it tags and releases exactly the requested ref, or
+# releases an existing tag as it is.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z or vX.Y.Z-rc.N). Created at ref when missing; released as it is when it exists.
+        required: true
+        type: string
+      ref:
+        description: Commit, branch or tag to tag when the tag is missing (default the commit this run uses). When the tag exists, leave empty or give its commit.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag Release Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Only the tagging is serialized: a run waiting behind a whole release build could be
+    # replaced by a newer pending run and drop a version bump.
+    concurrency:
+      group: tag-release
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.push.outputs.tag || steps.dispatch.outputs.tag }}
+    steps:
+      # Full history: the push path compares with the commit before the push and the dispatch
+      # path may tag an older ref. The token stays in the checkout: the action pushes the tag.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # TM-REL-3: a pre-1.0 release needs its `Security status` heading. Nothing is tagged
+      # when the guard fails.
+      - name: Check the release notes
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)
+          scripts/release-notes-guard.sh "$version"
+
+      - name: Check the release notes of the requested tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: scripts/release-notes-guard.sh "${INPUT_TAG#v}"
+
+      - name: Tag a version bump pushed to main
+        id: push
+        if: github.event_name == 'push'
+        uses: jaoppb/tools/actions/release-tag@f74c98ab398f401916590ea4fc36c94c912cfb51 # v0.5.0
+        with:
+          mode: push
+          before: ${{ github.event.before }}
+          after: ${{ github.sha }}
+          version: v0.5.0
+
+      - name: Tag or verify the requested release
+        id: dispatch
+        if: github.event_name == 'workflow_dispatch'
+        uses: jaoppb/tools/actions/release-tag@f74c98ab398f401916590ea4fc36c94c912cfb51 # v0.5.0
+        with:
+          mode: dispatch
+          tag: ${{ inputs.tag }}
+          ref: ${{ inputs.ref }}
+          version: v0.5.0
+
+  release:
+    name: Release
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    concurrency:
+      group: release-${{ needs.tag.outputs.tag }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write
