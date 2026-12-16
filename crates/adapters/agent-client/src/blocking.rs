@@ -1,6 +1,6 @@
 //! A blocking handle on the agent for the CLI's blocking ports: it owns a current-thread runtime
 //! and an [`Agent`], and implements Identity's key-handover and password-hash ports and Vault's
-//! decrypt port.
+//! decrypt and TOTP code ports.
 
 use std::path::Path;
 
@@ -11,7 +11,9 @@ use tyr_identity_domain::{
     Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
 };
 use tyr_ipc::{DecryptGroup as WireGroup, ErrorCode, ItemAnswer, KdfSpec, SecretBytes};
-use tyr_vault::{DecryptError, DecryptGroup, Decryptor, FieldError};
+use tyr_vault::{
+    CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, FieldError, TotpCode as VaultCode,
+};
 use tyr_vault_domain::Plaintext;
 
 use crate::{Agent, AgentStatus, ConnectError, RequestError, TotpCode};
@@ -195,5 +197,36 @@ const fn decrypt_error(error: &RequestError) -> DecryptError {
         RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
             DecryptError::Failed
         }
+    }
+}
+
+impl CodeSource for BlockingAgent {
+    fn totp(
+        &mut self,
+        item_key: Option<&CipherString>,
+        secret: &CipherString,
+    ) -> Result<VaultCode, CodeError> {
+        let key = item_key.map(CipherString::to_wire);
+        let answer = self
+            .totp(key.as_deref(), &secret.to_wire())
+            .map_err(|error| code_error(&error))?;
+        Ok(VaultCode {
+            code: Plaintext::new(answer.code.expose_str().as_bytes().to_vec()),
+            period: answer.period,
+            remaining_secs: answer.remaining_secs,
+        })
+    }
+}
+
+const fn code_error(error: &RequestError) -> CodeError {
+    match error {
+        RequestError::Agent { code, .. } => match code {
+            ErrorCode::Locked => CodeError::Locked,
+            ErrorCode::Unsupported => CodeError::Unsupported,
+            ErrorCode::InvalidRequest => CodeError::Undecryptable,
+            _ => CodeError::Failed,
+        },
+        RequestError::Timeout | RequestError::Closed => CodeError::Unavailable,
+        RequestError::Protocol(_) | RequestError::Oversized => CodeError::Failed,
     }
 }
