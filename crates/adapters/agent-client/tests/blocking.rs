@@ -251,3 +251,115 @@ fn decrypt_sends_the_wire_text_and_maps_the_agents_answers() {
     assert_eq!(seen[0]["groups"][0]["items"].as_array().unwrap().len(), 2);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A fake that announces `capabilities`, then answers one request with `answer`.
+fn announcing(
+    dir: &std::path::Path,
+    capabilities: Value,
+    answer: Option<Value>,
+) -> JoinHandle<Option<Value>> {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let hello_answer = json!({"id": hello["id"], "ok": {
+            "protocol": 1, "build": "0.0.0", "capabilities": capabilities}});
+        writeln!(writer, "{hello_answer}").unwrap();
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return None;
+        }
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let mut answer = answer?;
+        answer["id"] = request["id"].clone();
+        writeln!(writer, "{answer}").unwrap();
+        Some(request)
+    })
+}
+
+#[test]
+fn the_totp_capability_is_reported_and_absent_from_an_older_agent() {
+    for (capabilities, expected) in [
+        (json!([]), false),
+        (json!(["sync"]), false),
+        (json!(["totp"]), true),
+        (json!(["sync", "totp"]), true),
+    ] {
+        let dir = scratch();
+        let agent = announcing(&dir, capabilities.clone(), None);
+        let blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+        assert_eq!(blocking.supports_totp(), expected, "{capabilities}");
+        drop(blocking);
+        agent.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn totp_sends_the_secret_and_the_item_key_and_returns_the_answer() {
+    let dir = scratch();
+    let agent = announcing(
+        &dir,
+        json!(["totp"]),
+        Some(json!({"ok": {"code": "123456", "period": 30, "remaining_secs": 17}})),
+    );
+    let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+    let code = blocking.totp(Some("2.k|k|k"), "2.s|s|s").unwrap();
+    assert_eq!(code.code.expose_str(), "123456");
+    assert_eq!((code.period, code.remaining_secs), (30, 17));
+    let request = agent.join().unwrap().expect("a request");
+    assert_eq!(request["type"], "totp");
+    assert_eq!(request["item_key"], "2.k|k|k");
+    assert_eq!(request["secret"], "2.s|s|s");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn totp_reports_the_agents_refusal_and_a_closed_connection() {
+    use tyr_agent_client::RequestError;
+    let dir = scratch();
+    let agent = announcing(
+        &dir,
+        json!([]),
+        Some(
+            json!({"error": {"code": "unsupported", "message": "this request is not implemented"}}),
+        ),
+    );
+    let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+    assert!(!blocking.supports_totp());
+    let error = blocking.totp(None, "2.s|s|s").err().unwrap();
+    assert!(matches!(error, RequestError::Agent { .. }), "{error}");
+    agent.join().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+
+    let dir = scratch();
+    let agent = announcing(&dir, json!(["totp"]), None);
+    let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+    // The fake leaves after the first request without answering it.
+    let error = blocking.totp(None, "2.s|s|s").err().unwrap();
+    assert!(matches!(error, RequestError::Closed), "{error}");
+    agent.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_malformed_totp_answer_is_a_protocol_error() {
+    use tyr_agent_client::RequestError;
+    for bad in [
+        json!({"ok": {"code": "1", "period": 30, "remaining_secs": 0}}),
+        json!({"ok": {"code": "1", "period": 30, "remaining_secs": 31}}),
+        json!({"ok": {}}),
+    ] {
+        let dir = scratch();
+        let agent = announcing(&dir, json!(["totp"]), Some(bad));
+        let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+        let error = blocking.totp(None, "2.s|s|s").err().unwrap();
+        assert!(matches!(error, RequestError::Protocol(_)), "{error}");
+        agent.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

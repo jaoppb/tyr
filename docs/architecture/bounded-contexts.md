@@ -111,11 +111,13 @@ Responsibility: knowing who the user is towards a server and proving it.
 Responsibility: the user's encrypted data and how it is listed and read.
 
 - Owns: sync, the encrypted snapshot, items (login items in `v0.1.0`), folders, list and get, and
-  the item TOTP code.
+  asking for the item TOTP code.
 - Does not own: decryption (Keyring), tokens (Identity), HTTP (`tyr-api`), cache storage
-  (`tyr-store`), the TOTP algorithm (`tyr-otp` in the kernel).
+  (`tyr-store`), computing the TOTP code (Keyring; the formats and formatting are `tyr-otp` in the
+  kernel).
 - `v0.1.0` use cases: sync, report the last sync, list items, list folders, get an item, get an
-  item TOTP code (get and the TOTP code are not implemented yet).
+  item TOTP code, through a port that asks the agent (get and the TOTP code are implemented in
+  #38).
 - Ports it declares: server access for sync, a snapshot store, an account-key check, a clock,
   decrypt, and an access-token source.
 
@@ -123,11 +125,14 @@ Responsibility: the user's encrypted data and how it is listed and read.
 
 Responsibility: custody of the user key and every operation that needs it.
 
-- Owns: unlock, lock, the idle timeout, custody of the user key, every KDF run, and decryption.
+- Owns: unlock, lock, the idle timeout, custody of the user key, every KDF run, decryption, and
+  computing the item TOTP code from the encrypted secret (the seed never leaves the agent).
 - Does not own: where the encrypted material comes from (the CLI sends it), how the socket is
   served (`tyr-agent-server`), what the socket permissions are (#6).
-- `v0.1.0` use cases: report status, unlock, lock, compute a password hash, decrypt.
-- Ports it declares: a clock for the idle timeout. Nothing else: the agent has no network and no
+- `v0.1.0` use cases: report status, unlock, lock, compute a password hash, decrypt, compute an
+  item TOTP code.
+- Ports it declares: a monotonic clock for the idle timeout and a wall clock (Unix seconds) for
+  TOTP. Nothing else: the agent has no network and no
   disk in `v0.1.0`.
 - The user key cannot be linked into the CLI: nothing on the CLI side depends on Keyring or on
   `tyr-crypto` (`crate-layout.md` section 4).
@@ -141,7 +146,7 @@ has no application crate, and has no use cases.
 | ------------------ | ----------------------------------------------------------------------------- |
 | `tyr-cipherstring` | Every context carries encrypted values. The format is key-free: parse, validate, serialize. It lets the CLI hold ciphertext without ever holding a key. |
 | `tyr-crypto`       | Key types, KDF, user-key unwrap, and decryption, in one crate so that primitives are called from one place (`TM-CRYPTO-3`). Only the agent side links it in `v0.1.0`. |
-| `tyr-otp`          | TOTP code generation from an item's secret. The CLI computes the code from the secret the agent decrypted (`ipc-contract.md` section 2). |
+| `tyr-otp`          | The item TOTP secret formats and the code formatting, from a digest the caller supplies (no primitive). The agent computes the code (`ipc-contract.md` section 2); Keyring links it. |
 
 A kernel crate changes more slowly and for more reasons than a context crate, so it is kept
 small. Adding a kernel crate needs an amendment of this document.

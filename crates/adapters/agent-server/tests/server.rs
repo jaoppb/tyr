@@ -20,7 +20,7 @@ async fn hello_then_status() {
     let hello = client.ask(HELLO).await;
     assert_eq!(
         hello,
-        json!({"id": 1, "ok": {"protocol": 1, "build": "0.0.0", "capabilities": []}})
+        json!({"id": 1, "ok": {"protocol": 1, "build": "0.0.0", "capabilities": ["totp"]}})
     );
     let status = client.ask(r#"{"id": "s", "type": "status"}"#).await;
     assert_eq!(

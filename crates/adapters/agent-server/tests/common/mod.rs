@@ -21,7 +21,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tyr_agent_server::{StateProbe, TokioClock, bind};
-use tyr_keyring::Keyring;
+use tyr_keyring::{Keyring, WallClock};
 use tyr_keyring_domain::IdleTimeout;
 pub use vectors::{Account, Kdf};
 
@@ -43,6 +43,26 @@ pub fn keyring_with(secs: u64) -> Keyring {
         IdleTimeout::new(Duration::from_secs(secs)).unwrap(),
         Arc::new(TokioClock),
     )
+}
+
+/// A wall clock that reads a fixed time, or none (a clock before the epoch).
+pub struct FixedWall(std::sync::Mutex<Option<u64>>);
+
+impl FixedWall {
+    pub fn at(unix: Option<u64>) -> Arc<Self> {
+        Arc::new(Self(std::sync::Mutex::new(unix)))
+    }
+}
+
+impl WallClock for FixedWall {
+    fn unix_secs(&self) -> Option<u64> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// A keyring whose wall clock stands at `unix`.
+pub fn keyring_at(secs: u64, unix: Option<u64>) -> Keyring {
+    keyring_with(secs).with_wall_clock(FixedWall::at(unix))
 }
 
 pub fn keyring() -> Keyring {
@@ -173,6 +193,10 @@ pub fn hash_line(account: &Account) -> String {
     json!({"id": 5, "type": "password-hash", "password": b64(&account.password),
         "kdf": kdf_json(account.kdf), "email": account.email})
     .to_string()
+}
+
+pub fn totp_line(item_key: Option<&str>, secret: &str) -> String {
+    json!({"id": 7, "type": "totp", "item_key": item_key, "secret": secret}).to_string()
 }
 
 pub fn decrypt_line(groups: &Value) -> String {

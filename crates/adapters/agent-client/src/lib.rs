@@ -1,5 +1,5 @@
 //! Client side of the agent protocol: connect, `hello`, and the requests `status`, `unlock`,
-//! `lock`, `password-hash` and `decrypt`.
+//! `lock`, `password-hash`, `decrypt` and `totp`.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
@@ -21,11 +21,16 @@ use tyr_ipc::{
     ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader, LineTooLong, Outcome, PROTOCOL_VERSION,
     Payload, Request, RequestKind, Response, SafetyError, Step, check_socket_dir,
     check_socket_file, decode_response, encode_decrypt, encode_password_hash, encode_request,
-    encode_unlock, socket_dir,
+    encode_totp, encode_unlock, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
-pub use tyr_ipc::{DecryptGroup, ErrorBody, ItemAnswer, LockState, SecretBytes, SecretText};
+pub use tyr_ipc::{
+    DecryptGroup, ErrorBody, ItemAnswer, LockState, SecretBytes, SecretText, TotpOk as TotpCode,
+};
+
+/// The capability that announces the `totp` request (`ipc-contract.md` sections 5 and 6.7).
+pub const TOTP_CAPABILITY: &str = "totp";
 
 /// Time allowed to connect, and for each response.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
@@ -111,6 +116,7 @@ pub struct Agent {
     writer: OwnedWriteHalf,
     next_id: i64,
     broken: bool,
+    capabilities: Vec<String>,
 }
 
 /// What can go wrong with one exchange, before it is given the shape of a request or connect
@@ -181,6 +187,7 @@ impl Agent {
             writer,
             next_id: 1,
             broken: false,
+            capabilities: Vec::new(),
         };
         let line = agent
             .encode(RequestKind::Hello {
@@ -196,7 +203,23 @@ impl Agent {
                 agent_protocol: hello.protocol,
             });
         }
+        agent.capabilities = hello.capabilities;
         Ok(agent)
+    }
+
+    /// The capabilities the agent announced in its `hello`.
+    #[must_use]
+    pub fn capabilities(&self) -> &[String] {
+        &self.capabilities
+    }
+
+    /// Whether the agent announced `totp`. An agent built before the request answers it with
+    /// `unsupported`; a caller checks this first to tell that agent from a failing one.
+    #[must_use]
+    pub fn supports_totp(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == TOTP_CAPABILITY)
     }
 
     const fn take_id(&mut self) -> Id {
@@ -356,6 +379,27 @@ impl Agent {
         {
             Payload::PasswordHash(hash) => Ok(hash),
             _ => Err(RequestError::Protocol("unexpected `password-hash` payload")),
+        }
+    }
+
+    /// The current code of an item's TOTP secret, computed by the agent from the item's TOTP
+    /// cipherstring and its wrapped item key (`None`: the user key). The seed never leaves the
+    /// agent. A caller that must tell an old agent apart checks [`Agent::supports_totp`] first.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`]; `locked`, `unsupported`, `invalid_request` and `internal` arrive as
+    /// [`RequestError::Agent`].
+    pub async fn totp(
+        &mut self,
+        item_key: Option<&str>,
+        secret: &str,
+    ) -> Result<TotpCode, RequestError> {
+        let id = self.take_id();
+        let line = encode_totp(&id, item_key, secret).map_err(|_| RequestError::Oversized)?;
+        match self.exchange((id, line), Expect::Totp, TIMEOUT).await? {
+            Payload::Totp(code) => Ok(code),
+            _ => Err(RequestError::Protocol("unexpected `totp` payload")),
         }
     }
 

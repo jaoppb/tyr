@@ -174,3 +174,27 @@ pub fn argon2id() -> Account {
 /// `0x40..=0x5f`), not a 64-byte user key. IV `0xa0..=0xaf`. `tyr-crypto`'s `rules.rs` rebuilds
 /// it from the vector and proves it.
 pub const SHORT_PROTECTED_KEY: &str = "2.oKGio6SlpqeoqaqrrK2urw==|MrQWZJze0Df9fxdjGCNA0uO6lp+K9nDbRWeL8kyrHvpC2qeao0sIlTIKenA/xR2p|YkjMCCE2F9QsupG35SdZ54JXDFxQ+udIK0MpiC/aSzQ=";
+
+/// TOTP secrets of #92, encrypted for the tests. The plaintext of each is in its comment. They
+/// were produced with an independent script (OpenSSL AES-256-CBC and a Python HMAC) under the keys
+/// of `vectors.json` (the item key of each account, and the user key through the folder-name
+/// vectors) with fixed IVs, and checked by decrypting them again. Synthetic values only.
+pub mod totp {
+    /// `otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60`, PBKDF2
+    /// account, item key.
+    pub const PBKDF2_SHA256: &str = "2.erJtQiW6rTLmsMXvRix4ew==|SF/DARUdp+UIkk+DKesaEFp4xqL5juUCGe45dJBDoY0tIh6Ia0I4TPJo7Cf47epy6GqdEn50MP2TwdB6oDBbe9UKvz5p2enD4tHVwyrivsU=|NEIKKYCzXK3g3VxWrodXop6l+rsuu8pHjd90iTiYJRQ=";
+    /// `otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=7`, PBKDF2 account, item
+    /// key.
+    pub const PBKDF2_SHA512: &str = "2.LgYI9/sR7uZLMsan/hGIVg==|YUe63iT600W5EvMNP8P9ulk14sdTUkETAQ1gc2rCTbB44UFoYL9q1lv8XrPpU85D0Bnw+FB9nRL8xFK0YSCHelIHFwOzWs35O7UrcN9ysuI=|0aJ8qO1e6Qbciv6XkbI2OLpJMMUhVk+abHNTmpaBsTY=";
+    /// `steam://JBSWY3DPEHPK3PXP`, PBKDF2 account, item key.
+    pub const PBKDF2_STEAM: &str = "2.GKnzd0C3Yb6ghK5QpO3XbA==|vDVzAl+KwGBx7kQGqp/itYJGnOQoStlQ5CLqPEyWhvs=|DGlM2QM/KiS00LskiiEWEOsEjbGZlMDm17Bj9gr4e5U=";
+    /// `otpauth://totp/x?secret=...` with the type `hotp`, which `tyr` does not support, PBKDF2
+    /// account, item key.
+    pub const PBKDF2_HOTP: &str = "2.YW7vZcvWETexPs0Zpi80MA==|n2Y5hadoYX2EJfV6pJzb5pE5mALRRJ41JZ1e5u+vzym23iNeO9evHutk1a9Lc+IxWMGpfb4UGT9VKvYzqINwgQ==|DT5iJjfsWfpee66eoHIuXDqpD/rmNbU18mbHNfR9XY8=";
+    /// `JBSWY3DPEHPK3PXP`, PBKDF2 account, under the user key (no item key).
+    pub const PBKDF2_USER_KEY: &str = "2.dw/BFItroVRpF9zF/BuSTA==|yYh+M9DO5Bwv4u0n8b3YwG7t4ydUNDLzFUI3xLDttPA=|YyB2XwxbjNv5sXvccNMqStLG8Ve/SAFLo3fG4N+UekM=";
+    /// `steam://GEZDGNBVGY3TQOJQ`, Argon2id account, item key.
+    pub const ARGON2ID_STEAM: &str = "2.cGM7zvIg/F1NdWWxmG0oSQ==|fMIkKaMSoaNaMA3D/mNT2wG2G0njEnx0oZxpV6qFES4=|o2ZeN5+MkdF2xlYS8Ct7Q672d4FFGVvsabjc49WFCjo=";
+    /// `GEZDGNBVGY3TQOJQ`, Argon2id account, under the user key (no item key).
+    pub const ARGON2ID_USER_KEY: &str = "2.+Zh6btnplZUT+4LrZFv2qQ==|Kdc1fMUzabTF/7LVnNfNH69+pFk/gDFgJospNHWY0ZY=|/Ssm5Y+X/bKL6LL/o+pvU/VBh+SOU0pc3UTx1RiD+T4=";
+}

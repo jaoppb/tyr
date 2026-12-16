@@ -9,18 +9,36 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tyr_cipherstring::{CipherString, ParseError};
-use tyr_crypto::{DecryptError, Kdf, MasterKey, UserKey};
+use tyr_crypto::{DecryptError, HmacAlgorithm, Kdf, MasterKey, UserKey, hmac};
 use tyr_keyring_domain::{
-    Custody, IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, UnlockError,
+    Custody, IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, TotpError, UnlockError,
 };
 
 pub use tyr_crypto::{Plaintext, SecretString};
 pub use tyr_keyring_domain::LockState;
+pub use tyr_otp::Code;
 
 /// The source of time. The agent uses the runtime clock; tests use a fake one.
 pub trait Clock: Send + Sync {
     /// The current instant.
     fn now(&self) -> Instant;
+}
+
+/// The wall clock, in whole seconds since the UNIX epoch, separate from the monotonic [`Clock`] of
+/// the idle timer. The agent uses the system time; tests use a fixed one.
+pub trait WallClock: Send + Sync {
+    /// Seconds since the UNIX epoch, or `None` when the clock reads a time before it.
+    fn unix_secs(&self) -> Option<u64>;
+}
+
+/// An item TOTP code with its timing. The code zeroizes on drop and cannot be printed.
+pub struct TotpCode {
+    /// The code.
+    pub code: Code,
+    /// The step in seconds.
+    pub period: u32,
+    /// Seconds until the code changes, from `period` down to 1.
+    pub remaining_secs: u32,
 }
 
 /// A user key that was unwrapped and verified. Opaque: the only way to unlock a [`Keyring`].
@@ -178,6 +196,29 @@ fn decrypt_group(key: &UserKey, group: &Group<'_>) -> GroupOutcome {
     }
 }
 
+fn compute_code(
+    plaintext: &Plaintext,
+    wall_clock: Option<&dyn WallClock>,
+) -> Result<TotpCode, TotpError> {
+    let secret = tyr_otp::parse(plaintext.expose_bytes()).map_err(|_| TotpError::Unsupported)?;
+    let now = wall_clock
+        .and_then(WallClock::unix_secs)
+        .ok_or(TotpError::Internal)?;
+    let algorithm = match secret.algorithm() {
+        tyr_otp::Algorithm::Sha1 => HmacAlgorithm::Sha1,
+        tyr_otp::Algorithm::Sha256 => HmacAlgorithm::Sha256,
+        tyr_otp::Algorithm::Sha512 => HmacAlgorithm::Sha512,
+    };
+    let digest = hmac(algorithm, secret.key(), &secret.message(now));
+    let code =
+        tyr_otp::format_code(digest.expose_bytes(), secret.output()).ok_or(TotpError::Internal)?;
+    Ok(TotpCode {
+        code,
+        period: secret.period(),
+        remaining_secs: secret.remaining_secs(now),
+    })
+}
+
 /// The agent's keyring: the custody of the user key and the idle rules. Starts locked.
 ///
 /// Every operation that reads the lock state first locks the key when the deadline has passed.
@@ -185,6 +226,7 @@ fn decrypt_group(key: &UserKey, group: &Group<'_>) -> GroupOutcome {
 pub struct Keyring {
     idle_timeout: IdleTimeout,
     clock: Arc<dyn Clock>,
+    wall_clock: Option<Arc<dyn WallClock>>,
     custody: Custody,
 }
 
@@ -203,8 +245,17 @@ impl Keyring {
         Self {
             idle_timeout,
             clock,
+            wall_clock: None,
             custody: Custody::locked(),
         }
+    }
+
+    /// Set the wall clock that `totp` reads. Without one, `totp` fails with
+    /// [`TotpError::Internal`].
+    #[must_use]
+    pub fn with_wall_clock(mut self, wall_clock: Arc<dyn WallClock>) -> Self {
+        self.wall_clock = Some(wall_clock);
+        self
     }
 
     /// Lock when the deadline has passed. Returns whether it locked.
@@ -247,6 +298,43 @@ impl Keyring {
             .iter()
             .map(|group| decrypt_group(key, group))
             .collect())
+    }
+
+    /// Use case "item TOTP code": decrypt `secret` as `decrypt` does (the unwrapped item key, or
+    /// the user key), parse it, and compute the code for the current wall-clock second. Does not
+    /// move the deadline; call [`Keyring::confirm_totp`] once the answer was encoded within the
+    /// limit. Nothing decrypted outlives the call (`TM-MEM-3`).
+    ///
+    /// # Errors
+    ///
+    /// [`Locked`] when the agent holds no key. The inner [`TotpError`] when the secret or its key
+    /// cannot be decrypted, the secret is not supported, or the clock cannot be read.
+    pub fn totp(
+        &mut self,
+        item_key: Option<&str>,
+        secret: &str,
+    ) -> Result<Result<TotpCode, TotpError>, Locked> {
+        self.expire_if_due();
+        let key = self.custody.user_key().ok_or(Locked)?;
+        let group = Group {
+            item_key,
+            items: vec![secret],
+        };
+        let plaintext = match decrypt_group(key, &group) {
+            GroupOutcome::ItemKeyFailed(error) => return Ok(Err(TotpError::ItemKey(error))),
+            GroupOutcome::Items(mut results) => match results.pop() {
+                Some(Ok(plaintext)) => plaintext,
+                Some(Err(error)) => return Ok(Err(TotpError::Secret(error))),
+                None => return Ok(Err(TotpError::Internal)),
+            },
+        };
+        let wall_clock = self.wall_clock.as_deref();
+        Ok(compute_code(&plaintext, wall_clock))
+    }
+
+    /// Restart the idle timer after a `totp` that computed a code and was answered `ok`.
+    pub fn confirm_totp(&mut self) {
+        self.confirm_decrypt();
     }
 
     /// Restart the idle timer after a `decrypt` that decrypted something and was answered `ok`.

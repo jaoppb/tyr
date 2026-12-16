@@ -5,10 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::sleep_until;
-use tyr_keyring::{Clock, Keyring};
+
+use tyr_keyring::{Clock, Keyring, WallClock};
 
 /// The production clock: the runtime's, so that tests on paused time drive it.
 pub struct TokioClock;
@@ -16,6 +18,19 @@ pub struct TokioClock;
 impl Clock for TokioClock {
     fn now(&self) -> Instant {
         tokio::time::Instant::now().into_std()
+    }
+}
+
+/// The production wall clock: the system time. Tests inject a fixed one.
+pub struct SystemWallClock;
+
+impl WallClock for SystemWallClock {
+    fn unix_secs(&self) -> Option<u64> {
+        // A clock before the epoch gives no second.
+        let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return None;
+        };
+        Some(elapsed.as_secs())
     }
 }
 

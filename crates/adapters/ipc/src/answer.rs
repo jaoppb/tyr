@@ -97,6 +97,16 @@ pub struct DecryptOk {
     pub groups: Vec<GroupAnswer>,
 }
 
+/// The `ok` payload of `totp`. The code is SECRET: it zeroizes on drop and is never printed.
+pub struct TotpOk {
+    /// The current code.
+    pub code: SecretText,
+    /// The step in seconds.
+    pub period: u32,
+    /// Seconds until the code changes, from `period` down to 1.
+    pub remaining_secs: u32,
+}
+
 /// The `ok` payload of a response.
 pub enum Payload {
     /// `{}`: `unlock` and `lock`.
@@ -109,6 +119,8 @@ pub enum Payload {
     PasswordHash(SecretText),
     /// The `decrypt` answer.
     Decrypt(DecryptOk),
+    /// The `totp` answer.
+    Totp(TotpOk),
 }
 
 impl fmt::Debug for Payload {
@@ -119,6 +131,7 @@ impl fmt::Debug for Payload {
             Self::Status(_) => "Status",
             Self::PasswordHash(_) => "PasswordHash",
             Self::Decrypt(_) => "Decrypt",
+            Self::Totp(_) => "Totp",
         })
     }
 }
@@ -177,6 +190,16 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
             line.write_all(b"{\"hash\":\"")?;
             line.write_all(hash.expose_str().as_bytes())?;
             line.write_all(b"\"}")
+        }
+        Payload::Totp(totp) => {
+            // The code is digits or characters of the Steam alphabet: no JSON escaping needed.
+            line.write_all(b"{\"code\":\"")?;
+            line.write_all(totp.code.expose_str().as_bytes())?;
+            write!(
+                line,
+                "\",\"period\":{},\"remaining_secs\":{}}}",
+                totp.period, totp.remaining_secs
+            )
         }
         Payload::Decrypt(decrypt) => {
             line.write_all(b"{\"groups\":[")?;
@@ -256,6 +279,8 @@ pub enum Expect {
     PasswordHash,
     /// The `decrypt` answer.
     Decrypt,
+    /// The `totp` answer.
+    Totp,
 }
 
 #[derive(Deserialize)]
@@ -277,6 +302,14 @@ struct Ok<T> {
 struct HashWire<'a> {
     #[serde(borrow)]
     hash: &'a str,
+}
+
+#[derive(Deserialize)]
+struct TotpWire<'a> {
+    #[serde(borrow)]
+    code: &'a str,
+    period: u32,
+    remaining_secs: u32,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +377,22 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
                 Payload::PasswordHash(SecretText::new(wire.hash.to_owned()))
             }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
+            Expect::Totp => {
+                let wire: TotpWire<'_> = payload(line)?;
+                // A step is at least a second and the remainder runs from the step down to 1.
+                if wire.code.is_empty()
+                    || wire.period == 0
+                    || wire.remaining_secs == 0
+                    || wire.remaining_secs > wire.period
+                {
+                    return Err(MalformedResponse);
+                }
+                Payload::Totp(TotpOk {
+                    code: SecretText::new(wire.code.to_owned()),
+                    period: wire.period,
+                    remaining_secs: wire.remaining_secs,
+                })
+            }
         }),
         _ => return Err(MalformedResponse),
     };
@@ -454,6 +503,58 @@ mod tests {
         let results = &back.groups[0].results;
         assert!(matches!(&results[0], ItemAnswer::Value(v) if v.expose_bytes() == b"example"));
         assert!(matches!(&results[1], ItemAnswer::Error(e) if e.code == ErrorCode::InvalidRequest));
+    }
+
+    #[test]
+    fn the_totp_answer_matches_the_contract_example() {
+        let answer = TotpOk {
+            code: SecretText::new("123456".into()),
+            period: 30,
+            remaining_secs: 17,
+        };
+        let line = encode_response(&Response::ok(Some(Id::Int(7)), Payload::Totp(answer))).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":7,"ok":{"code":"123456","period":30,"remaining_secs":17}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Totp).unwrap();
+        let Outcome::Ok(Payload::Totp(back)) = decoded.outcome else {
+            panic!("not a totp answer")
+        };
+        assert_eq!(back.code.expose_str(), "123456");
+        assert_eq!((back.period, back.remaining_secs), (30, 17));
+    }
+
+    #[test]
+    fn the_debug_of_a_totp_answer_shows_no_code() {
+        let answer = TotpOk {
+            code: SecretText::new("123456".into()),
+            period: 30,
+            remaining_secs: 17,
+        };
+        let response = Response::ok(Some(Id::Int(7)), Payload::Totp(answer));
+        let shown = format!("{response:?}");
+        assert!(!shown.contains("123456"), "{shown}");
+        assert!(shown.contains("Totp"));
+    }
+
+    #[test]
+    fn a_totp_answer_out_of_shape_is_malformed() {
+        for line in [
+            &br#"{"id":1,"ok":{"code":"1","period":0,"remaining_secs":1}}"#[..],
+            br#"{"id":1,"ok":{"code":"1","period":30,"remaining_secs":0}}"#,
+            br#"{"id":1,"ok":{"code":"1","period":30,"remaining_secs":31}}"#,
+            br#"{"id":1,"ok":{"code":"","period":30,"remaining_secs":1}}"#,
+            br#"{"id":1,"ok":{"code":1,"period":30,"remaining_secs":1}}"#,
+            br#"{"id":1,"ok":{"period":30,"remaining_secs":1}}"#,
+            br#"{"id":1,"ok":{"code":"1","period":-1,"remaining_secs":1}}"#,
+        ] {
+            assert!(
+                decode_response(line, Expect::Totp).is_err(),
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+        }
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub enum RequestKind {
     PasswordHash(PasswordHash),
     /// Decrypt a batch of cipherstrings.
     Decrypt(Decrypt),
+    /// The current code of an item's TOTP secret.
+    Totp(Totp),
     /// Any other `type` string: well formed, answered by the agent according to what it implements.
     Other(String),
 }
@@ -79,6 +81,7 @@ impl RequestKind {
             Self::Lock => "lock",
             Self::PasswordHash(_) => "password-hash",
             Self::Decrypt(_) => "decrypt",
+            Self::Totp(_) => "totp",
             Self::Other(name) => name,
         }
     }
@@ -95,6 +98,7 @@ impl fmt::Debug for RequestKind {
             Self::Lock => f.write_str("Lock"),
             Self::PasswordHash(_) => f.write_str("PasswordHash"),
             Self::Decrypt(_) => f.write_str("Decrypt"),
+            Self::Totp(_) => f.write_str("Totp"),
             Self::Other(name) => f.debug_tuple("Other").field(name).finish(),
         }
     }
@@ -142,6 +146,24 @@ pub struct PasswordHash {
     pub kdf: KdfSpec,
     /// The account email.
     pub email: String,
+}
+
+/// The `totp` request: the item's TOTP cipherstring and its wrapped item key. `Debug` shows
+/// neither (cipherstring bodies are SECRET, `threat-model.md` section 7).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Totp {
+    /// The wrapped item key; `None` means the user key.
+    pub item_key: Option<String>,
+    /// The TOTP cipherstring.
+    pub secret: String,
+}
+
+impl fmt::Debug for Totp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Totp")
+            .field("has_item_key", &self.item_key.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The `decrypt` request.
@@ -248,6 +270,12 @@ struct GroupWire {
 }
 
 #[derive(Deserialize)]
+struct TotpWire {
+    item_key: Option<String>,
+    secret: String,
+}
+
+#[derive(Deserialize)]
 struct DecryptWire {
     groups: Vec<GroupWire>,
 }
@@ -340,6 +368,13 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
                     .collect(),
             })
         }
+        "totp" => {
+            let wire: TotpWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
+            RequestKind::Totp(Totp {
+                item_key: wire.item_key,
+                secret: wire.secret,
+            })
+        }
         other => RequestKind::Other(other.to_owned()),
     };
     Ok(Request { id, kind })
@@ -393,6 +428,7 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
             encode_password_hash(&request.id, &hash.password, hash.kdf, &hash.email)
         }
         RequestKind::Decrypt(decrypt) => encode_decrypt(&request.id, &decrypt.groups),
+        RequestKind::Totp(totp) => encode_totp(&request.id, totp.item_key.as_deref(), &totp.secret),
         kind => {
             let mut line = LineBuffer::new();
             let result = (|| {
@@ -408,6 +444,32 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
             finish(result, line)
         }
     }
+}
+
+/// Encode a `totp` request. An absent item key is omitted from the line.
+///
+/// # Errors
+///
+/// [`LineTooLong`] when the line would pass the limit.
+pub fn encode_totp(
+    id: &Id,
+    item_key: Option<&str>,
+    secret: &str,
+) -> Result<LineBuffer, LineTooLong> {
+    let mut line = LineBuffer::new();
+    let result = (|| {
+        line.write_all(b"{\"id\":")?;
+        json(&mut line, id)?;
+        line.write_all(b",\"type\":\"totp\"")?;
+        if let Some(item_key) = item_key {
+            line.write_all(b",\"item_key\":")?;
+            json(&mut line, item_key)?;
+        }
+        line.write_all(b",\"secret\":")?;
+        json(&mut line, secret)?;
+        line.write_all(b"}")
+    })();
+    finish(result, line)
 }
 
 /// Encode an `unlock` request, borrowing the password.
@@ -790,6 +852,82 @@ mod tests {
                 String::from_utf8_lossy(line)
             );
         }
+    }
+
+    #[test]
+    fn totp_round_trips_and_omits_an_absent_item_key() {
+        let line = encode_totp(&Id::Int(7), None, "2.a|b|c").unwrap();
+        assert_eq!(
+            std::str::from_utf8(line.as_bytes()).unwrap(),
+            "{\"id\":7,\"type\":\"totp\",\"secret\":\"2.a|b|c\"}\n"
+        );
+        let with_key = encode_totp(&Id::Int(7), Some("2.k|k|k"), "2.a|b|c").unwrap();
+        let request = parse_request(with_key.as_bytes().trim_ascii_end()).unwrap();
+        let RequestKind::Totp(totp) = request.kind else {
+            panic!("not totp")
+        };
+        assert_eq!(totp.item_key.as_deref(), Some("2.k|k|k"));
+        assert_eq!(totp.secret, "2.a|b|c");
+        let request = parse_request(line.as_bytes().trim_ascii_end()).unwrap();
+        let RequestKind::Totp(totp) = request.kind else {
+            panic!("not totp")
+        };
+        assert_eq!(totp.item_key, None);
+        // The generic encoder gives the same line.
+        let again = encode_request(&Request {
+            id: Id::Int(7),
+            kind: RequestKind::Totp(totp),
+        })
+        .unwrap();
+        assert_eq!(again.as_bytes(), line.as_bytes());
+    }
+
+    #[test]
+    fn totp_accepts_a_null_item_key_and_the_contract_example() {
+        let line = br#"{"id": 7, "type": "totp", "item_key": null, "secret": "2.example-iv|example-ciphertext|example-mac"}"#;
+        let RequestKind::Totp(totp) = parse_request(line).unwrap().kind else {
+            panic!("not totp")
+        };
+        assert_eq!(totp.item_key, None);
+        assert_eq!(totp.secret, "2.example-iv|example-ciphertext|example-mac");
+    }
+
+    #[test]
+    fn totp_without_a_string_secret_is_invalid_with_the_id() {
+        for line in [
+            &br#"{"id":7,"type":"totp"}"#[..],
+            br#"{"id":7,"type":"totp","item_key":null}"#,
+            br#"{"id":7,"type":"totp","secret":null}"#,
+            br#"{"id":7,"type":"totp","secret":5}"#,
+            br#"{"id":7,"type":"totp","secret":["2.a|b|c"]}"#,
+            br#"{"id":7,"type":"totp","item_key":5,"secret":"2.a|b|c"}"#,
+        ] {
+            let invalid = parse_request(line).expect_err("invalid");
+            assert_eq!(
+                invalid.id,
+                Some(Id::Int(7)),
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+        }
+    }
+
+    #[test]
+    fn the_debug_of_a_totp_request_shows_no_cipherstring() {
+        let request = Request {
+            id: Id::Int(1),
+            kind: RequestKind::Totp(Totp {
+                item_key: Some("2.item-key-body|x|y".into()),
+                secret: "2.secret-body|x|y".into(),
+            }),
+        };
+        let shown = format!("{request:?} {:?}", request.kind);
+        assert!(!shown.contains("body"), "{shown}");
+        let totp = Totp {
+            item_key: None,
+            secret: "2.secret-body|x|y".into(),
+        };
+        assert!(!format!("{totp:?}").contains("body"));
     }
 
     #[test]

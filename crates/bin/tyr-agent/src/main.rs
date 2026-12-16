@@ -7,7 +7,7 @@ use std::sync::Arc;
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
-use tyr_agent_server::TokioClock;
+use tyr_agent_server::{SystemWallClock, TokioClock};
 use tyr_keyring::Keyring;
 use tyr_keyring_domain::IdleTimeout;
 
@@ -79,7 +79,8 @@ async fn run(args: Args) -> ExitCode {
     let socket = tyr_ipc::socket_path_from_env();
     let server = match tyr_agent_server::bind(
         &socket,
-        Keyring::new(args.idle_timeout, Arc::new(TokioClock)),
+        Keyring::new(args.idle_timeout, Arc::new(TokioClock))
+            .with_wall_clock(Arc::new(SystemWallClock)),
     )
     .await
     {

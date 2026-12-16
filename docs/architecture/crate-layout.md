@@ -48,8 +48,8 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | Path | Package | Kind | Side in `v0.1.0` | Purpose |
 | :-- | :-- | :-- | :-- | :-- |
 | `crates/kernel/cipherstring` | `tyr-cipherstring` | kernel | both | key-free cipherstring format: parse, validate, serialize |
-| `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | key types, KDF, user-key unwrap, decryption |
-| `crates/kernel/otp` | `tyr-otp` | kernel | CLI | TOTP code generation |
+| `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | key types, KDF, user-key unwrap, decryption, HMAC for TOTP |
+| `crates/kernel/otp` | `tyr-otp` | kernel | agent | TOTP secret parsing and code formatting (the HMAC is `tyr-crypto`'s) |
 | `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
 | `crates/identity/app` | `tyr-identity` | application | CLI | Identity use cases and ports |
 | `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model, and the zeroizing plaintext of a decrypted field |
@@ -86,8 +86,8 @@ the domain and the application crate of that context.
 | `tyr-vault-domain` | `tyr-cipherstring` |
 | `tyr-keyring-domain` | `tyr-crypto`, `tyr-cipherstring` |
 | `tyr-identity` | `tyr-identity-domain`, `tyr-cipherstring` |
-| `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring`, `tyr-otp` |
-| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring` |
+| `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring` |
+| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-prompt` | Identity |
@@ -95,12 +95,14 @@ the domain and the application crate of that context.
 | `tyr-hardening` | nothing |
 | `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
 | `tyr-agent-server` | `tyr-ipc`, Keyring, `tyr-cipherstring` |
-| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-otp` |
+| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring` |
 | `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring` |
 
-The table has 54 edges once Identity, Vault, and Keyring are expanded to both crates. The stub
-workspace of section 8 has exactly these edges, and `arch-lint graph` reported 52 edges for it
-before `tyr-hardening` (#33) added two.
+The table has 53 edges once Identity, Vault, and Keyring are expanded to both crates (#92 moved
+`tyr-otp` to the agent side: it removed `tyr-vault` to `tyr-otp` and `tyr-cli` to `tyr-otp` and added
+`tyr-keyring` to `tyr-otp`). The stub workspace of section 8 had exactly the edges of the earlier
+table, and `arch-lint graph` reported 52 edges for it before `tyr-hardening` (#33) added two; the
+stub was not re-run for the 53 edges of #92, whose rule set `just lint` checks on the repository.
 
 ### Test-only edges
 
@@ -125,7 +127,9 @@ dev-dependency rule) and the `cargo tree` gate of Gap 1 are therefore the guard.
 Durable rules:
 
 - **Nothing on the CLI side reaches `tyr-crypto`, Keyring, or `tyr-agent-server`.** The user key
-  cannot be linked into the CLI. Cargo manifests enforce it first, and `arch-lint` checks it.
+  cannot be linked into the CLI. Nothing on the CLI side reaches `tyr-otp` either, so that a TOTP
+  seed never exists there (`v0.1.0` only: revisit with `v0.4.0`). Cargo manifests enforce
+  it first, and `arch-lint` checks it.
 - **Contexts never reach each other.** Cross-context needs are ports wired by adapters or
   binaries (`bounded-contexts.md` section 2).
 - **Domain crates never reach application or adapter crates; application crates never reach
@@ -138,14 +142,14 @@ Rules that hold in `v0.1.0` only, and that the `v0.4.0` epic relaxes (sync, toke
 move into the agent):
 
 - **Nothing on the agent side reaches `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`,
-  `tyr-otp`, Identity, or Vault.** The agent has no network and no disk in `v0.1.0`.
+  Identity, or Vault.** The agent has no network and no disk in `v0.1.0`.
 
 ## 5. Process split
 
 | Side  | Crates linked in `v0.1.0` | Binary |
 | :-- | :-- | :-- |
-| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`, `tyr-otp`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
-| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
+| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
+| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-otp`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
 
 Shared by both: `tyr-cipherstring`, `tyr-ipc` and `tyr-hardening`. They are context-free; the first
 two are also key-free, and `tyr-hardening` depends on no `tyr-*` crate.
@@ -153,9 +157,10 @@ two are also key-free, and `tyr-hardening` depends on no `tyr-*` crate.
 | Rule | Class | After `v0.4.0` |
 | :-- | :-- | :-- |
 | CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | unchanged |
+| CLI side never links `tyr-otp` | `v0.1.0` only | revisited: not durable, the agent computes the code (#92) |
 | Agent side never links `tyr-api`, `tyr-store`, `tyr-prompt` | `v0.1.0` only | relaxed: the agent syncs and caches |
 | Agent side never links Identity, Vault | `v0.1.0` only | relaxed: those contexts move to the agent |
-| Agent side never links `tyr-agent-client`, `tyr-otp` | `v0.1.0` only | `tyr-agent-client` stays forbidden if the CLI is the only client; `tyr-otp` is revisited |
+| Agent side never links `tyr-agent-client` | `v0.1.0` only | stays forbidden if the CLI is the only client |
 
 If the `v0.4.0` shift is dropped, this section and the rule set need a second pass.
 
@@ -177,7 +182,9 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   primitive crates is owned by #6 (`TM-CRYPTO-1`, the closed allowlist). The rule below carries a
   provisional list taken from that allowlist's primitive rows (`pbkdf2`, `argon2`, `hkdf`, `aes`,
   `cbc`, `hmac`, `sha2`, `sha1`) and is **replaced by #6's list** when it changes. `tyr-otp` is
-  under `crates/kernel/` and may use `hmac` and `sha1` for TOTP, as the allowlist permits.
+  under `crates/kernel/` and uses no primitive crate: it parses secrets and formats codes from a
+  digest the caller supplies. The HMAC for TOTP is in `tyr-crypto`, which uses `hmac` and `sha1`
+  (HMAC-SHA1 for TOTP only, as the allowlist says).
 - **`unsafe`.** `[workspace.lints.rust] unsafe_code = "forbid"` stays for every crate but one.
   `tyr-hardening` does not inherit the workspace lints: its own `[lints]` tables repeat them with
   `unsafe_code = "deny"` and add `clippy::undocumented_unsafe_blocks = "deny"`. Exactly three call
@@ -340,7 +347,7 @@ name = "allow-dep:tyr-vault-domain"
 
 [[allow-dep]]
 from = "tyr-vault"
-to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-vault-domain", "tyr-cipherstring"]
 name = "allow-dep:tyr-vault"
 
 [[allow-dep]]
@@ -350,7 +357,7 @@ name = "allow-dep:tyr-keyring-domain"
 
 [[allow-dep]]
 from = "tyr-keyring"
-to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring"]
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp"]
 name = "allow-dep:tyr-keyring"
 
 [[allow-dep]]
@@ -390,7 +397,7 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]
@@ -490,7 +497,7 @@ a path through an alias bound by `use`). A bare crate name does not reach a scop
 | `tyr-agent` uses `tyr-api` | fires | fires `ALD011` |
 | `tyr-agent` uses `tyr-store` | fires | fires `ALD011` |
 | `tyr-agent` uses `tyr-vault` | fires | fires `ALD011` |
-| `tyr-agent` uses `tyr-otp` | fires | fires `ALD011` |
+| `tyr-cli` uses `tyr-otp` | fires | follows from the allow-list (the stub was not re-run for #92); the `cargo tree` gate of `just rust-lint` guards the manifest |
 | `tyr-vault-domain` uses `tyr-identity-domain` (context to context) | fires | fires `ALD011` |
 | `tyr-vault` uses `tyr-keyring` (application to application) | fires | fires `ALD011` |
 | `tyr-identity-domain` uses `tyr-identity` (domain to application) | fires | fires `ALD011` and `ALD009` |
