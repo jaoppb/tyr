@@ -10,8 +10,10 @@ use core::fmt;
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
 
+mod plaintext;
 mod time;
 
+pub use plaintext::Plaintext;
 pub use time::{SyncTime, SyncTimeError};
 
 /// The text is not an identifier of the schema's `uuid` form.

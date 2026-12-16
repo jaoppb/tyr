@@ -80,8 +80,9 @@ Common to every command below: exit code 0 on success; the error exit codes in
 with exit 11 or 12 when it cannot.
 
 Check order for commands that need an account (decided here): usage (2), then not logged in (3),
-then agent unavailable or mismatched (11, 12), then locked (4, or a prompt), then the
-operation's own errors. The local state is read before any socket or network use.
+then the cache (`not_synced`, 14, for the commands that read it), then agent unavailable or
+mismatched (11, 12), then locked (4, or a prompt), then the operation's own errors. The local
+state, the cache included, is read before any socket or network use.
 
 | Command | Purpose | Flags and arguments |
 | :-- | :-- | :-- |
@@ -248,12 +249,41 @@ logged in as user@example.test, 3 items, 1 folder
 
 ### 3.8 `tyr item list`
 
-- Lists login items from the cache: ID, name, username, folder, sorted by name. Items with no
-  folder show an empty folder. Needs the agent to decrypt names.
-- `--folder` keeps items in the folder with that exact, case-insensitive name or that ID. `--name`
-  keeps items with that exact, case-insensitive name.
-- An empty result is exit 0 with empty output (`[]` under `--json`).
-- Exit codes: 3, 4, 11, 12, 1. JSON: `item_list`.
+- Lists login items from the cache: ID, name, username, folder. Needs the agent to decrypt names
+  and usernames. Nothing else is decrypted: no password, TOTP seed, notes or URI is sent to the
+  agent for this command.
+- Check order, after usage: (1) the local state, before any socket use: an unsafe or unreadable
+  state is exit 1, no session is `not_logged_in` (3), no `vault.json` is `not_synced` (14); (2) the
+  agent: 11 or 12 (never started by `tyr`); (3) the key: one `status` request; when the vault is
+  locked and a prompt is possible ([section 5](#5-prompting-and-non-interactive-use)) the master
+  password is asked on the terminal and the vault is unlocked with one attempt, otherwise exit 4
+  and no `unlock` or `decrypt` request is sent; (4) the decrypt and the output. These steps run
+  also when the cache holds nothing to decrypt, so the exit code never depends on the content of
+  the vault. A `locked` answer to the `decrypt` request itself (the idle timer fired in between)
+  is exit 4 with no second prompt.
+- Fields: `username` is `null` when the item has none; `folder` is the folder's name, `null` when
+  the item has no folder, when its folder's name could not be decrypted, or when the folder is not
+  in the cache.
+- `--folder <NAME or ID>` keeps an item when its folder's ID equals the value or its folder's name
+  matches it. `--name <NAME>` keeps items whose name matches. Both sides are compared after
+  lower-casing (`str::to_lowercase`), with no trimming and no Unicode normalization. Several
+  folders with the same name: the items of all of them are kept. A value that matches nothing,
+  an empty value included, is an empty result. Items without a folder cannot be selected. Both
+  flags together keep the items that satisfy both. Each flag is given at most once. The values
+  are never echoed, logged or put in an error (`TM-LEAK-2`).
+- Order: by lower-cased name, then the name as stored, then username (none first), then ID.
+- Damaged entries: an item whose item key, name or username cannot be decrypted is left out; a
+  folder whose name cannot be decrypted is not named (its items stay listed with `folder: null`
+  and `--folder <ID>` still selects them). Exit 0 with one warning on stderr per kind, with the
+  count only: `N items could not be decrypted and were left out`, `N folders could not be
+  decrypted and were left out`. The counts are of the whole cache, before the filters. When
+  nothing could be decrypted at all (typically the agent holds another account's key) the
+  command is exit 1 `internal` with an empty stdout.
+- An empty result is exit 0: `[]` and a newline under `--json`, nothing at all in human mode.
+- Human output: one line per item, no header, no padding, no colour, columns separated by two
+  spaces: `<id>  <name>  <username>  <folder>`; a missing username or folder is an empty column.
+  Every control character of a value is printed as `?`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 130, 2, 1. JSON: `item_list`.
 
 ```console
 $ tyr item list --folder example-folder
@@ -281,8 +311,14 @@ $ tyr item list --folder example-folder
 
 ### 3.11 `tyr folder list`
 
-- Lists folders: ID and name, sorted by name (decided here). Needs the agent to decrypt names.
-- Exit codes: 3, 4, 11, 12, 1. JSON: `folder_list`.
+- Lists folders: ID and name. Needs the agent to decrypt names. The check order is the one of
+  [section 3.8](#38-tyr-item-list), and it runs also when there are no folders.
+- Order: by lower-cased name, then the name as stored, then ID. Folders are listed even when they
+  hold no item. A folder whose name cannot be decrypted is left out with the warning of 3.8; when
+  nothing could be decrypted the command is exit 1 `internal`.
+- Human output: `<id>  <name>`, one line per folder, control characters printed as `?`. An empty
+  result is `[]` under `--json` and nothing in human mode.
+- Exit codes: 3, 4, 5, 11, 12, 14, 130, 2, 1. JSON: `folder_list`.
 
 ## 4. Starting the agent
 
@@ -364,7 +400,9 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
 - A prompt is possible when a controlling terminal can be opened and `--no-prompt` is absent.
 - A read command (`item list`, `item get`, `item totp`, `folder list`) on a locked vault prompts for
   the master password, unlocks, and continues when a prompt is possible. Otherwise it fails with
-  exit 4. Read commands have no `--password-stdin`. `folder list` is covered here too (decided
+  exit 4. The prompt comes after the state, cache and agent checks, and fails like `vault unlock`:
+  a wrong password is exit 5, Ctrl-C is 130 and an over-long line is 2. Read commands have no
+  `--password-stdin`. `folder list` is covered here too (decided
   here), because it decrypts folder names.
 - A command that needs input it cannot get (`auth login` or `vault unlock` without a terminal and
   without `--password-stdin`, or `--email` on a first login) fails with exit 10.
@@ -417,7 +455,7 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
   | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` |
   | `folder list` | `folder_list`: array of `id`, `name` |
-  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 13, or 130 for `cancelled`), and `candidates` |
+  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 14, or 130 for `cancelled`), and `candidates` |
 
 - Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
   RFC 3339 in UTC.
@@ -429,7 +467,7 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
 
 - stdout carries only the requested data. Prompts, warnings, and errors go to stderr. Nothing SECRET
   goes to stderr (`TM-LEAK-6`). A decrypted value reaches stdout only from a command whose purpose
-  is to print it: `item get` and `item totp`.
+  is to print it: `item list` and `folder list` (names and usernames), `item get` and `item totp`.
 
 - Colour only when stdout is a terminal, and never when `NO_COLOR` is set (<https://no-color.org>).
   No pager.
@@ -474,6 +512,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
 | 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
+| 14 | Vault not synced | `not_synced` | `item list`, `folder list` (and `item get`, `item totp`) when logged in and `vault.json` is absent |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
@@ -482,7 +521,7 @@ Mapping of the agent error codes (`ipc-contract.md` section 7) to this table:
 
 | Agent code | Exit | `code` |
 | :-- | --: | :-- |
-| `locked` | 4 | `vault_locked`, after the prompt path of section 5 fails or is not possible |
+| `locked` | 4 | `vault_locked`, after the prompt path of section 5 fails or is not possible; also from `decrypt` after the key probe (no second prompt) |
 | `wrong_password` | 5 | `wrong_password` |
 | `unsupported` (unknown KDF) | 1 | `unsupported` |
 | `invalid_request` | 1 | `internal` |
@@ -511,6 +550,7 @@ The cases the issue names:
 | Input line too long | 2 | `tyr: the input line is too long.` |
 | First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
 | Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
+| Vault not synced | 14 | `tyr: the vault has not been synced. Run: tyr vault sync` |
 | Empty result | 0 | none: `item list` prints nothing (`[]` under `--json`) |
 | No match | 8 | `tyr: no item matches. Run: tyr item list` |
 | Ambiguous result | 9 | see [section 6](#6-item-selection-and-ambiguity) |
@@ -518,14 +558,16 @@ The cases the issue names:
 | Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
 | Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
 
-Three messages are `internal` with exit 1: the two of the local state (`local-state.md`) and the
-refusal to run without disabled core dumps (`TM-MEM-11`):
+Four messages are `internal` with exit 1: the two of the local state (`local-state.md`), the
+refusal to run without disabled core dumps (`TM-MEM-11`) and a vault nothing of which could be
+decrypted:
 
 | Case | Message (human mode) |
 | :-- | :-- |
 | Unsafe state | `tyr: the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.` |
 | Unreadable state | `tyr: the tyr state is unreadable. Remove the state directory and log in again.` |
 | Core dumps cannot be disabled | `tyr: cannot disable core dumps` |
+| Nothing decrypted | `tyr: the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock` |
 
 Message rules:
 
@@ -543,6 +585,7 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 
 - Only `auth login` and `vault sync` use the network.
 - `item` and `folder` commands read the local cache, never sync on their own, and work offline.
+  There is no staleness check: whatever the cache holds is listed. No cache is exit 14.
 - `vault sync` refreshes the access token silently. A rejected refresh token is exit 6, and the
   cache stays readable until `auth logout`.
 - A failed sync leaves the previous cache untouched: the cache is replaced by one atomic rename

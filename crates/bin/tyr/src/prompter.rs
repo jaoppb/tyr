@@ -27,6 +27,13 @@ impl Prompter {
     }
 }
 
+impl Prompter {
+    /// Whether a prompt can be shown: not when the input is [`NoPrompt`].
+    pub const fn can_prompt(&self) -> bool {
+        !matches!(self, Self::None(_))
+    }
+}
+
 impl CredentialPrompt for Prompter {
     fn email(&mut self) -> Result<String, PromptError> {
         match self {

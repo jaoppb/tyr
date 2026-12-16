@@ -153,3 +153,50 @@ fn debug_shows_identifiers_and_counts_only() {
     }
     assert!(!text.contains("CipherString"), "{text}");
 }
+
+mod plaintext {
+    use core::fmt::{Debug, Display};
+    use core::marker::PhantomData;
+
+    use tyr_vault_domain::Plaintext;
+    use zeroize::ZeroizeOnDrop;
+
+    macro_rules! implements {
+        ($type:ty, $trait:path) => {{
+            #[allow(dead_code, reason = "the fallback is only read through its constant")]
+            trait Fallback {
+                const YES: bool = false;
+            }
+            impl<T> Fallback for T {}
+            struct Probe<T>(PhantomData<T>);
+            #[allow(dead_code, reason = "the probe is only read through its constant")]
+            impl<T: $trait> Probe<T> {
+                const YES: bool = true;
+            }
+            Probe::<$type>::YES
+        }};
+    }
+
+    // `TM-MEM-8`, checked at compile time.
+    const _: () = {
+        assert!(implements!(Plaintext, ZeroizeOnDrop));
+        assert!(!implements!(Plaintext, Clone));
+        assert!(!implements!(Plaintext, Debug));
+        assert!(!implements!(Plaintext, Display));
+        assert!(implements!(String, Clone));
+    };
+
+    #[test]
+    fn it_exposes_its_bytes() {
+        let plain = Plaintext::new(b"example-value".to_vec());
+        assert_eq!(plain.expose_bytes(), b"example-value");
+        assert_eq!(plain.as_utf8(), Some("example-value"));
+    }
+
+    #[test]
+    fn it_rejects_what_is_not_utf8() {
+        let plain = Plaintext::new(vec![0xff, 0xfe, 0x41]);
+        assert_eq!(plain.as_utf8(), None);
+        assert_eq!(plain.expose_bytes(), &[0xff, 0xfe, 0x41]);
+    }
+}

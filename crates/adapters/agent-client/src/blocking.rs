@@ -1,16 +1,20 @@
 //! A blocking handle on the agent for the CLI's blocking ports: it owns a current-thread runtime
-//! and an [`Agent`], and implements Identity's key-handover and password-hash ports.
+//! and an [`Agent`], and implements Identity's key-handover and password-hash ports and Vault's
+//! decrypt port.
 
 use std::path::Path;
 
 use tokio::runtime::{Builder, Runtime};
+use tyr_cipherstring::CipherString;
 use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
 use tyr_identity_domain::{
     Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
 };
-use tyr_ipc::{ErrorCode, KdfSpec, SecretBytes};
+use tyr_ipc::{DecryptGroup as WireGroup, ErrorCode, ItemAnswer, KdfSpec, SecretBytes};
+use tyr_vault::{DecryptError, DecryptGroup, Decryptor, FieldError};
+use tyr_vault_domain::Plaintext;
 
-use crate::{Agent, ConnectError, RequestError};
+use crate::{Agent, AgentStatus, ConnectError, RequestError};
 
 /// A connected agent that blocks the calling thread on every request.
 pub struct BlockingAgent {
@@ -33,6 +37,15 @@ impl BlockingAgent {
             .map_err(|_| ConnectError::Protocol("cannot start the async runtime"))?;
         let agent = runtime.block_on(Agent::connect(socket))?;
         Ok(Self { agent, runtime })
+    }
+
+    /// Ask for the agent's state. It does not restart the agent's idle timer.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`], as [`Agent::status`].
+    pub fn status(&mut self) -> Result<AgentStatus, RequestError> {
+        self.runtime.block_on(self.agent.status())
     }
 }
 
@@ -119,6 +132,52 @@ const fn custody_error(error: &RequestError) -> CustodyError {
         } => CustodyError::Unsupported,
         RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
             CustodyError::Failed
+        }
+    }
+}
+
+impl Decryptor for BlockingAgent {
+    fn decrypt(
+        &mut self,
+        groups: &[DecryptGroup<'_>],
+    ) -> Result<Vec<Vec<Result<Plaintext, FieldError>>>, DecryptError> {
+        let wire: Vec<WireGroup> = groups
+            .iter()
+            .map(|group| WireGroup {
+                item_key: group.item_key.map(CipherString::to_wire),
+                items: group.fields.iter().map(|field| field.to_wire()).collect(),
+            })
+            .collect();
+        let answers = self
+            .runtime
+            .block_on(self.agent.decrypt(&wire))
+            .map_err(|error| decrypt_error(&error))?;
+        Ok(answers
+            .into_iter()
+            .map(|group| {
+                group
+                    .into_iter()
+                    .map(|answer| match answer {
+                        ItemAnswer::Value(bytes) => {
+                            Ok(Plaintext::new(bytes.expose_bytes().to_vec()))
+                        }
+                        ItemAnswer::Error(_) => Err(FieldError),
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+}
+
+const fn decrypt_error(error: &RequestError) -> DecryptError {
+    match error {
+        RequestError::Agent {
+            code: ErrorCode::Locked,
+            ..
+        } => DecryptError::Locked,
+        RequestError::Timeout | RequestError::Closed => DecryptError::Unavailable,
+        RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
+            DecryptError::Failed
         }
     }
 }

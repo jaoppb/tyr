@@ -19,7 +19,7 @@ use tyr_identity::{
     CustodyError, PromptError, RefreshError, ServerError, SignInError, SignOutError, StateError,
     UnlockError,
 };
-use tyr_vault::{StoreError, SyncError};
+use tyr_vault::{ListError, LoadError, StoreError, SyncError};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,11 +65,13 @@ pub enum ErrorCode {
     RateLimited,
     /// The user cancelled at a prompt (Ctrl-C).
     Cancelled,
+    /// The vault was never synced: there is no cache.
+    NotSynced,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -90,6 +92,7 @@ impl ErrorCode {
         Self::FieldAbsent,
         Self::RateLimited,
         Self::Cancelled,
+        Self::NotSynced,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -109,6 +112,7 @@ impl ErrorCode {
             Self::AgentUnavailable => 11,
             Self::AgentVersionMismatch => 12,
             Self::FieldAbsent => 13,
+            Self::NotSynced => 14,
             Self::Cancelled => 130,
         }
     }
@@ -219,6 +223,10 @@ fixed! {
     sync_rate_limited => RateLimited, "the server is limiting requests. Wait a minute, then run: tyr vault sync";
     /// The user cancelled at a prompt.
     cancelled => Cancelled, "cancelled.";
+    /// The vault was never synced: there is no cache.
+    not_synced => NotSynced, "the vault has not been synced. Run: tyr vault sync";
+    /// A vault nothing of which could be decrypted with the key the agent holds.
+    undecryptable => Internal, "the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock";
     /// A line typed or piped is longer than the limit.
     input_too_long => Usage, "the input line is too long.";
     /// `--server` is not an accepted URL.
@@ -485,6 +493,26 @@ pub fn from_store_error(error: StoreError) -> CliError {
         StoreError::Unsafe => CliError::state_unsafe(),
         StoreError::Unreadable => CliError::state_unreadable(),
         StoreError::Io => CliError::internal(),
+    }
+}
+
+/// Map a failure to load the cache to an error. The cause is never forwarded (`TM-LEAK-2`).
+#[must_use]
+pub fn from_load_error(error: LoadError) -> CliError {
+    match error {
+        LoadError::NotSynced => CliError::not_synced(),
+        LoadError::Store(error) => from_store_error(error),
+    }
+}
+
+/// Map a failed list to an error. Nothing the agent said is forwarded (`TM-LEAK-3`).
+#[must_use]
+pub fn from_list_error(error: ListError) -> CliError {
+    match error {
+        ListError::Locked => CliError::vault_locked(),
+        ListError::Unavailable => CliError::agent_unavailable(),
+        ListError::Failed => CliError::internal(),
+        ListError::Undecryptable => CliError::undecryptable(),
     }
 }
 

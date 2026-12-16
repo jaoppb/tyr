@@ -1,9 +1,21 @@
-//! The check order of `cli-surface.md` section 3 after usage (which clap settles first): an
-//! account, then the agent, then the key.
+//! The check order of `cli-surface.md` section 3 after usage (which clap settles first): the
+//! local state (an account, and for the read commands the cache), then the agent, then the key.
 
-use tyr_identity::LocalState;
+use std::io::Write;
 
-use crate::error::{CliError, from_state_error};
+use tyr_agent_client::{BlockingAgent, RequestError};
+use tyr_identity::{CredentialPrompt, KeyCustody, LocalState, account_status, unlock};
+use tyr_ipc::LockState;
+use tyr_store::StateDir;
+use tyr_vault::load_snapshot;
+use tyr_vault_domain::Snapshot;
+
+use crate::error::{
+    CliError, from_load_error, from_request_error, from_state_error, from_unlock_error,
+};
+use crate::globals::Globals;
+use crate::lock::connect;
+use crate::prompter::Prompter;
 
 /// What a command needs before it runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -18,11 +30,12 @@ pub struct Needs {
 
 /// The checks. Each returns the error the command reports when it fails.
 pub trait Probes {
-    /// Is there a logged-in account?
+    /// Is the local state usable? Is there a logged-in account, and for a read command a cache?
     ///
     /// # Errors
     ///
-    /// `not_logged_in` when there is none.
+    /// The state errors, `not_logged_in` when there is no account, `not_synced` when a read
+    /// command finds no cache.
     fn account(&mut self) -> Result<(), CliError>;
 
     /// Is the agent reachable and compatible?
@@ -40,7 +53,8 @@ pub trait Probes {
     fn key(&mut self) -> Result<(), CliError>;
 }
 
-/// Run the needed probes in the order account, agent, key; stop at the first failure.
+/// Run the needed probes in the order account (the local state), agent, key; stop at the first
+/// failure.
 ///
 /// # Errors
 ///
@@ -58,10 +72,10 @@ pub fn run(needs: Needs, probes: &mut impl Probes) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The probes backed by what exists today.
+/// The probes of a command that needs an account only (`vault sync`).
 ///
-/// The account probe reads the local state. The agent and key probes are not implemented yet and
-/// fail as `internal`; no command needs them so far, so [`Needs`] never asks for them.
+/// The account probe reads the session. The agent and key probes fail as `internal`: such a
+/// command never asks for them. The read commands use [`ReadProbes`].
 #[derive(Debug)]
 pub struct StateProbes<'a, S> {
     state: &'a S,
@@ -89,5 +103,110 @@ impl<S: LocalState> Probes for StateProbes<'_, S> {
 
     fn key(&mut self) -> Result<(), CliError> {
         Err(CliError::internal())
+    }
+}
+
+/// What the key probe asks the agent.
+pub trait LockQuery {
+    /// Whether the agent holds the key. Does not restart the agent's idle timer.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`] when the agent cannot answer.
+    fn lock_state(&mut self) -> Result<LockState, RequestError>;
+}
+
+impl LockQuery for BlockingAgent {
+    fn lock_state(&mut self) -> Result<LockState, RequestError> {
+        self.status().map(|status| status.state)
+    }
+}
+
+/// The key probe (`cli-surface.md` section 3.8, step 3).
+///
+/// One `status` request. Unlocked: done. Locked and `prompt_possible`: ask for the master password and unlock on the same connection,
+/// one attempt. Locked and no prompt: `vault_locked`, and nothing is asked or sent.
+///
+/// # Errors
+///
+/// `vault_locked` (no prompt), the prompt and custody errors as for `vault unlock`
+/// (`wrong_password`, `cancelled`, `usage`, `unsupported`, `agent_unavailable`, `internal`) and
+/// the request errors of the `status` request.
+pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
+    agent: &mut A,
+    state: &impl LocalState,
+    prompt: &mut impl CredentialPrompt,
+    prompt_possible: bool,
+) -> Result<(), CliError> {
+    match agent.lock_state().map_err(|error| {
+        tracing::debug!(%error, "status failed");
+        from_request_error(&error)
+    })? {
+        LockState::Unlocked => Ok(()),
+        LockState::Locked if !prompt_possible => Err(CliError::vault_locked()),
+        LockState::Locked => unlock(state, agent, prompt).map_err(|error| {
+            tracing::debug!(%error, "unlock failed");
+            from_unlock_error(error)
+        }),
+    }
+}
+
+/// The probes of the read commands (`item list`, `folder list`, and the commands of #38).
+///
+/// The account probe is the local state step: the state, the account and the session, then the
+/// whole cache through [`load_snapshot`], all before any socket use. The agent probe connects
+/// (never starts the agent) and keeps the connection; the key probe is [`ensure_unlocked`] with
+/// the terminal prompt. After a successful [`run`], [`ReadProbes::finish`] yields what the
+/// command works on.
+pub struct ReadProbes<'a, E> {
+    state: &'a StateDir,
+    globals: Globals,
+    stderr: &'a mut E,
+    snapshot: Option<Snapshot>,
+    agent: Option<BlockingAgent>,
+}
+
+impl<'a, E: Write> ReadProbes<'a, E> {
+    /// Probes over `state`, warning on `stderr` when the socket location is unsafe.
+    pub const fn new(state: &'a StateDir, globals: Globals, stderr: &'a mut E) -> Self {
+        Self {
+            state,
+            globals,
+            stderr,
+            snapshot: None,
+            agent: None,
+        }
+    }
+
+    /// The cache and the connected agent, when every probe passed.
+    #[must_use]
+    pub fn finish(self) -> Option<(Snapshot, BlockingAgent)> {
+        self.snapshot.zip(self.agent)
+    }
+}
+
+impl<E: Write> Probes for ReadProbes<'_, E> {
+    fn account(&mut self) -> Result<(), CliError> {
+        // A session without an account is unreadable, so this is not the session-only probe.
+        if !account_status(self.state)
+            .map_err(from_state_error)?
+            .logged_in
+        {
+            return Err(CliError::not_logged_in());
+        }
+        self.snapshot = Some(load_snapshot(self.state).map_err(from_load_error)?);
+        Ok(())
+    }
+
+    fn agent(&mut self) -> Result<(), CliError> {
+        self.agent = Some(connect(self.globals, self.stderr)?);
+        Ok(())
+    }
+
+    fn key(&mut self) -> Result<(), CliError> {
+        let agent = self.agent.as_mut().ok_or_else(CliError::internal)?;
+        let mut prompt = Prompter::choose(self.globals, false);
+        let possible = prompt.can_prompt();
+        ensure_unlocked(agent, self.state, &mut prompt, possible)
     }
 }

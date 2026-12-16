@@ -6,6 +6,9 @@
 //! - [`assert_valid`] validates a document against a `$defs` entry of the output schema, and
 //!   [`example`] reads `docs/architecture/cli-examples/<name>.json`.
 //! - [`error_of`] and [`assert_error`] read the error document, the last line of stderr.
+//! - [`vector_snapshot`] builds a cache from the cipherstrings of a `vectors.json` account, and
+//!   [`StateHome::seed_snapshot`] saves it through the store.
+//! - [`fake_agent_reading`] serves an unlocked `status` and a scripted `decrypt` answer.
 //! - [`fake_agent`] serves the `tyr-ipc` handshake and a `status` answer on a scratch socket;
 //!   [`fake_agent_locking`] also answers `lock`, or fails it.
 //!
@@ -19,6 +22,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -36,6 +40,8 @@ use tyr_keyring::Keyring;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::StateDir;
+use tyr_vault::SnapshotStore;
+use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 
@@ -483,4 +489,157 @@ fn session(token: &str) -> Session {
         },
         protected_key: PROTECTED_KEY.parse::<ProtectedUserKey>().unwrap(),
     }
+}
+
+/// The folder of [`vector_snapshot`].
+pub const FOLDER_ID: &str = "f0000001-4f50-4a61-8b72-93a4b5c6d7e8";
+/// The item with an item key, in [`FOLDER_ID`].
+pub const ITEM_A_ID: &str = "10000001-4f50-4a61-8b72-93a4b5c6d7e8";
+/// The item without an item key and without a folder.
+pub const ITEM_B_ID: &str = "10000002-4f50-4a61-8b72-93a4b5c6d7e8";
+
+fn revision() -> RevisionDate {
+    RevisionDate::parse("2026-01-15T10:30:00Z").unwrap()
+}
+
+/// A folder with the id `id` and the cipherstring `name`.
+pub fn folder(id: &str, name: &str) -> Folder {
+    Folder {
+        id: FolderId::parse(id).unwrap(),
+        name: name.parse().unwrap(),
+        revision_date: revision(),
+    }
+}
+
+/// A login item with every field of the account's item, so that a test can see none of them leave
+/// the process. `username` and `folder` are as given.
+pub fn item(
+    id: &str,
+    vector: &VectorAccount,
+    name: &str,
+    username: Option<&str>,
+    folder: Option<&str>,
+    keyed: bool,
+) -> LoginItem {
+    let field = |wanted: &str| {
+        vector
+            .item_fields
+            .iter()
+            .find(|f| f.0 == wanted)
+            .unwrap()
+            .1
+            .parse()
+            .unwrap()
+    };
+    LoginItem {
+        id: ItemId::parse(id).unwrap(),
+        folder_id: folder.map(|f| FolderId::parse(f).unwrap()),
+        revision_date: revision(),
+        item_key: keyed.then(|| vector.wrapped_item_key.parse().unwrap()),
+        name: name.parse().unwrap(),
+        notes: Some(field("notes")),
+        username: username.map(|u| u.parse().unwrap()),
+        password: Some(field("password")),
+        totp: Some(field("totp_secret")),
+        uris: vec![field("uri")],
+    }
+}
+
+/// The cache of a vector account: one folder (the folder-name vector) and two items. Item A has
+/// the item key, the name and username vectors and is in the folder; item B has no item key, no
+/// folder and no username, and its name is the folder-name vector (a user-key cipherstring).
+pub fn vector_snapshot(vector: &VectorAccount) -> Snapshot {
+    let field = |wanted: &str| {
+        vector
+            .item_fields
+            .iter()
+            .find(|f| f.0 == wanted)
+            .unwrap()
+            .1
+            .clone()
+    };
+    Snapshot {
+        synced_at: SyncTime::from_unix_secs(1_700_000_000).unwrap(),
+        folders: vec![folder(FOLDER_ID, &vector.folder_cipher)],
+        items: vec![
+            item(
+                ITEM_A_ID,
+                vector,
+                &field("name"),
+                Some(&field("username")),
+                Some(FOLDER_ID),
+                true,
+            ),
+            item(ITEM_B_ID, vector, &vector.folder_cipher, None, None, false),
+        ],
+    }
+}
+
+/// The plaintext of the vector's item field `wanted`.
+pub fn plain(vector: &VectorAccount, wanted: &str) -> String {
+    vector
+        .item_fields
+        .iter()
+        .find(|f| f.0 == wanted)
+        .unwrap()
+        .2
+        .clone()
+}
+
+impl StateHome {
+    /// Save `snapshot` as `vault.json`, through the store.
+    pub fn seed_snapshot(&self, snapshot: &Snapshot) {
+        self.ensure_dir();
+        self.store().save(snapshot).unwrap();
+    }
+}
+
+/// What the scripted reading agent answers to `decrypt`.
+#[derive(Debug, Clone, Copy)]
+pub enum OnDecrypt {
+    /// Answer an error with this code.
+    Error(&'static str),
+    /// Close the connection without answering.
+    Close,
+}
+
+/// A fake agent speaking protocol 1 on `dir/agent.sock` that answers `status` as `state`
+/// (`"locked"` or `"unlocked"`) and `decrypt` as `on_decrypt` says. It records the type of every
+/// request after `hello`, in order.
+pub fn fake_agent_reading(
+    dir: &Path,
+    state: &'static str,
+    on_decrypt: OnDecrypt,
+) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            line.clear();
+            let id = request["id"].clone();
+            let kind = request["type"].as_str().unwrap().to_owned();
+            if kind != "hello" {
+                log.lock().unwrap().push(kind.clone());
+            }
+            let answer = match kind.as_str() {
+                "hello" => json!({"id": id, "ok": {
+                    "protocol": 1, "build": "0.0.0", "capabilities": []}}),
+                "decrypt" => match on_decrypt {
+                    OnDecrypt::Close => return,
+                    OnDecrypt::Error(code) => {
+                        json!({"id": id, "error": {"code": code, "message": "m"}})
+                    }
+                },
+                _ => json!({"id": id, "ok": {"state": state, "idle_timeout_secs": 900}}),
+            };
+            writeln!(writer, "{answer}").unwrap();
+        }
+    });
+    (handle, seen)
 }

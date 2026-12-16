@@ -205,3 +205,49 @@ fn the_hash_and_the_unlock_carry_the_password_the_kdf_and_the_key() {
     assert_eq!(seen[2]["kdf"], json!({"kind": "unknown", "params": {}}));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn decrypt_sends_the_wire_text_and_maps_the_agents_answers() {
+    use tyr_cipherstring::CipherString;
+    use tyr_vault::{DecryptError, DecryptGroup, Decryptor};
+
+    let dir = scratch();
+    let agent = recording(
+        &dir,
+        vec![
+            json!({"ok": {"groups": [{"results": [{"value": "ZXhhbXBsZQ=="}, {"error": {"code": "internal", "message": "m"}}]}]}}),
+            json!({"error": {"code": "locked", "message": "m"}}),
+            json!({"error": {"code": "too_large", "message": "m"}}),
+            json!({"ok": {}}),
+        ],
+    );
+    let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
+    let a: CipherString = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        .parse()
+        .unwrap();
+    let groups = vec![DecryptGroup {
+        item_key: None,
+        fields: vec![&a, &a],
+    }];
+    let results = blocking.decrypt(&groups).unwrap();
+    assert_eq!(results[0][0].as_ref().unwrap().as_utf8(), Some("example"));
+    assert!(results[0][1].is_err());
+    assert_eq!(
+        blocking.decrypt(&groups).err().unwrap(),
+        DecryptError::Locked
+    );
+    assert_eq!(
+        blocking.decrypt(&groups).err().unwrap(),
+        DecryptError::Failed
+    );
+    // An answer of the wrong kind is a protocol failure.
+    assert_eq!(
+        blocking.decrypt(&groups).err().unwrap(),
+        DecryptError::Failed
+    );
+    let seen = agent.join().unwrap();
+    assert_eq!(seen[0]["type"], "decrypt");
+    assert_eq!(seen[0]["groups"][0]["items"][0], a.to_wire());
+    assert_eq!(seen[0]["groups"][0]["items"].as_array().unwrap().len(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}

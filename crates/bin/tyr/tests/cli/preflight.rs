@@ -1,7 +1,16 @@
 //! The check order of `cli-surface.md` section 3: account, then agent, then key.
 
+use tyr_agent_client::RequestError;
 use tyr_cli::error::{CliError, ErrorCode};
-use tyr_cli::preflight::{Needs, Probes, run};
+use tyr_cli::preflight::{LockQuery, Needs, Probes, ensure_unlocked, run};
+use tyr_identity::{
+    CredentialPrompt, CustodyError, KeyCustody, LocalState, PromptError, StateError,
+};
+use tyr_identity_domain::{
+    Account, DeviceId, Email, KdfParams, MasterPassword, ProtectedUserKey, RefreshToken, ServerUrl,
+    Session, TotpCode,
+};
+use tyr_ipc::{ErrorCode as AgentCode, LockState};
 
 #[derive(Default)]
 struct Recorder {
@@ -78,4 +87,184 @@ fn a_need_that_is_not_set_is_never_probed() {
     let mut probes = Recorder::default();
     run(Needs::default(), &mut probes).unwrap();
     assert_eq!(probes.calls, [] as [&str; 0]);
+}
+
+// The key probe, driven by fakes.
+
+const KEY: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+struct Fixed;
+
+impl LocalState for Fixed {
+    fn load_account(&self) -> Result<Option<Account>, StateError> {
+        Ok(Some(Account {
+            server: ServerUrl::parse("https://vault.example.test").unwrap(),
+            email: Email::parse("user@example.test").unwrap(),
+            device_id: DeviceId::parse("0a1b2c3d-0000-4000-8000-0123456789ab").unwrap(),
+            ca_file: None,
+        }))
+    }
+    fn load_session(&self) -> Result<Option<Session>, StateError> {
+        Ok(Some(Session {
+            refresh_token: RefreshToken::new("sentinel".to_owned()),
+            kdf: KdfParams::Pbkdf2 { iterations: 1 },
+            protected_key: KEY.parse::<ProtectedUserKey>().unwrap(),
+        }))
+    }
+    fn save_account(&mut self, _: &Account) -> Result<(), StateError> {
+        unreachable!()
+    }
+    fn save_session(&mut self, _: &Session) -> Result<(), StateError> {
+        unreachable!()
+    }
+    fn delete_session(&mut self) -> Result<(), StateError> {
+        unreachable!()
+    }
+}
+
+struct FakeAgent {
+    state: Option<Result<LockState, fn() -> RequestError>>,
+    unlock: Result<(), CustodyError>,
+    unlocks: Vec<Vec<u8>>,
+}
+
+impl FakeAgent {
+    fn new(state: LockState) -> Self {
+        Self {
+            state: Some(Ok(state)),
+            unlock: Ok(()),
+            unlocks: Vec::new(),
+        }
+    }
+}
+
+impl LockQuery for FakeAgent {
+    fn lock_state(&mut self) -> Result<LockState, RequestError> {
+        match self.state.take().unwrap() {
+            Ok(state) => Ok(state),
+            Err(error) => Err(error()),
+        }
+    }
+}
+
+impl KeyCustody for FakeAgent {
+    fn unlock(
+        &mut self,
+        password: &MasterPassword,
+        _: &Email,
+        _: &KdfParams,
+        _: &ProtectedUserKey,
+    ) -> Result<(), CustodyError> {
+        self.unlocks.push(password.expose_bytes().to_vec());
+        self.unlock
+    }
+    fn lock(&mut self) -> Result<(), CustodyError> {
+        unreachable!()
+    }
+}
+
+struct Asker {
+    answer: Result<Vec<u8>, PromptError>,
+    asked: usize,
+}
+
+impl Asker {
+    fn typing(password: &[u8]) -> Self {
+        Self {
+            answer: Ok(password.to_vec()),
+            asked: 0,
+        }
+    }
+}
+
+impl CredentialPrompt for Asker {
+    fn email(&mut self) -> Result<String, PromptError> {
+        unreachable!()
+    }
+    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+        self.asked += 1;
+        self.answer.clone().map(MasterPassword::new)
+    }
+    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn an_unlocked_agent_asks_nothing() {
+    for possible in [true, false] {
+        let mut agent = FakeAgent::new(LockState::Unlocked);
+        let mut asker = Asker::typing(b"x");
+        ensure_unlocked(&mut agent, &Fixed, &mut asker, possible).unwrap();
+        assert_eq!(asker.asked, 0);
+        assert_eq!(agent.unlocks.len(), 0);
+    }
+}
+
+#[test]
+fn a_locked_agent_with_a_prompt_asks_once_and_hands_the_password_over() {
+    let mut agent = FakeAgent::new(LockState::Locked);
+    let mut asker = Asker::typing(b"synthetic-password");
+    ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap();
+    assert_eq!(asker.asked, 1);
+    assert_eq!(agent.unlocks, [b"synthetic-password".to_vec()]);
+}
+
+#[test]
+fn a_locked_agent_without_a_prompt_is_exit_4_and_nothing_is_asked_or_sent() {
+    let mut agent = FakeAgent::new(LockState::Locked);
+    let mut asker = Asker::typing(b"x");
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, false).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::VaultLocked);
+    assert_eq!(error.exit_code(), 4);
+    assert_eq!(asker.asked, 0);
+    assert_eq!(agent.unlocks.len(), 0);
+}
+
+#[test]
+fn prompt_and_custody_failures_map_to_their_exits() {
+    for (prompt, custody, exit) in [
+        (Ok(b"x".to_vec()), Err(CustodyError::WrongPassword), 5),
+        (Err(PromptError::Cancelled), Ok(()), 130),
+        (Err(PromptError::TooLong), Ok(()), 2),
+        (Err(PromptError::Failed), Ok(()), 1),
+        (Ok(b"x".to_vec()), Err(CustodyError::Unsupported), 1),
+        (Ok(b"x".to_vec()), Err(CustodyError::Failed), 1),
+        (Ok(b"x".to_vec()), Err(CustodyError::Unavailable), 11),
+    ] {
+        let mut agent = FakeAgent::new(LockState::Locked);
+        agent.unlock = custody;
+        let mut asker = Asker {
+            answer: prompt,
+            asked: 0,
+        };
+        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        assert_eq!(error.exit_code(), exit, "{error:?}");
+        // One attempt, never a retry.
+        assert_eq!(asker.asked, 1);
+        assert!(agent.unlocks.len() <= 1);
+    }
+}
+
+#[test]
+fn a_failed_status_request_maps_through_the_request_error() {
+    for (error, exit) in [
+        ((|| RequestError::Timeout) as fn() -> RequestError, 11),
+        (|| RequestError::Closed, 11),
+        (|| RequestError::Protocol("x"), 1),
+        (
+            || RequestError::Agent {
+                code: AgentCode::Internal,
+                message: "m".to_owned(),
+            },
+            1,
+        ),
+    ] {
+        let mut agent = FakeAgent::new(LockState::Locked);
+        agent.state = Some(Err(error));
+        let mut asker = Asker::typing(b"x");
+        let failed = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        assert_eq!(failed.exit_code(), exit);
+        assert_eq!(asker.asked, 0);
+    }
 }

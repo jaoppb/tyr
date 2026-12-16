@@ -13,9 +13,12 @@ workspace = true
 [dependencies]
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+tyr-cipherstring.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true
 tyr-ipc.workspace = true
+tyr-vault.workspace = true
+tyr-vault-domain.workspace = true
 
 [dev-dependencies]
 base64ct.workspace = true

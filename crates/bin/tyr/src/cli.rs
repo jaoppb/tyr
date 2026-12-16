@@ -9,6 +9,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
+use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
 use crate::status::vault_status;
 use crate::usage;
@@ -21,7 +22,7 @@ struct Cli {
     /// Print one JSON document on stdout, or one JSON error document on stderr.
     #[arg(long, global = true)]
     json: bool,
-    /// Never prompt. Accepted now, used by commands that prompt.
+    /// Never prompt: a read command on a locked vault fails instead of asking for the master password.
     #[arg(long, global = true)]
     no_prompt: bool,
     #[command(subcommand)]
@@ -34,6 +35,51 @@ enum Command {
     Auth(AuthArgs),
     /// Lock state and agent status.
     Vault(VaultArgs),
+    /// The login items of the cache.
+    Item(ItemArgs),
+    /// The folders of the cache.
+    Folder(FolderArgs),
+}
+
+#[derive(Debug, Args)]
+struct ItemArgs {
+    #[command(subcommand)]
+    command: ItemCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ItemCommand {
+    /// List the login items: ID, name, username and folder.
+    List(ItemListArgs),
+}
+
+#[derive(Args)]
+struct ItemListArgs {
+    /// Keep the items in the folder with this ID or name (case-insensitive).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// Keep the items with this name (case-insensitive).
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
+}
+
+// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ItemListArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemListArgs(..)")
+    }
+}
+
+#[derive(Debug, Args)]
+struct FolderArgs {
+    #[command(subcommand)]
+    command: FolderCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum FolderCommand {
+    /// List the folders: ID and name.
+    List,
 }
 
 #[derive(Debug, Args)]
@@ -162,6 +208,20 @@ pub fn run(
         Command::Vault(VaultArgs {
             command: VaultCommand::Sync,
         }) => vault_sync(globals, stdout, stderr),
+        Command::Item(ItemArgs {
+            command: ItemCommand::List(args),
+        }) => item_list(
+            globals,
+            ItemListOptions {
+                folder: args.folder,
+                name: args.name,
+            },
+            stdout,
+            stderr,
+        ),
+        Command::Folder(FolderArgs {
+            command: FolderCommand::List,
+        }) => folder_list(globals, stdout, stderr),
     };
     match result {
         Ok(()) => 0,

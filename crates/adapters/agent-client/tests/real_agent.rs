@@ -234,3 +234,156 @@ async fn a_batch_over_one_mib_is_split_and_answered_in_order() {
     drop(agent);
     running.finish().await;
 }
+
+mod blocking {
+    //! `BlockingAgent` as Vault's decrypt port, against the real agent. The agent runs on its own
+    //! thread and runtime, because the blocking handle owns a runtime of its own.
+
+    use std::sync::mpsc;
+    use std::thread;
+
+    use tyr_agent_client::BlockingAgent;
+    use tyr_cipherstring::CipherString;
+    use tyr_vault::{DecryptError, DecryptGroup as Group, Decryptor};
+
+    use super::*;
+
+    struct Served {
+        sock: PathBuf,
+        stop: mpsc::Sender<()>,
+        thread: thread::JoinHandle<()>,
+    }
+
+    /// Serve an agent; unlocked with the account's key when `account` is given.
+    fn serve(account: Option<&Account>) -> Served {
+        let unlock = account.map(|a| {
+            (
+                a.password.clone(),
+                kdf(a),
+                a.email.clone(),
+                a.protected_key.clone(),
+            )
+        });
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (ready, ready_rx) = mpsc::channel::<PathBuf>();
+        let thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let running = start().await;
+                if let Some((password, kdf, email, key)) = unlock {
+                    let mut agent = Agent::connect(&running.sock).await.unwrap();
+                    agent
+                        .unlock(&SecretBytes::new(password.into_bytes()), kdf, &email, &key)
+                        .await
+                        .unwrap();
+                }
+                ready.send(running.sock.clone()).unwrap();
+                tokio::task::spawn_blocking(move || stopped.recv().ok())
+                    .await
+                    .unwrap();
+                running.finish().await;
+            });
+        });
+        Served {
+            sock: ready_rx.recv().unwrap(),
+            stop,
+            thread,
+        }
+    }
+
+    impl Served {
+        fn finish(self) {
+            drop(self.stop);
+            self.thread.join().unwrap();
+        }
+    }
+
+    fn cs(text: &str) -> CipherString {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn fields_come_back_in_the_callers_shape_for_both_accounts() {
+        for account in [vectors::pbkdf2(), vectors::argon2id()] {
+            let served = serve(Some(&account));
+            let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+            assert_eq!(agent.status().unwrap().state, LockState::Unlocked);
+
+            let folder = cs(&account.folder_cipher);
+            let key = cs(&account.wrapped_item_key);
+            let fields: Vec<CipherString> = account
+                .item_fields
+                .iter()
+                .map(|field| cs(&field.1))
+                .collect();
+            // An item field under the user key is refused: a bad field keeps its place.
+            let wrong = cs(&account.under_user_key_rejected);
+            let groups = vec![
+                Group {
+                    item_key: None,
+                    fields: vec![&folder, &wrong, &folder],
+                },
+                Group {
+                    item_key: Some(&key),
+                    fields: fields.iter().collect(),
+                },
+            ];
+            let results = agent.decrypt(&groups).unwrap();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0].len(), 3);
+            let plain = account.folder_plain.as_str();
+            assert_eq!(results[0][0].as_ref().unwrap().as_utf8(), Some(plain));
+            assert!(results[0][1].is_err());
+            assert_eq!(results[0][2].as_ref().unwrap().as_utf8(), Some(plain));
+            assert_eq!(results[1].len(), account.item_fields.len());
+            for (field, result) in account.item_fields.iter().zip(&results[1]) {
+                assert_eq!(
+                    result.as_ref().unwrap().as_utf8(),
+                    Some(field.2.as_str()),
+                    "{}",
+                    field.0
+                );
+            }
+            drop(agent);
+            served.finish();
+        }
+    }
+
+    #[test]
+    fn a_locked_agent_is_locked() {
+        let account = vectors::pbkdf2();
+        let served = serve(None);
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        assert_eq!(agent.status().unwrap().state, LockState::Locked);
+        let folder = cs(&account.folder_cipher);
+        let groups = vec![Group {
+            item_key: None,
+            fields: vec![&folder],
+        }];
+        assert_eq!(agent.decrypt(&groups).err().unwrap(), DecryptError::Locked);
+        drop(agent);
+        served.finish();
+    }
+
+    #[test]
+    fn a_closed_connection_is_unavailable() {
+        let account = vectors::pbkdf2();
+        let served = serve(Some(&account));
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        // Stopping the agent closes the connection.
+        served.finish();
+        let folder = cs(&account.folder_cipher);
+        let groups = vec![Group {
+            item_key: None,
+            fields: vec![&folder],
+        }];
+        assert_eq!(
+            agent.decrypt(&groups).err().unwrap(),
+            DecryptError::Unavailable
+        );
+        assert!(agent.status().is_err());
+    }
+}

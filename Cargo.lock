@@ -1377,11 +1377,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "tyr-agent-server",
+ "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-ipc",
  "tyr-keyring",
  "tyr-keyring-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
 ]
 
 [[package]]
@@ -1577,6 +1580,7 @@ version = "0.0.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
+ "zeroize",
 ]
 
 [[package]]

@@ -52,7 +52,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/kernel/otp` | `tyr-otp` | kernel | CLI | TOTP code generation |
 | `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
 | `crates/identity/app` | `tyr-identity` | application | CLI | Identity use cases and ports |
-| `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model |
+| `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model, and the zeroizing plaintext of a decrypted field |
 | `crates/vault/app` | `tyr-vault` | application | CLI | Vault use cases and ports |
 | `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | Keyring model |
 | `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports |

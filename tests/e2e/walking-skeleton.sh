@@ -86,6 +86,14 @@ expect 3 "$TYR" vault unlock --no-prompt --json
 [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
 grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
 
+step "3c read commands with no account, agent running"
+for noun in item folder; do
+  expect 3 "$TYR" "$noun" list --no-prompt --json
+  [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+  grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
+  valid error "$TMP/err"
+done
+
 step "4 usage error under --json"
 expect 2 "$TYR" --json vault bogus
 [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
@@ -105,5 +113,13 @@ expect 0 "$TYR" vault status --json
 grep -qF '"agent":"unreachable"' "$TMP/out" || fail "expected unreachable: $(cat "$TMP/out")"
 expect 11 "$TYR" vault lock --json
 grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavailable: $(cat "$TMP/err")"
+
+step "7 read commands with no account, agent absent"
+for noun in item folder; do
+  expect 3 "$TYR" "$noun" list --no-prompt --json
+  [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+  grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
+  valid error "$TMP/err"
+done
 
 echo "walking skeleton: ok"
