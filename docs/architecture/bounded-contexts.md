@@ -116,10 +116,10 @@ Responsibility: the user's encrypted data and how it is listed and read.
   (`tyr-store`), computing the TOTP code (Keyring; the formats and formatting are `tyr-otp` in the
   kernel).
 - `v0.1.0` use cases: sync, report the last sync, list items, list folders, get an item, get an
-  item TOTP code, through a port that asks the agent (get and the TOTP code are implemented in
-  #38).
+  item TOTP code, through a port that asks the agent.
 - Ports it declares: server access for sync, a snapshot store, an account-key check, a clock,
-  decrypt, and an access-token source.
+  decrypt, the item TOTP code source (implemented by `tyr-agent-client`), and an access-token
+  source.
 
 ### Keyring
 
