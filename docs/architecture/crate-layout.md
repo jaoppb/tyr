@@ -58,6 +58,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports |
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`) |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`); also Identity's device-identifier port and Vault's snapshot store |
+| `crates/adapters/config` | `tyr-config` | adapter | CLI | the user-edited configuration file (`cli-surface.md` section 13): path, the `TM-DISK-9` read rule, the known keys, format-preserving writes; no `tyr-*` dependency |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin and none |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
@@ -90,12 +91,13 @@ the domain and the application crate of that context.
 | `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
+| `tyr-config` | nothing |
 | `tyr-prompt` | Identity |
 | `tyr-ipc` | nothing |
 | `tyr-hardening` | nothing |
 | `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
 | `tyr-agent-server` | `tyr-ipc`, Keyring, `tyr-cipherstring` |
-| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring` |
+| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring` |
 | `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring` |
 
 The table has 53 edges once Identity, Vault, and Keyring are expanded to both crates (#92 moved
@@ -148,7 +150,7 @@ move into the agent):
 
 | Side  | Crates linked in `v0.1.0` | Binary |
 | :-- | :-- | :-- |
-| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
+| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-agent-client`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
 | Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-otp`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
 
 Shared by both: `tyr-cipherstring`, `tyr-ipc` and `tyr-hardening`. They are context-free; the first
@@ -158,6 +160,7 @@ two are also key-free, and `tyr-hardening` depends on no `tyr-*` crate.
 | :-- | :-- | :-- |
 | CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | unchanged |
 | CLI side never links `tyr-otp` | `v0.1.0` only | revisited: not durable, the agent computes the code (#92) |
+| Agent side never links `tyr-config` | durable (#48: the agent reads no configuration file) | unchanged |
 | Agent side never links `tyr-api`, `tyr-store`, `tyr-prompt` | `v0.1.0` only | relaxed: the agent syncs and caches |
 | Agent side never links Identity, Vault | `v0.1.0` only | relaxed: those contexts move to the agent |
 | Agent side never links `tyr-agent-client` | `v0.1.0` only | stays forbidden if the CLI is the only client |
@@ -286,6 +289,10 @@ name = "tyr-store"
 paths = ["crates/adapters/store/**"]
 
 [[scopes]]
+name = "tyr-config"
+paths = ["crates/adapters/config/**"]
+
+[[scopes]]
 name = "tyr-prompt"
 paths = ["crates/adapters/prompt/**"]
 
@@ -371,6 +378,11 @@ to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "t
 name = "allow-dep:tyr-store"
 
 [[allow-dep]]
+from = "tyr-config"
+to = []
+name = "allow-dep:tyr-config"
+
+[[allow-dep]]
 from = "tyr-prompt"
 to = ["tyr-identity-domain", "tyr-identity"]
 name = "allow-dep:tyr-prompt"
@@ -397,7 +409,7 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-config", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]

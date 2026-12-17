@@ -9,6 +9,9 @@ implement it are `tyr-identity-domain` and `tyr-vault-domain` (the models), `tyr
 `LocalState` port), `tyr-vault` (the `SnapshotStore` port) and `tyr-store` (the files). Examples
 use synthetic values only (`TM-LEAK-7`).
 
+The configuration file (`config.toml`) is not state: it is user-authored, holds no secret and
+lives under `XDG_CONFIG_HOME`. `cli-surface.md` section 13 specifies it.
+
 ## 2. The state directory
 
 - **Location**: `$XDG_STATE_HOME/tyr`, else `$HOME/.local/state/tyr`, on Linux and macOS alike. An

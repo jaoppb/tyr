@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `tyr config list`, `get`, `set`, `unset` and `path`, and a user-edited configuration file,
+  `$XDG_CONFIG_HOME/tyr/config.toml` (else `~/.config/tyr/config.toml`). The first key is
+  `cli.log_level` (`error`, `warn`, `info`, `debug`, `trace`; `TYR_LOG` overrides it). A file with
+  unsafe ownership or permissions, or an invalid one, stops every command except `tyr vault lock`
+  and `tyr config path` with the new exit code 16 (`config_unsafe`, `config_invalid`). Unknown keys
+  warn and are ignored. New `--json` documents: `config_list`, `config_get`, `config_set`,
+  `config_unset`, `config_path`.
+
 ## [0.1.0] - 2026-12-16
 
 ### Security status
