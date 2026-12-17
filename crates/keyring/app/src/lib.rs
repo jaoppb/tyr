@@ -234,6 +234,8 @@ fn decrypt_group(key: &UserKey, group: &Group<'_>) -> GroupOutcome {
 
 /// The rule of a URI: its own number, else the default; a number that is not a `u8` has no rule.
 fn uri_rule(rule: Option<i64>, default_match: u8) -> tyr_uri_match::Rule {
+    // A number that is not a `u8` has no rule: that is the answer, not an error.
+    // arch-lint: allow(no-silent-result-drop)
     let number = rule.map_or(Some(default_match), |number| u8::try_from(number).ok());
     number.map_or(
         tyr_uri_match::Rule::Unknown,
@@ -263,11 +265,13 @@ fn match_group(
     };
     let (mut matched, mut unchecked, mut decrypted) = (false, 0, 0);
     for (entry, result) in group.uris.iter().zip(results) {
-        let text = result.ok().and_then(|plaintext| {
-            std::str::from_utf8(plaintext.expose_bytes())
-                .ok()
-                .map(str::to_owned)
-        });
+        // A URI that cannot be decrypted or is not UTF-8 is counted as unchecked below.
+        let text = match result
+            .map(|plaintext| std::str::from_utf8(plaintext.expose_bytes()).map(str::to_owned))
+        {
+            Ok(Ok(stored)) => Some(stored),
+            _ => None,
+        };
         match text {
             Some(stored) => {
                 decrypted += 1;

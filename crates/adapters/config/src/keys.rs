@@ -64,9 +64,8 @@ impl Key {
     #[must_use]
     pub const fn env_var(self) -> Option<&'static str> {
         match self {
-            Self::CliDefaultUriMatch => None,
             Self::CliLogLevel => Some("TYR_LOG"),
-            Self::PinentryArgs | Self::PinentryProgram => None,
+            Self::CliDefaultUriMatch | Self::PinentryArgs | Self::PinentryProgram => None,
         }
     }
 

@@ -485,6 +485,8 @@ impl Reader {
         match rule {
             MatchRule::Null => Ok(None),
             MatchRule::Number(number) => {
+                // A number outside 0 to 255 drops the entry, which the next line counts.
+                // arch-lint: allow(no-silent-result-drop)
                 let kept = u8::try_from(*number).ok();
                 self.dropped |= kept.is_none();
                 Ok(kept)

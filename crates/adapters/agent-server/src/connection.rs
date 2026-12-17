@@ -430,16 +430,16 @@ fn do_match_uri(id: Option<Id>, request: &tyr_ipc::MatchUri, shared: &Shared) ->
                 .collect(),
         })
         .collect();
-    let matched =
+    let outcome =
         shared.with(|keyring| keyring.match_uri(&request.target, request.default_match, &groups));
-    match matched {
+    match outcome {
         Err(Locked) => Answer::reply(Response::error(
             id,
             ErrorCode::Locked,
             "the agent is locked",
         )),
-        Ok(matches) => Answer {
-            confirm: if matches.decrypted > 0 {
+        Ok(found) => Answer {
+            confirm: if found.decrypted > 0 {
                 Confirm::MatchUri
             } else {
                 Confirm::No
@@ -447,12 +447,18 @@ fn do_match_uri(id: Option<Id>, request: &tyr_ipc::MatchUri, shared: &Shared) ->
             response: Response::ok(
                 id,
                 Payload::MatchUri(MatchUriOk {
-                    groups: matches
+                    groups: found
                         .outcomes
                         .iter()
-                        .map(|outcome| MatchAnswer {
-                            matched: outcome.matched,
-                            unchecked: u64::try_from(outcome.unchecked).unwrap_or(u64::MAX),
+                        .map(|outcome| {
+                            // A count that does not fit a `u64` cannot happen; the largest is the
+                            // safe answer.
+                            // arch-lint: allow(no-silent-result-drop)
+                            let unchecked = u64::try_from(outcome.unchecked).unwrap_or(u64::MAX);
+                            MatchAnswer {
+                                matched: outcome.matched,
+                                unchecked,
+                            }
                         })
                         .collect(),
                 }),

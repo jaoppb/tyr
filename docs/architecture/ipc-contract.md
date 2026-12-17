@@ -121,9 +121,10 @@ is answered with `unsupported` and the connection stays open.
 - Additive changes are new capabilities and ignored unknown fields, with no version bump. The
   version is bumped only for a change that would break an existing receiver.
 - Capabilities in `v0.1.0`: none are required. `totp` (section 6.7) and `uri-match` (section 6.8)
-  are announced by an agent that serves them; an agent built before it answers `totp` with `unsupported` and announces no such
-  capability, so a client reads the list to tell the two apart before sending. Later capabilities
-  (for example `sync`, `events`, `account`) are announced here.
+  are announced by an agent that serves them; an agent built before one answers it with
+  `unsupported` and announces no such capability, so a client reads the list to tell the two apart
+  before sending. Later capabilities (for example `sync`, `events`, `account`) are announced
+  here.
 
 ## 6. Requests and responses
 

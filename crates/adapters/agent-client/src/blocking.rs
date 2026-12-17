@@ -267,9 +267,14 @@ impl UriMatcher for BlockingAgent {
             .map_err(|error| match_error(&error))?;
         Ok(answers
             .into_iter()
-            .map(|answer| UriAnswer {
-                matched: answer.matched,
-                unchecked: usize::try_from(answer.unchecked).unwrap_or(usize::MAX),
+            .map(|answer| {
+                // A count that does not fit a `usize` cannot happen; the largest is the safe answer.
+                // arch-lint: allow(no-silent-result-drop)
+                let unchecked = usize::try_from(answer.unchecked).unwrap_or(usize::MAX);
+                UriAnswer {
+                    matched: answer.matched,
+                    unchecked,
+                }
             })
             .collect())
     }

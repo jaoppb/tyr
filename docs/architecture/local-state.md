@@ -27,8 +27,9 @@ lives under `XDG_CONFIG_HOME`. `cli-surface.md` section 13 specifies it.
 
 ## 3. The files
 
-Every file has mode `0600` and is a JSON object with a `"version"` (`1`, except `vault.json`: `2`). Unknown fields are ignored;
-any other version is "unreadable" (`vault.json` version 1 is the one exception, below). The set of fields is closed by `TM-DISK-3`.
+Every file has mode `0600` and is a JSON object with a `"version"` (`1`, except `vault.json`:
+`2`). Unknown fields are ignored; any other version is "unreadable" (`vault.json` version 1 is the
+one exception, below). The set of fields is closed by `TM-DISK-3`.
 
 | File | Content | Lifetime |
 | :-- | :-- | :-- |

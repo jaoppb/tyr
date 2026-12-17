@@ -627,11 +627,11 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
   (`item_undecryptable`), with no fallback to a name.
 - Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one.
 - The ambiguity message prints the number of matches and the hint to narrow with `--username`,
-  `--folder` or `--uri`, or to run `tyr item list --name <NAME>` or `tyr item list --uri <URL>`. In human mode the line also lists the
-  candidate IDs; the JSON `message` does not, the IDs are in `candidates`, in the order of
-  `item list` (lower-cased name, name, username, ID). It does not print names, usernames, or
-  folders, and it does not echo the typed name, because `TM-LEAK-2` forbids PRIVATE data in an
-  error shown by default.
+  `--folder` or `--uri`, or to run `tyr item list --name <NAME>` or `tyr item list --uri <URL>`.
+  In human mode the line also lists the candidate IDs; the JSON `message` does not, the IDs are
+  in `candidates`, in the order of `item list` (lower-cased name, name, username, ID). It does not
+  print names, usernames, or folders, and it does not echo the typed name, because `TM-LEAK-2`
+  forbids PRIVATE data in an error shown by default.
 - The no-match message does not echo the typed name either, for the same reason.
 - `item list` is the way to see which items collided, at the cost of a second command.
 

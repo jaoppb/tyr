@@ -116,13 +116,16 @@ pub fn snapshot(folders: Vec<Folder>, items: Vec<LoginItem>) -> Snapshot {
 
 pub type Call = Vec<(Option<String>, Vec<String>)>;
 
+/// One `match-uri` request: the target, the default rule and, per group, its URIs with their rule.
+pub type UriCall = (String, DefaultMatch, Vec<Vec<(String, Option<u8>)>>);
+
 pub struct Fake<'w> {
     world: &'w World,
     pub fail: Option<DecryptError>,
     pub calls: Vec<Call>,
     pub fail_match: Option<MatchError>,
     /// One entry per `match-uri` request: the target, the default rule and the groups sent.
-    pub uri_calls: Vec<(String, DefaultMatch, Vec<Vec<(String, Option<u8>)>>)>,
+    pub uri_calls: Vec<UriCall>,
 }
 
 impl<'w> Fake<'w> {

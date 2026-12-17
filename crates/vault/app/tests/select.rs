@@ -312,17 +312,17 @@ fn url_sel(item: &str) -> Selector {
 /// like the URL.
 fn url_world() -> (World, Snapshot) {
     let mut w = World::default();
-    let mut a = w.item(1, "alpha", Some("alice"), None);
-    a.uris = vec![w.uri(b"https://a.example/x", None)];
-    let mut b = w.item(2, "beta", Some("bob"), None);
-    b.uris = vec![
+    let mut alpha = w.item(1, "alpha", Some("alice"), None);
+    alpha.uris = vec![w.uri(b"https://a.example/x", None)];
+    let mut beta = w.item(2, "beta", Some("bob"), None);
+    beta.uris = vec![
         w.uri(b"https://other.example", None),
         w.uri(b"https://a.example/x", Some(3)),
     ];
-    let mut c = w.item(3, "gamma", None, None);
-    c.uris = vec![w.uri(b"https://c.example", None)];
-    let d = w.item(4, "https://named.example", None, None);
-    let snap = snapshot(vec![], vec![a, b, c, d]);
+    let mut gamma = w.item(3, "gamma", None, None);
+    gamma.uris = vec![w.uri(b"https://c.example", None)];
+    let named = w.item(4, "https://named.example", None, None);
+    let snap = snapshot(vec![], vec![alpha, beta, gamma, named]);
     (w, snap)
 }
 
@@ -362,7 +362,7 @@ fn a_value_without_a_scheme_separator_is_never_sent_as_a_url() {
     let (w, snap) = url_world();
     let mut fake = Fake::new(&w);
     let _ = select_item(&snap, &mut fake, &url_sel("alpha"));
-    assert!(fake.uri_calls.is_empty());
+    assert_eq!(fake.uri_calls.len(), 0);
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn an_empty_uri_matches_nothing_and_sends_nothing() {
         select_item(&snap, &mut fake, &selector),
         Err(SelectError::NoMatch { .. })
     ));
-    assert!(fake.uri_calls.is_empty());
+    assert_eq!(fake.uri_calls.len(), 0);
 }
 
 #[test]
@@ -482,7 +482,7 @@ fn an_id_never_goes_through_the_uri_match() {
     let mut fake = Fake::new(&w);
     let found = select_item(&snap, &mut fake, &sel(&uuid('1', 3))).unwrap();
     assert_eq!(found.item.id.as_str(), uuid('1', 3));
-    assert!(fake.uri_calls.is_empty());
+    assert_eq!(fake.uri_calls.len(), 0);
 }
 
 #[test]

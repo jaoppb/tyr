@@ -360,7 +360,7 @@ pub fn list_items(
     let decoded = decode(snapshot, agent)?;
     let name_filter = filter.name.as_deref().map(str::to_lowercase);
     let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
-    let mut rows: Vec<&Row<'_>> = decoded
+    let rows: Vec<&Row<'_>> = decoded
         .rows
         .iter()
         .filter(|row| {
@@ -374,16 +374,16 @@ pub fn list_items(
                 .is_none_or(|wanted| in_folder(row, wanted))
         })
         .collect();
-    let mut unchecked_uris = 0;
-    if let Some(url) = &filter.uri {
-        let target = UriTarget {
-            url: url.clone(),
-            default_match: filter.default_match,
-        };
-        let (matched, unchecked) = retain_matching(rows, &target, agent)?;
-        rows = matched;
-        unchecked_uris = unchecked;
-    }
+    let (rows, unchecked_uris) = match &filter.uri {
+        Some(url) => {
+            let target = UriTarget {
+                url: url.clone(),
+                default_match: filter.default_match,
+            };
+            retain_matching(rows, &target, agent)?
+        }
+        None => (rows, 0),
+    };
     let mut items: Vec<ItemSummary> = rows.into_iter().map(Row::summary).collect();
     sort_summaries(&mut items);
     Ok(ItemList {

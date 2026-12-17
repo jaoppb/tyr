@@ -25,7 +25,7 @@ fn line(target: &str, default_match: i64, groups: &Value) -> String {
     .to_string()
 }
 
-fn one(account: &vectors::Account, rule: Value) -> Value {
+fn one(account: &vectors::Account, rule: &Value) -> Value {
     json!([{"item_key": account.wrapped_item_key, "uris": [{"uri": uri_cipher(account), "match": rule}]}])
 }
 
@@ -67,9 +67,7 @@ async fn each_rule_decides_for_a_uri_decrypted_under_its_item_key() {
         (json!(9), STORED, false),
         (json!(300), STORED, false),
     ] {
-        let answer = client
-            .ask(&line(target, 0, &one(&account, rule.clone())))
-            .await;
+        let answer = client.ask(&line(target, 0, &one(&account, &rule))).await;
         assert_eq!(answer["id"], 8);
         assert_eq!(answers(&answer), [(expected, 0)], "{rule} {target}");
     }
@@ -84,7 +82,7 @@ async fn a_uri_without_a_rule_takes_the_default_rule_of_the_request() {
     let mut client = unlocked(&running, &account).await;
     let sibling = "https://other.example.invalid/x";
     for (default_match, expected) in [(0, true), (1, false), (2, false), (3, false), (5, false)] {
-        let groups = one(&account, Value::Null);
+        let groups = one(&account, &Value::Null);
         let answer = client.ask(&line(sibling, default_match, &groups)).await;
         assert_eq!(answers(&answer), [(expected, 0)], "{default_match}");
     }
@@ -187,7 +185,9 @@ async fn neither_the_target_nor_a_uri_is_in_the_answer() {
     let account = vectors::pbkdf2();
     let running = start_with(keyring_at(900, Some(NOW))).await;
     let mut client = unlocked(&running, &account).await;
-    let answer = client.ask(&line(STORED, 0, &one(&account, json!(3)))).await;
+    let answer = client
+        .ask(&line(STORED, 0, &one(&account, &json!(3))))
+        .await;
     let text = answer.to_string();
     assert!(!text.contains("example.invalid"));
     assert_eq!(

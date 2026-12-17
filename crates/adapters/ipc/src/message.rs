@@ -378,6 +378,41 @@ pub fn decode_secret(text: &str) -> Option<SecretBytes> {
     Some(SecretBytes::from_zeroizing(buffer))
 }
 
+/// Read a `match-uri` request: the default rule must be 0 to 3 or 5, and no field may be of
+/// another type.
+fn parse_match_uri(line: &[u8], id: &Id) -> Result<MatchUri, InvalidRequest> {
+    let bad = |id: &Id| InvalidRequest {
+        id: Some(id.clone()),
+        message: BAD_FIELDS,
+    };
+    let wire: MatchUriWire = serde_json::from_slice(line).map_err(|_| bad(id))?;
+    // A default that is not a `u8` is as invalid as one outside 0 to 3 and 5: one error below.
+    // arch-lint: allow(no-silent-result-drop)
+    let number = u8::try_from(wire.default_match).ok();
+    let default_match = number
+        .filter(|number| matches!(number, 0..=3 | 5))
+        .ok_or_else(|| bad(id))?;
+    Ok(MatchUri {
+        target: wire.target,
+        default_match,
+        groups: wire
+            .groups
+            .into_iter()
+            .map(|group| MatchGroup {
+                item_key: group.item_key,
+                uris: group
+                    .uris
+                    .into_iter()
+                    .map(|entry| MatchEntry {
+                        uri: entry.uri,
+                        rule: entry.rule,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
 /// Parse one request line (without its newline). Unknown fields are ignored.
 ///
 /// # Errors
@@ -456,32 +491,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
                 secret: wire.secret,
             })
         }
-        "match-uri" => {
-            let wire: MatchUriWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
-            let default_match = u8::try_from(wire.default_match)
-                .ok()
-                .filter(|number| matches!(number, 0..=3 | 5))
-                .ok_or_else(|| bad(&id))?;
-            RequestKind::MatchUri(MatchUri {
-                target: wire.target,
-                default_match,
-                groups: wire
-                    .groups
-                    .into_iter()
-                    .map(|group| MatchGroup {
-                        item_key: group.item_key,
-                        uris: group
-                            .uris
-                            .into_iter()
-                            .map(|entry| MatchEntry {
-                                uri: entry.uri,
-                                rule: entry.rule,
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-            })
-        }
+        "match-uri" => RequestKind::MatchUri(parse_match_uri(line, &id)?),
         other => RequestKind::Other(other.to_owned()),
     };
     Ok(Request { id, kind })

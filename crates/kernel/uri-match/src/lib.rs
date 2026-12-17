@@ -78,13 +78,16 @@ fn matches_pattern(pattern: &str, target: &str) -> bool {
 /// dot and no `://`, otherwise not at all.
 fn read_url(text: &str) -> Option<Url> {
     let text = text.trim();
-    if text.contains("://") {
-        Url::parse(text).ok()
+    let candidate = if text.contains("://") {
+        text.to_owned()
     } else if text.contains('.') {
-        Url::parse(&format!("http://{text}")).ok()
+        format!("http://{text}")
     } else {
-        None
-    }
+        return None;
+    };
+    // A text that is not a URL is an answer ("no match"), not an error to report.
+    // arch-lint: allow(no-silent-result-drop)
+    Url::parse(&candidate).ok()
 }
 
 /// The host of `text`, with its port when it is not the default one of the scheme.

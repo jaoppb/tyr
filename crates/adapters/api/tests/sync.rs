@@ -383,9 +383,9 @@ fn the_tolerated_shapes_are_kept() {
     let item = keep(&|c| c["login"]["uris"] = json!(null));
     assert!(item.uris.is_empty() && item.username.is_some());
     let item = keep(&|c| c["login"]["uris"][0]["uri"] = json!(null));
-    assert!(item.uris.is_empty());
+    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
     let item = keep(&|c| c["login"]["uris"] = json!([{"match": null}, {}]));
-    assert!(item.uris.is_empty());
+    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
     let item = keep(&|c| {
         let object = c.as_object_mut().unwrap();
         for field in ["key", "notes", "folderId", "favorite", "reprompt"] {
