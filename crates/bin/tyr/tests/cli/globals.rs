@@ -90,3 +90,123 @@ fn no_output_carries_an_escape_byte() {
         }
     }
 }
+
+/// Whether `bytes` hold an escape sequence.
+fn has_escape(bytes: &[u8]) -> bool {
+    bytes.contains(&0x1b)
+}
+
+fn run_painted(args: &[&str], colors: tyr_cli::globals::Colors) -> (u8, Vec<u8>, Vec<u8>) {
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = tyr_cli::cli::run_with(
+        std::iter::once("tyr")
+            .chain(args.iter().copied())
+            .map(std::ffi::OsString::from),
+        args.contains(&"--json"),
+        colors,
+        &mut stdout,
+        &mut stderr,
+    );
+    (code, stdout, stderr)
+}
+
+#[test]
+fn help_is_painted_only_when_stdout_is_and_never_under_json() {
+    use tyr_cli::globals::Colors;
+    let on = Colors {
+        out: true,
+        err: true,
+    };
+    for args in [
+        vec!["--help"],
+        vec!["item", "list", "--help"],
+        vec!["--version"],
+    ] {
+        let (code, out, err) = run_painted(&args, on);
+        assert_eq!(code, 0);
+        assert_eq!(err, b"");
+        let plain = String::from_utf8(run_painted(&args, Colors::NONE).1).unwrap();
+        assert!(!plain.contains('\x1b'), "{args:?}");
+        if args != ["--version"] {
+            assert!(has_escape(&out), "{args:?}");
+        }
+        // The same words, painted or not.
+        let stripped: String = String::from_utf8(out)
+            .unwrap()
+            .split('\x1b')
+            .enumerate()
+            .map(|(i, part)| {
+                if i == 0 {
+                    part.to_owned()
+                } else {
+                    part.split_once('m')
+                        .map_or(String::new(), |(_, rest)| rest.to_owned())
+                }
+            })
+            .collect();
+        assert_eq!(stripped, plain, "{args:?}");
+        let mut json = args.clone();
+        json.push("--json");
+        assert!(!has_escape(&run_painted(&json, on).1), "{json:?}");
+    }
+    // stdout alone decides the help.
+    let (_, out, _) = run_painted(
+        &["--help"],
+        Colors {
+            out: false,
+            err: true,
+        },
+    );
+    assert!(!has_escape(&out));
+}
+
+#[test]
+fn usage_errors_are_painted_by_stderr_alone_and_never_under_json() {
+    use tyr_cli::globals::Colors;
+    let (code, out, err) = run_painted(
+        &["bogus"],
+        Colors {
+            out: false,
+            err: true,
+        },
+    );
+    assert_eq!(code, 2);
+    assert_eq!(out, b"");
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains('\x1b') && err.contains("unknown command. Run: tyr --help"));
+    for (args, colors) in [
+        (
+            vec!["bogus"],
+            Colors {
+                out: true,
+                err: false,
+            },
+        ),
+        (
+            vec!["--json", "bogus"],
+            Colors {
+                out: true,
+                err: true,
+            },
+        ),
+    ] {
+        assert!(!has_escape(&run_painted(&args, colors).2), "{args:?}");
+    }
+}
+
+#[test]
+fn the_binary_writes_no_escape_when_piped_under_no_color_or_json() {
+    for (args, env) in [
+        (vec!["vault", "status"], vec![]),
+        (vec!["vault", "status"], vec![("NO_COLOR", "1")]),
+        (vec!["--json", "vault", "status"], vec![]),
+        (vec!["--help"], vec![]),
+        (vec!["bogus"], vec![]),
+        (vec!["--json", "bogus"], vec![]),
+        (vec!["config", "list"], vec![]),
+    ] {
+        let out = tyr_env(no_socket(), &args, &env);
+        assert!(!has_escape(&out.stdout), "{args:?} {env:?}");
+        assert!(!has_escape(&out.stderr), "{args:?} {env:?}");
+    }
+}

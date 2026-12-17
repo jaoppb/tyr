@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Colour in human output and in `--help`, errors and warnings. It is used on a stream only when
+  that stream is a terminal, `NO_COLOR` is unset or empty and `--json` is not given; stdout and
+  stderr are decided separately. Only fixed words (labels, IDs, states, the `tyr:` prefix) are
+  painted, never a value from the vault, so no information is carried by colour alone and the
+  JSON is unchanged. `tyr-cli` now builds clap with its `color` feature.
 - A URL as the item argument, and `--uri`. `tyr item get` and `tyr item totp` take a URL as
   `<item>` (a value with `://`; a bare host is still a name), and `item get`, `item totp` and
   `item list` take `--uri <URL>` to keep the items with a URI that matches it, by Bitwarden's

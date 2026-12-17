@@ -9,13 +9,14 @@ use tyr_vault::{DefaultMatch, Field};
 
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
-use crate::error::{CliError, report};
-use crate::globals::{Globals, color_enabled};
+use crate::error::{CliError, report_color};
+use crate::globals::{Colors, Globals};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
 use crate::output::NewlineFlag;
 use crate::status::vault_status;
+use crate::style;
 use crate::usage;
 use crate::vault::vault_sync;
 
@@ -380,13 +381,26 @@ fn load_configuration(
         }) | Command::Config(_)
     );
     if loads_configuration {
-        let loaded = crate::config::load(globals.json, stderr)?;
+        let loaded = crate::config::load(globals.json, globals.colors.err, stderr)?;
         // Kept for the life of the process: the one place the file is read for the prompts.
         globals.pinentry = crate::config::pinentry_settings(&loaded)
             .map(|settings| &*Box::leak(Box::new(settings)));
         globals.default_match = crate::config::default_match(&loaded);
     }
     Ok(())
+}
+
+/// Help and version are plain text on stdout, exit 0; painted only when stdout is.
+fn write_display(error: &clap::Error, color: bool, stdout: &mut impl Write) {
+    let text = error.render();
+    let shown = if color {
+        text.ansi().to_string()
+    } else {
+        text.to_string()
+    };
+    // Nothing more can be done when stdout itself is closed.
+    // arch-lint: allow(no-silent-result-drop)
+    write!(stdout, "{shown}").ok();
 }
 
 /// Run `tyr` with `args` (the first is the program name), writing on `stdout` and `stderr`.
@@ -397,34 +411,49 @@ pub fn run(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> u8 {
-    let matches = match Cli::command().try_get_matches_from(args) {
+    run_with(args, json, Colors::detect(), stdout, stderr)
+}
+
+/// [`run`] with the colour decision of each stream given: what the tests drive without a
+/// terminal. `--json` turns both off whatever `colors` says.
+pub fn run_with(
+    args: impl IntoIterator<Item = OsString>,
+    json: bool,
+    colors: Colors,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> u8 {
+    let colors = if json { Colors::NONE } else { colors };
+    let matches = match Cli::command()
+        .styles(style::clap_styles())
+        .try_get_matches_from(args)
+    {
         Ok(matches) => matches,
         Err(error) if usage::is_display(error.kind()) => {
-            // Help and version are plain text on stdout, exit 0.
-            // arch-lint: allow(no-silent-result-drop)
-            write!(stdout, "{error}").ok();
+            write_display(&error, colors.out, stdout);
             return 0;
         }
-        Err(error) => return report(&usage::from_kind(error.kind()), json, stderr),
+        Err(error) => {
+            return report_color(&usage::from_kind(error.kind()), json, colors.err, stderr);
+        }
     };
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
-        Err(error) => return report(&usage::from_kind(error.kind()), json, stderr),
+        Err(error) => {
+            return report_color(&usage::from_kind(error.kind()), json, colors.err, stderr);
+        }
     };
     let mut globals = Globals {
         json: cli.json,
         no_prompt: cli.no_prompt,
-        color: color_enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").as_deref(),
-        ),
+        colors,
         pinentry: None,
         default_match: DefaultMatch::default(),
     };
     let stdout_is_terminal = std::io::stdout().is_terminal();
     // Usage is checked; now the configuration (`cli-surface.md` section 13.4).
     if let Err(error) = load_configuration(&cli.command, &mut globals, stderr) {
-        return report(&error, cli.json, stderr);
+        return report_color(&error, cli.json, globals.colors.err, stderr);
     }
     let result: Result<(), CliError> = match cli.command {
         Command::Auth(AuthArgs {
@@ -492,6 +521,6 @@ pub fn run(
     };
     match result {
         Ok(()) => 0,
-        Err(error) => report(&error, globals.json, stderr),
+        Err(error) => report_color(&error, globals.json, globals.colors.err, stderr),
     }
 }

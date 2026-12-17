@@ -111,6 +111,7 @@ pub fn item_list(
         warn(
             &skipped_items_message(list.skipped_items),
             globals.json,
+            globals.colors.err,
             stderr,
         );
     }
@@ -118,6 +119,7 @@ pub fn item_list(
         warn(
             &skipped_folders_message(list.skipped_folders),
             globals.json,
+            globals.colors.err,
             stderr,
         );
     }
@@ -125,11 +127,12 @@ pub fn item_list(
         warn(
             &unchecked_uris_message(list.unchecked_uris),
             globals.json,
+            globals.colors.err,
             stderr,
         );
     }
     ItemListing::new(&list.items)
-        .write(globals.json, stdout)
+        .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
 
@@ -152,9 +155,14 @@ pub fn folder_list(
         from_list_error(error)
     })?;
     if list.skipped > 0 {
-        warn(&skipped_folders_message(list.skipped), globals.json, stderr);
+        warn(
+            &skipped_folders_message(list.skipped),
+            globals.json,
+            globals.colors.err,
+            stderr,
+        );
     }
     FolderListing::new(&list.folders)
-        .write(globals.json, stdout)
+        .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }

@@ -8,6 +8,8 @@ use tyr_ipc::LockState;
 use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, TotpCode};
 use tyr_vault_domain::Plaintext;
 
+use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 /// Whether the agent can be used.
@@ -21,6 +23,10 @@ pub enum AgentState {
 }
 
 impl AgentState {
+    const fn is_good(self) -> bool {
+        matches!(self, Self::Reachable)
+    }
+
     const fn word(self) -> &'static str {
         match self {
             Self::Reachable => "reachable",
@@ -72,22 +78,34 @@ impl VaultStatus {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
-        writeln!(out, "agent: {}", self.agent.word())?;
+        let label = |text| paint(color, LABEL, text);
+        let agent = self.agent.word();
+        let agent_style = if self.agent.is_good() {
+            GOOD
+        } else {
+            ATTENTION
+        };
+        writeln!(
+            out,
+            "{} {}",
+            label("agent:"),
+            paint(color, agent_style, agent)
+        )?;
         if let (Some(state), Some(secs)) = (self.state, self.idle_timeout_secs) {
-            let state = match state {
-                LockState::Locked => "locked",
-                LockState::Unlocked => "unlocked",
+            let (state, style) = match state {
+                LockState::Locked => ("locked", ATTENTION),
+                LockState::Unlocked => ("unlocked", GOOD),
             };
-            writeln!(out, "state: {state}")?;
-            writeln!(out, "idle timeout: {secs}s")?;
+            writeln!(out, "{} {}", label("state:"), paint(color, style, state))?;
+            writeln!(out, "{} {secs}s", label("idle timeout:"))?;
         }
         match &self.last_sync {
-            Some(time) => writeln!(out, "last sync: {time}"),
-            None => writeln!(out, "last sync: never"),
+            Some(time) => writeln!(out, "{} {time}", label("last sync:")),
+            None => writeln!(out, "{} never", label("last sync:")),
         }
     }
 }
@@ -102,11 +120,11 @@ impl VaultUnlock {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, r#"{{"state":"unlocked"}}"#);
         }
-        writeln!(out, "unlocked")
+        writeln!(out, "{}", paint(color, GOOD, "unlocked"))
     }
 }
 
@@ -120,11 +138,11 @@ impl VaultLock {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, r#"{{"state":"locked"}}"#);
         }
-        writeln!(out, "locked")
+        writeln!(out, "{}", paint(color, ATTENTION, "locked"))
     }
 }
 
@@ -159,16 +177,22 @@ impl<'a> AuthStatus<'a> {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
         match (self.logged_in, self.email, self.server) {
-            (true, Some(email), Some(server)) => writeln!(out, "logged in as {email} on {server}"),
-            (false, Some(email), Some(server)) => {
-                writeln!(out, "logged out; last account {email} on {server}")
-            }
-            _ => writeln!(out, "not logged in"),
+            (true, Some(email), Some(server)) => writeln!(
+                out,
+                "{} as {email} on {server}",
+                paint(color, GOOD, "logged in")
+            ),
+            (false, Some(email), Some(server)) => writeln!(
+                out,
+                "{}; last account {email} on {server}",
+                paint(color, ATTENTION, "logged out")
+            ),
+            _ => writeln!(out, "{}", paint(color, ATTENTION, "not logged in")),
         }
     }
 }
@@ -201,13 +225,20 @@ impl AuthLogin {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, email: &str, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(
+        &self,
+        email: &str,
+        json: bool,
+        color: bool,
+        out: &mut impl Write,
+    ) -> std::io::Result<()> {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
         writeln!(
             out,
-            "logged in as {email}, {}, {}",
+            "{} as {email}, {}, {}",
+            paint(color, GOOD, "logged in"),
             count(self.items, "item", "items"),
             count(self.folders, "folder", "folders")
         )
@@ -224,11 +255,11 @@ impl AuthLogout {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, r#"{{"logged_in":false,"state":"locked"}}"#);
         }
-        writeln!(out, "logged out")
+        writeln!(out, "{}", paint(color, ATTENTION, "logged out"))
     }
 }
 
@@ -260,13 +291,14 @@ impl VaultSync {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
         writeln!(
             out,
-            "synced {}, {}",
+            "{} {}, {}",
+            paint(color, GOOD, "synced"),
             count(self.items, "item", "items"),
             count(self.folders, "folder", "folders")
         )
@@ -284,12 +316,17 @@ pub fn dropped_message(dropped: u32) -> String {
 }
 
 /// A warning on stderr: `{"warning":{"message":...}}` under `--json`, `tyr: warning: ...`
-/// otherwise. Written by `tyr` itself, independent of `TYR_LOG`.
-pub fn warn(message: &str, json: bool, stderr: &mut impl Write) {
+/// otherwise (`tyr:` and `warning:` painted when `color`). Written by `tyr` itself, independent
+/// of `TYR_LOG`.
+pub fn warn(message: &str, json: bool, color: bool, stderr: &mut impl Write) {
     let line = if json {
         serde_json::json!({ "warning": { "message": message } }).to_string()
     } else {
-        format!("tyr: warning: {message}")
+        format!(
+            "{} {} {message}",
+            paint(color, ERROR, "tyr:"),
+            paint(color, WARNING, "warning:")
+        )
     };
     // Nothing more can be done when stderr itself is closed.
     // arch-lint: allow(no-silent-result-drop)
@@ -363,7 +400,7 @@ impl<'a> ItemListing<'a> {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             let rows: Vec<ItemRow<'_>> = self
                 .items
@@ -381,7 +418,7 @@ impl<'a> ItemListing<'a> {
             writeln!(
                 out,
                 "{}  {}  {}  {}",
-                item.id.as_str(),
+                paint(color, DIM, item.id.as_str()),
                 printable(&item.name),
                 printable(item.username.as_deref().unwrap_or("")),
                 printable(item.folder.as_deref().unwrap_or("")),
@@ -416,7 +453,7 @@ impl<'a> FolderListing<'a> {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             let rows: Vec<FolderRow<'_>> = self
                 .folders
@@ -429,7 +466,12 @@ impl<'a> FolderListing<'a> {
             return writeln!(out, "{}", serde_json::to_string(&rows).unwrap_or_default());
         }
         for folder in self.folders {
-            writeln!(out, "{}  {}", folder.id.as_str(), printable(&folder.name))?;
+            writeln!(
+                out,
+                "{}  {}",
+                paint(color, DIM, folder.id.as_str()),
+                printable(&folder.name)
+            )?;
         }
         Ok(())
     }
@@ -551,6 +593,16 @@ pub fn write_item_json(detail: &ItemDetail, out: &mut impl Write) -> std::io::Re
     write_once(buffer, out)
 }
 
+/// Append a label and the space after it: a leading `\n` stays outside the paint.
+fn push_label(buffer: &mut Vec<u8>, color: bool, label: &str) {
+    let (newline, word) = label
+        .strip_prefix('\n')
+        .map_or(("", label), |word| ("\n", word));
+    buffer.extend_from_slice(newline.as_bytes());
+    buffer.extend_from_slice(paint(color, LABEL, word).to_string().as_bytes());
+    buffer.push(b' ');
+}
+
 /// Append `text` to `buffer`, every control character as `?`.
 fn push_printable(buffer: &mut Vec<u8>, text: &str) {
     let mut encoded = [0_u8; 4];
@@ -575,17 +627,24 @@ fn push_notes(buffer: &mut Vec<u8>, text: &str) {
     }
 }
 
-/// Write the labelled human view of an item: a line for what the item has, the password masked
-/// (it is not decrypted), `totp: yes` or `totp: no` always, no colour, ending in a newline.
+/// Write the labelled human view of an item.
+///
+/// A line for what the item has, the password masked (it is not decrypted), `totp: yes` or
+/// `totp: no` always, ending in a newline. Only the labels are painted, when `color`; a value
+/// never is.
 ///
 /// Built in one buffer, sized for the worst case, wiped on drop (`TM-MEM-12`).
 ///
 /// # Errors
 ///
 /// The error of writing to `out`.
-pub fn write_item_human(detail: &ItemDetail, out: &mut impl Write) -> std::io::Result<()> {
+pub fn write_item_human(
+    detail: &ItemDetail,
+    color: bool,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
     let summary = &detail.summary;
-    let mut capacity = 256 + summary.name.len() * 4;
+    let mut capacity = 512 + summary.name.len() * 4;
     capacity += summary.username.as_ref().map_or(0, |v| v.len() * 4);
     capacity += summary.folder.as_ref().map_or(0, |v| v.len() * 4);
     capacity += detail
@@ -598,32 +657,30 @@ pub fn write_item_human(detail: &ItemDetail, out: &mut impl Write) -> std::io::R
         .as_ref()
         .map_or(0, |n| n.expose_bytes().len() * 4 + 16);
     let mut buffer: Vec<u8> = Vec::with_capacity(capacity);
-    buffer.extend_from_slice(b"id: ");
+    push_label(&mut buffer, color, "id:");
     buffer.extend_from_slice(summary.id.as_str().as_bytes());
-    buffer.extend_from_slice(b"\nname: ");
+    push_label(&mut buffer, color, "\nname:");
     push_printable(&mut buffer, &summary.name);
     if let Some(username) = &summary.username {
-        buffer.extend_from_slice(b"\nusername: ");
+        push_label(&mut buffer, color, "\nusername:");
         push_printable(&mut buffer, username);
     }
     if detail.has_password {
-        buffer.extend_from_slice(b"\npassword: ********");
+        push_label(&mut buffer, color, "\npassword:");
+        buffer.extend_from_slice(b"********");
     }
     for uri in &detail.uris {
-        buffer.extend_from_slice(b"\nuri: ");
+        push_label(&mut buffer, color, "\nuri:");
         push_printable(&mut buffer, utf8(uri));
     }
     if let Some(folder) = &summary.folder {
-        buffer.extend_from_slice(b"\nfolder: ");
+        push_label(&mut buffer, color, "\nfolder:");
         push_printable(&mut buffer, folder);
     }
-    buffer.extend_from_slice(if detail.has_totp {
-        b"\ntotp: yes"
-    } else {
-        b"\ntotp: no"
-    });
+    push_label(&mut buffer, color, "\ntotp:");
+    buffer.extend_from_slice(if detail.has_totp { b"yes" } else { b"no" });
     if let Some(notes) = &detail.notes {
-        buffer.extend_from_slice(b"\nnotes: ");
+        push_label(&mut buffer, color, "\nnotes:");
         push_notes(&mut buffer, utf8(notes));
     }
     buffer.push(b'\n');
@@ -680,12 +737,58 @@ mod tests {
 
     fn written(listing: &ItemListing<'_>, json: bool) -> String {
         let mut out = Vec::new();
-        listing.write(json, &mut out).unwrap();
+        listing.write(json, false, &mut out).unwrap();
         String::from_utf8(out).unwrap()
     }
 
     // No vector can express a name with a control character, so the case is checked here, at
     // the writer, rather than through the binary.
+    #[test]
+    fn painting_wraps_only_the_fixed_words_never_the_values() {
+        let items = [summary("n\u{1b}[31m", Some("u"), None)];
+        let mut out = Vec::new();
+        ItemListing::new(&items)
+            .write(false, true, &mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("\x1b[2m10000001"), "{text:?}");
+        // The ESC of the name is a `?`; the only escapes are the paint around the ID.
+        assert_eq!(text.matches('\x1b').count(), 2, "{text:?}");
+        assert!(text.contains("n?[31m"));
+    }
+
+    #[test]
+    fn json_and_unpainted_human_have_no_escape_and_painted_state_words_keep_their_text() {
+        let status = VaultStatus::reachable(LockState::Unlocked, 60, None);
+        let mut painted = Vec::new();
+        status.write(false, true, &mut painted).unwrap();
+        let painted = String::from_utf8(painted).unwrap();
+        assert!(painted.contains('\x1b') && painted.contains("unlocked"));
+        for (json, color) in [(false, false), (true, false), (true, true)] {
+            let mut out = Vec::new();
+            status.write(json, color, &mut out).unwrap();
+            assert!(!out.contains(&0x1b), "json={json} color={color}");
+        }
+        let mut plain = Vec::new();
+        status.write(false, false, &mut plain).unwrap();
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            "agent: reachable\nstate: unlocked\nidle timeout: 60s\nlast sync: never\n"
+        );
+    }
+
+    #[test]
+    fn a_warning_is_painted_only_in_human_form_when_asked() {
+        let (mut plain, mut painted, mut json) = (Vec::new(), Vec::new(), Vec::new());
+        warn("m", false, false, &mut plain);
+        warn("m", false, true, &mut painted);
+        warn("m", true, true, &mut json);
+        assert_eq!(plain, b"tyr: warning: m\n");
+        let painted = String::from_utf8(painted).unwrap();
+        assert!(painted.contains('\x1b') && painted.ends_with("warning:\x1b[0m m\n"));
+        assert!(!json.contains(&0x1b));
+    }
+
     #[test]
     fn control_characters_are_question_marks_in_human_mode_and_exact_in_json() {
         let items = [summary("a\nb\u{1b}[31mc\td", Some("u\r"), Some("f\u{7f}"))];
@@ -718,14 +821,16 @@ mod tests {
         assert_eq!(written(&listing, true), "[]\n");
         let folders = FolderListing::new(&[]);
         let mut out = Vec::new();
-        folders.write(true, &mut out).unwrap();
+        folders.write(true, false, &mut out).unwrap();
         assert_eq!(out, b"[]\n");
         let one = [FolderSummary {
             id: FolderId::parse(ID).unwrap(),
             name: "x\ny".to_owned(),
         }];
         let mut out = Vec::new();
-        FolderListing::new(&one).write(false, &mut out).unwrap();
+        FolderListing::new(&one)
+            .write(false, false, &mut out)
+            .unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{ID}  x?y\n"));
     }
 
@@ -821,6 +926,7 @@ impl ConfigEntry {
 pub fn write_config_list(
     entries: &[ConfigEntry],
     json: bool,
+    color: bool,
     out: &mut impl Write,
 ) -> std::io::Result<()> {
     if json {
@@ -834,9 +940,9 @@ pub fn write_config_list(
         writeln!(
             out,
             "{}  {}  {}",
-            entry.key,
+            paint(color, LABEL, entry.key),
             entry.value.human(),
-            entry.source
+            paint(color, DIM, entry.source)
         )?;
     }
     Ok(())
@@ -864,11 +970,11 @@ impl<'a> ConfigSet<'a> {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
-        writeln!(out, "set {}", self.key)
+        writeln!(out, "{} {}", paint(color, GOOD, "set"), self.key)
     }
 }
 
@@ -890,11 +996,11 @@ impl<'a> ConfigUnset<'a> {
     /// # Errors
     ///
     /// The error of writing to `out`.
-    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
-        writeln!(out, "unset {}", self.key)
+        writeln!(out, "{} {}", paint(color, GOOD, "unset"), self.key)
     }
 }
 
