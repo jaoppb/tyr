@@ -217,7 +217,8 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   protects integrity, not confidentiality: nobody else may choose what `tyr` reads, and a key may
   name a program to run (`TM-ACTOR-8`, #46). When a symbolic link is followed, for the `tyr`
   directory or for the file, the directory that holds the resolved target MUST also be owned by
-  the user or by root with no group or other write bit: otherwise another user could swap the
+  the user or by root with no group or other write bit, or be sticky (such as `/nix/store`, where
+  others cannot remove or rename what they do not own): otherwise another user could swap the
   file and choose the program. Writing is stricter: `tyr config set` and
   `unset` refuse a symbolic link or any owner but the user, and write atomically as `TM-DISK-6`.
   The configuration file is user-authored, holds no secret, and is outside the closed list of

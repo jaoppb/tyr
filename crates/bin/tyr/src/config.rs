@@ -7,10 +7,10 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use tyr_config::{Effective, KEYS, Key, Loaded};
+use tyr_config::{Effective, KEYS, Key, Loaded, Value};
 
 use crate::error::{CliError, from_config_error, from_config_write_error};
-use crate::globals::Globals;
+use crate::globals::{Globals, PinentrySettings};
 use crate::output::{
     ConfigEntry, ConfigPath, ConfigSet, ConfigUnset, printable, warn, write_config_list,
 };
@@ -51,6 +51,25 @@ pub fn load(json: bool, stderr: &mut impl Write) -> Result<Loaded, CliError> {
         );
     }
     Ok(loaded)
+}
+
+/// The pinentry the file configures: `pinentry.program` when it is set and not empty, with
+/// `pinentry.args`.
+#[must_use]
+pub fn pinentry_settings(loaded: &Loaded) -> Option<PinentrySettings> {
+    let program = loaded.values.get(&Key::PinentryProgram)?.as_text()?;
+    if program.is_empty() {
+        return None;
+    }
+    let args = loaded
+        .values
+        .get(&Key::PinentryArgs)
+        .and_then(Value::as_list)
+        .map_or_else(Vec::new, <[String]>::to_vec);
+    Some(PinentrySettings {
+        program: PathBuf::from(program),
+        args,
+    })
 }
 
 fn effective(loaded: &Loaded, key: Key) -> Effective {
@@ -104,20 +123,23 @@ pub fn config_get(
 ///
 /// # Errors
 ///
-/// `usage` for an unknown key or a value outside its set; `config_unsafe` for a file `tyr`
-/// must not rewrite; `config_invalid`; `internal`.
+/// `usage` for an unknown key, a wrong number of values or a value the key does not accept;
+/// `config_unsafe` for a file `tyr` must not rewrite; `config_invalid`; `internal`.
 pub fn config_set(
     globals: Globals,
     name: &str,
-    value: &str,
+    values: &[String],
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let key = known(name)?;
-    if !key.accepts(value) {
+    if !key.is_list() && values.len() != 1 {
+        return Err(usage::config_value_count(key));
+    }
+    if !key.accepts_values(values) {
         return Err(usage::invalid_config_value(key));
     }
-    tyr_config::set(&path()?, key, value).map_err(from_config_write_error)?;
+    tyr_config::set_values(&path()?, key, values).map_err(from_config_write_error)?;
     if let Some(variable) = key
         .env_var()
         .filter(|name| std::env::var_os(name).is_some())
@@ -128,7 +150,15 @@ pub fn config_set(
             stderr,
         );
     }
-    ConfigSet::new(key.name(), value)
+    let written = if key.is_list() {
+        Value::List(values.to_vec())
+    } else {
+        Value::Text(match values {
+            [only] => only.clone(),
+            _ => String::new(),
+        })
+    };
+    ConfigSet::new(key.name(), &written)
         .write(globals.json, stdout)
         .map_err(|error| write_failed(&error))
 }

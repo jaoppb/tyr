@@ -179,7 +179,7 @@ impl Loaded {
         self.values.get(&key).map_or_else(
             || Effective {
                 key,
-                value: key.default_value().to_owned(),
+                value: key.default_value(),
                 source: Source::Default,
             },
             |value| Effective {
@@ -263,14 +263,10 @@ fn holder_safe(resolved: &Path) -> Result<(), ConfigError> {
     }
 }
 
-fn is_link(dir: Option<&OwnedFd>, path: &Path) -> bool {
-    let stat = match dir {
-        Some(dir) => path
-            .file_name()
-            .and_then(|name| rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()),
-        None => rustix::fs::lstat(path).ok(),
-    };
-    stat.is_some_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
+/// Whether `path` itself is a symbolic link.
+fn is_link(path: &Path) -> bool {
+    rustix::fs::lstat(path)
+        .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
 }
 
 fn read_document(path: &Path) -> Result<Option<(DocumentMut, Loaded)>, ConfigError> {
@@ -278,7 +274,9 @@ fn read_document(path: &Path) -> Result<Option<(DocumentMut, Loaded)>, ConfigErr
     let Some(dir) = open_dir(dir_path, true)? else {
         return Ok(None);
     };
-    if is_link(None, dir_path) {
+    if is_link(dir_path) {
+        // A short blocking call in a blocking CLI adapter.
+        // arch-lint: allow(no-sync-io) reason="blocking CLI adapter"
         holder_safe(&std::fs::canonicalize(dir_path).map_err(|_| ConfigError::Io)?)?;
     }
     let stat = rustix::fs::fstat(&dir).map_err(|_| ConfigError::Io)?;
@@ -299,7 +297,8 @@ fn read_document(path: &Path) -> Result<Option<(DocumentMut, Loaded)>, ConfigErr
         Err(Errno::ACCESS) => return Err(ConfigError::Invalid),
         Err(_) => return Err(ConfigError::Io),
     };
-    if is_link(Some(&dir), path) {
+    if is_link(path) {
+        // arch-lint: allow(no-sync-io) reason="blocking CLI adapter"
         holder_safe(&std::fs::canonicalize(path).map_err(|_| ConfigError::Io)?)?;
     }
     let stat = rustix::fs::fstat(&fd).map_err(|_| ConfigError::Io)?;

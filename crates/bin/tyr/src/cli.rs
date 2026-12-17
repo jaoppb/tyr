@@ -79,9 +79,9 @@ struct ConfigSetArgs {
     /// The key, for example `cli.log_level`.
     #[arg(value_name = "KEY")]
     key: String,
-    /// The value.
-    #[arg(value_name = "VALUE")]
-    value: String,
+    /// The value; one or more for an array key. Put `--` before a value that starts with a dash.
+    #[arg(value_name = "VALUE", required = true, num_args = 1..)]
+    values: Vec<String>,
 }
 
 // The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
@@ -353,6 +353,28 @@ fn run_item_totp(
     )
 }
 
+/// Load the configuration file for `command`, and keep the pinentry it names in `globals`.
+/// `vault lock` and every `config` verb do their own load, or none.
+fn load_configuration(
+    command: &Command,
+    globals: &mut Globals,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    let loads_configuration = !matches!(
+        command,
+        Command::Vault(VaultArgs {
+            command: VaultCommand::Lock
+        }) | Command::Config(_)
+    );
+    if loads_configuration {
+        let loaded = crate::config::load(globals.json, stderr)?;
+        // Kept for the life of the process: the one place the file is read for the prompts.
+        globals.pinentry = crate::config::pinentry_settings(&loaded)
+            .map(|settings| &*Box::leak(Box::new(settings)));
+    }
+    Ok(())
+}
+
 /// Run `tyr` with `args` (the first is the program name), writing on `stdout` and `stderr`.
 /// `json` is the pre-scanned `--json` ([`crate::globals::scan_json`]). Returns the exit code.
 pub fn run(
@@ -375,24 +397,18 @@ pub fn run(
         Ok(cli) => cli,
         Err(error) => return report(&usage::from_kind(error.kind()), json, stderr),
     };
-    let globals = Globals {
+    let mut globals = Globals {
         json: cli.json,
         no_prompt: cli.no_prompt,
         color: color_enabled(
             std::io::stdout().is_terminal(),
             std::env::var_os("NO_COLOR").as_deref(),
         ),
+        pinentry: None,
     };
     let stdout_is_terminal = std::io::stdout().is_terminal();
-    // Usage is checked; now the configuration (`cli-surface.md` section 13.4). `vault lock` and
-    // every `config` verb do their own, or none.
-    let loads_configuration = !matches!(
-        cli.command,
-        Command::Vault(VaultArgs {
-            command: VaultCommand::Lock
-        }) | Command::Config(_)
-    );
-    if loads_configuration && let Err(error) = crate::config::load(cli.json, stderr) {
+    // Usage is checked; now the configuration (`cli-surface.md` section 13.4).
+    if let Err(error) = load_configuration(&cli.command, &mut globals, stderr) {
         return report(&error, cli.json, stderr);
     }
     let result: Result<(), CliError> = match cli.command {
@@ -450,7 +466,9 @@ pub fn run(
         Command::Config(ConfigArgs { command }) => match command {
             ConfigCommand::List => config_list(globals, stdout, stderr),
             ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
-            ConfigCommand::Set(args) => config_set(globals, &args.key, &args.value, stdout, stderr),
+            ConfigCommand::Set(args) => {
+                config_set(globals, &args.key, &args.values, stdout, stderr)
+            }
             ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
             ConfigCommand::Path => config_path(globals, stdout),
         },

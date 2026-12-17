@@ -7,7 +7,7 @@
 use std::io::Write;
 
 use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
-use tyr_identity::{KeyCustody, account_status, unlock};
+use tyr_identity::{KeyCustody, account_status};
 use tyr_store::StateDir;
 
 use crate::error::{
@@ -15,6 +15,7 @@ use crate::error::{
 };
 use crate::globals::Globals;
 use crate::output::{VaultLock, VaultUnlock, warn};
+use crate::preflight::unlock_with_retries;
 use crate::prompter::Prompter;
 
 fn write_failed(error: &std::io::Error) -> CliError {
@@ -62,7 +63,7 @@ pub fn vault_unlock(
     }
     let mut agent = connect(globals, stderr)?;
     let mut prompt = Prompter::choose(globals, password_stdin);
-    unlock(&state, &mut agent, &mut prompt).map_err(|error| {
+    unlock_with_retries(&state, &mut agent, &mut prompt).map_err(|error| {
         tracing::debug!(%error, "unlock failed");
         from_unlock_error(error)
     })?;

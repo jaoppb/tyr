@@ -2,7 +2,7 @@
 
 use tyr_agent_client::RequestError;
 use tyr_cli::error::{CliError, ErrorCode};
-use tyr_cli::preflight::{LockQuery, Needs, Probes, ensure_unlocked, run};
+use tyr_cli::preflight::{LockQuery, Needs, Probes, UnlockPrompt, ensure_unlocked, run};
 use tyr_identity::{
     CredentialPrompt, CustodyError, KeyCustody, LocalState, PromptError, StateError,
 };
@@ -125,6 +125,8 @@ impl LocalState for Fixed {
 struct FakeAgent {
     state: Option<Result<LockState, fn() -> RequestError>>,
     unlock: Result<(), CustodyError>,
+    /// Answers to the first unlocks, before `unlock` applies.
+    unlock_script: Vec<Result<(), CustodyError>>,
     unlocks: Vec<Vec<u8>>,
 }
 
@@ -133,6 +135,7 @@ impl FakeAgent {
         Self {
             state: Some(Ok(state)),
             unlock: Ok(()),
+            unlock_script: Vec::new(),
             unlocks: Vec::new(),
         }
     }
@@ -156,7 +159,11 @@ impl KeyCustody for FakeAgent {
         _: &ProtectedUserKey,
     ) -> Result<(), CustodyError> {
         self.unlocks.push(password.expose_bytes().to_vec());
-        self.unlock
+        if self.unlock_script.is_empty() {
+            self.unlock
+        } else {
+            self.unlock_script.remove(0)
+        }
     }
     fn lock(&mut self) -> Result<(), CustodyError> {
         unreachable!()
@@ -165,15 +172,31 @@ impl KeyCustody for FakeAgent {
 
 struct Asker {
     answer: Result<Vec<u8>, PromptError>,
+    /// Answers to the first questions, before `answer` applies.
+    script: Vec<Result<Vec<u8>, PromptError>>,
     asked: usize,
+    attempts: u32,
+    wrong: Vec<(u32, u32)>,
 }
 
 impl Asker {
     fn typing(password: &[u8]) -> Self {
         Self {
             answer: Ok(password.to_vec()),
+            script: Vec::new(),
             asked: 0,
+            attempts: 1,
+            wrong: Vec::new(),
         }
+    }
+}
+
+impl UnlockPrompt for Asker {
+    fn attempts(&self) -> u32 {
+        self.attempts
+    }
+    fn wrong_password(&mut self, attempt: u32, total: u32) {
+        self.wrong.push((attempt, total));
     }
 }
 
@@ -183,7 +206,12 @@ impl CredentialPrompt for Asker {
     }
     fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
         self.asked += 1;
-        self.answer.clone().map(MasterPassword::new)
+        let answer = if self.script.is_empty() {
+            self.answer.clone()
+        } else {
+            self.script.remove(0)
+        };
+        answer.map(MasterPassword::new)
     }
     fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
         unreachable!()
@@ -236,7 +264,7 @@ fn prompt_and_custody_failures_map_to_their_exits() {
         agent.unlock = custody;
         let mut asker = Asker {
             answer: prompt,
-            asked: 0,
+            ..Asker::typing(b"")
         };
         let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
         assert_eq!(error.exit_code(), exit, "{error:?}");
@@ -266,5 +294,83 @@ fn a_failed_status_request_maps_through_the_request_error() {
         let failed = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
         assert_eq!(failed.exit_code(), exit);
         assert_eq!(asker.asked, 0);
+    }
+}
+
+#[test]
+fn a_wrong_password_is_asked_again_up_to_the_attempts_of_the_prompt() {
+    // Wrong, wrong, right: three attempts, and the prompt is told before each retry.
+    let mut agent = FakeAgent::new(LockState::Locked);
+    agent.unlock_script = vec![
+        Err(CustodyError::WrongPassword),
+        Err(CustodyError::WrongPassword),
+        Ok(()),
+    ];
+    let mut asker = Asker::typing(b"synthetic-password");
+    asker.attempts = 3;
+    ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap();
+    assert_eq!(asker.asked, 3);
+    assert_eq!(agent.unlocks.len(), 3);
+    assert_eq!(asker.wrong, [(2, 3), (3, 3)]);
+    // Three wrong: exit 5 after the last attempt, with no fourth.
+    let mut agent = FakeAgent::new(LockState::Locked);
+    agent.unlock = Err(CustodyError::WrongPassword);
+    let mut asker = Asker::typing(b"x");
+    asker.attempts = 3;
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+    assert_eq!(error.exit_code(), 5);
+    assert_eq!((asker.asked, agent.unlocks.len()), (3, 3));
+    assert_eq!(asker.wrong, [(2, 3), (3, 3)]);
+}
+
+#[test]
+fn a_prompt_with_one_attempt_never_retries() {
+    let mut agent = FakeAgent::new(LockState::Locked);
+    agent.unlock = Err(CustodyError::WrongPassword);
+    let mut asker = Asker::typing(b"x");
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+    assert_eq!(error.exit_code(), 5);
+    assert_eq!((asker.asked, agent.unlocks.len()), (1, 1));
+    assert_eq!(asker.wrong, [] as [(u32, u32); 0]);
+}
+
+#[test]
+fn a_cancel_or_another_error_ends_the_loop_at_once() {
+    let mut agent = FakeAgent::new(LockState::Locked);
+    agent.unlock_script = vec![Err(CustodyError::WrongPassword)];
+    let mut asker = Asker::typing(b"x");
+    asker.attempts = 3;
+    asker.script = vec![Ok(b"x".to_vec()), Err(PromptError::Cancelled)];
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+    assert_eq!(error.exit_code(), 130);
+    assert_eq!((asker.asked, agent.unlocks.len()), (2, 1));
+    for (custody, exit) in [
+        (CustodyError::Unsupported, 1),
+        (CustodyError::Failed, 1),
+        (CustodyError::Unavailable, 11),
+    ] {
+        let mut agent = FakeAgent::new(LockState::Locked);
+        agent.unlock = Err(custody);
+        let mut asker = Asker::typing(b"x");
+        asker.attempts = 3;
+        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        assert_eq!(error.exit_code(), exit);
+        assert_eq!(asker.asked, 1);
+    }
+}
+
+#[test]
+fn the_pinentry_failures_are_exit_17() {
+    for (prompt, code) in [
+        (PromptError::PinentryUnsafe, ErrorCode::PinentryUnsafe),
+        (PromptError::PinentryFailed, ErrorCode::PinentryFailed),
+    ] {
+        let mut agent = FakeAgent::new(LockState::Locked);
+        let mut asker = Asker::typing(b"x");
+        asker.answer = Err(prompt);
+        asker.attempts = 3;
+        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        assert_eq!((error.code(), error.exit_code()), (code, 17));
+        assert_eq!(asker.asked, 1);
     }
 }

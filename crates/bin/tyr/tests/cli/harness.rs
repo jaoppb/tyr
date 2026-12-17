@@ -708,3 +708,94 @@ pub fn fake_agent_scripted(
     });
     (handle, seen)
 }
+
+/// The scripted pinentry of `tyr-prompt`'s tests (`fake-pinentry.sh`), the configuration that
+/// names it, and what it recorded. The master password and the code are what the test leaves in
+/// `answer.<run>` (else `answer`), or `CANCEL`.
+pub struct FakePinentry {
+    base: PathBuf,
+    records: PathBuf,
+}
+
+const PINENTRY_SCRIPT: &str =
+    include_str!("../../../../adapters/prompt/tests/fixtures/fake-pinentry.sh");
+
+/// The program, written once: a script rewritten while another test starts a process can fail
+/// with "text file busy".
+fn fake_pinentry_program() -> &'static Path {
+    static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let bin = scratch().join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = bin.join("fake-pinentry");
+        fs::write(&program, PINENTRY_SCRIPT).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    })
+}
+
+impl FakePinentry {
+    /// A configuration that names the fake with the scenario `answers`.
+    pub fn new() -> Self {
+        Self::with_program(fake_pinentry_program())
+    }
+
+    /// A configuration that names `program` (which may not exist or may be unsafe) and passes the
+    /// records directory and the scenario `answers`.
+    pub fn with_program(program: &Path) -> Self {
+        let base = scratch();
+        let dir = base.join("tyr");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let records = scratch();
+        let text = format!(
+            "[pinentry]\nprogram = \"{}\"\nargs = [\"{}\", \"answers\"]\n",
+            program.display(),
+            records.display()
+        );
+        let file = dir.join("config.toml");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        Self { base, records }
+    }
+
+    /// The `XDG_CONFIG_HOME` that holds the configuration.
+    pub fn config_home(&self) -> String {
+        self.base.to_str().unwrap().to_owned()
+    }
+
+    /// What the fake answers on its run `n` (1-based): one line.
+    pub fn answer(&self, n: usize, line: &str) {
+        fs::write(
+            self.records.join(format!("answer.{n}")),
+            format!("{line}\n"),
+        )
+        .unwrap();
+    }
+
+    /// What the fake answers on every run without its own answer.
+    pub fn answer_always(&self, line: &str) {
+        fs::write(self.records.join("answer"), format!("{line}\n")).unwrap();
+    }
+
+    /// How many times the fake was started.
+    pub fn runs(&self) -> usize {
+        (1..1000)
+            .take_while(|n| self.records.join(format!("pid.{n}")).exists())
+            .count()
+    }
+
+    /// A record of run `n`: `argv.n`, `env.n` or `in.n`.
+    pub fn record(&self, name: &str, n: usize) -> String {
+        fs::read_to_string(self.records.join(format!("{name}.{n}"))).unwrap_or_default()
+    }
+
+    /// Every argv, environment and received line of every run, as one text.
+    pub fn everything_seen(&self) -> String {
+        (1..=self.runs())
+            .flat_map(|n| ["argv", "env", "in"].map(|name| self.record(name, n)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}

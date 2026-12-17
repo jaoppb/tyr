@@ -73,11 +73,15 @@ pub enum ErrorCode {
     ConfigUnsafe,
     /// The configuration file is not valid, or its location is not usable.
     ConfigInvalid,
+    /// The configured pinentry program or its directory is unsafe.
+    PinentryUnsafe,
+    /// The configured pinentry program could not be used.
+    PinentryFailed,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -102,6 +106,8 @@ impl ErrorCode {
         Self::TotpUnsupported,
         Self::ConfigUnsafe,
         Self::ConfigInvalid,
+        Self::PinentryUnsafe,
+        Self::PinentryFailed,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -124,6 +130,7 @@ impl ErrorCode {
             Self::NotSynced => 14,
             Self::TotpUnsupported => 15,
             Self::ConfigUnsafe | Self::ConfigInvalid => 16,
+            Self::PinentryUnsafe | Self::PinentryFailed => 17,
             Self::Cancelled => 130,
         }
     }
@@ -275,6 +282,10 @@ fixed! {
     config_unsafe => ConfigUnsafe, "the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path";
     /// The configuration file is not valid, or no location is usable.
     config_invalid => ConfigInvalid, "the configuration file is not valid. Fix it. Its path: tyr config path";
+    /// The pinentry program or its directory fails `TM-ACTOR-8`.
+    pinentry_unsafe => PinentryUnsafe, "the pinentry program or its directory has unsafe ownership or permissions. Fix them, or choose another: tyr config set pinentry.program <PATH>";
+    /// The pinentry program could not be used.
+    pinentry_failed => PinentryFailed, "the pinentry program could not be used. Check it: tyr config get pinentry.program";
     /// `config set` or `config unset` cannot rewrite the file.
     config_unmanaged => ConfigUnsafe, "the configuration file is managed outside tyr and was not changed. Edit it where it is managed.";
 }
@@ -495,6 +506,8 @@ pub fn from_prompt_error(error: PromptError) -> CliError {
         PromptError::Cancelled => CliError::cancelled(),
         PromptError::TooLong => CliError::input_too_long(),
         PromptError::Failed => CliError::internal(),
+        PromptError::PinentryUnsafe => CliError::pinentry_unsafe(),
+        PromptError::PinentryFailed => CliError::pinentry_failed(),
     }
 }
 

@@ -445,11 +445,11 @@ deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
 # The only child process `tyr` starts is the configured pinentry, in one module of `tyr-prompt`
-# (TM-LEAK-5, TM-ACTOR-8; pinentry-protocol.md section 4).
+# (TM-LEAK-5, TM-ACTOR-8; pinentry-protocol.md section 4). Every source directory is listed except
+# `crates/adapters/prompt/src/pinentry/`: a new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/**/src/**"]
-exclude_files = ["crates/adapters/prompt/src/pinentry/**"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 

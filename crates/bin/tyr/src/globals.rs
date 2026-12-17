@@ -1,6 +1,7 @@
 //! The global flags and the pure rules derived from them.
 
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
 /// What every command receives, computed once in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,24 @@ pub struct Globals {
     pub no_prompt: bool,
     /// Whether colour may be used; see [`color_enabled`].
     pub color: bool,
+    /// The configured pinentry, when `pinentry.program` is set.
+    pub pinentry: Option<&'static PinentrySettings>,
+}
+
+/// The pinentry program and its fixed arguments from the configuration file. Both are PRIVATE
+/// (`TM-LEAK-2`): `Debug` prints neither.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PinentrySettings {
+    /// The absolute path of the program, as written.
+    pub program: PathBuf,
+    /// The fixed arguments after it.
+    pub args: Vec<String>,
+}
+
+impl std::fmt::Debug for PinentrySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PinentrySettings(..)")
+    }
 }
 
 /// Whether `--json` appears in `args` before a `--` separator. Runs before clap, so a parse
@@ -28,10 +47,14 @@ pub fn color_enabled(stdout_is_terminal: bool, no_color: Option<&OsStr>) -> bool
 }
 
 /// Whether a prompt is possible (`cli-surface.md` section 5): never under `--no-prompt`,
-/// otherwise only when a terminal is available.
+/// otherwise when a pinentry is configured or a terminal is available.
 #[must_use]
-pub const fn prompt_possible(no_prompt: bool, terminal_available: bool) -> bool {
-    !no_prompt && terminal_available
+pub const fn prompt_possible(
+    no_prompt: bool,
+    pinentry_configured: bool,
+    terminal_available: bool,
+) -> bool {
+    !no_prompt && (pinentry_configured || terminal_available)
 }
 
 #[cfg(test)]
@@ -63,9 +86,13 @@ mod tests {
 
     #[test]
     fn prompt_truth_table() {
-        assert!(prompt_possible(false, true));
-        assert!(!prompt_possible(false, false));
-        assert!(!prompt_possible(true, true));
-        assert!(!prompt_possible(true, false));
+        assert!(prompt_possible(false, false, true));
+        assert!(!prompt_possible(false, false, false));
+        assert!(prompt_possible(false, true, false));
+        assert!(prompt_possible(false, true, true));
+        assert!(!prompt_possible(true, false, true));
+        assert!(!prompt_possible(true, false, false));
+        assert!(!prompt_possible(true, true, true));
+        assert!(!prompt_possible(true, true, false));
     }
 }

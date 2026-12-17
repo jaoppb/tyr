@@ -123,6 +123,12 @@ pub enum PromptError {
     /// Any other failure.
     #[error("the prompt failed")]
     Failed,
+    /// The configured pinentry program or its directory has unsafe ownership or permissions.
+    #[error("the pinentry program is unsafe")]
+    PinentryUnsafe,
+    /// The configured pinentry program could not be used.
+    #[error("the pinentry program could not be used")]
+    PinentryFailed,
 }
 
 /// Asking the user for the credentials of a login.

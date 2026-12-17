@@ -975,9 +975,11 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   then checked on the open file: a regular file, owned by the user or by root, with no group or
   other write bit. Readable by anyone is fine. Parents are not checked, with one exception: when a
   symbolic link is followed, for the `tyr` directory or for the file, the directory that holds the
-  resolved target MUST be owned by the user or by root with no group or other write bit. Without a
-  link nothing more is checked. This closes the swap by another user of a file that names a
-  program to run (`TM-ACTOR-8`).
+  resolved target MUST be owned by the user or by root with no group or other write bit, or be a
+  sticky directory owned by the user or by root (such as `/nix/store`, where others cannot remove
+  or rename what they do not own, so a link into it cannot be swapped). Without a link nothing
+  more is checked. This closes the swap by another user of a file that names a program to run
+  (`TM-ACTOR-8`).
 - Failing this is **unsafe** (`config_unsafe`). Not UTF-8, not TOML, over 64 KiB, unreadable, a
   known key of the wrong type or outside its set, a known table that is not a table, or no usable
   `XDG_CONFIG_HOME` and `HOME` is **invalid** (`config_invalid`).

@@ -4,7 +4,9 @@
 use std::io::Write;
 
 use tyr_agent_client::{BlockingAgent, RequestError};
-use tyr_identity::{CredentialPrompt, KeyCustody, LocalState, account_status, unlock};
+use tyr_identity::{
+    CredentialPrompt, CustodyError, KeyCustody, LocalState, UnlockError, account_status, unlock,
+};
 use tyr_ipc::LockState;
 use tyr_store::StateDir;
 use tyr_vault::load_snapshot;
@@ -106,6 +108,42 @@ impl<S: LocalState> Probes for StateProbes<'_, S> {
     }
 }
 
+/// What the unlock loop asks of a prompt: how many attempts a wrong master password gets, and
+/// how the person is told before the next one (`cli-surface.md` section 5).
+pub trait UnlockPrompt {
+    /// The attempts in total; one means no retry.
+    fn attempts(&self) -> u32 {
+        1
+    }
+
+    /// Called before attempt `attempt` of `total` after a wrong master password.
+    fn wrong_password(&mut self, _attempt: u32, _total: u32) {}
+}
+
+/// [`unlock`], asking again after a wrong master password while the prompt allows more attempts.
+/// Any other error, a cancel included, ends the loop.
+///
+/// # Errors
+///
+/// As [`unlock`]; `wrong_password` after the last attempt.
+pub fn unlock_with_retries<P: CredentialPrompt + UnlockPrompt>(
+    state: &impl LocalState,
+    custody: &mut impl KeyCustody,
+    prompt: &mut P,
+) -> Result<(), UnlockError> {
+    let total = prompt.attempts().max(1);
+    let mut attempt = 1;
+    loop {
+        match unlock(state, custody, prompt) {
+            Err(UnlockError::Custody(CustodyError::WrongPassword)) if attempt < total => {
+                attempt += 1;
+                prompt.wrong_password(attempt, total);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// What the key probe asks the agent.
 pub trait LockQuery {
     /// Whether the agent holds the key. Does not restart the agent's idle timer.
@@ -125,7 +163,7 @@ impl LockQuery for BlockingAgent {
 /// The key probe (`cli-surface.md` section 3.8, step 3).
 ///
 /// One `status` request. Unlocked: done. Locked and `prompt_possible`: ask for the master password and unlock on the same connection,
-/// one attempt. Locked and no prompt: `vault_locked`, and nothing is asked or sent.
+/// up to 3 attempts when the prompt allows retries. Locked and no prompt: `vault_locked`, and nothing is asked or sent.
 ///
 /// # Errors
 ///
@@ -135,7 +173,7 @@ impl LockQuery for BlockingAgent {
 pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
     agent: &mut A,
     state: &impl LocalState,
-    prompt: &mut impl CredentialPrompt,
+    prompt: &mut (impl CredentialPrompt + UnlockPrompt),
     prompt_possible: bool,
 ) -> Result<(), CliError> {
     match agent.lock_state().map_err(|error| {
@@ -144,7 +182,7 @@ pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
     })? {
         LockState::Unlocked => Ok(()),
         LockState::Locked if !prompt_possible => Err(CliError::vault_locked()),
-        LockState::Locked => unlock(state, agent, prompt).map_err(|error| {
+        LockState::Locked => unlock_with_retries(state, agent, prompt).map_err(|error| {
             tracing::debug!(%error, "unlock failed");
             from_unlock_error(error)
         }),

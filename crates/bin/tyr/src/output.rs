@@ -740,11 +740,42 @@ mod tests {
     }
 }
 
+/// A configuration value as the documents carry it: a string, or an array of strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigValue {
+    /// A string.
+    Text(String),
+    /// An array of strings.
+    List(Vec<String>),
+}
+
+impl ConfigValue {
+    fn new(value: &tyr_config::Value) -> Self {
+        match value {
+            tyr_config::Value::Text(text) => Self::Text(text.clone()),
+            tyr_config::Value::List(items) => Self::List(items.clone()),
+        }
+    }
+
+    /// The human form: control characters printed as `?`, an array space-joined.
+    fn human(&self) -> String {
+        match self {
+            Self::Text(text) => printable(text),
+            Self::List(items) => items
+                .iter()
+                .map(|item| printable(item))
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
 /// One key of the `config_list` and `config_get` documents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigEntry {
     key: &'static str,
-    value: String,
+    value: ConfigValue,
     source: &'static str,
 }
 
@@ -754,7 +785,7 @@ impl ConfigEntry {
     pub fn new(effective: &tyr_config::Effective) -> Self {
         Self {
             key: effective.key.name(),
-            value: effective.value.clone(),
+            value: ConfigValue::new(&effective.value),
             source: effective.source.word(),
         }
     }
@@ -768,7 +799,7 @@ impl ConfigEntry {
         if json {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
-        writeln!(out, "{}", self.value)
+        writeln!(out, "{}", self.value.human())
     }
 }
 
@@ -790,7 +821,13 @@ pub fn write_config_list(
         );
     }
     for entry in entries {
-        writeln!(out, "{}  {}  {}", entry.key, entry.value, entry.source)?;
+        writeln!(
+            out,
+            "{}  {}  {}",
+            entry.key,
+            entry.value.human(),
+            entry.source
+        )?;
     }
     Ok(())
 }
@@ -799,14 +836,17 @@ pub fn write_config_list(
 #[derive(Debug, Serialize)]
 pub struct ConfigSet<'a> {
     key: &'a str,
-    value: &'a str,
+    value: ConfigValue,
 }
 
 impl<'a> ConfigSet<'a> {
     /// The document for the value written.
     #[must_use]
-    pub const fn new(key: &'a str, value: &'a str) -> Self {
-        Self { key, value }
+    pub fn new(key: &'a str, value: &tyr_config::Value) -> Self {
+        Self {
+            key,
+            value: ConfigValue::new(value),
+        }
     }
 
     /// Write the document, or its human form, on `out`.
