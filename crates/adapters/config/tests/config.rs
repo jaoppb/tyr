@@ -1,0 +1,334 @@
+//! The configuration file on a scratch directory. Synthetic values only (`TM-LEAK-7`).
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use tyr_config::{
+    ConfigError, EntryKind, Key, Loaded, Source, load, readable, resolve_path, set, unset, writable,
+};
+
+fn scratch() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tyr-config-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    dir
+}
+
+/// A scratch `tyr` directory (mode 0755, as under a normal `~/.config`) and the file path in it.
+fn place() -> (PathBuf, PathBuf) {
+    let dir = scratch().join("tyr");
+    fs::DirBuilder::new().mode(0o755).create(&dir).unwrap();
+    let path = dir.join("config.toml");
+    (dir, path)
+}
+
+fn write_file(path: &Path, text: &str, mode: u32) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn the_path_follows_xdg_then_home_and_ignores_empty_or_relative_values() {
+    let os = |s: &str| Some(OsStr::new(s).to_owned());
+    let path = |x: Option<std::ffi::OsString>, h: Option<std::ffi::OsString>| {
+        resolve_path(x.as_deref(), h.as_deref())
+    };
+    assert_eq!(
+        path(os("/x"), os("/h")),
+        Some(PathBuf::from("/x/tyr/config.toml"))
+    );
+    assert_eq!(
+        path(None, os("/h")),
+        Some(PathBuf::from("/h/.config/tyr/config.toml"))
+    );
+    assert_eq!(
+        path(os(""), os("/h")),
+        Some(PathBuf::from("/h/.config/tyr/config.toml"))
+    );
+    assert_eq!(
+        path(os("rel"), os("/h")),
+        Some(PathBuf::from("/h/.config/tyr/config.toml"))
+    );
+    assert_eq!(path(os("rel"), os("rel")), None);
+    assert_eq!(path(None, None), None);
+}
+
+#[test]
+fn the_read_rule_truth_table() {
+    use EntryKind::{Directory, File, Other};
+    let user = 1000;
+    // Owner: the user and root pass, another user fails.
+    assert!(readable(File, File, user, 0o644, user));
+    assert!(readable(File, File, 0, 0o644, user));
+    assert!(!readable(File, File, 1234, 0o644, user));
+    // Write bits of group and other fail; read bits do not.
+    for mode in [0o620, 0o602, 0o666, 0o664, 0o646] {
+        assert!(!readable(File, File, user, mode, user), "{mode:o}");
+    }
+    for mode in [0o600, 0o640, 0o604, 0o444, 0o755 & !0o022] {
+        assert!(readable(File, File, user, mode, user), "{mode:o}");
+    }
+    // Kinds.
+    assert!(readable(Directory, Directory, user, 0o755, user));
+    assert!(!readable(Directory, File, user, 0o755, user));
+    assert!(!readable(Other, File, user, 0o644, user));
+    assert!(!readable(File, Directory, user, 0o644, user));
+}
+
+#[test]
+fn the_write_rule_refuses_root_as_the_owner() {
+    use EntryKind::File;
+    let user = 1000;
+    assert!(writable(File, File, user, 0o644, user));
+    assert!(!writable(File, File, 0, 0o644, user));
+    assert!(!writable(File, File, user, 0o664, user));
+}
+
+#[test]
+fn an_absent_directory_or_file_is_the_defaults() {
+    let (dir, path) = place();
+    let empty = load(&path).unwrap();
+    assert_eq!(empty, Loaded::default());
+    assert!(!empty.exists);
+    let missing = scratch().join("nowhere").join("config.toml");
+    assert_eq!(load(&missing).unwrap(), Loaded::default());
+    drop(dir);
+}
+
+#[test]
+fn a_valid_file_is_read_and_unknown_keys_are_reported_not_rejected() {
+    let (_, path) = place();
+    write_file(
+        &path,
+        "# mine\n[cli]\nlog_level = \"debug\"\nfuture = 1\n\n[pinentry]\nprogram = \"x\"\n\n[x]\n",
+        0o644,
+    );
+    let loaded = load(&path).unwrap();
+    assert!(loaded.exists);
+    assert_eq!(loaded.values.get(&Key::CliLogLevel).unwrap(), "debug");
+    assert_eq!(loaded.unknown, ["cli.future", "pinentry", "x"]);
+}
+
+#[test]
+fn a_dotted_key_and_an_inline_table_are_the_same_key() {
+    let (_, path) = place();
+    write_file(&path, "cli.log_level = \"info\"\n", 0o600);
+    assert_eq!(load(&path).unwrap().values[&Key::CliLogLevel], "info");
+    write_file(&path, "cli = { log_level = \"trace\" }\n", 0o600);
+    assert_eq!(load(&path).unwrap().values[&Key::CliLogLevel], "trace");
+}
+
+#[test]
+fn invalid_content_is_invalid() {
+    let (_, path) = place();
+    let long = format!("# {}\n", "x".repeat(70 * 1024));
+    let cases: [&[u8]; 7] = [
+        b"[cli\nlog_level = 1",
+        b"[cli]\nlog_level = 3\n",
+        b"[cli]\nlog_level = \"loud\"\n",
+        b"[cli]\nlog_level = [\"warn\"]\n",
+        b"cli = \"warn\"\n",
+        b"\xff\xfe",
+        long.as_bytes(),
+    ];
+    for bytes in cases {
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(load(&path), Err(ConfigError::Invalid), "{bytes:?}");
+    }
+}
+
+#[test]
+fn an_unsafe_file_or_directory_is_unsafe() {
+    let (dir, path) = place();
+    write_file(&path, "", 0o666);
+    assert_eq!(load(&path), Err(ConfigError::Unsafe));
+    write_file(&path, "", 0o620);
+    assert_eq!(load(&path), Err(ConfigError::Unsafe));
+    write_file(&path, "", 0o644);
+    assert!(load(&path).is_ok());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!(load(&path), Err(ConfigError::Unsafe));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    // A directory in place of the file.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(load(&path), Err(ConfigError::Unsafe));
+}
+
+#[test]
+fn a_symbolic_link_is_followed_when_reading() {
+    let (dir, path) = place();
+    let target = scratch().join("managed.toml");
+    write_file(&target, "[cli]\nlog_level = \"error\"\n", 0o444);
+    symlink(&target, &path).unwrap();
+    assert_eq!(load(&path).unwrap().values[&Key::CliLogLevel], "error");
+    // The target is checked, not the link.
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(load(&path), Err(ConfigError::Unsafe));
+    // A linked directory is followed too.
+    fs::remove_file(&path).unwrap();
+    let real = scratch().join("real");
+    fs::DirBuilder::new().mode(0o755).create(&real).unwrap();
+    write_file(&real.join("config.toml"), "[cli]\nlog_level = \"info\"\n", 0o600);
+    let linked = scratch().join("tyr");
+    symlink(&real, &linked).unwrap();
+    assert_eq!(
+        load(&linked.join("config.toml")).unwrap().values[&Key::CliLogLevel],
+        "info"
+    );
+    drop(dir);
+}
+
+#[test]
+fn the_effective_value_is_env_then_file_then_default() {
+    let (_, path) = place();
+    let none = load(&path).unwrap();
+    let e = none.effective(Key::CliLogLevel, None);
+    assert_eq!((e.value.as_str(), e.source), ("warn", Source::Default));
+    write_file(&path, "[cli]\nlog_level = \"info\"\n", 0o600);
+    let file = load(&path).unwrap();
+    let e = file.effective(Key::CliLogLevel, None);
+    assert_eq!((e.value.as_str(), e.source), ("info", Source::File));
+    let e = file.effective(Key::CliLogLevel, Some("debug"));
+    assert_eq!((e.value.as_str(), e.source), ("debug", Source::Env));
+    // An invalid environment value does not win.
+    let e = file.effective(Key::CliLogLevel, Some("loud"));
+    assert_eq!((e.value.as_str(), e.source), ("info", Source::File));
+}
+
+#[test]
+fn set_creates_the_directory_0700_and_the_file_0600_under_a_loose_umask() {
+    let base = scratch();
+    let dir = base.join("tyr");
+    let path = dir.join("config.toml");
+    // The modes are exact because tyr sets them itself, whatever the umask.
+    let old = rustix::process::umask(rustix::fs::Mode::empty());
+    let result = set(&path, Key::CliLogLevel, "debug");
+    rustix::process::umask(old);
+    result.unwrap();
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(load(&path).unwrap().values[&Key::CliLogLevel], "debug");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[cli]\nlog_level = \"debug\"\n");
+}
+
+#[test]
+fn set_and_unset_keep_comments_order_unknown_keys_and_the_mode() {
+    let (dir, path) = place();
+    let text = "# top comment\n[other]\nkeep = true # inline\n\n[cli]\n# why\nlog_level = \"warn\" # trailing\nfuture = 2\n";
+    write_file(&path, text, 0o644);
+    set(&path, Key::CliLogLevel, "trace").unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text.replace("\"warn\"", "\"trace\"")
+    );
+    assert_eq!(mode(&path), 0o644);
+    unset(&path, Key::CliLogLevel).unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("# top comment") && after.contains("keep = true # inline"));
+    // The comment above a removed key goes with it; everything else stays.
+    assert!(!after.contains("# why") && after.contains("future = 2"));
+    assert!(!after.contains("log_level"));
+    assert!(after.contains("[cli]"), "the table is kept");
+    // No temporary file is left behind.
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["config.toml"]);
+}
+
+#[test]
+fn unset_of_an_absent_key_or_file_writes_nothing() {
+    let (dir, path) = place();
+    unset(&path, Key::CliLogLevel).unwrap();
+    assert!(!path.exists());
+    write_file(&path, "# nothing\n", 0o644);
+    unset(&path, Key::CliLogLevel).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# nothing\n");
+    let nowhere = scratch().join("nowhere").join("config.toml");
+    unset(&nowhere, Key::CliLogLevel).unwrap();
+    assert!(!nowhere.parent().unwrap().exists());
+    drop(dir);
+}
+
+#[test]
+fn writing_refuses_a_link_another_owner_mode_or_an_invalid_file() {
+    let (dir, path) = place();
+    // A symbolic link at the file.
+    let target = scratch().join("managed.toml");
+    write_file(&target, "[cli]\nlog_level = \"error\"\n", 0o600);
+    symlink(&target, &path).unwrap();
+    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Unsafe));
+    assert_eq!(unset(&path, Key::CliLogLevel), Err(ConfigError::Unsafe));
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "[cli]\nlog_level = \"error\"\n"
+    );
+    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    fs::remove_file(&path).unwrap();
+    // A group-writable file, and a group-writable directory.
+    write_file(&path, "", 0o664);
+    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Unsafe));
+    write_file(&path, "", 0o644);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Unsafe));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    // A linked directory.
+    let linked = scratch().join("tyr");
+    symlink(&dir, &linked).unwrap();
+    assert_eq!(
+        set(&linked.join("config.toml"), Key::CliLogLevel, "info"),
+        Err(ConfigError::Unsafe)
+    );
+    // An invalid file is never rewritten.
+    write_file(&path, "[cli\nbroken", 0o600);
+    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Invalid));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[cli\nbroken");
+    write_file(&path, "[cli]\nlog_level = \"loud\"\n", 0o600);
+    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Invalid));
+    assert_eq!(unset(&path, Key::CliLogLevel), Err(ConfigError::Invalid));
+}
+
+#[test]
+fn a_failed_write_leaves_the_old_file_and_no_temporary_file() {
+    let (dir, path) = place();
+    write_file(&path, "[cli]\nlog_level = \"warn\"\n", 0o600);
+    // The directory cannot be written: the temporary file cannot be created.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = set(&path, Key::CliLogLevel, "info");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    if rustix_is_root() {
+        return; // root ignores the mode; the case cannot be produced
+    }
+    assert_eq!(result, Err(ConfigError::Io));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[cli]\nlog_level = \"warn\"\n"
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+fn rustix_is_root() -> bool {
+    fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0)
+}
+
+#[test]
+fn errors_carry_no_path_and_no_value() {
+    for error in [ConfigError::Unsafe, ConfigError::Invalid, ConfigError::Io] {
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('/') && !text.contains("tyr-config-"));
+    }
+}

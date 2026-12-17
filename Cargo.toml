@@ -12,6 +12,7 @@ members = [
     "crates/vault/domain",
     "crates/vault/app",
     "crates/adapters/store",
+    "crates/adapters/config",
     "crates/adapters/api",
     "crates/adapters/prompt",
     "crates/adapters/hardening",
@@ -53,6 +54,7 @@ sha2 = { version = "=0.11.3", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
 thiserror = { version = "=2.0.21", default-features = false }
 tokio = { version = "=1.54.2", default-features = false }
+toml_edit = { version = "=0.25.22", default-features = false, features = ["parse", "display"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt"] }
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
@@ -63,6 +65,7 @@ tyr-agent-client = { path = "crates/adapters/agent-client" }
 tyr-agent-server = { path = "crates/adapters/agent-server" }
 tyr-api = { path = "crates/adapters/api" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
+tyr-config = { path = "crates/adapters/config" }
 tyr-crypto = { path = "crates/kernel/crypto" }
 tyr-hardening = { path = "crates/adapters/hardening" }
 tyr-identity = { path = "crates/identity/app" }
