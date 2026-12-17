@@ -50,6 +50,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/kernel/cipherstring` | `tyr-cipherstring` | kernel | both | key-free cipherstring format: parse, validate, serialize |
 | `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | key types, KDF, user-key unwrap, decryption, HMAC for TOTP |
 | `crates/kernel/otp` | `tyr-otp` | kernel | agent | TOTP secret parsing and code formatting (the HMAC is `tyr-crypto`'s) |
+| `crates/kernel/uri-match` | `tyr-uri-match` | kernel | agent | the URI match rules of `bitwarden-contracts.md` section 19 on plain text: base domain (Public Suffix List), host, starts with, exact, regular expression, never |
 | `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
 | `crates/identity/app` | `tyr-identity` | application | CLI | Identity use cases and ports |
 | `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model, and the zeroizing plaintext of a decrypted field |
@@ -67,7 +68,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
 
-That is 18 crates. `tyr-agent` is the minimal agent that `v0.1.0` ships; its split of work with
+That is 19 crates. `tyr-agent` is the minimal agent that `v0.1.0` ships; its split of work with
 the CLI is `ipc-contract.md` section 2. `tyr-ipc` holds only the protocol types and framing; the
 message set, framing, socket path, and lifecycle are owned by #5.
 
@@ -82,13 +83,14 @@ the domain and the application crate of that context.
 | :-- | :-- |
 | `tyr-cipherstring` | nothing |
 | `tyr-otp` | nothing |
+| `tyr-uri-match` | nothing |
 | `tyr-crypto` | `tyr-cipherstring` |
 | `tyr-identity-domain` | `tyr-cipherstring` |
 | `tyr-vault-domain` | `tyr-cipherstring` |
 | `tyr-keyring-domain` | `tyr-crypto`, `tyr-cipherstring` |
 | `tyr-identity` | `tyr-identity-domain`, `tyr-cipherstring` |
 | `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring` |
-| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp` |
+| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-config` | nothing |
@@ -130,7 +132,8 @@ Durable rules:
 
 - **Nothing on the CLI side reaches `tyr-crypto`, Keyring, or `tyr-agent-server`.** The user key
   cannot be linked into the CLI. Nothing on the CLI side reaches `tyr-otp` either, so that a TOTP
-  seed never exists there (`v0.1.0` only: revisit with `v0.4.0`). Cargo manifests enforce
+  seed never exists there (`v0.1.0` only: revisit with `v0.4.0`), nor `tyr-uri-match`, so that a
+  decrypted URI never exists there (#47). Cargo manifests enforce
   it first, and `arch-lint` checks it.
 - **Contexts never reach each other.** Cross-context needs are ports wired by adapters or
   binaries (`bounded-contexts.md` section 2).
@@ -151,7 +154,7 @@ move into the agent):
 | Side  | Crates linked in `v0.1.0` | Binary |
 | :-- | :-- | :-- |
 | CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-agent-client`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr` |
-| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-otp`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
+| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring` | `tyr-agent` |
 
 Shared by both: `tyr-cipherstring`, `tyr-ipc` and `tyr-hardening`. They are context-free; the first
 two are also key-free, and `tyr-hardening` depends on no `tyr-*` crate.
@@ -159,6 +162,7 @@ two are also key-free, and `tyr-hardening` depends on no `tyr-*` crate.
 | Rule | Class | After `v0.4.0` |
 | :-- | :-- | :-- |
 | CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | unchanged |
+| CLI side never links `tyr-uri-match` | durable (#47: no decrypted URI in the CLI) | unchanged |
 | CLI side never links `tyr-otp` | `v0.1.0` only | revisited: not durable, the agent computes the code (#92) |
 | Agent side never links `tyr-config` | durable (#48: the agent reads no configuration file) | unchanged |
 | Agent side never links `tyr-api`, `tyr-store`, `tyr-prompt` | `v0.1.0` only | relaxed: the agent syncs and caches |

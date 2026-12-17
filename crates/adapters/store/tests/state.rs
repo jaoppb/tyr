@@ -464,7 +464,9 @@ mod cache {
     use tyr_identity::LocalState;
     use tyr_store::StateDir;
     use tyr_vault::{SnapshotStore, StoreError};
-    use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
+    use tyr_vault_domain::{
+        Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
+    };
 
     use super::{PBKDF2, account, fresh, mode, names, put, session};
 
@@ -494,7 +496,16 @@ mod cache {
             username: Some(cipher(0)),
             password: Some(cipher(1)),
             totp: Some(cipher(2)),
-            uris: vec![cipher(0), cipher(1)],
+            uris: vec![
+                LoginUri {
+                    uri: cipher(0),
+                    match_rule: None,
+                },
+                LoginUri {
+                    uri: cipher(1),
+                    match_rule: Some(4),
+                },
+            ],
         };
         let bare = LoginItem {
             id: ItemId::parse("10000000-0000-4000-8000-000000000002").unwrap(),
@@ -580,7 +591,7 @@ mod cache {
             sorted_keys(&document),
             ["folders", "items", "synced_at", "version"]
         );
-        assert_eq!(document["version"], 1);
+        assert_eq!(document["version"], 2);
         assert_eq!(document["synced_at"], "2026-01-15T10:30:00Z");
         assert_eq!(
             sorted_keys(&document["folders"][0]),
@@ -641,6 +652,37 @@ mod cache {
     }
 
     #[test]
+    fn the_rule_of_each_uri_is_stored_and_read_back() {
+        let (parent, state, path) = saved();
+        let document = document(&path);
+        assert_eq!(
+            document["items"][0]["uris"][0],
+            serde_json::json!({"uri": CIPHERS[0], "match": null})
+        );
+        assert_eq!(document["items"][0]["uris"][1]["match"], 4);
+        let loaded = state.load().unwrap().unwrap();
+        assert_eq!(loaded.items[0].uris[0].match_rule, None);
+        assert_eq!(loaded.items[0].uris[1].match_rule, Some(4));
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_cache_of_the_first_format_reads_as_no_cache() {
+        let (parent, state, path) = saved();
+        let old = format!(
+            r#"{{"version":1,"synced_at":"2026-01-15T10:30:00Z","folders":[],"items":[{{"id":"10000000-0000-4000-8000-000000000001","folder_id":null,"revision_date":"x","key":null,"name":"{0}","notes":null,"username":null,"password":null,"totp":null,"uris":["{0}"]}}]}}"#,
+            CIPHERS[0]
+        );
+        fs::write(path.join("vault.json"), old).unwrap();
+        assert_eq!(state.load().unwrap(), None);
+        // Version 1 is only a way to say "synced before the rules were kept": a damaged file of
+        // that version is still unreadable.
+        fs::write(path.join("vault.json"), r#"{"version":1"#).unwrap();
+        assert!(state.load().is_err());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn what_is_not_our_document_is_unreadable() {
         let (parent, state, path) = saved();
         let good = fs::read_to_string(path.join("vault.json")).unwrap();
@@ -653,7 +695,7 @@ mod cache {
             ("corrupt".to_owned(), "{ not json".to_owned()),
             ("empty".to_owned(), String::new()),
             ("array".to_owned(), "[]".to_owned()),
-            ("version 2".to_owned(), edit(&|v| v["version"] = 2.into())),
+            ("version 3".to_owned(), edit(&|v| v["version"] = 3.into())),
             ("version 0".to_owned(), edit(&|v| v["version"] = 0.into())),
             (
                 "no version".to_owned(),
@@ -696,6 +738,23 @@ mod cache {
             (
                 "bad uri".to_owned(),
                 edit(&|v| v["items"][0]["uris"][0] = 5.into()),
+            ),
+            (
+                "uri without a uri".to_owned(),
+                edit(&|v| {
+                    v["items"][0]["uris"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("uri");
+                }),
+            ),
+            (
+                "bad match".to_owned(),
+                edit(&|v| v["items"][0]["uris"][0]["match"] = "domain".into()),
+            ),
+            (
+                "match out of range".to_owned(),
+                edit(&|v| v["items"][0]["uris"][0]["match"] = 256.into()),
             ),
             (
                 "uris missing".to_owned(),

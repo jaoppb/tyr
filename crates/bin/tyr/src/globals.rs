@@ -3,6 +3,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
+use tyr_vault::DefaultMatch;
+
 /// What every command receives, computed once in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Globals {
@@ -14,6 +16,8 @@ pub struct Globals {
     pub color: bool,
     /// The configured pinentry, when `pinentry.program` is set.
     pub pinentry: Option<&'static PinentrySettings>,
+    /// The rule of a URI that has none: `cli.default_uri_match`.
+    pub default_match: DefaultMatch,
 }
 
 /// The pinentry program and its fixed arguments from the configuration file. Both are PRIVATE

@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A URL as the item argument, and `--uri`. `tyr item get` and `tyr item totp` take a URL as
+  `<item>` (a value with `://`; a bare host is still a name), and `item get`, `item totp` and
+  `item list` take `--uri <URL>` to keep the items with a URI that matches it, by Bitwarden's
+  match rules (base domain, host, starts with, exact, regular expression, never; see
+  `docs/architecture/bitwarden-contracts.md` section 19). The agent does the matching, so no URI
+  reaches the `tyr` process; an agent started before this version is exit 12 when a URL is used.
+  `cli.default_uri_match` sets the rule of a URI that has none (default: base domain). Equivalent
+  domains are not applied. **After upgrading, run `tyr vault sync` once:** the cache now keeps each
+  URI's rule, and the cache of `v0.1.0` reads as not synced (exit 14).
 - Pinentry. With `pinentry.program` set in the configuration file (an absolute path; no `PATH`
   search), the master password and the two-factor code are asked through that program, with or
   without a terminal, so GUI launchers and editor plugins can unlock. `pinentry.args` adds fixed

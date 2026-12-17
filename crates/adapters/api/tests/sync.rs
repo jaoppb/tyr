@@ -112,6 +112,7 @@ fn the_base_body_is_read_as_the_fixture_describes() {
     assert!(first.notes.is_some() && first.username.is_some());
     assert!(first.password.is_some() && first.totp.is_some());
     assert_eq!(first.uris.len(), 1);
+    assert_eq!(first.uris[0].match_rule, Some(3));
     assert_eq!(second.id.as_str(), fixture::ITEM_WITHOUT_KEY_ID);
     assert!(second.folder_id.is_none() && second.item_key.is_none());
     assert!(second.notes.is_none() && second.username.is_none());
@@ -197,6 +198,10 @@ fn a_known_field_of_the_wrong_type_on_a_kept_entry_is_not_understood() {
         ("uris", json!("x")),
         ("uris", json!([5])),
         ("uris", json!([{"uri": 5}])),
+        ("uris", json!([{"match": "3"}])),
+        ("uris", json!([{"match": true}])),
+        ("uris", json!([{"match": {}}])),
+        ("uris", json!([{"match": [3]}])),
     ] {
         let mut cipher = item.clone();
         cipher["login"][field] = wrong;
@@ -378,9 +383,9 @@ fn the_tolerated_shapes_are_kept() {
     let item = keep(&|c| c["login"]["uris"] = json!(null));
     assert!(item.uris.is_empty() && item.username.is_some());
     let item = keep(&|c| c["login"]["uris"][0]["uri"] = json!(null));
-    assert_eq!(item.uris, [] as [tyr_cipherstring::CipherString; 0]);
+    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
     let item = keep(&|c| c["login"]["uris"] = json!([{"match": null}, {}]));
-    assert_eq!(item.uris, [] as [tyr_cipherstring::CipherString; 0]);
+    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
     let item = keep(&|c| {
         let object = c.as_object_mut().unwrap();
         for field in ["key", "notes", "folderId", "favorite", "reprompt"] {
@@ -504,4 +509,37 @@ fn a_certificate_from_an_unknown_ca_is_a_certificate_failure_and_the_ca_file_fix
     std::fs::remove_file(&path).ok();
     assert_eq!(result.unwrap().items.len(), fixture::KEPT_ITEMS);
     assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn the_rule_of_a_uri_is_kept_as_the_server_sent_it() {
+    let valid = fixture::login_item("10000000-0000-4000-8000-0000000000bb");
+    let uri = valid["login"]["uris"][0]["uri"].clone();
+    let rule_of = |rule: Option<Value>| {
+        let mut cipher = valid.clone();
+        let mut entry = json!({"uri": uri});
+        if let Some(rule) = rule {
+            entry["match"] = rule;
+        }
+        cipher["login"]["uris"] = json!([entry]);
+        let vault = fetched(&fixture::with_cipher(&cipher));
+        (vault.dropped, vault.items.into_iter().last().unwrap().uris)
+    };
+    for (given, kept) in [
+        (None, None),
+        (Some(json!(null)), None),
+        (Some(json!(0)), Some(0)),
+        (Some(json!(5)), Some(5)),
+        (Some(json!(255)), Some(255)),
+    ] {
+        let (dropped, uris) = rule_of(given.clone());
+        assert_eq!(dropped, 0, "{given:?}");
+        assert_eq!(uris.len(), 1, "{given:?}");
+        assert_eq!(uris[0].match_rule, kept, "{given:?}");
+    }
+    // A number the cache cannot hold drops the item, and counts it.
+    for given in [json!(256), json!(-1), json!(1.5), json!(3.0)] {
+        let (dropped, _) = rule_of(Some(given.clone()));
+        assert_eq!(dropped, 1, "{given}");
+    }
 }

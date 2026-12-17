@@ -18,6 +18,7 @@ mod harness;
 mod item_get;
 mod item_list;
 mod item_totp;
+mod item_uri;
 mod leak;
 mod pinentry;
 mod preflight;

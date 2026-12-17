@@ -10,9 +10,12 @@ use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
 use tyr_identity_domain::{
     Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
 };
-use tyr_ipc::{DecryptGroup as WireGroup, ErrorCode, ItemAnswer, KdfSpec, SecretBytes};
+use tyr_ipc::{
+    DecryptGroup as WireGroup, ErrorCode, ItemAnswer, KdfSpec, MatchEntry, MatchGroup, SecretBytes,
+};
 use tyr_vault::{
-    CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, FieldError, TotpCode as VaultCode,
+    CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError,
+    MatchError, TotpCode as VaultCode, UriAnswer, UriGroup, UriMatcher,
 };
 use tyr_vault_domain::Plaintext;
 
@@ -45,6 +48,12 @@ impl BlockingAgent {
     #[must_use]
     pub fn supports_totp(&self) -> bool {
         self.agent.supports_totp()
+    }
+
+    /// Whether the agent announced the `uri-match` capability, as [`Agent::supports_uri_match`].
+    #[must_use]
+    pub fn supports_uri_match(&self) -> bool {
+        self.agent.supports_uri_match()
     }
 
     /// The current code of an item's TOTP secret, as [`Agent::totp`]. Restarts the agent's idle
@@ -228,5 +237,58 @@ const fn code_error(error: &RequestError) -> CodeError {
         },
         RequestError::Timeout | RequestError::Closed => CodeError::Unavailable,
         RequestError::Protocol(_) | RequestError::Oversized => CodeError::Failed,
+    }
+}
+
+impl UriMatcher for BlockingAgent {
+    fn match_uris(
+        &mut self,
+        target: &str,
+        default_match: DefaultMatch,
+        groups: &[UriGroup<'_>],
+    ) -> Result<Vec<UriAnswer>, MatchError> {
+        let wire: Vec<MatchGroup> = groups
+            .iter()
+            .map(|group| MatchGroup {
+                item_key: group.item_key.map(CipherString::to_wire),
+                uris: group
+                    .uris
+                    .iter()
+                    .map(|(uri, rule)| MatchEntry {
+                        uri: uri.to_wire(),
+                        rule: rule.map(i64::from),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let answers = self
+            .runtime
+            .block_on(self.agent.match_uri(target, default_match.number(), &wire))
+            .map_err(|error| match_error(&error))?;
+        Ok(answers
+            .into_iter()
+            .map(|answer| {
+                // A count that does not fit a `usize` cannot happen; the largest is the safe answer.
+                // arch-lint: allow(no-silent-result-drop)
+                let unchecked = usize::try_from(answer.unchecked).unwrap_or(usize::MAX);
+                UriAnswer {
+                    matched: answer.matched,
+                    unchecked,
+                }
+            })
+            .collect())
+    }
+}
+
+const fn match_error(error: &RequestError) -> MatchError {
+    match error {
+        RequestError::Agent {
+            code: ErrorCode::Locked,
+            ..
+        } => MatchError::Locked,
+        RequestError::Timeout | RequestError::Closed => MatchError::Unavailable,
+        RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
+            MatchError::Failed
+        }
     }
 }

@@ -228,7 +228,7 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
         keys(&document),
         ["folders", "items", "synced_at", "version"]
     );
-    assert_eq!(document["version"], 1);
+    assert_eq!(document["version"], 2);
     assert_eq!(
         keys(&document["folders"][0]),
         ["id", "name", "revision_date"]
@@ -269,7 +269,6 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
             "email",
             "reprompt",
             "favorite",
-            "match",
             "uriChecksum",
             "organizationId",
             "deletedDate",

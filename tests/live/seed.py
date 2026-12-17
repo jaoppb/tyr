@@ -297,7 +297,9 @@ def create_login(base, account, access_token, user_id, folder_id, item):
         "password": enc_string(plain["password"], field_key),
         "totp": enc_string(plain["totp"], field_key) if plain["totp"] else None,
         "uris": (
-            [{"uri": enc_string(plain["uri"], field_key), "match": None}] if plain["uri"] else []
+            [{"uri": enc_string(plain["uri"], field_key), "match": item.get("uri_match")}]
+            if plain["uri"]
+            else []
         ),
     }
     body = {
@@ -379,6 +381,8 @@ def build_items(label):
             "ref": "unique",
             "with_key": True,
             "in_folder": True,
+            # The exact rule (bitwarden-contracts.md section 19): only this very URL matches.
+            "uri_match": 3,
             "plain": {
                 "name": ITEM_UNIQUE,
                 "username": f"{label}-unique-user",

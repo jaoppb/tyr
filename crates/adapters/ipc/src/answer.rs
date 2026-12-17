@@ -107,6 +107,22 @@ pub struct TotpOk {
     pub remaining_secs: u32,
 }
 
+/// The answer for one item of `match-uri`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchAnswer {
+    /// Whether one of the item's URIs matches the target.
+    pub matched: bool,
+    /// The URIs that could not be decrypted, and so were not checked.
+    pub unchecked: u64,
+}
+
+/// The `ok` payload of `match-uri`: one answer per request group, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchUriOk {
+    /// The answers.
+    pub groups: Vec<MatchAnswer>,
+}
+
 /// The `ok` payload of a response.
 pub enum Payload {
     /// `{}`: `unlock` and `lock`.
@@ -121,6 +137,8 @@ pub enum Payload {
     Decrypt(DecryptOk),
     /// The `totp` answer.
     Totp(TotpOk),
+    /// The `match-uri` answer.
+    MatchUri(MatchUriOk),
 }
 
 impl fmt::Debug for Payload {
@@ -132,6 +150,7 @@ impl fmt::Debug for Payload {
             Self::PasswordHash(_) => "PasswordHash",
             Self::Decrypt(_) => "Decrypt",
             Self::Totp(_) => "Totp",
+            Self::MatchUri(_) => "MatchUri",
         })
     }
 }
@@ -191,6 +210,7 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
             line.write_all(hash.expose_str().as_bytes())?;
             line.write_all(b"\"}")
         }
+        Payload::MatchUri(answer) => json(line, answer),
         Payload::Totp(totp) => {
             // The code is digits or characters of the Steam alphabet: no JSON escaping needed.
             line.write_all(b"{\"code\":\"")?;
@@ -281,6 +301,8 @@ pub enum Expect {
     Decrypt,
     /// The `totp` answer.
     Totp,
+    /// The `match-uri` answer.
+    MatchUri,
 }
 
 #[derive(Deserialize)]
@@ -377,6 +399,7 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
                 Payload::PasswordHash(SecretText::new(wire.hash.to_owned()))
             }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
+            Expect::MatchUri => Payload::MatchUri(payload(line)?),
             Expect::Totp => {
                 let wire: TotpWire<'_> = payload(line)?;
                 // A step is at least a second and the remainder runs from the step down to 1.
@@ -620,6 +643,38 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(line)
             );
+        }
+    }
+
+    #[test]
+    fn the_match_uri_answer_matches_the_contract_example() {
+        let answer = MatchUriOk {
+            groups: vec![MatchAnswer {
+                matched: true,
+                unchecked: 0,
+            }],
+        };
+        let line = encode_response(&Response::ok(
+            Some(Id::Int(8)),
+            Payload::MatchUri(answer.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":0}]}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::MatchUri).unwrap();
+        let Outcome::Ok(Payload::MatchUri(back)) = decoded.outcome else {
+            panic!("not a match-uri answer")
+        };
+        assert_eq!(back, answer);
+        for bad in [
+            &br#"{"id":8,"ok":{}}"#[..],
+            br#"{"id":8,"ok":{"groups":[{"matched":1,"unchecked":0}]}}"#,
+            br#"{"id":8,"ok":{"groups":[{"matched":true}]}}"#,
+            br#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":-1}]}}"#,
+        ] {
+            assert!(decode_response(bad, Expect::MatchUri).is_err());
         }
     }
 }

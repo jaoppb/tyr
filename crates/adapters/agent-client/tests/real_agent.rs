@@ -175,7 +175,8 @@ async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
     ] {
         let running = start().await;
         let mut agent = Agent::connect(&running.sock).await.unwrap();
-        assert_eq!(agent.capabilities(), ["totp"]);
+        assert_eq!(agent.capabilities(), ["totp", "uri-match"]);
+        assert!(agent.supports_uri_match());
         assert!(agent.supports_totp());
         let password = SecretBytes::new(account.password.clone().into_bytes());
         agent
@@ -567,4 +568,69 @@ mod blocking {
             Some(CodeError::Unavailable)
         );
     }
+}
+
+// A batch of items whose URIs are over one line is split over several requests and the answers come
+// back one per group, in order (`ipc-contract.md` section 6.8).
+#[tokio::test(start_paused = true)]
+async fn a_match_uri_batch_over_one_mib_is_split_and_answered_in_order() {
+    use tyr_agent_client::{MatchEntry, MatchGroup};
+
+    let account = vectors::argon2id();
+    let running = start().await;
+    let mut agent = Agent::connect(&running.sock).await.unwrap();
+    assert!(agent.supports_uri_match());
+    let password = SecretBytes::new(account.password.clone().into_bytes());
+    agent
+        .unlock(
+            &password,
+            kdf(&account),
+            &account.email,
+            &account.protected_key,
+        )
+        .await
+        .unwrap();
+    let uri = account
+        .item_fields
+        .iter()
+        .find(|field| field.0 == "uri")
+        .unwrap();
+    // One item in five holds the real URI (exact rule); the rest hold text that is not a
+    // cipherstring, so the answer is small and the request is about 1.6 MiB.
+    let junk = "j".repeat(80);
+    let groups: Vec<MatchGroup> = (0..14_000)
+        .map(|n| MatchGroup {
+            item_key: (n % 5 == 0).then(|| account.wrapped_item_key.clone()),
+            uris: vec![MatchEntry {
+                uri: if n % 5 == 0 {
+                    uri.1.clone()
+                } else {
+                    junk.clone()
+                },
+                rule: Some(3),
+            }],
+        })
+        .collect();
+    let size: usize = groups.iter().map(|g| g.uris[0].uri.len() + 30).sum();
+    assert!(size > tyr_ipc::MAX_LINE_BYTES, "{size}");
+    let answers = agent.match_uri(&uri.2, 0, &groups).await.unwrap();
+    assert_eq!(answers.len(), 14_000);
+    for (n, answer) in answers.iter().enumerate() {
+        assert_eq!(answer.matched, n % 5 == 0, "{n}");
+        assert_eq!(answer.unchecked, u64::from(n % 5 != 0), "{n}");
+    }
+    // One group that cannot fit a line alone is refused before anything is sent.
+    let huge = vec![MatchGroup {
+        item_key: None,
+        uris: vec![MatchEntry {
+            uri: "x".repeat(tyr_ipc::MAX_LINE_BYTES),
+            rule: None,
+        }],
+    }];
+    assert!(matches!(
+        agent.match_uri("x", 0, &huge).await,
+        Err(tyr_agent_client::RequestError::Oversized)
+    ));
+    drop(agent);
+    running.finish().await;
 }

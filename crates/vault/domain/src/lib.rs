@@ -140,6 +140,25 @@ impl fmt::Debug for Folder {
     }
 }
 
+/// One URI of a login: the server's cipherstring and its match rule. The rule is kept as the
+/// server sent it (`null`, or a number; `bitwarden-contracts.md` section 19) and never interpreted
+/// here.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginUri {
+    /// The encrypted URI.
+    pub uri: CipherString,
+    /// The match rule: `None` for `null` (the default rule), else the number.
+    pub match_rule: Option<u8>,
+}
+
+impl fmt::Debug for LoginUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginUri")
+            .field("match_rule", &self.match_rule)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A login item. Every encrypted field is the server's cipherstring, never decrypted here.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginItem {
@@ -161,8 +180,8 @@ pub struct LoginItem {
     pub password: Option<CipherString>,
     /// The encrypted TOTP seed.
     pub totp: Option<CipherString>,
-    /// The encrypted URIs.
-    pub uris: Vec<CipherString>,
+    /// The URIs, with their match rules.
+    pub uris: Vec<LoginUri>,
 }
 
 impl fmt::Debug for LoginItem {

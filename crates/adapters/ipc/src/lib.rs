@@ -13,17 +13,18 @@ mod socket;
 
 pub use answer::{
     DecryptOk, ErrorBody, ErrorCode, Expect, GroupAnswer, HelloOk, ItemAnswer, LockState,
-    MalformedResponse, Outcome, Payload, Response, StatusOk, TotpOk, decode_response,
-    encode_response,
+    MalformedResponse, MatchAnswer, MatchUriOk, Outcome, Payload, Response, StatusOk, TotpOk,
+    decode_response, encode_response,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
     Fragment, LineBuffer, LineReader, LineTooLong, MAX_LINE_BYTES, Step, extend_line,
 };
 pub use message::{
-    Decrypt, DecryptGroup, Id, InvalidRequest, KdfSpec, PROTOCOL_VERSION, PasswordHash, Request,
-    RequestKind, Totp, Unlock, decrypt_overhead_len, encode_decrypt, encode_password_hash,
-    encode_request, encode_totp, encode_unlock, group_frame_len, item_len, parse_request,
+    Decrypt, DecryptGroup, Id, InvalidRequest, KdfSpec, MatchEntry, MatchGroup, MatchUri,
+    PROTOCOL_VERSION, PasswordHash, Request, RequestKind, Totp, Unlock, decrypt_overhead_len,
+    encode_decrypt, encode_match_uri, encode_password_hash, encode_request, encode_totp,
+    encode_unlock, group_frame_len, item_len, match_group_len, match_overhead_len, parse_request,
 };
 pub use secret::{SecretBytes, SecretText};
 pub use socket::{

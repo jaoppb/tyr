@@ -27,8 +27,9 @@ lives under `XDG_CONFIG_HOME`. `cli-surface.md` section 13 specifies it.
 
 ## 3. The files
 
-Every file has mode `0600` and is a JSON object with `"version": 1`. Unknown fields are ignored;
-any other version is "unreadable". The set of fields is closed by `TM-DISK-3`.
+Every file has mode `0600` and is a JSON object with a `"version"` (`1`, except `vault.json`:
+`2`). Unknown fields are ignored; any other version is "unreadable" (`vault.json` version 1 is the
+one exception, below). The set of fields is closed by `TM-DISK-3`.
 
 | File | Content | Lifetime |
 | :-- | :-- | :-- |
@@ -51,23 +52,27 @@ only the kept folders and login items (`bitwarden-contracts.md` section 9.1). Ev
 field is the server's cipherstring, parsed and written back as the same text by
 `tyr-cipherstring`, never decrypted and never re-encrypted (`TM-DISK-1` read per field,
 `TM-DISK-2`). Nothing else of the payload is stored: no `profile`, `collections`, `policies`,
-`sends`, `domains`, no skipped cipher, and none of `favorite`, `reprompt` or `uris[].match`.
+`sends`, `domains`, no skipped cipher, and neither `favorite` nor `reprompt`.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "synced_at": "2026-01-15T10:30:00Z",
   "folders": [{"id": "<uuid>", "name": "<cipherstring>", "revision_date": "<text>"}],
   "items": [{
     "id": "<uuid>", "folder_id": null, "revision_date": "<text>",
     "key": null, "name": "<cipherstring>", "notes": null,
     "username": null, "password": null, "totp": null,
-    "uris": ["<cipherstring>"]
+    "uris": [{"uri": "<cipherstring>", "match": null}]
   }]
 }
 ```
 
-`folder_id`, `key`, `notes`, `username`, `password` and `totp` are `null` or a value. The
+`folder_id`, `key`, `notes`, `username`, `password` and `totp` are `null` or a value. `match` is
+the URI's match rule (`bitwarden-contracts.md` section 19): `null`, or an integer from 0 to 255, as
+the server sent it. A file of `version` 1 (written by `v0.1.0`, with a bare cipherstring per URI)
+is read as no cache: the commands that need it answer `not_synced`, and `tyr vault sync`
+replaces it. Any other version is unreadable. The
 plaintext in the file is the format version, the time of the last sync (`synced_at`: the local
 clock in UTC, whole seconds, taken when the snapshot is built for writing), the item and folder
 UUIDs and the revision dates (`TM-DISK-3`). An entry of the file that does not parse makes the

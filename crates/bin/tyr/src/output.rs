@@ -316,6 +316,16 @@ pub fn skipped_folders_message(count: usize) -> String {
     }
 }
 
+/// The warning for URIs that could not be checked against a URL: the count only.
+#[must_use]
+pub fn unchecked_uris_message(count: usize) -> String {
+    if count == 1 {
+        "1 URI could not be decrypted and was not checked".to_owned()
+    } else {
+        format!("{count} URIs could not be decrypted and were not checked")
+    }
+}
+
 /// A value for a human line: every control character is printed as `?`, so a name cannot break
 /// the line structure or send escape codes to the terminal.
 #[must_use]

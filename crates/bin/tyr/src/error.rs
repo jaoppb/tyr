@@ -175,8 +175,7 @@ impl ItemId {
     }
 }
 
-const AMBIGUOUS_TAIL: &str =
-    "Narrow with --username or --folder, or run: tyr item list --name <NAME>";
+const AMBIGUOUS_TAIL: &str = "Narrow with --username, --folder or --uri, or run: tyr item list --name <NAME> or tyr item list --uri <URL>";
 
 /// A failure of a `tyr` command: a [`ErrorCode`], its one-line message and, for an ambiguous
 /// match, the candidate IDs.

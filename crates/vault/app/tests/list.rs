@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    DecryptError, DecryptGroup, Decryptor, FieldError, ItemFilter, ListError, LoadError,
-    SnapshotStore, StoreError, list_folders, list_items, load_snapshot,
+    DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, ItemFilter, ListError,
+    LoadError, MatchError, SnapshotStore, StoreError, UriAnswer, UriGroup, UriMatcher,
+    list_folders, list_items, load_snapshot,
 };
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, Plaintext, RevisionDate, Snapshot, SyncTime,
+    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RevisionDate, Snapshot, SyncTime,
 };
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -78,7 +79,10 @@ impl World {
             username: username.map(|u| self.text(u.as_bytes())),
             password: Some(self.text(b"password")),
             totp: Some(self.text(b"totp")),
-            uris: vec![self.text(b"uri")],
+            uris: vec![LoginUri {
+                uri: self.text(b"uri"),
+                match_rule: None,
+            }],
         }
     }
 }
@@ -104,6 +108,18 @@ impl<'w> Fake<'w> {
             fail: None,
             calls: Vec::new(),
         }
+    }
+}
+
+/// These tests never match a URL.
+impl UriMatcher for Fake<'_> {
+    fn match_uris(
+        &mut self,
+        _: &str,
+        _: DefaultMatch,
+        _: &[UriGroup<'_>],
+    ) -> Result<Vec<UriAnswer>, MatchError> {
+        Err(MatchError::Failed)
     }
 }
 
@@ -185,7 +201,7 @@ fn it_sends_the_folder_names_and_the_name_and_username_of_each_item_and_nothing_
     for secret in [&a.password, &a.totp, &a.notes] {
         assert!(!all.contains(&&secret.as_ref().unwrap().to_wire()));
     }
-    assert!(!all.contains(&&a.uris[0].to_wire()));
+    assert!(!all.contains(&&a.uris[0].uri.to_wire()));
 }
 
 #[test]
@@ -297,6 +313,8 @@ fn filter(name: Option<&str>, folder: Option<&str>) -> ItemFilter {
     ItemFilter {
         name: name.map(str::to_owned),
         folder: folder.map(str::to_owned),
+        uri: None,
+        default_match: DefaultMatch::Domain,
     }
 }
 
@@ -487,6 +505,16 @@ fn request_failures_are_passed_on() {
 #[test]
 fn a_misshapen_answer_is_a_failure() {
     struct Short;
+    impl UriMatcher for Short {
+        fn match_uris(
+            &mut self,
+            _: &str,
+            _: DefaultMatch,
+            _: &[UriGroup<'_>],
+        ) -> Result<Vec<UriAnswer>, MatchError> {
+            Err(MatchError::Failed)
+        }
+    }
     impl Decryptor for Short {
         fn decrypt(
             &mut self,

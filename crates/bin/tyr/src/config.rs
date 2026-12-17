@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use tyr_config::{Effective, KEYS, Key, Loaded, Value};
+use tyr_vault::DefaultMatch;
 
 use crate::error::{CliError, from_config_error, from_config_write_error};
 use crate::globals::{Globals, PinentrySettings};
@@ -70,6 +71,19 @@ pub fn pinentry_settings(loaded: &Loaded) -> Option<PinentrySettings> {
         program: PathBuf::from(program),
         args,
     })
+}
+
+/// The rule of a URI that has none: `cli.default_uri_match` (`cli-surface.md` section 13.2). A
+/// value the key does not accept cannot be in a loaded file, so it reads as the default.
+#[must_use]
+pub fn default_match(loaded: &Loaded) -> DefaultMatch {
+    match effective(loaded, Key::CliDefaultUriMatch).value.as_text() {
+        Some("host") => DefaultMatch::Host,
+        Some("starts_with") => DefaultMatch::StartsWith,
+        Some("exact") => DefaultMatch::Exact,
+        Some("never") => DefaultMatch::Never,
+        _ => DefaultMatch::Domain,
+    }
 }
 
 fn effective(loaded: &Loaded, key: Key) -> Effective {

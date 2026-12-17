@@ -17,6 +17,8 @@ fn select<'a>(snap: &'a Snapshot, w: &World, n: usize) -> Selection<'a> {
             item: uuid('1', n),
             username: None,
             folder: None,
+            uri: None,
+            default_match: tyr_vault::DefaultMatch::Domain,
         },
     )
     .unwrap()
@@ -36,7 +38,7 @@ fn world() -> (World, Snapshot) {
     let mut w = World::default();
     let f = w.folder(1, "Work");
     let mut item = w.item(1, "alpha", Some("alice"), Some(&f));
-    item.uris.push(w.text(b"uri-1-2"));
+    item.uris.push(w.uri(b"uri-1-2", None));
     (w, snapshot(vec![f], vec![item]))
 }
 
@@ -49,8 +51,8 @@ fn each_mode_sends_exactly_its_group_under_the_item_key() {
         (
             Want::Human,
             vec![
-                wire(&item.uris[0]),
-                wire(&item.uris[1]),
+                wire(&item.uris[0].uri),
+                wire(&item.uris[1].uri),
                 wire(item.notes.as_ref().unwrap()),
             ],
         ),
@@ -58,8 +60,8 @@ fn each_mode_sends_exactly_its_group_under_the_item_key() {
             Want::Json,
             vec![
                 wire(item.password.as_ref().unwrap()),
-                wire(&item.uris[0]),
-                wire(&item.uris[1]),
+                wire(&item.uris[0].uri),
+                wire(&item.uris[1].uri),
                 wire(item.notes.as_ref().unwrap()),
             ],
         ),
@@ -71,7 +73,7 @@ fn each_mode_sends_exactly_its_group_under_the_item_key() {
             Want::Field(Field::Notes),
             vec![wire(item.notes.as_ref().unwrap())],
         ),
-        (Want::Field(Field::Uri), vec![wire(&item.uris[0])]),
+        (Want::Field(Field::Uri), vec![wire(&item.uris[0].uri)]),
     ];
     for (want, expected) in cases {
         let mut fake = Fake::new(&w);

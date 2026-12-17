@@ -9,10 +9,16 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use tyr_cipherstring::CipherString;
 use tyr_vault::StoreError;
-use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
+use tyr_vault_domain::{
+    Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
+};
 use zeroize::Zeroizing;
 
-use crate::format::VERSION;
+/// The format version of `vault.json`. The other state files stay at version 1.
+const VAULT_VERSION: u32 = 2;
+
+/// The version of `v0.1.0`, whose URIs carried no match rule: read as no cache.
+const OLD_VAULT_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct FolderFile {
@@ -32,7 +38,14 @@ struct ItemFile {
     username: Option<String>,
     password: Option<String>,
     totp: Option<String>,
-    uris: Vec<String>,
+    uris: Vec<UriFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UriFile {
+    uri: String,
+    #[serde(rename = "match")]
+    match_rule: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,7 +63,7 @@ fn wire(cipher: Option<&CipherString>) -> Option<String> {
 impl VaultFile {
     fn from_snapshot(snapshot: &Snapshot) -> Self {
         Self {
-            version: VERSION,
+            version: VAULT_VERSION,
             synced_at: snapshot.synced_at.to_rfc3339(),
             folders: snapshot
                 .folders
@@ -74,7 +87,14 @@ impl VaultFile {
                     username: wire(item.username.as_ref()),
                     password: wire(item.password.as_ref()),
                     totp: wire(item.totp.as_ref()),
-                    uris: item.uris.iter().map(CipherString::to_wire).collect(),
+                    uris: item
+                        .uris
+                        .iter()
+                        .map(|uri| UriFile {
+                            uri: uri.uri.to_wire(),
+                            match_rule: uri.match_rule,
+                        })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -82,7 +102,7 @@ impl VaultFile {
 
     /// Any entry that does not parse makes the whole file unreadable.
     fn into_snapshot(self) -> Result<Snapshot, StoreError> {
-        if self.version != VERSION {
+        if self.version != VAULT_VERSION {
             return Err(StoreError::Unreadable);
         }
         let cipher = |text: &str| {
@@ -125,7 +145,12 @@ impl VaultFile {
                     uris: item
                         .uris
                         .iter()
-                        .map(|uri| cipher(uri))
+                        .map(|uri| {
+                            Ok(LoginUri {
+                                uri: cipher(&uri.uri)?,
+                                match_rule: uri.match_rule,
+                            })
+                        })
                         .collect::<Result<Vec<_>, StoreError>>()?,
                 })
             })
@@ -163,9 +188,21 @@ pub fn encode(snapshot: &Snapshot) -> Result<Zeroizing<Vec<u8>>, StoreError> {
     Ok(buffer)
 }
 
-/// The snapshot a `vault.json` holds.
-pub fn decode(bytes: &[u8]) -> Result<Snapshot, StoreError> {
+/// Only the version of a document, whatever else it holds.
+#[derive(Deserialize)]
+struct Header {
+    version: u32,
+}
+
+/// The snapshot a `vault.json` holds; `None` for a file of the version of `v0.1.0`, which is read
+/// as no cache (`local-state.md` section 3).
+pub fn decode(bytes: &[u8]) -> Result<Option<Snapshot>, StoreError> {
+    let header: Header = serde_json::from_slice(bytes).map_err(|_| StoreError::Unreadable)?;
+    if header.version == OLD_VAULT_VERSION {
+        return Ok(None);
+    }
     serde_json::from_slice::<VaultFile>(bytes)
         .map_err(|_| StoreError::Unreadable)?
         .into_snapshot()
+        .map(Some)
 }

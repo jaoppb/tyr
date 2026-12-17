@@ -5,7 +5,7 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
-use tyr_vault::Field;
+use tyr_vault::{DefaultMatch, Field};
 
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
@@ -121,6 +121,9 @@ struct ItemListArgs {
     /// Keep the items with this name (case-insensitive).
     #[arg(long, value_name = "NAME")]
     name: Option<String>,
+    /// Keep the items with a URI that matches this URL.
+    #[arg(long, value_name = "URL")]
+    uri: Option<String>,
 }
 
 // The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
@@ -158,7 +161,7 @@ impl From<FieldArg> for Field {
 
 #[derive(Args)]
 struct ItemGetArgs {
-    /// The item: its ID, or its exact name (case-insensitive).
+    /// The item: its ID, a URL that one of its URIs matches, or its exact name (case-insensitive).
     #[arg(value_name = "ITEM")]
     item: String,
     /// Print only this value, without a label.
@@ -170,6 +173,9 @@ struct ItemGetArgs {
     /// Keep the items in the folder with this ID or name (case-insensitive).
     #[arg(long, value_name = "NAME or ID")]
     folder: Option<String>,
+    /// Keep the items with a URI that matches this URL.
+    #[arg(long, value_name = "URL")]
+    uri: Option<String>,
     /// End a single value with a newline even when stdout is not a terminal.
     #[arg(long)]
     newline: bool,
@@ -187,7 +193,7 @@ impl std::fmt::Debug for ItemGetArgs {
 
 #[derive(Args)]
 struct ItemTotpArgs {
-    /// The item: its ID, or its exact name (case-insensitive).
+    /// The item: its ID, a URL that one of its URIs matches, or its exact name (case-insensitive).
     #[arg(value_name = "ITEM")]
     item: String,
     /// Keep the items whose username is this (case-insensitive).
@@ -196,6 +202,9 @@ struct ItemTotpArgs {
     /// Keep the items in the folder with this ID or name (case-insensitive).
     #[arg(long, value_name = "NAME or ID")]
     folder: Option<String>,
+    /// Keep the items with a URI that matches this URL.
+    #[arg(long, value_name = "URL")]
+    uri: Option<String>,
     /// End the code with a newline even when stdout is not a terminal.
     #[arg(long)]
     newline: bool,
@@ -318,6 +327,8 @@ fn run_item_get(
             item: args.item,
             username: args.username,
             folder: args.folder,
+            uri: args.uri,
+            default_match: globals.default_match,
         },
         args.field.map(Field::from),
         Ending {
@@ -343,6 +354,8 @@ fn run_item_totp(
             item: args.item,
             username: args.username,
             folder: args.folder,
+            uri: args.uri,
+            default_match: globals.default_match,
         },
         Ending {
             flag,
@@ -371,6 +384,7 @@ fn load_configuration(
         // Kept for the life of the process: the one place the file is read for the prompts.
         globals.pinentry = crate::config::pinentry_settings(&loaded)
             .map(|settings| &*Box::leak(Box::new(settings)));
+        globals.default_match = crate::config::default_match(&loaded);
     }
     Ok(())
 }
@@ -405,6 +419,7 @@ pub fn run(
             std::env::var_os("NO_COLOR").as_deref(),
         ),
         pinentry: None,
+        default_match: DefaultMatch::default(),
     };
     let stdout_is_terminal = std::io::stdout().is_terminal();
     // Usage is checked; now the configuration (`cli-surface.md` section 13.4).
@@ -450,6 +465,8 @@ pub fn run(
             ItemListOptions {
                 folder: args.folder,
                 name: args.name,
+                uri: args.uri,
+                default_match: globals.default_match,
             },
             stdout,
             stderr,

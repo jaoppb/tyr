@@ -1,1 +1,1 @@
-[{"key": "cli.log_level", "value": "warn", "source": "default"}, {"key": "pinentry.args", "value": [], "source": "default"}, {"key": "pinentry.program", "value": "", "source": "default"}]
+[{"key": "cli.default_uri_match", "value": "domain", "source": "default"}, {"key": "cli.log_level", "value": "warn", "source": "default"}, {"key": "pinentry.args", "value": [], "source": "default"}, {"key": "pinentry.program", "value": "", "source": "default"}]

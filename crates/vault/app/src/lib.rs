@@ -10,6 +10,7 @@ mod get;
 mod list;
 mod select;
 mod totp;
+mod uri;
 
 pub use decrypt::{DecryptError, DecryptGroup, Decryptor, FieldError};
 pub use get::{Field, GetError, ItemDetail, Want, get_item};
@@ -19,6 +20,7 @@ pub use list::{
 };
 pub use select::{SelectError, Selection, Selector, select_item};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
+pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;

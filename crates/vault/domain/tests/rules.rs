@@ -1,7 +1,9 @@
 //! The rules of the Vault model: identifiers, revision dates, the time of a sync and `Debug`.
 
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
+use tyr_vault_domain::{
+    Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
+};
 
 const UUID: &str = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
 // A synthetic cipherstring (`TM-LEAK-7`): 16-byte IV, one block, 32-byte MAC.
@@ -137,7 +139,10 @@ fn debug_shows_identifiers_and_counts_only() {
         username: None,
         password: None,
         totp: None,
-        uris: vec![cipher()],
+        uris: vec![LoginUri {
+            uri: cipher(),
+            match_rule: None,
+        }],
     };
     let snapshot = Snapshot {
         synced_at: SyncTime::from_unix_secs(0).unwrap(),
