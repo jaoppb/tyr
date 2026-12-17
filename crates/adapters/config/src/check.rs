@@ -1,5 +1,5 @@
 //! The ownership and mode rules as pure functions, so every case is testable without root
-//! (`TM-DISK-9`).
+//! (`TM-DISK-10`).
 
 /// What the file system says an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

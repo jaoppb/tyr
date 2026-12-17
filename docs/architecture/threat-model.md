@@ -210,7 +210,7 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   owned by another user or is readable by group or others.
 - `TM-DISK-8` (best-effort, `not yet`): The refresh token SHOULD move to an OS keyring (Secret
   Service on Linux, Keychain on macOS). It is not part of `v0.1.0` (section 11).
-- `TM-DISK-9` (mandatory, from the release that adds the `config` noun, #48): `tyr` MUST refuse to
+- `TM-DISK-10` (mandatory, from the release that adds the `config` noun, #48): `tyr` MUST refuse to
   read its configuration file when the file or the `tyr` directory that holds it is not owned by
   the user or by root, or has a group or other write bit, or when the file is not a regular file.
   Symbolic links are followed and the target is checked (dotfile managers link the file). The rule
@@ -425,6 +425,8 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-DISK-6` | Atomic writes | mandatory | all | `v0.1.0` |
 | `TM-DISK-7` | Refuse foreign or group- or world-readable files | mandatory | all | `v0.1.0` |
 | `TM-DISK-8` | OS keyring for the refresh token | best-effort | Linux, macOS | `not yet` |
+| `TM-DISK-9` | Agent shift keeps the disk, leak and network rules | mandatory | all | `v0.4.0` |
+| `TM-DISK-10` | Refuse an unsafe configuration file or directory | mandatory | all | `v0.2.0` |
 | `TM-SOCK-1` | Socket directory `0700`, user-owned, no symlink | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-2` | Socket file `0600` under restrictive umask | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-3` | Peer UID check on every connection | mandatory | Linux, macOS | `v0.1.0` |

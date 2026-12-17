@@ -1,7 +1,7 @@
 //! `tyr-config`: the user-edited configuration file of `docs/architecture/cli-surface.md`
 //! section 13.
 //!
-//! Reading follows symbolic links and checks the target (`TM-DISK-9`); writing refuses them and
+//! Reading follows symbolic links and checks the target (`TM-DISK-10`); writing refuses them and
 //! is atomic (`TM-DISK-6`). The path and the values are PRIVATE: errors carry neither, and the
 //! path is logged at debug level only (`TM-LEAK-2`). The environment is read by the caller, which
 //! passes what it needs: this crate reads none.
@@ -31,7 +31,7 @@ const FILE: &str = "config.toml";
 /// Why the configuration could not be used. No variant carries a path or a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
-    /// Ownership, permissions or the kind of an entry fail `TM-DISK-9`, or a write was refused.
+    /// Ownership, permissions or the kind of an entry fail `TM-DISK-10`, or a write was refused.
     #[error("the configuration file or its directory is unsafe")]
     Unsafe,
     /// The file is not valid, or no location is usable.
@@ -239,7 +239,7 @@ fn read_bytes(fd: OwnedFd, size: u64) -> Result<Vec<u8>, ConfigError> {
     Ok(buffer)
 }
 
-/// Read and parse the file at `path` under the rule `TM-DISK-9`.
+/// Read and parse the file at `path` under the rule `TM-DISK-10`.
 ///
 /// # Errors
 ///
@@ -250,7 +250,7 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
     Ok(read_document(path)?.map_or_else(Loaded::default, |(_, loaded)| loaded))
 }
 
-/// The directory that holds `resolved` must pass [`holder_readable`] (`TM-DISK-9`).
+/// The directory that holds `resolved` must pass [`holder_readable`] (`TM-DISK-10`).
 fn holder_safe(resolved: &Path) -> Result<(), ConfigError> {
     let holder = resolved.parent().ok_or(ConfigError::Unsafe)?;
     let fd = open_dir(holder, true)?.ok_or(ConfigError::Unsafe)?;
