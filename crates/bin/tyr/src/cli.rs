@@ -473,24 +473,10 @@ pub fn run(
         ),
         Command::Item(ItemArgs {
             command: ItemCommand::Get(args),
-        }) => run_item_get(
-            args,
-            default_match,
-            globals,
-            stdout_is_terminal,
-            stdout,
-            stderr,
-        ),
+        }) => run_item_get(args, globals, stdout_is_terminal, stdout, stderr),
         Command::Item(ItemArgs {
             command: ItemCommand::Totp(args),
-        }) => run_item_totp(
-            args,
-            default_match,
-            globals,
-            stdout_is_terminal,
-            stdout,
-            stderr,
-        ),
+        }) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
         Command::Folder(FolderArgs {
             command: FolderCommand::List,
         }) => folder_list(globals, stdout, stderr),
