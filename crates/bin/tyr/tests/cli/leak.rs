@@ -108,9 +108,12 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::cancelled(),
         CliError::not_synced(),
         CliError::totp_unsupported(),
+        CliError::config_unsafe(),
+        CliError::config_invalid(),
+        CliError::config_unmanaged(),
         CliError::item_undecryptable(),
     ];
-    assert_eq!(errors.len(), ErrorCode::ALL.len() + 1);
+    assert_eq!(errors.len(), ErrorCode::ALL.len() + 2);
     for error in &errors {
         for json in [false, true] {
             let mut stderr = Vec::new();

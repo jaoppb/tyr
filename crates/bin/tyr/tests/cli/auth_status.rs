@@ -91,6 +91,7 @@ fn no_usable_state_directory_is_unreadable() {
         command
             .args(["auth", "status", "--json"])
             .env_remove("TYR_LOG")
+            .env("XDG_CONFIG_HOME", "/nonexistent/config-home")
             .env("XDG_STATE_HOME", xdg);
         if let Some(home) = home {
             command.env("HOME", home);

@@ -15,6 +15,11 @@
     { "$ref": "#/$defs/item_get" },
     { "$ref": "#/$defs/item_totp" },
     { "$ref": "#/$defs/folder_list" },
+    { "$ref": "#/$defs/config_list" },
+    { "$ref": "#/$defs/config_get" },
+    { "$ref": "#/$defs/config_set" },
+    { "$ref": "#/$defs/config_unset" },
+    { "$ref": "#/$defs/config_path" },
     { "$ref": "#/$defs/error" }
   ],
   "$defs": {
@@ -167,6 +172,66 @@
         "additionalProperties": false
       }
     },
+    "config_value": {
+      "description": "The value of a configuration key. A string for cli.log_level; the types are open so that later keys add no contract change.",
+      "type": ["string", "boolean", "integer"]
+    },
+    "config_source": {
+      "description": "Where the effective value of a key comes from.",
+      "enum": ["default", "file", "env"]
+    },
+    "config_list": {
+      "description": "tyr config list: every known key, ordered by key.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "value", "source"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "value": { "$ref": "#/$defs/config_value" },
+          "source": { "$ref": "#/$defs/config_source" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "config_get": {
+      "description": "tyr config get: the effective value of one key.",
+      "type": "object",
+      "required": ["key", "value", "source"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "value": { "$ref": "#/$defs/config_value" },
+        "source": { "$ref": "#/$defs/config_source" }
+      },
+      "additionalProperties": false
+    },
+    "config_set": {
+      "description": "tyr config set: the value written.",
+      "type": "object",
+      "required": ["key", "value"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "value": { "$ref": "#/$defs/config_value" }
+      },
+      "additionalProperties": false
+    },
+    "config_unset": {
+      "description": "tyr config unset.",
+      "type": "object",
+      "required": ["key"],
+      "properties": { "key": { "type": "string", "minLength": 1 } },
+      "additionalProperties": false
+    },
+    "config_path": {
+      "description": "tyr config path. exists is whether anything is at that path.",
+      "type": "object",
+      "required": ["path", "exists"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "exists": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
     "error": {
       "description": "Error document, written to stderr; stdout stays empty. code and exit_code are bound to each other by the table in cli-surface.md section 8.",
       "type": "object",
@@ -183,11 +248,11 @@
                 "session_expired", "server_unreachable", "sync_failed", "no_match",
                 "ambiguous_match", "prompt_required", "agent_unavailable",
                 "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced",
-                "totp_unsupported"
+                "totp_unsupported", "config_unsafe", "config_invalid"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
-            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 130] },
+            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 130] },
             "candidates": {
               "description": "Item IDs; only on ambiguous_match.",
               "type": "array",
@@ -212,6 +277,7 @@
             { "properties": { "code": { "const": "field_absent" }, "exit_code": { "const": 13 } } },
             { "properties": { "code": { "const": "not_synced" }, "exit_code": { "const": 14 } } },
             { "properties": { "code": { "const": "totp_unsupported" }, "exit_code": { "const": 15 } } },
+            { "properties": { "code": { "enum": ["config_unsafe", "config_invalid"] }, "exit_code": { "const": 16 } } },
             { "properties": { "code": { "const": "cancelled" }, "exit_code": { "const": 130 } } }
           ]
         }

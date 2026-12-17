@@ -29,6 +29,7 @@ tracing-subscriber = { workspace = true, features = ["json"] }
 tyr-agent-client.workspace = true
 tyr-api.workspace = true
 tyr-cipherstring.workspace = true
+tyr-config.workspace = true
 tyr-hardening.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true

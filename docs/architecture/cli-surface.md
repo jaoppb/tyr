@@ -2,7 +2,8 @@
 
 ## 1. Purpose, scope, and status
 
-This document defines the `tyr` command-line surface for `v0.1.0`: the grammar, every command and
+This document defines the `tyr` command-line surface (written for `v0.1.0`, extended by later
+milestones): the grammar, every command and
 flag, the output formats, the exit codes, how the user starts `tyr-agent`, how secrets are
 prompted for, and the scripted acceptance scenario. It is written before any code exists. It
 contains no code; examples use synthetic values only (`TM-LEAK-7`), and nothing is copied from
@@ -22,6 +23,7 @@ Companion files, all under `docs/architecture/`:
 | `cli-examples/*.json` | One synthetic example per command and one per exit code |
 | `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
 | `local-state.md` | The state directory and the account and session files that `auth` commands read and write |
+| `threat-model.md` | `TM-DISK-9`, the read rule of the configuration file ([section 13](#13-the-configuration-file)) |
 
 | Definition of Done line | Section |
 | :-- | :-- |
@@ -49,6 +51,7 @@ Nouns in `v0.1.0`:
 | `vault` | The local key and the cache: lock, unlock, sync, state |
 | `item` | A login item |
 | `folder` | A folder |
+| `config` | The user-edited configuration file (added after `v0.1.0`, [section 13](#13-the-configuration-file)) |
 
 Naming rule for later milestones:
 
@@ -67,10 +70,11 @@ Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--versi
 
 Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ipc-contract.md`
 section 3, which also reads `XDG_RUNTIME_DIR`), `XDG_STATE_HOME` and `HOME` (the state directory
-of `local-state.md`), `TYR_LOG` (the log level: `error`, `warn`, `info`,
+of `local-state.md`), `XDG_CONFIG_HOME` and `HOME` (the configuration file, [section
+13](#13-the-configuration-file)), `TYR_LOG` (the log level: `error`, `warn`, `info`,
 `debug` or `trace`; default `warn`; logs go to stderr only) and `NO_COLOR`. No other variable
-changes `tyr`'s behaviour. There is no `config` noun and no user-edited configuration file in
-`v0.1.0`.
+changes `tyr`'s behaviour. The only configuration file is the one of section 13; `tyr-agent` reads
+none.
 
 ## 3. Command reference
 
@@ -79,7 +83,8 @@ Common to every command below: exit code 0 on success; the error exit codes in
 ([section 7](#7-output)). "Needs the agent" means the command connects to `tyr-agent` and fails
 with exit 11 or 12 when it cannot.
 
-Check order for commands that need an account (decided here): usage (2), then not logged in (3),
+Check order for commands that need an account (decided here): usage (2), then the configuration
+(16, [section 13](#13-the-configuration-file)), then not logged in (3),
 then the cache (`not_synced`, 14, for the commands that read it), then agent unavailable or
 mismatched (11, 12), then locked (4, or a prompt), then the operation's own errors. The local
 state, the cache included, is read before any socket or network use.
@@ -97,6 +102,11 @@ state, the cache included, is read before any socket or network use.
 | `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>`, `--newline`, `--no-newline` |
 | `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>`, `--newline`, `--no-newline` |
 | `tyr folder list` | List folders | none |
+| `tyr config list` | Every known key with its effective value and source | none |
+| `tyr config get <key>` | The effective value of one key | none |
+| `tyr config set <key> <value>` | Write one key to the configuration file | none |
+| `tyr config unset <key>` | Remove one key from the configuration file | none |
+| `tyr config path` | Print the path of the configuration file | none |
 | `tyr-agent` | Run the agent in the foreground | `--idle-timeout <DURATION>` |
 
 ### 3.1 `tyr auth login`
@@ -393,6 +403,59 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --
   result is `[]` under `--json` and nothing in human mode.
 - Exit codes: 3, 4, 5, 11, 12, 14, 130, 2, 1. JSON: `folder_list`.
 
+### 3.12 `tyr config list`
+
+- Lists every known key with its effective value and its source (`default`, `file` or `env`,
+  [section 13](#13-the-configuration-file)). It reads the configuration file only: no agent, no
+  network, no state directory, no account.
+- Human output: one line per key, ordered by key, no header: `<key>  <value>  <source>`, two
+  spaces. `--json`: `config_list`, an array ordered by key.
+- Exit codes: 16, 1. JSON: `config_list`.
+
+```console
+$ tyr config list
+cli.log_level  warn  default
+```
+
+### 3.13 `tyr config get <key>`
+
+- Prints the effective value of one key and a newline, always (also when stdout is not a
+  terminal). `<key>` is required, exactly one, and must be a known key; an unknown key is exit 2
+  `tyr: unknown configuration key. Run: tyr config list`.
+- `--json`: `config_get`, `{key, value, source}`.
+- Exit codes: 2, 16, 1. JSON: `config_get`.
+
+### 3.14 `tyr config set <key> <value>`
+
+- Validates the key and the value before touching the disk: an unknown key is exit 2 as above, a
+  value outside the key's set is exit 2 `tyr: invalid value; the accepted values are: <list>`
+  (the list is `tyr`'s own, never the typed text). Then it writes the file
+  ([section 13.6](#136-writing)).
+- Human output: `set <key>`. When the key has an environment variable and it is set, one warning
+  `<VARIABLE> is set and overrides the configuration file`. `--json`: `config_set`, `{key, value}`,
+  the value written.
+- A file `tyr` must not rewrite is exit 16: `config_unsafe` (a symbolic link, another owner, a
+  group or other write bit) or `config_invalid` (the file is not valid, section 13.3).
+- Exit codes: 2, 16, 1. JSON: `config_set`.
+
+### 3.15 `tyr config unset <key>`
+
+- Removes the key from the file. It succeeds, and writes nothing, when the key is not in the file
+  or the file is absent. The table that held it is kept, even when it is now empty. Writing and
+  refusals are those of `config set`.
+- Human output: `unset <key>`. `--json`: `config_unset`, `{key}`.
+- Exit codes: 2, 16, 1. JSON: `config_unset`.
+
+### 3.16 `tyr config path`
+
+- Prints the absolute path of the configuration file and a newline. It works when the file is
+  absent, unsafe or invalid, and never reads the file: it is how the person finds the file a
+  16 error is about. With neither `XDG_CONFIG_HOME` nor `HOME` usable it is exit 16
+  `config_invalid`.
+- `--json`: `config_path`, `{path, exists}` (`exists` is whether anything is at that path).
+- The path is PRIVATE (`TM-LEAK-2`); this command is the only place `tyr` prints it.
+- Exit codes: 16, 1. JSON: `config_path`.
+
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent [--idle-timeout <DURATION>]`. It stays in the
@@ -541,7 +604,12 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
   | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` (`code` is 6 to 8 digits, or 5 characters for a Steam secret) |
   | `folder list` | `folder_list`: array of `id`, `name` |
-  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 15, or 130 for `cancelled`), and `candidates` |
+  | `config list` | `config_list`: array of `key`, `value`, `source` |
+  | `config get` | `config_get`: `key`, `value`, `source` |
+  | `config set` | `config_set`: `key`, `value` |
+  | `config unset` | `config_unset`: `key` |
+  | `config path` | `config_path`: `path`, `exists` |
+  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 16, or 130 for `cancelled`), and `candidates` |
 
 - Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
   RFC 3339 in UTC.
@@ -600,6 +668,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
 | 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent |
 | 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support |
+| 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
@@ -647,6 +716,14 @@ The cases the issue names:
 | Non-TTY, no stdin flag | 10 | `tyr: a prompt is needed but not possible. Use --password-stdin or run from a terminal.` |
 | Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
 | Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
+
+Three messages are exit 16 (no path, no value; the path is `tyr config path`):
+
+| Case | Code | Message (human mode) |
+| :-- | :-- | :-- |
+| Unsafe configuration | `config_unsafe` | `tyr: the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path` |
+| Invalid configuration | `config_invalid` | `tyr: the configuration file is not valid. Fix it. Its path: tyr config path` |
+| Not rewritable | `config_unsafe` | `tyr: the configuration file is managed outside tyr and was not changed. Edit it where it is managed.` |
 
 Five messages are `internal` with exit 1: the two of the local state (`local-state.md`), the
 refusal to run without disabled core dumps (`TM-MEM-11`), a vault nothing of which could be
@@ -745,7 +822,8 @@ Not in `v0.1.0`. Each is a follow-up for #16:
 - A URL as the `<item>` argument, with Bitwarden's URI match rules, and the `--uri` narrowing flag.
 - An interactive picker on ambiguity, and fuzzy matching. Both are opt-in through configuration
   when they arrive.
-- A `config` noun and a user-edited configuration file.
+- A `config` noun and a user-edited configuration file: done after `v0.1.0` (#48), [section
+  13](#13-the-configuration-file).
 - Shipped systemd or launchd units, socket activation, and a `tyr` command that starts or stops
   the agent.
 - Shell completions, man pages, clipboard support, command aliases, a pager.
@@ -773,6 +851,7 @@ Risks:
 | Endpoints, KDF parameters, TOTP parameter parsing, whether logout calls the server | #15 |
 | Feature issues, acceptance-test issue, follow-ups for the non-goals | #16 |
 | `just check`, CI, dev shell packages, a schema gate | #9 and #11 |
+| The configuration file, its keys and the `config` noun | #48 (section 13) |
 
 The CLI nouns map to the glossary in `docs/architecture/bounded-contexts.md` (#14) without
 changing it:
@@ -806,3 +885,87 @@ References:
 - `oathtool(1)`: used by the acceptance script.
 - `rbw` and the Bitwarden CLI help: behavioural contrast only; no command compatibility and no
   copied text.
+
+## 13. The configuration file
+
+Added by #48. It is the home of the opt-in settings of `tyr`. It is user-authored and holds no
+secret; it is not state ([`local-state.md`](local-state.md)).
+
+### 13.1 Location and readers
+
+- The file is `$XDG_CONFIG_HOME/tyr/config.toml`, else `$HOME/.config/tyr/config.toml`, on Linux
+  and macOS alike. An empty or relative variable counts as unset. No flag and no `TYR_*` variable
+  moves it.
+- TOML, UTF-8, at most 64 KiB. Keys are `snake_case` inside tables; on the command line a key is
+  written dotted (`cli.log_level`).
+- Only `tyr` reads it. `tyr-agent` never does and does not depend on the crate that does.
+- The writers are the person and `tyr config set` / `tyr config unset`.
+- An absent directory or file is not an error: every key has its default.
+- It holds no secret. The path is PRIVATE like the state paths (`TM-LEAK-2`): `tyr config path`
+  prints it, it is logged at debug level only, and no error or warning carries it. Values read
+  from the file are never echoed in an error or a warning.
+
+### 13.2 Keys
+
+| Key | Type | Values | Default | Environment |
+| :-- | :-- | :-- | :-- | :-- |
+| `cli.log_level` | string | `error`, `warn`, `info`, `debug`, `trace` | `warn` | `TYR_LOG` |
+
+- Precedence: the environment variable, then the file, then the default. `TYR_LOG` behaves as in
+  `v0.1.0` in every other respect: a set but invalid value gives the default of the file or the
+  built-in one, and one warning.
+- The `cli` table is for settings of the `tyr` binary, so that a later `agent` table is
+  unambiguous. The keys of the pinentry program (#46) and of the picker and fuzzy matching (#49)
+  are not reserved here: those issues add rows to this table.
+
+### 13.3 Reading (`TM-DISK-9`)
+
+- The `tyr` directory: a symbolic link is followed; the result must be a directory owned by the
+  user or by root with no group or other write bit. The file: opened following symbolic links,
+  then checked on the open file: a regular file, owned by the user or by root, with no group or
+  other write bit. Readable by anyone is fine. Parents are not checked.
+- Failing this is **unsafe** (`config_unsafe`). Not UTF-8, not TOML, over 64 KiB, unreadable, a
+  known key of the wrong type or outside its set, a known table that is not a table, or no usable
+  `XDG_CONFIG_HOME` and `HOME` is **invalid** (`config_invalid`).
+- An **unknown key or table** is not an error: one warning on stderr per unknown key (for an
+  unknown table, the table name), control characters printed as `?`, a JSON line under `--json`.
+  It is ignored, so one file works across `tyr` versions.
+
+### 13.4 Which commands load it
+
+- Every command, except `tyr vault lock` (nothing on disk can prevent locking) and `tyr config
+  path`. `--help` and `--version` do not load it.
+- Order: usage (2), then the configuration (16), then the order of the command. An unsafe or
+  invalid file stops the command before anything else is read, sent or asked; there is no fallback
+  to the defaults.
+- The log level is read once more, silently and best effort, before the command runs, because
+  logging starts first; a file that cannot be read then only means "no level from the file", and
+  the command reports the error after usage as above. That read also happens for `vault lock`,
+  which ignores its result.
+
+### 13.5 The effective value
+
+`config list` and `config get` report what `tyr` uses, after the precedence of 13.2, with the
+`source`: `default`, `file` or `env`.
+
+### 13.6 Writing
+
+- `config set` and `config unset` edit the file in place with a format-preserving editor:
+  comments, order, spacing and unknown keys of everything untouched survive.
+- A missing `tyr` directory is created with mode `0700` exactly (parents with the default mode); a
+  new file is `0600`; an existing file keeps its mode.
+- Stricter than reading: neither the directory nor the file may be a symbolic link, both must be
+  owned by the user (not root) with no group or other write bit. Otherwise `config_unsafe`, with
+  the message "managed outside tyr", and nothing is written. An invalid file is never rewritten
+  (`config_invalid`).
+- Atomic (`TM-DISK-6`): `.config.toml.tmp.<pid>` in the same directory, created with `create_new`,
+  written, `fsync`ed, renamed over the file, then the directory is `fsync`ed (best effort). On
+  failure the temporary file is removed and the old file is untouched. Another failure (full
+  disk, `EACCES`) is `internal`, exit 1.
+- There is no lock: two concurrent writers are last writer wins.
+
+### 13.7 Non-goals
+
+`tyr-agent` reading the file; an `agent` table; a `--config` flag or `TYR_CONFIG`; a system-wide
+file; includes; profiles; `config edit`, `config reset`; moving the account settings out of
+`account.json`; a `version` field.

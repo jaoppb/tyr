@@ -53,6 +53,10 @@ name = "tyr-store"
 paths = ["crates/adapters/store/**"]
 
 [[scopes]]
+name = "tyr-config"
+paths = ["crates/adapters/config/**"]
+
+[[scopes]]
 name = "tyr-prompt"
 paths = ["crates/adapters/prompt/**"]
 
@@ -138,6 +142,11 @@ to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "t
 name = "allow-dep:tyr-store"
 
 [[allow-dep]]
+from = "tyr-config"
+to = []
+name = "allow-dep:tyr-config"
+
+[[allow-dep]]
 from = "tyr-prompt"
 to = ["tyr-identity-domain", "tyr-identity"]
 name = "allow-dep:tyr-prompt"
@@ -164,7 +173,7 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-config", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]

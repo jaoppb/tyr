@@ -33,6 +33,13 @@ unused-allowed-license = "allow"
 allow = ["CDLA-Permissive-2.0"]
 crate = "webpki-roots"
 
+# `foldhash` (the default hasher of `hashbrown`, reached through `toml_edit` and `indexmap`, #48) is
+# Zlib licensed: permissive and OSI approved, but not on the list above. It is allowed for this one
+# crate only.
+[[licenses.exceptions]]
+allow = ["Zlib"]
+crate = "foldhash"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

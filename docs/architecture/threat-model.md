@@ -202,8 +202,18 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   owned by another user or is readable by group or others.
 - `TM-DISK-8` (best-effort, `not yet`): The refresh token SHOULD move to an OS keyring (Secret
   Service on Linux, Keychain on macOS). It is not part of `v0.1.0` (section 11).
+- `TM-DISK-9` (mandatory, from the release that adds the `config` noun, #48): `tyr` MUST refuse to
+  read its configuration file when the file or the `tyr` directory that holds it is not owned by
+  the user or by root, or has a group or other write bit, or when the file is not a regular file.
+  Symbolic links are followed and the target is checked (dotfile managers link the file). The rule
+  protects integrity, not confidentiality: nobody else may choose what `tyr` reads, and a key may
+  one day name a program to run (`TM-ACTOR-8`, #46). Writing is stricter: `tyr config set` and
+  `unset` refuse a symbolic link or any owner but the user, and write atomically as `TM-DISK-6`.
+  The configuration file is user-authored, holds no secret, and is outside the closed list of
+  `TM-DISK-3` (it is not state written by `tyr` about the account); `cli-surface.md` section 13
+  defines it.
 
-The paths and the format of these files are in `local-state.md`.
+The paths and the format of the state files are in `local-state.md`.
 
 ## 6. Agent socket
 

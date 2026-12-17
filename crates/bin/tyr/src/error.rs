@@ -69,11 +69,15 @@ pub enum ErrorCode {
     NotSynced,
     /// The item's TOTP secret is in a format `tyr` does not support.
     TotpUnsupported,
+    /// The configuration file or its directory is unsafe, or the file cannot be rewritten.
+    ConfigUnsafe,
+    /// The configuration file is not valid, or its location is not usable.
+    ConfigInvalid,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -96,6 +100,8 @@ impl ErrorCode {
         Self::Cancelled,
         Self::NotSynced,
         Self::TotpUnsupported,
+        Self::ConfigUnsafe,
+        Self::ConfigInvalid,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -117,6 +123,7 @@ impl ErrorCode {
             Self::FieldAbsent => 13,
             Self::NotSynced => 14,
             Self::TotpUnsupported => 15,
+            Self::ConfigUnsafe | Self::ConfigInvalid => 16,
             Self::Cancelled => 130,
         }
     }
@@ -264,6 +271,12 @@ fixed! {
     core_dumps_on => Internal, "cannot disable core dumps";
     /// The state is corrupt, of another version, or has no usable directory.
     state_unreadable => Internal, "the tyr state is unreadable. Remove the state directory and log in again.";
+    /// The configuration file or its directory fails `TM-DISK-9`.
+    config_unsafe => ConfigUnsafe, "the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path";
+    /// The configuration file is not valid, or no location is usable.
+    config_invalid => ConfigInvalid, "the configuration file is not valid. Fix it. Its path: tyr config path";
+    /// `config set` or `config unset` cannot rewrite the file.
+    config_unmanaged => ConfigUnsafe, "the configuration file is managed outside tyr and was not changed. Edit it where it is managed.";
 }
 
 impl CliError {
@@ -408,6 +421,27 @@ pub fn from_request_error(error: &RequestError) -> CliError {
         RequestError::Timeout | RequestError::Closed => CliError::agent_unavailable(),
         RequestError::Agent { code, .. } => from_agent_code(*code),
         RequestError::Protocol(_) | RequestError::Oversized => CliError::internal(),
+    }
+}
+
+/// Map a failure to read the configuration to an error. The cause is never forwarded
+/// (`TM-LEAK-2`).
+#[must_use]
+pub fn from_config_error(error: tyr_config::ConfigError) -> CliError {
+    match error {
+        tyr_config::ConfigError::Unsafe => CliError::config_unsafe(),
+        tyr_config::ConfigError::Invalid => CliError::config_invalid(),
+        tyr_config::ConfigError::Io => CliError::internal(),
+    }
+}
+
+/// Map a failure to rewrite the configuration to an error: an unsafe file is "managed outside
+/// tyr". The cause is never forwarded (`TM-LEAK-2`).
+#[must_use]
+pub fn from_config_write_error(error: tyr_config::ConfigError) -> CliError {
+    match error {
+        tyr_config::ConfigError::Unsafe => CliError::config_unmanaged(),
+        other => from_config_error(other),
     }
 }
 

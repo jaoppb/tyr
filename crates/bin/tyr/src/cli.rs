@@ -8,6 +8,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tyr_vault::Field;
 
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
+use crate::config::{config_get, config_list, config_path, config_set, config_unset};
 use crate::error::{CliError, report};
 use crate::globals::{Globals, color_enabled};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
@@ -42,6 +43,58 @@ enum Command {
     Item(ItemArgs),
     /// The folders of the cache.
     Folder(FolderArgs),
+    /// The configuration file.
+    Config(ConfigArgs),
+}
+
+#[derive(Debug, Args)]
+struct ConfigArgs {
+    #[command(subcommand)]
+    command: ConfigCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// List every key with its effective value and its source.
+    List,
+    /// Print the effective value of one key.
+    Get(ConfigKeyArgs),
+    /// Write one key to the configuration file.
+    Set(ConfigSetArgs),
+    /// Remove one key from the configuration file.
+    Unset(ConfigKeyArgs),
+    /// Print the path of the configuration file.
+    Path,
+}
+
+#[derive(Args)]
+struct ConfigKeyArgs {
+    /// The key, for example `cli.log_level`.
+    #[arg(value_name = "KEY")]
+    key: String,
+}
+
+#[derive(Args)]
+struct ConfigSetArgs {
+    /// The key, for example `cli.log_level`.
+    #[arg(value_name = "KEY")]
+    key: String,
+    /// The value.
+    #[arg(value_name = "VALUE")]
+    value: String,
+}
+
+// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ConfigKeyArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConfigKeyArgs(..)")
+    }
+}
+
+impl std::fmt::Debug for ConfigSetArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConfigSetArgs(..)")
+    }
 }
 
 #[derive(Debug, Args)]
@@ -331,6 +384,17 @@ pub fn run(
         ),
     };
     let stdout_is_terminal = std::io::stdout().is_terminal();
+    // Usage is checked; now the configuration (`cli-surface.md` section 13.4). `vault lock` and
+    // every `config` verb do their own, or none.
+    let loads_configuration = !matches!(
+        cli.command,
+        Command::Vault(VaultArgs {
+            command: VaultCommand::Lock
+        }) | Command::Config(_)
+    );
+    if loads_configuration && let Err(error) = crate::config::load(cli.json, stderr) {
+        return report(&error, cli.json, stderr);
+    }
     let result: Result<(), CliError> = match cli.command {
         Command::Auth(AuthArgs {
             command: AuthCommand::Login(args),
@@ -383,6 +447,13 @@ pub fn run(
         Command::Folder(FolderArgs {
             command: FolderCommand::List,
         }) => folder_list(globals, stdout, stderr),
+        Command::Config(ConfigArgs { command }) => match command {
+            ConfigCommand::List => config_list(globals, stdout, stderr),
+            ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
+            ConfigCommand::Set(args) => config_set(globals, &args.key, &args.value, stdout, stderr),
+            ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
+            ConfigCommand::Path => config_path(globals, stdout),
+        },
     };
     match result {
         Ok(()) => 0,

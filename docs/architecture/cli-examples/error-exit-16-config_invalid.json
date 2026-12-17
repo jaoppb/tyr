@@ -1,0 +1,1 @@
+{"error": {"code": "config_invalid", "message": "the configuration file is not valid. Fix it. Its path: tyr config path", "exit_code": 16}}
