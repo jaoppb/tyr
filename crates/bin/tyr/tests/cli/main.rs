@@ -9,6 +9,7 @@
 mod auth_login;
 mod auth_logout;
 mod auth_status;
+mod config;
 mod errors;
 mod folder_list;
 mod globals;

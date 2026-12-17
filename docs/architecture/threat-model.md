@@ -202,7 +202,6 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   owned by another user or is readable by group or others.
 - `TM-DISK-8` (best-effort, `not yet`): The refresh token SHOULD move to an OS keyring (Secret
   Service on Linux, Keychain on macOS). It is not part of `v0.1.0` (section 11).
-
 - `TM-DISK-9` (mandatory, from the release that adds the `config` noun, #48): `tyr` MUST refuse to
   read its configuration file when the file or the `tyr` directory that holds it is not owned by
   the user or by root, or has a group or other write bit, or when the file is not a regular file.

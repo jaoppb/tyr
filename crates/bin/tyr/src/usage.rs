@@ -35,6 +35,22 @@ pub fn from_kind(kind: ErrorKind) -> CliError {
     CliError::usage(sentence.to_owned())
 }
 
+/// A configuration key `tyr` does not know.
+#[must_use]
+pub fn unknown_config_key() -> CliError {
+    CliError::usage("unknown configuration key. Run: tyr config list".to_owned())
+}
+
+/// A value outside the set of a configuration key; the set is `tyr`'s own, never the typed text.
+#[must_use]
+pub fn invalid_config_value(key: tyr_config::Key) -> CliError {
+    CliError::usage(format!(
+        "invalid value for {}; the accepted values are: {}",
+        key.name(),
+        key.accepted().join(", ")
+    ))
+}
+
 /// `--field` was given with `--json`.
 #[must_use]
 pub fn field_with_json() -> CliError {

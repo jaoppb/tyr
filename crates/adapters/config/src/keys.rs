@@ -67,6 +67,6 @@ impl Key {
 }
 
 /// The names of the known tables.
-pub(crate) fn is_known_table(name: &str) -> bool {
+pub fn is_known_table(name: &str) -> bool {
     ALL.iter().any(|key| key.path().0 == name)
 }

@@ -938,6 +938,10 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 - Order: usage (2), then the configuration (16), then the order of the command. An unsafe or
   invalid file stops the command before anything else is read, sent or asked; there is no fallback
   to the defaults.
+- The log level is read once more, silently and best effort, before the command runs, because
+  logging starts first; a file that cannot be read then only means "no level from the file", and
+  the command reports the error after usage as above. That read also happens for `vault lock`,
+  which ignores its result.
 
 ### 13.5 The effective value
 

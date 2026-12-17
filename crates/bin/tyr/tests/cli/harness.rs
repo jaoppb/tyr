@@ -88,6 +88,7 @@ pub fn tyr_state_env(
         .env_remove("XDG_RUNTIME_DIR")
         .env_remove("HOME")
         .env("XDG_STATE_HOME", state_home)
+        .env("XDG_CONFIG_HOME", "/nonexistent/config-home")
         .env("TYR_AGENT_SOCK", sock);
     for (key, value) in env {
         command.env(key, value);
@@ -113,6 +114,7 @@ pub fn tyr_stdin(
         .env_remove("XDG_RUNTIME_DIR")
         .env_remove("HOME")
         .env("XDG_STATE_HOME", state_home)
+        .env("XDG_CONFIG_HOME", "/nonexistent/config-home")
         .env("TYR_AGENT_SOCK", sock)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

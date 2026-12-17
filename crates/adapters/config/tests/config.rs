@@ -181,7 +181,11 @@ fn a_symbolic_link_is_followed_when_reading() {
     fs::remove_file(&path).unwrap();
     let real = scratch().join("real");
     fs::DirBuilder::new().mode(0o755).create(&real).unwrap();
-    write_file(&real.join("config.toml"), "[cli]\nlog_level = \"info\"\n", 0o600);
+    write_file(
+        &real.join("config.toml"),
+        "[cli]\nlog_level = \"info\"\n",
+        0o600,
+    );
     let linked = scratch().join("tyr");
     symlink(&real, &linked).unwrap();
     assert_eq!(
@@ -221,7 +225,10 @@ fn set_creates_the_directory_0700_and_the_file_0600_under_a_loose_umask() {
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&path), 0o600);
     assert_eq!(load(&path).unwrap().values[&Key::CliLogLevel], "debug");
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[cli]\nlog_level = \"debug\"\n");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[cli]\nlog_level = \"debug\"\n"
+    );
 }
 
 #[test]
@@ -271,20 +278,34 @@ fn writing_refuses_a_link_another_owner_mode_or_an_invalid_file() {
     let target = scratch().join("managed.toml");
     write_file(&target, "[cli]\nlog_level = \"error\"\n", 0o600);
     symlink(&target, &path).unwrap();
-    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Unsafe));
+    assert_eq!(
+        set(&path, Key::CliLogLevel, "info"),
+        Err(ConfigError::Unsafe)
+    );
     assert_eq!(unset(&path, Key::CliLogLevel), Err(ConfigError::Unsafe));
     assert_eq!(
         fs::read_to_string(&target).unwrap(),
         "[cli]\nlog_level = \"error\"\n"
     );
-    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     fs::remove_file(&path).unwrap();
     // A group-writable file, and a group-writable directory.
     write_file(&path, "", 0o664);
-    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Unsafe));
+    assert_eq!(
+        set(&path, Key::CliLogLevel, "info"),
+        Err(ConfigError::Unsafe)
+    );
     write_file(&path, "", 0o644);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
-    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Unsafe));
+    assert_eq!(
+        set(&path, Key::CliLogLevel, "info"),
+        Err(ConfigError::Unsafe)
+    );
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     // A linked directory.
     let linked = scratch().join("tyr");
@@ -295,10 +316,16 @@ fn writing_refuses_a_link_another_owner_mode_or_an_invalid_file() {
     );
     // An invalid file is never rewritten.
     write_file(&path, "[cli\nbroken", 0o600);
-    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Invalid));
+    assert_eq!(
+        set(&path, Key::CliLogLevel, "info"),
+        Err(ConfigError::Invalid)
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), "[cli\nbroken");
     write_file(&path, "[cli]\nlog_level = \"loud\"\n", 0o600);
-    assert_eq!(set(&path, Key::CliLogLevel, "info"), Err(ConfigError::Invalid));
+    assert_eq!(
+        set(&path, Key::CliLogLevel, "info"),
+        Err(ConfigError::Invalid)
+    );
     assert_eq!(unset(&path, Key::CliLogLevel), Err(ConfigError::Invalid));
 }
 

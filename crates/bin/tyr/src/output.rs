@@ -318,7 +318,8 @@ pub fn skipped_folders_message(count: usize) -> String {
 
 /// A value for a human line: every control character is printed as `?`, so a name cannot break
 /// the line structure or send escape codes to the terminal.
-fn printable(value: &str) -> String {
+#[must_use]
+pub fn printable(value: &str) -> String {
     value
         .chars()
         .map(|c| if c.is_control() { '?' } else { c })
@@ -736,5 +737,144 @@ mod tests {
             skipped_folders_message(2),
             "2 folders could not be decrypted and were left out"
         );
+    }
+}
+
+/// One key of the `config_list` and `config_get` documents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigEntry {
+    key: &'static str,
+    value: String,
+    source: &'static str,
+}
+
+impl ConfigEntry {
+    /// The entry for an effective value.
+    #[must_use]
+    pub fn new(effective: &tyr_config::Effective) -> Self {
+        Self {
+            key: effective.key.name(),
+            value: effective.value.clone(),
+            source: effective.source.word(),
+        }
+    }
+
+    /// Write the `config_get` document, or its human form (the value alone), on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write_get(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(out, "{}", self.value)
+    }
+}
+
+/// Write the `config_list` document, or its human form, on `out`.
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_config_list(
+    entries: &[ConfigEntry],
+    json: bool,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
+    if json {
+        return writeln!(
+            out,
+            "{}",
+            serde_json::to_string(entries).unwrap_or_default()
+        );
+    }
+    for entry in entries {
+        writeln!(out, "{}  {}  {}", entry.key, entry.value, entry.source)?;
+    }
+    Ok(())
+}
+
+/// The `config_set` document.
+#[derive(Debug, Serialize)]
+pub struct ConfigSet<'a> {
+    key: &'a str,
+    value: &'a str,
+}
+
+impl<'a> ConfigSet<'a> {
+    /// The document for the value written.
+    #[must_use]
+    pub const fn new(key: &'a str, value: &'a str) -> Self {
+        Self { key, value }
+    }
+
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(out, "set {}", self.key)
+    }
+}
+
+/// The `config_unset` document.
+#[derive(Debug, Serialize)]
+pub struct ConfigUnset<'a> {
+    key: &'a str,
+}
+
+impl<'a> ConfigUnset<'a> {
+    /// The document for the key removed.
+    #[must_use]
+    pub const fn new(key: &'a str) -> Self {
+        Self { key }
+    }
+
+    /// Write the document, or its human form, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(out, "unset {}", self.key)
+    }
+}
+
+/// The `config_path` document. The path is PRIVATE (`TM-LEAK-2`): only this command prints it.
+#[derive(Debug, Serialize)]
+pub struct ConfigPath {
+    path: String,
+    exists: bool,
+}
+
+impl ConfigPath {
+    /// The document for `path`; `path` must be valid Unicode to be printed, else it is shown
+    /// lossily.
+    #[must_use]
+    pub fn new(path: &std::path::Path, exists: bool) -> Self {
+        Self {
+            path: path.to_string_lossy().into_owned(),
+            exists,
+        }
+    }
+
+    /// Write the document, or its human form (the path), on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(out, "{}", self.path)
     }
 }

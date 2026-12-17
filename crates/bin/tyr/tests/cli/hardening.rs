@@ -57,6 +57,7 @@ mod linux {
             .env_remove("TYR_LOG")
             .env_remove("HOME")
             .env("XDG_STATE_HOME", home.path())
+            .env("XDG_CONFIG_HOME", "/nonexistent/config-home")
             .env("TYR_AGENT_SOCK", no_socket())
             // `tyr` waits for the password line while the pipe stays open.
             .stdin(Stdio::piped())

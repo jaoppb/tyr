@@ -145,7 +145,7 @@ fn user() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-fn kind_of(mode: rustix::fs::RawMode) -> EntryKind {
+const fn kind_of(mode: rustix::fs::RawMode) -> EntryKind {
     match FileType::from_raw_mode(mode) {
         FileType::Directory => EntryKind::Directory,
         FileType::RegularFile => EntryKind::File,
@@ -270,21 +270,21 @@ fn parse(text: &str) -> Result<(DocumentMut, Loaded), ConfigError> {
 
 /// A directory the write rule accepts, created `0700` when absent.
 fn open_dir_for_write(dir: &Path) -> Result<OwnedFd, ConfigError> {
-    let fd = match open_dir(dir, false)? {
-        Some(fd) => fd,
-        None => {
-            if let Some(parent) = dir.parent() {
-                std::fs::create_dir_all(parent).map_err(|_| ConfigError::Io)?;
-            }
-            match rustix::fs::mkdir(dir, Mode::from_raw_mode(0o700)) {
-                // The umask can only clear bits; the directory we create is exactly 0700.
-                Ok(()) => rustix::fs::chmod(dir, Mode::from_raw_mode(0o700))
-                    .map_err(|_| ConfigError::Io)?,
-                Err(Errno::EXIST) => {}
-                Err(_) => return Err(ConfigError::Io),
-            }
-            open_dir(dir, false)?.ok_or(ConfigError::Io)?
+    let fd = if let Some(fd) = open_dir(dir, false)? {
+        fd
+    } else {
+        if let Some(parent) = dir.parent() {
+            make_parents(parent)?;
         }
+        match rustix::fs::mkdir(dir, Mode::from_raw_mode(0o700)) {
+            // The umask can only clear bits; the directory we create is exactly 0700.
+            Ok(()) => {
+                rustix::fs::chmod(dir, Mode::from_raw_mode(0o700)).map_err(|_| ConfigError::Io)?;
+            }
+            Err(Errno::EXIST) => {}
+            Err(_) => return Err(ConfigError::Io),
+        }
+        open_dir(dir, false)?.ok_or(ConfigError::Io)?
     };
     let stat = rustix::fs::fstat(&fd).map_err(|_| ConfigError::Io)?;
     if !writable(
@@ -299,6 +299,29 @@ fn open_dir_for_write(dir: &Path) -> Result<OwnedFd, ConfigError> {
     Ok(fd)
 }
 
+/// Create `dir` and the missing parents, each with the default mode.
+fn make_parents(dir: &Path) -> Result<(), ConfigError> {
+    match rustix::fs::mkdir(dir, Mode::from_raw_mode(0o777)) {
+        Ok(()) | Err(Errno::EXIST) => Ok(()),
+        Err(Errno::NOENT) => {
+            if let Some(parent) = dir.parent() {
+                make_parents(parent)?;
+            }
+            match rustix::fs::mkdir(dir, Mode::from_raw_mode(0o777)) {
+                Ok(()) | Err(Errno::EXIST) => Ok(()),
+                Err(_) => Err(ConfigError::Io),
+            }
+        }
+        Err(_) => Err(ConfigError::Io),
+    }
+}
+
+/// Whether anything, a dangling symbolic link included, is at `path`.
+#[must_use]
+pub fn exists(path: &Path) -> bool {
+    rustix::fs::lstat(path).is_ok()
+}
+
 /// What `set` and `unset` do to the document.
 enum Edit<'a> {
     Set(Key, &'a str),
@@ -309,9 +332,7 @@ fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
     match edit {
         Edit::Set(key, text) => {
             let (table_name, name) = key.path();
-            let item = document
-                .entry(table_name)
-                .or_insert_with(toml_edit::table);
+            let item = document.entry(table_name).or_insert_with(toml_edit::table);
             if let Some(table) = item.as_table_like_mut() {
                 // A replaced value keeps its key and the comments and spacing around both.
                 let mut new = toml_edit::Value::from(*text);
@@ -385,8 +406,8 @@ fn write(path: &Path, edit: &Edit<'_>) -> Result<(), ConfigError> {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(_) => return Err(ConfigError::Io),
     }
-    let result = write_temporary(&dir, &temporary, mode, document.to_string().as_bytes())
-        .and_then(|()| {
+    let result =
+        write_temporary(&dir, &temporary, mode, document.to_string().as_bytes()).and_then(|()| {
             rustix::fs::renameat(&dir, &temporary, &dir, name).map_err(|_| ConfigError::Io)
         });
     if result.is_err() {
