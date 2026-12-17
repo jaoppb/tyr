@@ -328,7 +328,8 @@ and structure, never by message text.
   and the others are kept. Such a field is an `id` or `folderId` that is not a UUID, a `null` or
   missing `name`, an unusable `revisionDate`, or any cipherstring that does not parse as type 2
   (`key`, `name`, `notes`, `login.username`, `login.password`, `login.totp`, a `uris[].uri`),
-  or a `uris[].match` that is neither `null` nor an integer from 0 to 255.
+  or a `uris[].match` that is a number but not an integer from 0 to 255 (a `uris[].match` of any
+  other JSON type, a string included, is "not understood" like any known field of the wrong type).
   `tyr vault sync` reports the count and nothing that identifies the entry.
 - **Tolerated**: `login: null` or `uris: null` on a login item (kept, with no login fields or no
   URIs); a URI entry whose `uri` is `null` (that entry only is left out, not counted); a missing

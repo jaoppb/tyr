@@ -101,9 +101,9 @@ state, the cache included, is read before any socket or network use.
 | `tyr vault lock` | Drop the key in the agent | none |
 | `tyr vault sync` | Fetch the vault and replace the cache | none |
 | `tyr vault status` | Show agent reachability, locked or unlocked, idle timeout, last sync | none |
-| `tyr item list` | List login items | `--folder <NAME or ID>`, `--name <NAME>` |
-| `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>`, `--newline`, `--no-newline` |
-| `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>`, `--newline`, `--no-newline` |
+| `tyr item list` | List login items | `--folder <NAME or ID>`, `--name <NAME>`, `--uri <URL>` |
+| `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--newline`, `--no-newline` |
+| `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--newline`, `--no-newline` |
 | `tyr folder list` | List folders | none |
 | `tyr config list` | Every known key with its effective value and source | none |
 | `tyr config get <key>` | The effective value of one key | none |
@@ -286,6 +286,14 @@ logged in as user@example.test, 3 items, 1 folder
   an empty value included, is an empty result. Items without a folder cannot be selected. Both
   flags together keep the items that satisfy both. Each flag is given at most once. The values
   are never echoed, logged or put in an error (`TM-LEAK-2`).
+- `--uri <URL>` keeps the items with a URI that matches the URL, by the rules of
+  [section 6](#6-item-selection-and-ambiguity) (`bitwarden-contracts.md` section 19), and combines
+  with the two flags above. It is the only flag that makes `item list` decrypt URIs, and it does
+  so in the agent: one more request (`match-uri`, `ipc-contract.md` section 6.8) with the URIs of
+  the items left by the other flags. An agent that does not announce the `uri-match` capability is
+  exit 12, before any `decrypt` request, and only when `--uri` is given. An empty value matches
+  nothing and sends nothing. URIs that could not be decrypted are not matched and are counted in
+  one warning on stderr: `N URIs could not be decrypted and were not checked`.
 - Order: by lower-cased name, then the name as stored, then username (none first), then ID.
 - Damaged entries: an item whose item key, name or username cannot be decrypted is left out; a
   folder whose name cannot be decrypted is not named (its items stay listed with `folder: null`
@@ -308,20 +316,23 @@ $ tyr item list --folder example-folder
 ### 3.9 `tyr item get <item>`
 
 ```text
-tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>] [--newline | --no-newline]
+tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [--newline | --no-newline]
 ```
 
 - Shows one item. `<item>` is required, exactly one; each flag at most once. Selection is in
-  [section 6](#6-item-selection-and-ambiguity). The values of `<item>`, `--username` and
-  `--folder` are never echoed, logged or put in an error (`TM-LEAK-2`).
+  [section 6](#6-item-selection-and-ambiguity): `<item>` is an ID, a URL or a name. The values of
+  `<item>`, `--username`, `--folder` and `--uri` are never echoed, logged or put in an error
+  (`TM-LEAK-2`).
 
 - Usage errors (exit 2): `--field` with `--json`; `--newline` with `--no-newline`; either of them
   with `--json`; either of them without `--field`; a `--field` value that is not listed below.
 
 - Check order, after usage: (1) the one of [section 3.8](#38-tyr-item-list) (local state,
   `not_synced`, the agent, the key and the prompt); (2) the selection: one `decrypt` request for
-  the names and usernames exactly as `item list`, then the warnings for skipped entries, then
-  exit 8 or 9; (3) the absent check, from the cache alone with no request (exit 13); (4) a second
+  the names and usernames exactly as `item list`, then, when `<item>` contains `://` or `--uri` is
+  given, the `match-uri` requests of section 6 (the agent must announce `uri-match`, otherwise
+  exit 12 before any `decrypt` request), then the warnings for skipped entries and unchecked URIs,
+  then exit 8 or 9; (3) the absent check, from the cache alone with no request (exit 13); (4) a second
   `decrypt` request for the chosen item only, then the output. A `locked` answer after step 1 is
   exit 4 with no second prompt. The command never uses the network and never syncs.
 
@@ -372,7 +383,7 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
 ### 3.10 `tyr item totp <item>`
 
 ```text
-tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --no-newline]
+tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [--newline | --no-newline]
 ```
 
 - Prints the current code. The code follows RFC 6238; the agent computes it from the item's TOTP
@@ -385,7 +396,8 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --
 - Check order, after usage (`--newline` with `--no-newline`, or either with `--json`, is exit 2):
   (1) the one of [section 3.8](#38-tyr-item-list); (2) the agent must announce the `totp`
   capability, otherwise exit 12 with the usual message, before any `decrypt` request; (3) the
-  selection and the warnings of `item get`; (4) an item with no TOTP secret is exit 13, with no
+  selection of `item get` (the `uri-match` capability and the warning for unchecked URIs
+  included); (4) an item with no TOTP secret is exit 13, with no
   request; (5) one `totp` request with the item's TOTP cipherstring and its wrapped item key.
 - Mapping of the answer: `ok` is the output; `locked` is exit 4; `unsupported` is
   `totp_unsupported`, exit 15; `invalid_request` is exit 1 `internal` (`item_undecryptable`);
@@ -583,23 +595,39 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
 
 ## 6. Item selection and ambiguity
 
-- `<item>` is an item ID (a UUID) or an exact, case-insensitive name. There is no substring or
-  fuzzy matching in `v0.1.0`. When `<item>` has the shape of a UUID (hex of either case) the
-  candidates are the items with that ID, and only if no item has that ID is it tried as a name.
-  A name matches when both sides are equal after `str::to_lowercase()`, with no trimming and no
-  normalization.
+- `<item>` is an item ID (a UUID), a URL or an exact, case-insensitive name. There is no substring
+  or fuzzy matching. When `<item>` has the shape of a UUID (hex of either case) the candidates
+  are the items with that ID, and only if no item has that ID is it tried further. When `<item>`
+  contains `://` it is a URL: the candidates are the items with a URI that matches it, and only
+  if no item has one is it tried as a name (so an item named like a URL stays reachable). A bare
+  host such as `github.com` is a name; select by it with `--uri`. A name matches when both sides
+  are equal after `str::to_lowercase()`, with no trimming and no normalization.
+- A URI matches a URL by the rule stored with it, or by the default rule when it has none
+  (`bitwarden-contracts.md` section 19): base domain, host, starts with, exact, regular
+  expression or never. The default rule is `cli.default_uri_match` ([section
+  13.2](#132-keys)), base domain unless changed. The agent decrypts the URIs and compares them;
+  `tyr` only learns which items matched, so no URI reaches its memory. Equivalent domains are not
+  applied (#104).
 - `--username` and `--folder` narrow the match, always, also after a match by ID. `--username`
   keeps candidates whose username equals the value after lower-casing (an item without a username
   never matches; an empty value matches nothing). `--folder` is the rule of
-  [section 3.8](#38-tyr-item-list). There is no `--uri` flag in `v0.1.0`.
+  [section 3.8](#38-tyr-item-list). `--uri` keeps the candidates with a URI that matches its value
+  by the same rules (a bare host such as `github.com` is read as `http://github.com`), after the
+  ID, URL or name step and after the other two flags, so it sends only the candidates that are
+  left. With a URL as `<item>` and `--uri` together, both must match. An empty `--uri` matches
+  nothing.
 - Items whose item key, name or username cannot be decrypted are not candidates, and the count
-  warnings of `item list` are written on stderr whatever the outcome. When something was sent and
+  warnings of `item list` are written on stderr whatever the outcome. A URI that cannot be
+  decrypted does not match; the number of them is one more warning, `N URIs could not be
+  decrypted and were not checked`, also whatever the outcome. The agent must announce the
+  `uri-match` capability when `<item>` contains `://` or `--uri` is given, otherwise the command is
+  exit 12 before any `decrypt` request. When something was sent and
   nothing was usable the command is exit 1 `internal` (`undecryptable`), with no warning. An ID
   whose item is in the cache but was skipped is not "no match": it is exit 1 `internal`
   (`item_undecryptable`), with no fallback to a name.
 - Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one.
-- The ambiguity message prints the number of matches and the hint to narrow with `--username` or
-  `--folder` or to run `tyr item list --name <NAME>`. In human mode the line also lists the
+- The ambiguity message prints the number of matches and the hint to narrow with `--username`,
+  `--folder` or `--uri`, or to run `tyr item list --name <NAME>` or `tyr item list --uri <URL>`. In human mode the line also lists the
   candidate IDs; the JSON `message` does not, the IDs are in `candidates`, in the order of
   `item list` (lower-cased name, name, username, ID). It does not print names, usernames, or
   folders, and it does not echo the typed name, because `TM-LEAK-2` forbids PRIVATE data in an
@@ -608,7 +636,7 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
 - `item list` is the way to see which items collided, at the cost of a second command.
 
 ```text
-tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03. Narrow with --username or --folder, or run: tyr item list --name <NAME>
+tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03. Narrow with --username, --folder or --uri, or run: tyr item list --name <NAME> or tyr item list --uri <URL>
 ```
 
 ## 7. Output
@@ -690,9 +718,9 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp` |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt` |
 | 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
-| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent |
+| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent; also an agent without the `uri-match` capability, when a URL or `--uri` is used |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
-| 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent |
+| 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent, or is of the first format (`v0.1.0`, no URI rules): sync again |
 | 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support |
 | 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite |
 | 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list` ([`pinentry-protocol.md`](pinentry-protocol.md)) |
@@ -855,7 +883,9 @@ Not in `v0.1.0`. Each is a follow-up for #16:
 - Pinentry: done after `v0.1.0` (#46), [section 5](#5-prompting-and-non-interactive-use) and
   [`pinentry-protocol.md`](pinentry-protocol.md). Not done: searching `PATH`, a default pinentry,
   the email through pinentry, a fallback to the terminal, retries at `auth login`.
-- A URL as the `<item>` argument, with Bitwarden's URI match rules, and the `--uri` narrowing flag.
+- A URL as the `<item>` argument, with Bitwarden's URI match rules, and the `--uri` narrowing
+  flag: done after `v0.1.0` (#47), [section 6](#6-item-selection-and-ambiguity). Equivalent domains
+  are the follow-up #104.
 - An interactive picker on ambiguity, and fuzzy matching. Both are opt-in through configuration
   when they arrive.
 - A `config` noun and a user-edited configuration file: done after `v0.1.0` (#48), [section
@@ -947,10 +977,14 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 
 | Key | Type | Values | Default | Environment |
 | :-- | :-- | :-- | :-- | :-- |
+| `cli.default_uri_match` | string | `domain`, `host`, `starts_with`, `exact`, `never` | `domain` | none |
 | `cli.log_level` | string | `error`, `warn`, `info`, `debug`, `trace` | `warn` | `TYR_LOG` |
 | `pinentry.args` | array of strings | at most 32 strings, none with a NUL byte | `[]` | none |
 | `pinentry.program` | string | an absolute path: starts with `/`, no NUL byte | unset (no pinentry) | none |
 
+- `cli.default_uri_match` is the rule of a URI that has none of its own ([section
+  6](#6-item-selection-and-ambiguity)); it has no environment variable and no `regex` value, because
+  a pattern needs a URI to be the pattern.
 - Precedence: the environment variable, then the file, then the default. `TYR_LOG` behaves as in
   `v0.1.0` in every other respect: a set but invalid value gives the default of the file or the
   built-in one, and one warning.

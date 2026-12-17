@@ -41,7 +41,9 @@ use tyr_keyring::{Keyring, WallClock};
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::StateDir;
 use tyr_vault::SnapshotStore;
-use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
+use tyr_vault_domain::{
+    Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
+};
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 
@@ -557,7 +559,10 @@ pub fn item(
         username: username.map(|u| u.parse().unwrap()),
         password: Some(field("password")),
         totp: Some(field("totp_secret")),
-        uris: vec![field("uri")],
+        uris: vec![LoginUri {
+            uri: field("uri"),
+            match_rule: None,
+        }],
     }
 }
 

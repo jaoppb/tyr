@@ -123,7 +123,7 @@ fn the_human_line_has_one_prefix_and_ambiguous_lists_the_ids() {
     assert_eq!(
         ambiguous.human_line(),
         format!(
-            "tyr: 2 items match: {FIRST}, {SECOND}. Narrow with --username or --folder, or run: tyr item list --name <NAME>"
+            "tyr: 2 items match: {FIRST}, {SECOND}. Narrow with --username, --folder or --uri, or run: tyr item list --name <NAME> or tyr item list --uri <URL>"
         )
     );
     assert!(!ambiguous.message().contains(FIRST));
@@ -477,6 +477,7 @@ fn selection_errors_map_to_fixed_errors() {
             SelectError::NoMatch {
                 skipped_items: 0,
                 skipped_folders: 2,
+                unchecked_uris: 1,
             },
             CliError::no_match(),
         ),
@@ -485,6 +486,7 @@ fn selection_errors_map_to_fixed_errors() {
                 candidates: vec![first, second],
                 skipped_items: 0,
                 skipped_folders: 0,
+                unchecked_uris: 0,
             },
             CliError::ambiguous_match(id(FIRST), id(SECOND), vec![]),
         ),
