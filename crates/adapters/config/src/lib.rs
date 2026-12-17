@@ -21,7 +21,7 @@ use rustix::io::Errno;
 use toml_edit::{DocumentMut, Item};
 
 pub use check::{EntryKind, holder_readable, readable, writable};
-pub use keys::{ALL as KEYS, Key, LOG_LEVELS, MAX_ARGS};
+pub use keys::{ALL as KEYS, Key, LOG_LEVELS, MAX_ARGS, URI_MATCHES};
 
 /// The most the file may hold.
 pub const MAX_FILE_LEN: usize = 64 * 1024;

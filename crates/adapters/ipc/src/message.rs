@@ -66,6 +66,8 @@ pub enum RequestKind {
     Decrypt(Decrypt),
     /// The current code of an item's TOTP secret.
     Totp(Totp),
+    /// Which items have a URI that matches a URL.
+    MatchUri(MatchUri),
     /// Any other `type` string: well formed, answered by the agent according to what it implements.
     Other(String),
 }
@@ -82,6 +84,7 @@ impl RequestKind {
             Self::PasswordHash(_) => "password-hash",
             Self::Decrypt(_) => "decrypt",
             Self::Totp(_) => "totp",
+            Self::MatchUri(_) => "match-uri",
             Self::Other(name) => name,
         }
     }
@@ -99,6 +102,7 @@ impl fmt::Debug for RequestKind {
             Self::PasswordHash(_) => f.write_str("PasswordHash"),
             Self::Decrypt(_) => f.write_str("Decrypt"),
             Self::Totp(_) => f.write_str("Totp"),
+            Self::MatchUri(_) => f.write_str("MatchUri"),
             Self::Other(name) => f.debug_tuple("Other").field(name).finish(),
         }
     }
@@ -162,6 +166,46 @@ impl fmt::Debug for Totp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Totp")
             .field("has_item_key", &self.item_key.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One URI of a `match-uri` group: the cipherstring and its rule number as the server sent it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct MatchEntry {
+    /// The URI cipherstring.
+    pub uri: String,
+    /// The rule number; `None` is `null` (the default rule).
+    #[serde(rename = "match")]
+    pub rule: Option<i64>,
+}
+
+/// One item of a `match-uri` request: its wrapped key and its URIs.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct MatchGroup {
+    /// The wrapped item key; `None` means the user key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_key: Option<String>,
+    /// The URIs.
+    pub uris: Vec<MatchEntry>,
+}
+
+/// The `match-uri` request (`ipc-contract.md` section 6.8). `Debug` shows counts only: the target
+/// is PRIVATE.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MatchUri {
+    /// The URL to match, plain text.
+    pub target: String,
+    /// The rule of a URI with no rule: 0, 1, 2, 3 or 5.
+    pub default_match: u8,
+    /// One entry per item.
+    pub groups: Vec<MatchGroup>,
+}
+
+impl fmt::Debug for MatchUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatchUri")
+            .field("groups", &self.groups.len())
             .finish_non_exhaustive()
     }
 }
@@ -276,6 +320,27 @@ struct TotpWire {
 }
 
 #[derive(Deserialize)]
+struct MatchEntryWire {
+    uri: String,
+    #[serde(default, rename = "match")]
+    rule: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct MatchGroupWire {
+    #[serde(default)]
+    item_key: Option<String>,
+    uris: Vec<MatchEntryWire>,
+}
+
+#[derive(Deserialize)]
+struct MatchUriWire {
+    target: String,
+    default_match: i64,
+    groups: Vec<MatchGroupWire>,
+}
+
+#[derive(Deserialize)]
 struct DecryptWire {
     groups: Vec<GroupWire>,
 }
@@ -375,6 +440,32 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
                 secret: wire.secret,
             })
         }
+        "match-uri" => {
+            let wire: MatchUriWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
+            let default_match = u8::try_from(wire.default_match)
+                .ok()
+                .filter(|number| matches!(number, 0..=3 | 5))
+                .ok_or_else(|| bad(&id))?;
+            RequestKind::MatchUri(MatchUri {
+                target: wire.target,
+                default_match,
+                groups: wire
+                    .groups
+                    .into_iter()
+                    .map(|group| MatchGroup {
+                        item_key: group.item_key,
+                        uris: group
+                            .uris
+                            .into_iter()
+                            .map(|entry| MatchEntry {
+                                uri: entry.uri,
+                                rule: entry.rule,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+        }
         other => RequestKind::Other(other.to_owned()),
     };
     Ok(Request { id, kind })
@@ -429,6 +520,12 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
         }
         RequestKind::Decrypt(decrypt) => encode_decrypt(&request.id, &decrypt.groups),
         RequestKind::Totp(totp) => encode_totp(&request.id, totp.item_key.as_deref(), &totp.secret),
+        RequestKind::MatchUri(request_body) => encode_match_uri(
+            &request.id,
+            &request_body.target,
+            request_body.default_match,
+            &request_body.groups,
+        ),
         kind => {
             let mut line = LineBuffer::new();
             let result = (|| {
@@ -468,6 +565,46 @@ pub fn encode_totp(
         line.write_all(b",\"secret\":")?;
         json(&mut line, secret)?;
         line.write_all(b"}")
+    })();
+    finish(result, line)
+}
+
+fn write_match_head<W: Write>(
+    writer: &mut W,
+    id: &Id,
+    target: &str,
+    default_match: u8,
+) -> io::Result<()> {
+    writer.write_all(b"{\"id\":")?;
+    json(writer, id)?;
+    writer.write_all(b",\"type\":\"match-uri\",\"target\":")?;
+    json(writer, target)?;
+    write!(writer, ",\"default_match\":{default_match},\"groups\":[")
+}
+
+const MATCH_TAIL: &[u8] = b"]}\n";
+
+/// Encode a `match-uri` request. An absent item key is omitted from the line.
+///
+/// # Errors
+///
+/// [`LineTooLong`] when the line would pass the limit.
+pub fn encode_match_uri(
+    id: &Id,
+    target: &str,
+    default_match: u8,
+    groups: &[MatchGroup],
+) -> Result<LineBuffer, LineTooLong> {
+    let mut line = LineBuffer::new();
+    let result = (|| {
+        write_match_head(&mut line, id, target, default_match)?;
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                line.write_all(b",")?;
+            }
+            json(&mut line, group)?;
+        }
+        line.write_all(&MATCH_TAIL[..MATCH_TAIL.len() - 1])
     })();
     finish(result, line)
 }
@@ -602,6 +739,19 @@ fn counted(write: impl FnOnce(&mut Counter) -> io::Result<()>) -> usize {
 #[must_use]
 pub fn decrypt_overhead_len(id: &Id) -> usize {
     counted(|counter| write_decrypt_head(counter, id)) + DECRYPT_TAIL.len()
+}
+
+/// Bytes of a `match-uri` request line outside its groups: the head with the target, the tail and
+/// the newline. Groups are separated by one comma each.
+#[must_use]
+pub fn match_overhead_len(id: &Id, target: &str, default_match: u8) -> usize {
+    counted(|counter| write_match_head(counter, id, target, default_match)) + MATCH_TAIL.len()
+}
+
+/// Bytes of one group of a `match-uri` request.
+#[must_use]
+pub fn match_group_len(group: &MatchGroup) -> usize {
+    counted(|counter| json(counter, group))
 }
 
 /// Bytes of a group with no items: its frame, including the item key when there is one.

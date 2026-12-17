@@ -18,19 +18,23 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
-    ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader, LineTooLong, Outcome, PROTOCOL_VERSION,
-    Payload, Request, RequestKind, Response, SafetyError, Step, check_socket_dir,
-    check_socket_file, decode_response, encode_decrypt, encode_password_hash, encode_request,
-    encode_totp, encode_unlock, socket_dir,
+    ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader, LineTooLong, MAX_LINE_BYTES, Outcome,
+    PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SafetyError, Step, check_socket_dir,
+    check_socket_file, decode_response, encode_decrypt, encode_match_uri, encode_password_hash,
+    encode_request, encode_totp, encode_unlock, match_group_len, match_overhead_len, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
 pub use tyr_ipc::{
-    DecryptGroup, ErrorBody, ItemAnswer, LockState, SecretBytes, SecretText, TotpOk as TotpCode,
+    DecryptGroup, ErrorBody, ItemAnswer, LockState, MatchAnswer as UriMatchAnswer, MatchEntry,
+    MatchGroup, SecretBytes, SecretText, TotpOk as TotpCode,
 };
 
 /// The capability that announces the `totp` request (`ipc-contract.md` sections 5 and 6.7).
 pub const TOTP_CAPABILITY: &str = "totp";
+
+/// The capability that announces the `match-uri` request.
+pub const URI_MATCH_CAPABILITY: &str = "uri-match";
 
 /// Time allowed to connect, and for each response.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
@@ -222,6 +226,15 @@ impl Agent {
             .any(|capability| capability == TOTP_CAPABILITY)
     }
 
+    /// Whether the agent announced `uri-match`. An agent built before the request answers it with
+    /// `unsupported`; a caller checks this first to tell that agent from a failing one.
+    #[must_use]
+    pub fn supports_uri_match(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == URI_MATCH_CAPABILITY)
+    }
+
     const fn take_id(&mut self) -> Id {
         let id = Id::Int(self.next_id);
         self.next_id += 1;
@@ -401,6 +414,56 @@ impl Agent {
             Payload::Totp(code) => Ok(code),
             _ => Err(RequestError::Protocol("unexpected `totp` payload")),
         }
+    }
+
+    /// Ask which items have a URI that matches `target`. The groups are packed into requests that
+    /// each fit one line, in order, on this connection; the answers come back one per group.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::Oversized`] before anything is sent when one group cannot fit a line;
+    /// otherwise [`RequestError`]. A request-level failure of any request fails the whole call.
+    pub async fn match_uri(
+        &mut self,
+        target: &str,
+        default_match: u8,
+        groups: &[MatchGroup],
+    ) -> Result<Vec<UriMatchAnswer>, RequestError> {
+        let overhead = match_overhead_len(&Id::Int(i64::MAX), target, default_match);
+        let mut requests: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut start = 0;
+        let mut size = overhead;
+        for (index, group) in groups.iter().enumerate() {
+            let len = match_group_len(group);
+            let separator = usize::from(index > start);
+            if size + separator + len > MAX_LINE_BYTES {
+                if index == start {
+                    return Err(RequestError::Oversized);
+                }
+                requests.push(start..index);
+                start = index;
+                size = overhead + len;
+            } else {
+                size += separator + len;
+            }
+        }
+        requests.push(start..groups.len());
+        let mut answers = Vec::with_capacity(groups.len());
+        for range in requests {
+            let id = self.take_id();
+            let line = encode_match_uri(&id, target, default_match, &groups[range.clone()])
+                .map_err(|_| RequestError::Oversized)?;
+            let Payload::MatchUri(answer) =
+                self.exchange((id, line), Expect::MatchUri, TIMEOUT).await?
+            else {
+                return Err(RequestError::Protocol("unexpected `match-uri` payload"));
+            };
+            if answer.groups.len() != range.len() {
+                return Err(RequestError::Protocol("the answer has the wrong shape"));
+            }
+            answers.extend(answer.groups);
+        }
+        Ok(answers)
     }
 
     /// Decrypt any number of groups. The batch is split into requests that each fit one line, in

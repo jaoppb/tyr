@@ -153,7 +153,8 @@ fn plan<'a>(selection: &'a Selection<'_>, want: Want) -> Result<Plan<'a>, GetErr
         plan.fields.push(cipher);
         plan.password = true;
     }
-    plan.fields.extend(item.uris.iter().take(uris));
+    plan.fields
+        .extend(item.uris.iter().take(uris).map(|uri| &uri.uri));
     plan.uris = plan.fields.len() - usize::from(plan.password);
     if notes && let Some(cipher) = &item.notes {
         plan.fields.push(cipher);

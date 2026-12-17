@@ -12,7 +12,11 @@ use thiserror::Error;
 use tyr_cipherstring::CipherString;
 use tyr_vault_domain::{FolderId, ItemId, LoginItem, Plaintext, Snapshot};
 
-use crate::{DecryptError, DecryptGroup, Decryptor, FieldError, SnapshotStore, StoreError};
+use crate::uri::retain_matching;
+use crate::{
+    DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, SnapshotStore, StoreError,
+    UriMatcher, UriTarget,
+};
 
 /// Why the snapshot could not be had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -71,6 +75,10 @@ pub struct ItemFilter {
     pub name: Option<String>,
     /// Keep items whose folder's ID equals it or whose folder's name matches it.
     pub folder: Option<String>,
+    /// Keep items with a URI that matches this URL (`--uri`).
+    pub uri: Option<String>,
+    /// The rule of a URI that has none (`cli.default_uri_match`).
+    pub default_match: DefaultMatch,
 }
 
 impl fmt::Debug for ItemFilter {
@@ -110,6 +118,8 @@ pub struct ItemList {
     pub skipped_items: usize,
     /// Folders whose name could not be decrypted.
     pub skipped_folders: usize,
+    /// URIs that could not be decrypted while matching `--uri`, and so were not checked.
+    pub unchecked_uris: usize,
 }
 
 impl fmt::Debug for ItemList {
@@ -118,6 +128,7 @@ impl fmt::Debug for ItemList {
             .field("items", &self.items.len())
             .field("skipped_items", &self.skipped_items)
             .field("skipped_folders", &self.skipped_folders)
+            .field("unchecked_uris", &self.unchecked_uris)
             .finish()
     }
 }
@@ -335,20 +346,21 @@ pub fn sort_summaries(items: &mut [ItemSummary]) {
 /// List the login items of `snapshot` with decrypted names, usernames and folder names.
 ///
 /// One decrypt call (see [`decode`]). The filters are applied after decryption. The counts are
-/// of the whole cache.
+/// of the whole cache. With `uri`, one more request asks the agent which of the remaining items
+/// have a matching URI.
 ///
 /// # Errors
 ///
 /// [`ListError`].
 pub fn list_items(
     snapshot: &Snapshot,
-    decryptor: &mut impl Decryptor,
+    agent: &mut (impl Decryptor + UriMatcher),
     filter: &ItemFilter,
 ) -> Result<ItemList, ListError> {
-    let decoded = decode(snapshot, decryptor)?;
+    let decoded = decode(snapshot, agent)?;
     let name_filter = filter.name.as_deref().map(str::to_lowercase);
     let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
-    let mut items: Vec<ItemSummary> = decoded
+    let mut rows: Vec<&Row<'_>> = decoded
         .rows
         .iter()
         .filter(|row| {
@@ -361,13 +373,24 @@ pub fn list_items(
                 .as_deref()
                 .is_none_or(|wanted| in_folder(row, wanted))
         })
-        .map(Row::summary)
         .collect();
+    let mut unchecked_uris = 0;
+    if let Some(url) = &filter.uri {
+        let target = UriTarget {
+            url: url.clone(),
+            default_match: filter.default_match,
+        };
+        let (matched, unchecked) = retain_matching(rows, &target, agent)?;
+        rows = matched;
+        unchecked_uris = unchecked;
+    }
+    let mut items: Vec<ItemSummary> = rows.into_iter().map(Row::summary).collect();
     sort_summaries(&mut items);
     Ok(ItemList {
         items,
         skipped_items: decoded.skipped_ids.len(),
         skipped_folders: decoded.skipped_folders,
+        unchecked_uris,
     })
 }
 

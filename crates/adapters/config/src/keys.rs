@@ -5,6 +5,9 @@ use crate::Value;
 /// A known configuration key. Declared in the order of their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
+    /// `cli.default_uri_match`: the rule of a URI that has none (`bitwarden-contracts.md`
+    /// section 19.4).
+    CliDefaultUriMatch,
     /// `cli.log_level`: the level `tyr` logs at.
     CliLogLevel,
     /// `pinentry.args`: fixed arguments appended after the pinentry program.
@@ -14,7 +17,15 @@ pub enum Key {
 }
 
 /// Every known key, ordered by name.
-pub const ALL: [Key; 3] = [Key::CliLogLevel, Key::PinentryArgs, Key::PinentryProgram];
+pub const ALL: [Key; 4] = [
+    Key::CliDefaultUriMatch,
+    Key::CliLogLevel,
+    Key::PinentryArgs,
+    Key::PinentryProgram,
+];
+
+/// The values `cli.default_uri_match` accepts.
+pub const URI_MATCHES: [&str; 5] = ["domain", "host", "starts_with", "exact", "never"];
 
 /// The values `cli.log_level` accepts.
 pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -32,6 +43,7 @@ impl Key {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::CliDefaultUriMatch => "cli.default_uri_match",
             Self::CliLogLevel => "cli.log_level",
             Self::PinentryArgs => "pinentry.args",
             Self::PinentryProgram => "pinentry.program",
@@ -41,6 +53,7 @@ impl Key {
     /// The table and the key inside it.
     pub(crate) const fn path(self) -> (&'static str, &'static str) {
         match self {
+            Self::CliDefaultUriMatch => ("cli", "default_uri_match"),
             Self::CliLogLevel => ("cli", "log_level"),
             Self::PinentryArgs => ("pinentry", "args"),
             Self::PinentryProgram => ("pinentry", "program"),
@@ -51,6 +64,7 @@ impl Key {
     #[must_use]
     pub const fn env_var(self) -> Option<&'static str> {
         match self {
+            Self::CliDefaultUriMatch => None,
             Self::CliLogLevel => Some("TYR_LOG"),
             Self::PinentryArgs | Self::PinentryProgram => None,
         }
@@ -66,6 +80,7 @@ impl Key {
     #[must_use]
     pub fn default_value(self) -> Value {
         match self {
+            Self::CliDefaultUriMatch => Value::Text("domain".to_owned()),
             Self::CliLogLevel => Value::Text("warn".to_owned()),
             Self::PinentryArgs => Value::List(Vec::new()),
             Self::PinentryProgram => Value::Text(String::new()),
@@ -76,6 +91,7 @@ impl Key {
     #[must_use]
     pub const fn accepted(self) -> &'static [&'static str] {
         match self {
+            Self::CliDefaultUriMatch => &URI_MATCHES,
             Self::CliLogLevel => &LOG_LEVELS,
             Self::PinentryArgs | Self::PinentryProgram => &[],
         }
@@ -92,6 +108,9 @@ impl Key {
     #[must_use]
     pub fn accepts_values(self, values: &[String]) -> bool {
         match self {
+            Self::CliDefaultUriMatch => {
+                values.len() == 1 && URI_MATCHES.contains(&values[0].as_str())
+            }
             Self::CliLogLevel => values.len() == 1 && LOG_LEVELS.contains(&values[0].as_str()),
             Self::PinentryProgram => {
                 values.len() == 1 && values[0].starts_with('/') && no_nul(&values[0])

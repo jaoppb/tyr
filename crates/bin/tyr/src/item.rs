@@ -10,27 +10,32 @@ use std::io::Write;
 
 use tyr_agent_client::BlockingAgent;
 use tyr_vault::{
-    Field, ItemDetail, SelectError, Selection, Selector, Want, get_item, item_totp, select_item,
+    DefaultMatch, Field, ItemDetail, SelectError, Selection, Selector, Want, get_item, item_totp,
+    select_item,
 };
 
 use crate::error::{CliError, from_get_error, from_select_error, from_totp_error};
 use crate::globals::Globals;
 use crate::list::{Read, prepare_read};
 use crate::output::{
-    NewlineFlag, skipped_folders_message, skipped_items_message, warn, write_item_human,
-    write_item_json, write_totp, write_value,
+    NewlineFlag, skipped_folders_message, skipped_items_message, unchecked_uris_message, warn,
+    write_item_human, write_item_json, write_totp, write_value,
 };
 use tyr_vault_domain::Snapshot;
 
 /// The values that pick an item. All PRIVATE: `Debug` prints none.
 #[derive(Clone)]
 pub struct ItemTarget {
-    /// `<item>`: an ID or a name.
+    /// `<item>`: an ID, a URL or a name.
     pub item: String,
     /// `--username`.
     pub username: Option<String>,
     /// `--folder`.
     pub folder: Option<String>,
+    /// `--uri`.
+    pub uri: Option<String>,
+    /// `cli.default_uri_match`.
+    pub default_match: DefaultMatch,
 }
 
 impl fmt::Debug for ItemTarget {
@@ -54,12 +59,21 @@ fn write_failed(error: &std::io::Error) -> CliError {
     CliError::internal()
 }
 
-fn warn_skipped(items: usize, folders: usize, json: bool, stderr: &mut impl Write) {
+fn warn_skipped(
+    items: usize,
+    folders: usize,
+    unchecked_uris: usize,
+    json: bool,
+    stderr: &mut impl Write,
+) {
     if items > 0 {
         warn(&skipped_items_message(items), json, stderr);
     }
     if folders > 0 {
         warn(&skipped_folders_message(folders), json, stderr);
+    }
+    if unchecked_uris > 0 {
+        warn(&unchecked_uris_message(unchecked_uris), json, stderr);
     }
 }
 
@@ -71,16 +85,24 @@ fn select<'a>(
     globals: Globals,
     stderr: &mut impl Write,
 ) -> Result<Selection<'a>, CliError> {
+    // A URL is an `<item>` with `://` or `--uri`: the agent must be able to match it, which is
+    // checked before any `decrypt` request.
+    if (target.item.contains("://") || target.uri.is_some()) && !agent.supports_uri_match() {
+        return Err(CliError::agent_version_mismatch());
+    }
     let selector = Selector {
         item: target.item,
         username: target.username,
         folder: target.folder,
+        uri: target.uri,
+        default_match: target.default_match,
     };
     match select_item(snapshot, agent, &selector) {
         Ok(selection) => {
             warn_skipped(
                 selection.skipped_items,
                 selection.skipped_folders,
+                selection.unchecked_uris,
                 globals.json,
                 stderr,
             );
@@ -92,16 +114,24 @@ fn select<'a>(
                 SelectError::ItemUndecryptable {
                     skipped_items,
                     skipped_folders,
-                }
-                | SelectError::NoMatch {
+                } => warn_skipped(*skipped_items, *skipped_folders, 0, globals.json, stderr),
+                SelectError::NoMatch {
                     skipped_items,
                     skipped_folders,
+                    unchecked_uris,
                 }
                 | SelectError::Ambiguous {
                     skipped_items,
                     skipped_folders,
+                    unchecked_uris,
                     ..
-                } => warn_skipped(*skipped_items, *skipped_folders, globals.json, stderr),
+                } => warn_skipped(
+                    *skipped_items,
+                    *skipped_folders,
+                    *unchecked_uris,
+                    globals.json,
+                    stderr,
+                ),
                 _ => {}
             }
             Err(from_select_error(error))

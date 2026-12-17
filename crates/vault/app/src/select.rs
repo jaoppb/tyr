@@ -9,8 +9,9 @@ use core::fmt;
 use thiserror::Error;
 use tyr_vault_domain::{ItemId, LoginItem, Snapshot};
 
-use crate::Decryptor;
 use crate::list::{ItemSummary, ListError, Row, decode, in_folder, sort_summaries};
+use crate::uri::retain_matching;
+use crate::{Decryptor, DefaultMatch, UriMatcher, UriTarget};
 
 /// What the user typed to pick an item. The values are PRIVATE: `Debug` prints none.
 #[derive(Clone, PartialEq, Eq)]
@@ -21,6 +22,10 @@ pub struct Selector {
     pub username: Option<String>,
     /// `--folder`: a folder ID, or a folder name after lower-casing.
     pub folder: Option<String>,
+    /// `--uri`: keep candidates with a URI that matches it.
+    pub uri: Option<String>,
+    /// The rule of a URI that has none (`cli.default_uri_match`).
+    pub default_match: DefaultMatch,
 }
 
 impl fmt::Debug for Selector {
@@ -39,6 +44,8 @@ pub struct Selection<'a> {
     pub skipped_items: usize,
     /// Folders whose name could not be decrypted.
     pub skipped_folders: usize,
+    /// URIs that could not be decrypted while matching, and so were not checked.
+    pub unchecked_uris: usize,
 }
 
 impl fmt::Debug for Selection<'_> {
@@ -80,6 +87,8 @@ pub enum SelectError {
         skipped_items: usize,
         /// Folders without a usable name.
         skipped_folders: usize,
+        /// URIs that were not checked.
+        unchecked_uris: usize,
     },
     /// More than one item matches.
     #[error("more than one item matches")]
@@ -90,6 +99,8 @@ pub enum SelectError {
         skipped_items: usize,
         /// Folders without a usable name.
         skipped_folders: usize,
+        /// URIs that were not checked.
+        unchecked_uris: usize,
     },
 }
 
@@ -107,43 +118,56 @@ impl From<ListError> for SelectError {
 /// Select the one item `selector` names.
 ///
 /// When `selector.item` has the shape of a UUID the candidates are the items with that ID, and
-/// only if no item of the cache has that ID is it tried as a name. A name matches when both
-/// sides are equal after `str::to_lowercase`. `username` and `folder` narrow the candidates
-/// always, also after an ID. An ID whose item could not be decrypted is
-/// [`SelectError::ItemUndecryptable`], with no fallback to a name.
+/// only if no item of the cache has that ID is it tried further. When it contains `://` it is a
+/// URL: the candidates are the items with a URI that matches it, and only if none does is it tried
+/// as a name. A name matches when both sides are equal after `str::to_lowercase`. `username` and
+/// `folder` narrow the candidates always, also after an ID or a URL, and `uri` narrows what is
+/// left. An ID whose item could not be decrypted is [`SelectError::ItemUndecryptable`], with no
+/// fallback to a name.
 ///
 /// # Errors
 ///
 /// [`SelectError`].
 pub fn select_item<'a>(
     snapshot: &'a Snapshot,
-    decryptor: &mut impl Decryptor,
+    agent: &mut (impl Decryptor + UriMatcher),
     selector: &Selector,
 ) -> Result<Selection<'a>, SelectError> {
-    let decoded = decode(snapshot, decryptor)?;
+    let decoded = decode(snapshot, agent)?;
     let skipped_items = decoded.skipped_ids.len();
     let skipped_folders = decoded.skipped_folders;
+    let mut unchecked_uris = 0;
 
     // Not the shape of a UUID is an answer here (a name), not an error to report.
     // arch-lint: allow(no-silent-result-drop)
     let by_id: Option<ItemId> = ItemId::parse(&selector.item).ok();
     let mut candidates: Vec<&Row<'_>> = Vec::new();
-    let mut by_id_found = false;
+    let mut found = false;
     if let Some(id) = &by_id {
         candidates = decoded
             .rows
             .iter()
             .filter(|row| &row.item.id == id)
             .collect();
-        by_id_found = !candidates.is_empty();
-        if !by_id_found && decoded.skipped_ids.contains(&id) {
+        found = !candidates.is_empty();
+        if !found && decoded.skipped_ids.contains(&id) {
             return Err(SelectError::ItemUndecryptable {
                 skipped_items,
                 skipped_folders,
             });
         }
     }
-    if !by_id_found {
+    if !found && selector.item.contains("://") {
+        let target = UriTarget {
+            url: selector.item.clone(),
+            default_match: selector.default_match,
+        };
+        let (matched, unchecked) = retain_matching(decoded.rows.iter().collect(), &target, agent)?;
+        unchecked_uris += unchecked;
+        found = !matched.is_empty();
+        candidates = matched;
+    }
+    if !found {
         let wanted = selector.item.to_lowercase();
         candidates = decoded
             .rows
@@ -161,16 +185,27 @@ pub fn select_item<'a>(
     if let Some(wanted) = selector.folder.as_deref().map(str::to_lowercase) {
         candidates.retain(|row| in_folder(row, &wanted));
     }
+    if let Some(url) = &selector.uri {
+        let target = UriTarget {
+            url: url.clone(),
+            default_match: selector.default_match,
+        };
+        let (matched, unchecked) = retain_matching(candidates, &target, agent)?;
+        unchecked_uris += unchecked;
+        candidates = matched;
+    }
     match candidates.as_slice() {
         [] => Err(SelectError::NoMatch {
             skipped_items,
             skipped_folders,
+            unchecked_uris,
         }),
         [row] => Ok(Selection {
             item: row.item,
             summary: row.summary(),
             skipped_items,
             skipped_folders,
+            unchecked_uris,
         }),
         _ => {
             let mut summaries: Vec<ItemSummary> =
@@ -180,6 +215,7 @@ pub fn select_item<'a>(
                 candidates: summaries.into_iter().map(|summary| summary.id).collect(),
                 skipped_items,
                 skipped_folders,
+                unchecked_uris,
             })
         }
     }

@@ -91,10 +91,10 @@ fn read_url(text: &str) -> Option<Url> {
 fn host_of(text: &str) -> Option<String> {
     let url = read_url(text)?;
     let host = url.host_str().filter(|host| !host.is_empty())?;
-    Some(url.port().map_or_else(
-        || host.to_owned(),
-        |port| format!("{host}:{port}"),
-    ))
+    Some(
+        url.port()
+            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")),
+    )
 }
 
 fn matches_host(stored: &str, target: &str) -> bool {

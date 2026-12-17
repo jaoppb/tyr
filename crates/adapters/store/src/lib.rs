@@ -316,6 +316,7 @@ impl SnapshotStore for StateDir {
             .map_err(store_error)?
             .map(|bytes| vault_file::decode(&bytes))
             .transpose()
+            .map(Option::flatten)
     }
 
     fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError> {

@@ -141,6 +141,42 @@ pub struct Group<'a> {
     pub items: Vec<&'a str>,
 }
 
+/// One URI of a `match-uri` group: its cipherstring and the rule number the server sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UriEntry<'a> {
+    /// The URI cipherstring.
+    pub uri: &'a str,
+    /// The rule number; `None` means the default rule.
+    pub rule: Option<i64>,
+}
+
+/// One item of a `match-uri` batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UriGroup<'a> {
+    /// The wrapped item key; `None` means the user key.
+    pub item_key: Option<&'a str>,
+    /// The item's URIs.
+    pub uris: Vec<UriEntry<'a>>,
+}
+
+/// What `match-uri` found for one item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UriOutcome {
+    /// Whether one of the URIs matches the target.
+    pub matched: bool,
+    /// The URIs that could not be decrypted (or are not UTF-8), and so were not checked.
+    pub unchecked: usize,
+}
+
+/// The outcomes of a `match-uri` batch, in order, and how many URIs were decrypted in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UriMatches {
+    /// One outcome per group.
+    pub outcomes: Vec<UriOutcome>,
+    /// URIs decrypted; the idle timer restarts only when this is above zero.
+    pub decrypted: usize,
+}
+
 /// The outcome of one group.
 pub enum GroupOutcome {
     /// One result per cipherstring, in order.
@@ -194,6 +230,54 @@ fn decrypt_group(key: &UserKey, group: &Group<'_>) -> GroupOutcome {
         Ok(item_key) => decrypt_items(group, |cipherstring| item_key.decrypt_field(cipherstring)),
         Err(error) => GroupOutcome::ItemKeyFailed(error),
     }
+}
+
+/// The rule of a URI: its own number, else the default; a number that is not a `u8` has no rule.
+fn uri_rule(rule: Option<i64>, default_match: u8) -> tyr_uri_match::Rule {
+    let number = rule.map_or(Some(default_match), |number| u8::try_from(number).ok());
+    number.map_or(
+        tyr_uri_match::Rule::Unknown,
+        tyr_uri_match::Rule::from_number,
+    )
+}
+
+fn match_group(
+    key: &UserKey,
+    target: &str,
+    default_match: u8,
+    group: &UriGroup<'_>,
+) -> (UriOutcome, usize) {
+    let decrypt_group_input = Group {
+        item_key: group.item_key,
+        items: group.uris.iter().map(|entry| entry.uri).collect(),
+    };
+    let GroupOutcome::Items(results) = decrypt_group(key, &decrypt_group_input) else {
+        let unchecked = group.uris.len();
+        return (
+            UriOutcome {
+                matched: false,
+                unchecked,
+            },
+            0,
+        );
+    };
+    let (mut matched, mut unchecked, mut decrypted) = (false, 0, 0);
+    for (entry, result) in group.uris.iter().zip(results) {
+        let text = result.ok().and_then(|plaintext| {
+            std::str::from_utf8(plaintext.expose_bytes())
+                .ok()
+                .map(str::to_owned)
+        });
+        match text {
+            Some(stored) => {
+                decrypted += 1;
+                matched |=
+                    tyr_uri_match::matches(uri_rule(entry.rule, default_match), &stored, target);
+            }
+            None => unchecked += 1,
+        }
+    }
+    (UriOutcome { matched, unchecked }, decrypted)
 }
 
 fn compute_code(
@@ -330,6 +414,41 @@ impl Keyring {
         };
         let wall_clock = self.wall_clock.as_deref();
         Ok(compute_code(&plaintext, wall_clock))
+    }
+
+    /// Use case "match a URL": decrypt the URIs of each group as `decrypt` does and report whether
+    /// one matches `target` under its rule (`default_match` for a URI without one). Plain URIs
+    /// live only for the comparison and never leave the call (`TM-MEM-3`). Does not move the
+    /// deadline; call [`Keyring::confirm_match_uri`] when `decrypted` is above zero and the answer
+    /// was sent.
+    ///
+    /// # Errors
+    ///
+    /// [`Locked`] when the agent holds no key.
+    pub fn match_uri(
+        &mut self,
+        target: &str,
+        default_match: u8,
+        groups: &[UriGroup<'_>],
+    ) -> Result<UriMatches, Locked> {
+        self.expire_if_due();
+        let key = self.custody.user_key().ok_or(Locked)?;
+        let mut outcomes = Vec::with_capacity(groups.len());
+        let mut decrypted = 0;
+        for group in groups {
+            let (outcome, count) = match_group(key, target, default_match, group);
+            outcomes.push(outcome);
+            decrypted += count;
+        }
+        Ok(UriMatches {
+            outcomes,
+            decrypted,
+        })
+    }
+
+    /// Restart the idle timer after a `match-uri` that decrypted something and was answered `ok`.
+    pub fn confirm_match_uri(&mut self) {
+        self.confirm_decrypt();
     }
 
     /// Restart the idle timer after a `totp` that computed a code and was answered `ok`.

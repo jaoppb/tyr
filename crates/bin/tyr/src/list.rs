@@ -9,13 +9,14 @@ use std::io::Write;
 
 use tyr_agent_client::BlockingAgent;
 use tyr_store::StateDir;
-use tyr_vault::{ItemFilter, list_folders, list_items};
+use tyr_vault::{DefaultMatch, ItemFilter, list_folders, list_items};
 use tyr_vault_domain::Snapshot;
 
 use crate::error::{CliError, from_list_error, from_state_error};
 use crate::globals::Globals;
 use crate::output::{
-    FolderListing, ItemListing, skipped_folders_message, skipped_items_message, warn,
+    FolderListing, ItemListing, skipped_folders_message, skipped_items_message,
+    unchecked_uris_message, warn,
 };
 use crate::preflight::{self, Needs, ReadProbes};
 
@@ -60,6 +61,10 @@ pub struct ItemListOptions {
     pub folder: Option<String>,
     /// `--name <NAME>`.
     pub name: Option<String>,
+    /// `--uri <URL>`.
+    pub uri: Option<String>,
+    /// `cli.default_uri_match`.
+    pub default_match: DefaultMatch,
 }
 
 impl fmt::Debug for ItemListOptions {
@@ -89,9 +94,14 @@ pub fn item_list(
         snapshot,
         mut agent,
     } = prepare_read(globals, stderr)?;
+    if options.uri.is_some() && !agent.supports_uri_match() {
+        return Err(CliError::agent_version_mismatch());
+    }
     let filter = ItemFilter {
         name: options.name,
         folder: options.folder,
+        uri: options.uri,
+        default_match: options.default_match,
     };
     let list = list_items(&snapshot, &mut agent, &filter).map_err(|error| {
         tracing::debug!(%error, "list failed");
@@ -107,6 +117,13 @@ pub fn item_list(
     if list.skipped_folders > 0 {
         warn(
             &skipped_folders_message(list.skipped_folders),
+            globals.json,
+            stderr,
+        );
+    }
+    if list.unchecked_uris > 0 {
+        warn(
+            &unchecked_uris_message(list.unchecked_uris),
             globals.json,
             stderr,
         );

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use tyr_cipherstring::CipherString;
 use tyr_vault::{Fetched, ServerFailure};
-use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate};
+use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate};
 
 /// A string field: absent or `null`, a string, or something else.
 #[derive(Default)]
@@ -22,6 +22,72 @@ enum Text<'a> {
     Null,
     Str(Cow<'a, str>),
     Wrong,
+}
+
+/// The `match` of a URI: absent or `null`, a number, or something else.
+#[derive(Default)]
+enum MatchRule {
+    #[default]
+    Null,
+    /// An integer of the wire, wider than the cache keeps.
+    Number(i128),
+    /// Not a whole number, so not a rule.
+    Fraction,
+    Wrong,
+}
+
+struct MatchVisitor;
+
+impl<'de> Visitor<'de> for MatchVisitor {
+    type Value = MatchRule;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(MatchRule::Null)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(MatchRule::Null)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(MatchRule::Wrong)
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(MatchRule::Wrong)
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(MatchRule::Number(i128::from(value)))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(MatchRule::Number(i128::from(value)))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(MatchRule::Fraction)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        consume(seq);
+        Ok(MatchRule::Wrong)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(MatchRule::Wrong)
+    }
+}
+
+impl<'de> Deserialize<'de> for MatchRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(MatchVisitor)
+    }
 }
 
 /// Consume a value of any type, without keeping it.
@@ -381,6 +447,8 @@ struct LoginWire<'a> {
 struct UriWire<'a> {
     #[serde(borrow, default)]
     uri: Text<'a>,
+    #[serde(default, rename = "match")]
+    match_rule: MatchRule,
 }
 
 /// The value of a parse that worked; why one did not is of no use, the entry is dropped.
@@ -408,6 +476,24 @@ impl Reader {
                 Ok(parsed)
             }
             Text::Wrong => Err(NOT_UNDERSTOOD),
+        }
+    }
+
+    /// The match rule of a URI: `null` is `None`, a whole number from 0 to 255 is kept, any other
+    /// number drops the entry, and a value that is not a number is "not understood".
+    fn match_rule(&mut self, rule: &MatchRule) -> Result<Option<u8>, ServerFailure> {
+        match rule {
+            MatchRule::Null => Ok(None),
+            MatchRule::Number(number) => {
+                let kept = u8::try_from(*number).ok();
+                self.dropped |= kept.is_none();
+                Ok(kept)
+            }
+            MatchRule::Fraction => {
+                self.dropped = true;
+                Ok(None)
+            }
+            MatchRule::Wrong => Err(NOT_UNDERSTOOD),
         }
     }
 
@@ -496,8 +582,9 @@ fn item(wire: &CipherWire<'_>) -> Result<Result<LoginItem, ()>, ServerFailure> {
                             Obj::Wrong => return Err(NOT_UNDERSTOOD),
                             Obj::Value(entry) => {
                                 // A URI whose `uri` is `null` is left out, not counted.
+                                let match_rule = reader.match_rule(&entry.match_rule)?;
                                 if let Some(uri) = reader.cipher(&entry.uri)? {
-                                    uris.push(uri);
+                                    uris.push(LoginUri { uri, match_rule });
                                 }
                             }
                         }
