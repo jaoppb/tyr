@@ -24,6 +24,7 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "175-creating-a-login-cipher",
+            "19-uri-match-rules",
             "9-sync"
           ]
         },
@@ -86,6 +87,8 @@
         {
           "path": "src/db/models/cipher.rs",
           "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "19-uri-match-rules",
             "9-sync"
           ]
         },
@@ -130,10 +133,30 @@
           ]
         },
         {
+          "path": "libs/common/src/autofill/services/domain-settings.service.ts",
+          "sections": [
+            "19-uri-match-rules"
+          ]
+        },
+        {
           "path": "libs/common/src/enums/device-type.enum.ts",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "4-client-identity-and-device-headers"
+          ]
+        },
+        {
+          "path": "libs/common/src/models/domain/domain-service.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "19-uri-match-rules"
+          ]
+        },
+        {
+          "path": "libs/common/src/platform/misc/utils.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "19-uri-match-rules"
           ]
         },
         {
@@ -143,10 +166,24 @@
           ]
         },
         {
+          "path": "libs/common/src/vault/models/view/login-uri.view.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "19-uri-match-rules"
+          ]
+        },
+        {
+          "path": "libs/common/src/vault/models/view/login.view.ts",
+          "sections": [
+            "19-uri-match-rules"
+          ]
+        },
+        {
           "path": "libs/common/src/vault/services/cipher.service.ts",
           "sections": [
             "105-item-key",
-            "15-drift-sensitive-values-and-the-pin-bump-rule"
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "19-uri-match-rules"
           ]
         },
         {

@@ -281,11 +281,13 @@ Needed from each cipher:
 - `key`: the optional wrapped item key (section 10.5), a type 2 cipherstring or `null`
 - `name`, `notes` (encrypted, may be `null`)
 - `login` with `username`, `password`, `totp` (all encrypted, may be `null`) and `uris`, an
-  array of objects with `uri` (encrypted)
+  array of objects with `uri` (encrypted) and `match` (a number or `null`, section 19)
 
-`favorite`, `reprompt` and `uris[].match` are read by nobody in `v0.1.0`: the cache does not keep
-them (`local-state.md` section 3), so `tyr item get` shows a reprompt-protected item like any
-other.
+`favorite` and `reprompt` are read by nobody: the cache does not keep them (`local-state.md`
+section 3), so `tyr item get` shows a reprompt-protected item like any other. `uris[].match` is
+read since #47 and kept in the cache: it is the per-URI match rule of section 19. The server
+sends it as a number or `null`; it turns a string into a number, or `null` when the string is not
+one (`VW:src/db/models/cipher.rs`).
 
 What is skipped, without error: any cipher whose `type` is not 1, any cipher whose
 `organizationId` is not `null`, any cipher whose `deletedDate` is not `null`, and every other
@@ -325,7 +327,8 @@ and structure, never by message text.
 - **Drop rule** (counted): a kept cipher, or a folder, with a field `tyr` cannot hold is left out
   and the others are kept. Such a field is an `id` or `folderId` that is not a UUID, a `null` or
   missing `name`, an unusable `revisionDate`, or any cipherstring that does not parse as type 2
-  (`key`, `name`, `notes`, `login.username`, `login.password`, `login.totp`, a `uris[].uri`).
+  (`key`, `name`, `notes`, `login.username`, `login.password`, `login.totp`, a `uris[].uri`),
+  or a `uris[].match` that is neither `null` nor an integer from 0 to 255.
   `tyr vault sync` reports the count and nothing that identifies the entry.
 - **Tolerated**: `login: null` or `uris: null` on a login item (kept, with no login fields or no
   URIs); a URI entry whose `uri` is `null` (that entry only is left out, not counted); a missing
@@ -535,6 +538,8 @@ Every value below was taken from a reference at its pin, or observed on `1.37.5`
 | Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-15 |
 | Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-15 |
 | TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-16 |
+| URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-17 |
+| `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-17 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and regenerates the vectors against the new server. Each later milestone's
@@ -648,7 +653,7 @@ Source: `VW:src/api/core/folders.rs` (`post_folders`).
 | `type` | `1` (login) | Required (`422`) |
 | `name` | cipherstring | Required (`422`) |
 | `encryptedFor` | the user id (`profile.id` of `/sync`, section 9) | Required (`422`); another user's id is `422` |
-| `login` | object with `username`, `password`, `totp` (cipherstrings or `null`) and `uris` (array of `{"uri": cipherstring, "match": null}`) | Required for a login (`400` without it) |
+| `login` | object with `username`, `password`, `totp` (cipherstrings or `null`) and `uris` (array of `{"uri": cipherstring, "match": <number or null>}`; the seeder sends a number for one URI, section 19) | Required for a login (`400` without it) |
 | `key` | the wrapped item key (section 10.5) or `null` | Optional: the field may be absent, `null`, or a cipherstring |
 | `folderId` | a folder id, or `null` | Optional |
 | `notes` | cipherstring or `null` | Optional |
@@ -751,3 +756,85 @@ Appendix B; they are tests of `tyr-otp` and the agent, not committed vectors. Th
 the TOTP secrets of `vectors.json` (`field_decrypt_item_key_totp_secret_*`).
 
 Source: `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts`.
+
+## 19. URI match rules
+
+`tyr item get`, `tyr item totp` and `tyr item list` (#47) select login items by a URL, and the
+agent decides which items match (`ipc-contract.md` section 6.8). This section states the rules
+`tyr` applies, in our own words, and where it differs from the official clients. Verified on
+2026-12-17 at the pins of section 2; nothing was copied. The server stores the rule of each URI as
+sent and never evaluates it, so the rules are client behaviour only.
+
+### 19.1 The rule of a URI
+
+Each URI of a login has an optional `match`: a number on the wire, or `null`.
+
+| Number | Rule | Meaning |
+| :-- | :-- | :-- |
+| `null` | the default rule | The client's default (section 19.4) |
+| 0 | base domain | The registrable domain of both sides is equal |
+| 1 | host | The host, with its port when it is not the default one, is equal |
+| 2 | starts with | The target text starts with the stored text |
+| 3 | exact | The two texts are equal |
+| 4 | regular expression | The stored text, as a pattern, is found in the target, ignoring case |
+| 5 | never | No target matches |
+
+Any other number has no rule in the references' list (section 19.3 says what `tyr` does with it).
+
+Source: `CL:libs/common/src/models/domain/domain-service.ts` (the numbers),
+`CL:libs/common/src/vault/models/view/login-uri.view.ts` (the rules).
+
+### 19.2 Matching an item
+
+- An item matches a target when at least one of its URIs matches it. An item with no URI never
+  matches. A stored URI that is empty, or an empty target, never matches.
+- Rule numbers 2, 3 and 4 compare the text as stored and as typed: no trimming, no case folding
+  (except the pattern's own ignore-case flag).
+- Base domain (0): both texts are reduced to a registrable domain, and the two must be equal. The
+  text is trimmed, then read as a URL; a text without `://` that contains a `.` is read as if
+  `http://` preceded it; any other text without `://` has no host. `data:` and `about:` texts have
+  no domain. The host `localhost` and an IP address are their own domain. Any other host
+  reduces to the public suffix of the Public Suffix List (private section included, so
+  `a.github.io` and `b.github.io` are different domains) plus the one label before it; a host that
+  is itself a public suffix has no domain and never matches. A text with no domain never
+  matches. A saved internationalised name and its punycode form are the same domain.
+- One exception, kept from the reference: a URI whose domain is `google.com` does not match a
+  target whose host (with its port) is `script.google.com`.
+- Host (1): the host of each text is read as above (trimmed, `http://` assumed when there is no
+  `://` and a `.`); both must exist and be equal. The port is part of the host unless it is the
+  default one of the scheme, as the WHATWG URL standard defines.
+- Regular expression (4): a pattern that is not valid never matches; no error is reported.
+- Never (5) is not overridden for any command of `tyr`.
+
+Source: `CL:libs/common/src/vault/models/view/login-uri.view.ts` (`matchesUri`, `matchesDomain`),
+`CL:libs/common/src/vault/models/view/login.view.ts` (any URI of the item),
+`CL:libs/common/src/platform/misc/utils.ts` (`getDomain`, `getHost`, `getUrl`).
+
+### 19.3 Where `tyr` differs
+
+- **Regular expressions** run on the Rust `regex` crate (linear time, bounded program size), not on
+  a JavaScript engine. Syntax only JavaScript has (look-around, back-references) does not compile
+  and so never matches.
+- **A `match` number outside 0 to 5** never matches. The reference falls back to the default rule.
+- **Equivalent domains** (the account's global and custom lists) are not applied: base domain
+  compares registrable domains only. `/sync` keeps `excludeDomains=true` and nothing of `domains`
+  is stored.
+- **No organization policy** can set the default rule (organizations are out of scope).
+- **The default rule** is `tyr`'s own configuration (section 19.4); it can be `never`, but never
+  `regular expression`.
+- **The public suffix list** is the one compiled into the pinned `psl` crate, so a suffix added
+  after that release is unknown until the crate is bumped.
+
+### 19.4 The default rule
+
+A URI with `match` `null` uses the default rule. The official clients keep it as a local setting
+of each client, base domain unless the user changed it, and an organization policy can override
+it (`CL:libs/common/src/autofill/services/domain-settings.service.ts`,
+`CL:libs/common/src/vault/services/cipher.service.ts`). `tyr` keeps it in its configuration file
+as `cli.default_uri_match` (`cli-surface.md` section 13.2), base domain by default, and the
+command sends it with the request.
+
+### 19.5 Known answers
+
+The tests of `tyr-uri-match` hold one case per rule and per difference above; they were written
+from this section, not copied. No vector file is committed.

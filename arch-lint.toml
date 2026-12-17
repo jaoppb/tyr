@@ -21,6 +21,10 @@ name = "tyr-otp"
 paths = ["crates/kernel/otp/**"]
 
 [[scopes]]
+name = "tyr-uri-match"
+paths = ["crates/kernel/uri-match/**"]
+
+[[scopes]]
 name = "tyr-identity-domain"
 paths = ["crates/identity/domain/**"]
 
@@ -102,6 +106,11 @@ to = []
 name = "allow-dep:tyr-otp"
 
 [[allow-dep]]
+from = "tyr-uri-match"
+to = []
+name = "allow-dep:tyr-uri-match"
+
+[[allow-dep]]
 from = "tyr-identity-domain"
 to = ["tyr-cipherstring"]
 name = "allow-dep:tyr-identity-domain"
@@ -128,7 +137,7 @@ name = "allow-dep:tyr-keyring-domain"
 
 [[allow-dep]]
 from = "tyr-keyring"
-to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp"]
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp", "tyr-uri-match"]
 name = "allow-dep:tyr-keyring"
 
 [[allow-dep]]

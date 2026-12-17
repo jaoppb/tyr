@@ -120,8 +120,8 @@ is answered with `unsupported` and the connection stays open.
   agent. The agent also closes the connection after answering `hello` with a mismatch.
 - Additive changes are new capabilities and ignored unknown fields, with no version bump. The
   version is bumped only for a change that would break an existing receiver.
-- Capabilities in `v0.1.0`: none are required. `totp` (section 6.7) is announced by an agent that
-  serves it; an agent built before it answers `totp` with `unsupported` and announces no such
+- Capabilities in `v0.1.0`: none are required. `totp` (section 6.7) and `uri-match` (section 6.8)
+  are announced by an agent that serves them; an agent built before it answers `totp` with `unsupported` and announces no such
   capability, so a client reads the list to tell the two apart before sending. Later capabilities
   (for example `sync`, `events`, `account`) are announced here.
 
@@ -137,7 +137,7 @@ capabilities.
 
 ```json
 {"id": 1, "type": "hello", "protocol": 1}
-{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp"]}}
+{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match"]}}
 ```
 
 Errors: `invalid_request`.
@@ -304,7 +304,43 @@ time, so a peer can only ever get the current code.
 - The `code` of the answer is SECRET (`threat-model.md` section 7): never logged.
 - The timeout is the ordinary 2 seconds.
 
-### 6.8 Reserved account field
+### 6.8 `match-uri`
+
+Carries a target URL and, per item, the item's wrapped key and its encrypted URIs with their match
+rules (`bitwarden-contracts.md` section 19). Returns, per item, whether one of its URIs matches the
+target. The agent decrypts each URI as `decrypt` does (`item_key` present and not `null`: unwrap
+it with the user key and use it; absent or `null`: the user key) and applies the rule. No URI
+leaves the agent.
+
+```json
+{"id": 8, "type": "match-uri", "target": "https://example.com/login", "default_match": 0,
+ "groups": [{"item_key": null, "uris": [{"uri": "2.example-iv|example-ciphertext|example-mac", "match": null},
+                                         {"uri": "2.example-iv|example-ciphertext|example-mac", "match": 3}]}]}
+{"id": 8, "ok": {"groups": [{"matched": true, "unchecked": 0}]}}
+```
+
+- `target` is a plain JSON string: PRIVATE, never logged. A missing or non-string `target` is
+  `invalid_request`.
+- `default_match` is an integer from 0 to 3 or 5 (the numbers of `bitwarden-contracts.md` section
+  19.1, never 4); any other value, and a missing or non-integer one, is `invalid_request`.
+- `groups` is an array, possibly empty, one entry per item. `item_key` is a cipherstring or `null`
+  (or absent); `uris` is an array, possibly empty, of objects with a string `uri` and a `match` that
+  is `null` (or absent) or an integer. Any other type is `invalid_request`. An integer `match`
+  outside 0 to 5 is valid; its URI never matches.
+- The answer has one entry per group, in request order. `matched` is true when at least one URI of
+  the group matches. `unchecked` counts the URIs of the group that could not be decrypted or are
+  not UTF-8 (all of them, when the item key fails); such a URI does not match, and the others of
+  the group are still checked. Nothing else is returned: no plaintext, no index of the URI.
+- Errors: `locked`; `invalid_request`; `too_large` (the request line, or the answer, is over 1
+  MiB, as in 6.6; the client splits the groups over several requests); `internal`. There is no
+  per-URI error: a damaged URI is counted in `unchecked`.
+- The idle timer restarts only when at least one URI was decrypted and the answer was sent as `ok`.
+- Capability `uri-match`, no version bump (section 5): the protocol stays `1`, `hello` announces
+  `"capabilities": ["totp", "uri-match"]`. An agent built before it answers `match-uri` with
+  `unsupported`.
+- The timeout is the ordinary 2 seconds.
+
+### 6.9 Reserved account field
 
 No request has an account field in `v0.1.0`. An optional `account` field is reserved on every
 request so multi-account can arrive as a capability (see section 9). Agents ignore it until that

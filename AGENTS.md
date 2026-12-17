@@ -36,7 +36,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | Recipe | What it does |
 | --- | --- |
 | `just fmt` | Formatting checks (Markdown, `cargo fmt --check`) |
-| `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, `tyr-otp`, Keyring, `tyr-agent-server` and `ring` out of `tyr-cli`, and `tyr-config` out of `tyr-agent`) |
+| `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, Keyring, `tyr-agent-server` and `ring` out of `tyr-cli`, and `tyr-config` out of `tyr-agent`) |
 | `just test` | Tests and contracts (CLI schema, examples, acceptance script, the offline tests of the upstream and live-contract watchers, Rust tests and end-to-end script) |
 | `just deny` | Dependency audit with `cargo deny` (advisories, licenses, bans, sources); needs the network |
 | `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |
