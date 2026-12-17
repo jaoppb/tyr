@@ -23,6 +23,7 @@
 #   TYR_ACC_UNIQUE_NAME       name of the unique item
 #   TYR_ACC_UNIQUE_PASSWORD   its password
 #   TYR_ACC_UNIQUE_TOTP_SEED  base32 seed of its TOTP
+#   TYR_ACC_UNIQUE_URI        its one URI, stored with the exact match rule
 #   TYR_ACC_DUP_NAME          the shared name of dup-a and dup-b
 #   TYR_ACC_DUP_USER_A        username of dup-a
 #   TYR_ACC_DUP_USER_B        username of dup-b
@@ -42,7 +43,7 @@ SCHEMA=$HERE/cli-output.schema.json
 MISSING_NAME="tyr-acc-no-such-item"
 
 for v in SERVER EMAIL PASSWORD ACCOUNT_TOTP_SEED FOLDER UNIQUE_NAME UNIQUE_PASSWORD \
-    UNIQUE_TOTP_SEED DUP_NAME DUP_USER_A DUP_USER_B; do
+    UNIQUE_TOTP_SEED UNIQUE_URI DUP_NAME DUP_USER_A DUP_USER_B; do
   eval "[ -n \"\${TYR_ACC_$v:-}\" ]" || { echo "missing TYR_ACC_$v" >&2; exit 1; }
 done
 
@@ -217,6 +218,21 @@ jq -e '.error.candidates | length == 2' "$TMP/err" > /dev/null || fail "ambiguit
 expect 0 "$TYR" item get "$TYR_ACC_DUP_NAME" --username "$TYR_ACC_DUP_USER_A" --json
 valid item_get "$TMP/out"
 expect 13 "$TYR" item totp "$TYR_ACC_DUP_NAME" --username "$TYR_ACC_DUP_USER_A"
+
+step "8b selection by URL"
+# The unique item's URI has the exact rule: only the very URL selects it (#47).
+expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_URI" --field name
+printf '%s' "$TYR_ACC_UNIQUE_NAME" | cmp -s - "$TMP/out" || fail "item get by URL"
+expect 0 "$TYR" item get "$TYR_ACC_UNIQUE_NAME" --uri "$TYR_ACC_UNIQUE_URI" --field name
+printf '%s' "$TYR_ACC_UNIQUE_NAME" | cmp -s - "$TMP/out" || fail "item get --uri"
+expect 8 "$TYR" item get "$TYR_ACC_UNIQUE_URI/other" --json
+valid error "$TMP/err"
+expect 0 "$TYR" item list --uri "$TYR_ACC_UNIQUE_URI" --json
+valid item_list "$TMP/out"
+jq -e --arg u "$TYR_ACC_UNIQUE_NAME" 'length == 1 and .[0].name == $u' "$TMP/out" > /dev/null \
+  || fail "item list --uri"
+expect 0 "$TYR" item totp "$TYR_ACC_UNIQUE_URI" --json
+valid item_totp "$TMP/out"
 
 step "9 logout"
 expect 0 "$TYR" auth logout --json

@@ -190,6 +190,22 @@ pub struct MatchGroup {
     pub uris: Vec<MatchEntry>,
 }
 
+impl fmt::Debug for MatchEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatchEntry")
+            .field("rule", &self.rule)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for MatchGroup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatchGroup")
+            .field("uris", &self.uris.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The `match-uri` request (`ipc-contract.md` section 6.8). `Debug` shows counts only: the target
 /// is PRIVATE.
 #[derive(Clone, PartialEq, Eq)]
@@ -1089,5 +1105,87 @@ mod tests {
             !shown.contains("secret") && !shown.contains("c2VjcmV0"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn match_uri_round_trips_and_the_sizes_add_up() {
+        let groups = vec![
+            MatchGroup {
+                item_key: Some("2.k|k|k".to_owned()),
+                uris: vec![
+                    MatchEntry {
+                        uri: "2.a|b|c".to_owned(),
+                        rule: None,
+                    },
+                    MatchEntry {
+                        uri: "2.d|e|f".to_owned(),
+                        rule: Some(3),
+                    },
+                ],
+            },
+            MatchGroup {
+                item_key: None,
+                uris: vec![],
+            },
+        ];
+        let line =
+            encode_match_uri(&Id::Int(8), "https://x.example/a?b=\"c\"", 2, &groups).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":8,"type":"match-uri","target":"https://x.example/a?b=\"c\"","default_match":2,"groups":[{"item_key":"2.k|k|k","uris":[{"uri":"2.a|b|c","match":null},{"uri":"2.d|e|f","match":3}]},{"uris":[]}]}"#
+        );
+        let request = parse_request(line.as_bytes().trim_ascii_end()).unwrap();
+        let RequestKind::MatchUri(parsed) = &request.kind else {
+            panic!("not match-uri")
+        };
+        assert_eq!(parsed.target, "https://x.example/a?b=\"c\"");
+        assert_eq!(parsed.default_match, 2);
+        assert_eq!(parsed.groups, groups);
+        assert_eq!(request.kind.type_name(), "match-uri");
+        assert_eq!(
+            encode_request(&request).unwrap().as_bytes(),
+            line.as_bytes()
+        );
+        // The pieces the client packs with add up to the line.
+        let total = match_overhead_len(&Id::Int(8), &parsed.target, 2)
+            + groups.iter().map(match_group_len).sum::<usize>()
+            + (groups.len() - 1);
+        assert_eq!(total, line.len());
+    }
+
+    #[test]
+    fn match_uri_accepts_a_missing_match_and_a_big_rule_and_refuses_bad_defaults() {
+        let ok = br#"{"id":1,"type":"match-uri","target":"t","default_match":5,"groups":[{"uris":[{"uri":"u"},{"uri":"v","match":300}]}]}"#;
+        let RequestKind::MatchUri(parsed) = parse_request(ok).unwrap().kind else {
+            panic!("not match-uri")
+        };
+        assert_eq!(parsed.groups[0].uris[0].rule, None);
+        assert_eq!(parsed.groups[0].uris[1].rule, Some(300));
+        for default in ["4", "6", "-1", "\"0\"", "null", "1.0"] {
+            let line = format!(
+                r#"{{"id":1,"type":"match-uri","target":"t","default_match":{default},"groups":[]}}"#
+            );
+            let error = parse_request(line.as_bytes()).err().unwrap();
+            assert_eq!(error.id, Some(Id::Int(1)), "{default}");
+        }
+    }
+
+    #[test]
+    fn the_debug_of_a_match_uri_request_shows_no_target() {
+        let request = MatchUri {
+            target: "https://secret.example".to_owned(),
+            default_match: 0,
+            groups: vec![],
+        };
+        let shown = format!("{request:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        let shown = format!(
+            "{:?}",
+            Request {
+                id: Id::Int(1),
+                kind: RequestKind::MatchUri(request)
+            }
+        );
+        assert!(!shown.contains("secret"), "{shown}");
     }
 }

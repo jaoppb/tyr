@@ -645,4 +645,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_match_uri_answer_matches_the_contract_example() {
+        let answer = MatchUriOk {
+            groups: vec![MatchAnswer {
+                matched: true,
+                unchecked: 0,
+            }],
+        };
+        let line = encode_response(&Response::ok(
+            Some(Id::Int(8)),
+            Payload::MatchUri(answer.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":0}]}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::MatchUri).unwrap();
+        let Outcome::Ok(Payload::MatchUri(back)) = decoded.outcome else {
+            panic!("not a match-uri answer")
+        };
+        assert_eq!(back, answer);
+        for bad in [
+            &br#"{"id":8,"ok":{}}"#[..],
+            br#"{"id":8,"ok":{"groups":[{"matched":1,"unchecked":0}]}}"#,
+            br#"{"id":8,"ok":{"groups":[{"matched":true}]}}"#,
+            br#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":-1}]}}"#,
+        ] {
+            assert!(decode_response(bad, Expect::MatchUri).is_err());
+        }
+    }
 }
