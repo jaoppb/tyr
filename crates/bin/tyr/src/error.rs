@@ -21,6 +21,8 @@ use tyr_identity::{
 };
 use tyr_vault::{GetError, ListError, LoadError, SelectError, StoreError, SyncError, TotpError};
 
+use crate::style::{ERROR, paint};
+
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -401,10 +403,20 @@ impl CliError {
 /// Write `error` on `stderr` (one JSON document under `--json`, one `tyr:` line otherwise) and
 /// return the exit code. stdout is never written on an error (`TM-LEAK-6`).
 pub fn report(error: &CliError, json: bool, stderr: &mut impl Write) -> u8 {
+    report_color(error, json, false, stderr)
+}
+
+/// [`report`], with the `tyr:` prefix of the human line painted when `color`. The JSON document
+/// is never painted.
+pub fn report_color(error: &CliError, json: bool, color: bool, stderr: &mut impl Write) -> u8 {
     let line = if json {
         error.json_line()
     } else {
-        error.human_line()
+        let human = error.human_line();
+        match (color, human.strip_prefix("tyr:")) {
+            (true, Some(rest)) => format!("{}{rest}", paint(true, ERROR, "tyr:")),
+            _ => human,
+        }
     };
     // Nothing more can be done when stderr itself is closed.
     // arch-lint: allow(no-silent-result-drop)

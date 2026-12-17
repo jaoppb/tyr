@@ -40,7 +40,7 @@ fn env(key: Key) -> Option<String> {
 /// # Errors
 ///
 /// `config_unsafe`, `config_invalid`, or `internal` for another I/O failure.
-pub fn load(json: bool, stderr: &mut impl Write) -> Result<Loaded, CliError> {
+pub fn load(json: bool, color: bool, stderr: &mut impl Write) -> Result<Loaded, CliError> {
     let path = path()?;
     tracing::debug!(path = %path.display(), "loading the configuration");
     let loaded = tyr_config::load(&path).map_err(from_config_error)?;
@@ -48,6 +48,7 @@ pub fn load(json: bool, stderr: &mut impl Write) -> Result<Loaded, CliError> {
         warn(
             &format!("unknown configuration key {}", printable(name)),
             json,
+            color,
             stderr,
         );
     }
@@ -105,13 +106,14 @@ pub fn config_list(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let loaded = load(globals.json, stderr)?;
+    let loaded = load(globals.json, globals.err_color, stderr)?;
     let loaded = &loaded;
     let entries: Vec<ConfigEntry> = KEYS
         .into_iter()
         .map(|key| ConfigEntry::new(&effective(loaded, key)))
         .collect();
-    write_config_list(&entries, globals.json, stdout).map_err(|error| write_failed(&error))
+    write_config_list(&entries, globals.json, globals.color, stdout)
+        .map_err(|error| write_failed(&error))
 }
 
 /// Run `config get <key>`.
@@ -127,7 +129,7 @@ pub fn config_get(
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let key = known(name)?;
-    let loaded = load(globals.json, stderr)?;
+    let loaded = load(globals.json, globals.err_color, stderr)?;
     ConfigEntry::new(&effective(&loaded, key))
         .write_get(globals.json, stdout)
         .map_err(|error| write_failed(&error))
@@ -161,6 +163,7 @@ pub fn config_set(
         warn(
             &format!("{variable} is set and overrides the configuration file"),
             globals.json,
+            globals.err_color,
             stderr,
         );
     }
@@ -173,7 +176,7 @@ pub fn config_set(
         })
     };
     ConfigSet::new(key.name(), &written)
-        .write(globals.json, stdout)
+        .write(globals.json, globals.color, stdout)
         .map_err(|error| write_failed(&error))
 }
 
@@ -186,7 +189,7 @@ pub fn config_unset(globals: Globals, name: &str, stdout: &mut impl Write) -> Re
     let key = known(name)?;
     tyr_config::unset(&path()?, key).map_err(from_config_write_error)?;
     ConfigUnset::new(key.name())
-        .write(globals.json, stdout)
+        .write(globals.json, globals.color, stdout)
         .map_err(|error| write_failed(&error))
 }
 

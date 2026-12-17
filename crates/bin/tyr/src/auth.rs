@@ -45,7 +45,7 @@ pub fn auth_status(globals: Globals, stdout: &mut impl Write) -> Result<(), CliE
         .as_ref()
         .map(|account| (account.server.as_str(), account.email.as_str()));
     AuthStatus::new(status.logged_in, account)
-        .write(globals.json, stdout)
+        .write(globals.json, globals.color, stdout)
         .map_err(|error| write_failed(&error))
 }
 
@@ -80,6 +80,7 @@ pub fn auth_logout(
             warn(
                 &format!("not connecting to the agent: {reason}"),
                 globals.json,
+                globals.err_color,
                 stderr,
             );
             None
@@ -94,7 +95,7 @@ pub fn auth_logout(
         tracing::debug!(%error, "sign-out failed");
         from_sign_out_error(error)
     })?;
-    AuthLogout::write(globals.json, stdout).map_err(|error| write_failed(&error))
+    AuthLogout::write(globals.json, globals.color, stdout).map_err(|error| write_failed(&error))
 }
 
 /// What `auth login` was asked, as typed. The email and the CA path are PRIVATE (`TM-LEAK-2`):
@@ -190,10 +191,20 @@ pub fn auth_login(
     // From here the login is kept whatever the first sync does (`cli-surface.md` section 3.1).
     let report = first_sync(&mut state, signed_in.access_token)?;
     AuthLogin::new(report.items, report.folders, report.synced_at.to_rfc3339())
-        .write(signed_in.email.as_str(), globals.json, stdout)
+        .write(
+            signed_in.email.as_str(),
+            globals.json,
+            globals.color,
+            stdout,
+        )
         .map_err(|error| write_failed(&error))?;
     if report.dropped > 0 {
-        warn(&dropped_message(report.dropped), globals.json, stderr);
+        warn(
+            &dropped_message(report.dropped),
+            globals.json,
+            globals.err_color,
+            stderr,
+        );
     }
     Ok(())
 }

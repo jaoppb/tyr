@@ -17,5 +17,6 @@ pub mod panic;
 pub mod preflight;
 mod prompter;
 pub mod status;
+pub mod style;
 pub mod usage;
 pub mod vault;

@@ -303,7 +303,7 @@ logged in as user@example.test, 3 items, 1 folder
   nothing could be decrypted at all (typically the agent holds another account's key) the
   command is exit 1 `internal` with an empty stdout.
 - An empty result is exit 0: `[]` and a newline under `--json`, nothing at all in human mode.
-- Human output: one line per item, no header, no padding, no colour, columns separated by two
+- Human output: one line per item, no header, no padding, columns separated by two
   spaces: `<id>  <name>  <username>  <folder>`; a missing username or folder is an empty column.
   Every control character of a value is printed as `?`.
 - Exit codes: 3, 4, 5, 11, 12, 14, 17, 130, 2, 1. JSON: `item_list`.
@@ -352,7 +352,7 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
 - Human output: `label: value` lines in this order, a line only for what the item has: `id`,
   `name`, `username`, `password: ********` (eight asterisks, whatever the length), `uri` (one line
   per URI), `folder`, `totp: yes` or `totp: no` (always), `notes`. Control characters print as
-  `?`; in notes a line break starts a new line indented by two spaces. No colour. Always ends with
+  `?`; in notes a line break starts a new line indented by two spaces. Only the labels may be painted (see the output rules, "Colour"). Always ends with
   a newline. The password is not decrypted in this mode.
 
 - `--field <FIELD>` prints that one value and nothing else: its exact bytes, never sanitized and
@@ -677,8 +677,16 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   goes to stderr (`TM-LEAK-6`). A decrypted value reaches stdout only from a command whose purpose
   is to print it: `item list` and `folder list` (names and usernames), `item get` and `item totp`.
 
-- Colour only when stdout is a terminal, and never when `NO_COLOR` is set (<https://no-color.org>).
-  No pager.
+- Colour only when the stream it is written to is a terminal, and never when `NO_COLOR` is set
+  (<https://no-color.org>) or under `--json`. Each stream decides for itself: stdout for human
+  output and `--help`/`--version`, stderr for errors, warnings and usage errors. Colour is
+  decoration only: every word stays in the text, and nothing a vault or the user supplied (a name,
+  a username, a URI, a note, a value of `item get`, `item totp` or `config get`) is ever painted.
+  What is painted: labels and configuration keys (bold), IDs and configuration sources (dim),
+  state words (green for `unlocked`, `reachable`, `logged in`, `synced`, `set`, `unset`; yellow
+  for `locked`, `unreachable`, `incompatible`, `logged out`, `not logged in`), the `tyr:` prefix
+  of an error (bold red) and `warning:` (bold yellow), and the clap help headings and usage. There
+  is no `--color` flag and no `CLICOLOR` or `CLICOLOR_FORCE`. No pager.
 
 - Human output may change freely. The JSON is a compatibility contract from `v0.1.0`: before `1.0`
   changes are additive only (new optional fields, new documents), and a breaking change is called

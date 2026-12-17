@@ -211,10 +211,15 @@ pub fn vault_sync(
         from_sync_error(error)
     })?;
     VaultSync::new(report.items, report.folders, report.synced_at.to_rfc3339())
-        .write(globals.json, stdout)
+        .write(globals.json, globals.color, stdout)
         .map_err(|error| write_failed(&error))?;
     if report.dropped > 0 {
-        warn(&dropped_message(report.dropped), globals.json, stderr);
+        warn(
+            &dropped_message(report.dropped),
+            globals.json,
+            globals.err_color,
+            stderr,
+        );
     }
     Ok(())
 }

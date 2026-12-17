@@ -35,6 +35,7 @@ pub(crate) fn connect(
             warn(
                 &format!("not connecting to the agent: {reason}"),
                 globals.json,
+                globals.err_color,
                 stderr,
             );
         }
@@ -67,7 +68,7 @@ pub fn vault_unlock(
         tracing::debug!(%error, "unlock failed");
         from_unlock_error(error)
     })?;
-    VaultUnlock::write(globals.json, stdout).map_err(|error| write_failed(&error))
+    VaultUnlock::write(globals.json, globals.color, stdout).map_err(|error| write_failed(&error))
 }
 
 /// Run `vault lock`: connect and lock. It never reads the state directory, and no agent is an
@@ -86,5 +87,5 @@ pub fn vault_lock(
         tracing::debug!(%error, "lock failed");
         from_custody_error(error)
     })?;
-    VaultLock::write(globals.json, stdout).map_err(|error| write_failed(&error))
+    VaultLock::write(globals.json, globals.color, stdout).map_err(|error| write_failed(&error))
 }

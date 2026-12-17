@@ -1,6 +1,7 @@
 //! The global flags and the pure rules derived from them.
 
 use std::ffi::{OsStr, OsString};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use tyr_vault::DefaultMatch;
@@ -12,8 +13,10 @@ pub struct Globals {
     pub json: bool,
     /// `--no-prompt`: never prompt.
     pub no_prompt: bool,
-    /// Whether colour may be used; see [`color_enabled`].
+    /// Whether colour may be used on stdout; see [`color_enabled`].
     pub color: bool,
+    /// Whether colour may be used on stderr (errors, warnings); see [`color_enabled`].
+    pub err_color: bool,
     /// The configured pinentry, when `pinentry.program` is set.
     pub pinentry: Option<&'static PinentrySettings>,
     /// The rule of a URI that has none: `cli.default_uri_match`.
@@ -44,10 +47,39 @@ pub fn scan_json(args: impl IntoIterator<Item = OsString>) -> bool {
         .any(|arg| arg == "--json")
 }
 
-/// Colour only when stdout is a terminal and `NO_COLOR` is unset or empty (<https://no-color.org>).
+/// Colour only when the stream is a terminal and `NO_COLOR` is unset or empty
+/// (<https://no-color.org>). Each stream asks for itself: stdout for the data and the help,
+/// stderr for errors, warnings and usage errors.
 #[must_use]
-pub fn color_enabled(stdout_is_terminal: bool, no_color: Option<&OsStr>) -> bool {
-    stdout_is_terminal && no_color.is_none_or(OsStr::is_empty)
+pub fn color_enabled(stream_is_terminal: bool, no_color: Option<&OsStr>) -> bool {
+    stream_is_terminal && no_color.is_none_or(OsStr::is_empty)
+}
+
+/// The colour decision of each stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colors {
+    /// stdout.
+    pub out: bool,
+    /// stderr.
+    pub err: bool,
+}
+
+impl Colors {
+    /// No colour on either stream.
+    pub const NONE: Self = Self {
+        out: false,
+        err: false,
+    };
+
+    /// Decide from the real streams and `NO_COLOR`.
+    #[must_use]
+    pub fn detect() -> Self {
+        let no_color = std::env::var_os("NO_COLOR");
+        Self {
+            out: color_enabled(std::io::stdout().is_terminal(), no_color.as_deref()),
+            err: color_enabled(std::io::stderr().is_terminal(), no_color.as_deref()),
+        }
+    }
 }
 
 /// Whether a prompt is possible (`cli-surface.md` section 5): never under `--no-prompt`,

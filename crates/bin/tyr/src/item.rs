@@ -63,17 +63,18 @@ fn warn_skipped(
     items: usize,
     folders: usize,
     unchecked_uris: usize,
-    json: bool,
+    globals: Globals,
     stderr: &mut impl Write,
 ) {
+    let (json, color) = (globals.json, globals.err_color);
     if items > 0 {
-        warn(&skipped_items_message(items), json, stderr);
+        warn(&skipped_items_message(items), json, color, stderr);
     }
     if folders > 0 {
-        warn(&skipped_folders_message(folders), json, stderr);
+        warn(&skipped_folders_message(folders), json, color, stderr);
     }
     if unchecked_uris > 0 {
-        warn(&unchecked_uris_message(unchecked_uris), json, stderr);
+        warn(&unchecked_uris_message(unchecked_uris), json, color, stderr);
     }
 }
 
@@ -103,7 +104,7 @@ fn select<'a>(
                 selection.skipped_items,
                 selection.skipped_folders,
                 selection.unchecked_uris,
-                globals.json,
+                globals,
                 stderr,
             );
             Ok(selection)
@@ -114,7 +115,7 @@ fn select<'a>(
                 SelectError::ItemUndecryptable {
                     skipped_items,
                     skipped_folders,
-                } => warn_skipped(*skipped_items, *skipped_folders, 0, globals.json, stderr),
+                } => warn_skipped(*skipped_items, *skipped_folders, 0, globals, stderr),
                 SelectError::NoMatch {
                     skipped_items,
                     skipped_folders,
@@ -129,7 +130,7 @@ fn select<'a>(
                     *skipped_items,
                     *skipped_folders,
                     *unchecked_uris,
-                    globals.json,
+                    globals,
                     stderr,
                 ),
                 _ => {}
@@ -176,7 +177,7 @@ pub fn item_get(
             write_value(value, ending.flag, ending.stdout_is_terminal, stdout)
         }
         (None, true) => write_item_json(&detail, stdout),
-        (None, false) => write_item_human(&detail, stdout),
+        (None, false) => write_item_human(&detail, globals.color, stdout),
     };
     written.map_err(|error| write_failed(&error))
 }
