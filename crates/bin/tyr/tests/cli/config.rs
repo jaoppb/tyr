@@ -381,7 +381,7 @@ fn set_and_unset_refuse_a_symbolic_link_and_an_invalid_file() {
 fn unknown_keys_warn_once_each_and_the_command_still_runs() {
     let home = ConfigHome::new();
     home.write(
-        "[cli]\nlog_level = \"warn\"\nfuture = 1\n[pinentry]\nprogram = \"x\"\n",
+        "[cli]\nlog_level = \"warn\"\nfuture = 1\n[picker]\nstyle = \"x\"\n",
         0o600,
     );
     let out = home.run(&["config", "get", "cli.log_level"]);
@@ -391,7 +391,7 @@ fn unknown_keys_warn_once_each_and_the_command_still_runs() {
         stderr_lines(&out),
         [
             "tyr: warning: unknown configuration key cli.future",
-            "tyr: warning: unknown configuration key pinentry"
+            "tyr: warning: unknown configuration key picker"
         ]
     );
     // Under --json every stderr line is a JSON object.

@@ -20,8 +20,8 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use toml_edit::{DocumentMut, Item};
 
-pub use check::{EntryKind, readable, writable};
-pub use keys::{ALL as KEYS, Key, LOG_LEVELS};
+pub use check::{EntryKind, holder_readable, readable, writable};
+pub use keys::{ALL as KEYS, Key, LOG_LEVELS, MAX_ARGS};
 
 /// The most the file may hold.
 pub const MAX_FILE_LEN: usize = 64 * 1024;
@@ -69,11 +69,61 @@ pub fn path_from_env() -> Result<PathBuf, ConfigError> {
     .ok_or(ConfigError::Invalid)
 }
 
+/// The value of a key: one string, or an array of strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// A string.
+    Text(String),
+    /// An array of strings.
+    List(Vec<String>),
+}
+
+impl Value {
+    /// The string, when it is one.
+    #[must_use]
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::List(_) => None,
+        }
+    }
+
+    /// The items, when it is an array.
+    #[must_use]
+    pub fn as_list(&self) -> Option<&[String]> {
+        match self {
+            Self::Text(_) => None,
+            Self::List(items) => Some(items),
+        }
+    }
+
+    /// The human form: a string as it is, an array space-joined.
+    #[must_use]
+    pub fn display(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::List(items) => items.join(" "),
+        }
+    }
+}
+
+impl PartialEq<str> for Value {
+    fn eq(&self, other: &str) -> bool {
+        self.as_text() == Some(other)
+    }
+}
+
+impl PartialEq<&str> for Value {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_text() == Some(*other)
+    }
+}
+
 /// What the file holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Loaded {
     /// The known keys the file sets.
-    pub values: BTreeMap<Key, String>,
+    pub values: BTreeMap<Key, Value>,
     /// The unknown keys, dotted; for an unknown table, the table name.
     pub unknown: Vec<String>,
     /// Whether the file exists.
@@ -109,7 +159,7 @@ pub struct Effective {
     /// The key.
     pub key: Key,
     /// The value in use.
-    pub value: String,
+    pub value: Value,
     /// Where it comes from.
     pub source: Source,
 }
@@ -122,7 +172,7 @@ impl Loaded {
         if let Some(value) = env.filter(|value| key.accepts(value)) {
             return Effective {
                 key,
-                value: value.to_owned(),
+                value: Value::Text(value.to_owned()),
                 source: Source::Env,
             };
         }
@@ -200,10 +250,37 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
     Ok(read_document(path)?.map_or_else(Loaded::default, |(_, loaded)| loaded))
 }
 
+/// The directory that holds `resolved` must pass [`holder_readable`] (`TM-DISK-9`).
+fn holder_safe(resolved: &Path) -> Result<(), ConfigError> {
+    let holder = resolved.parent().ok_or(ConfigError::Unsafe)?;
+    let fd = open_dir(holder, true)?.ok_or(ConfigError::Unsafe)?;
+    let stat = rustix::fs::fstat(&fd).map_err(|_| ConfigError::Io)?;
+    if holder_readable(kind_of(stat.st_mode), stat.st_uid, stat.st_mode, user()) {
+        Ok(())
+    } else {
+        tracing::debug!("the directory of a link target is unsafe");
+        Err(ConfigError::Unsafe)
+    }
+}
+
+fn is_link(dir: Option<&OwnedFd>, path: &Path) -> bool {
+    let stat = match dir {
+        Some(dir) => path
+            .file_name()
+            .and_then(|name| rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()),
+        None => rustix::fs::lstat(path).ok(),
+    };
+    stat.is_some_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
+}
+
 fn read_document(path: &Path) -> Result<Option<(DocumentMut, Loaded)>, ConfigError> {
-    let Some(dir) = open_dir(parent_of(path)?, true)? else {
+    let dir_path = parent_of(path)?;
+    let Some(dir) = open_dir(dir_path, true)? else {
         return Ok(None);
     };
+    if is_link(None, dir_path) {
+        holder_safe(&std::fs::canonicalize(dir_path).map_err(|_| ConfigError::Io)?)?;
+    }
     let stat = rustix::fs::fstat(&dir).map_err(|_| ConfigError::Io)?;
     if !readable(
         kind_of(stat.st_mode),
@@ -222,6 +299,9 @@ fn read_document(path: &Path) -> Result<Option<(DocumentMut, Loaded)>, ConfigErr
         Err(Errno::ACCESS) => return Err(ConfigError::Invalid),
         Err(_) => return Err(ConfigError::Io),
     };
+    if is_link(Some(&dir), path) {
+        holder_safe(&std::fs::canonicalize(path).map_err(|_| ConfigError::Io)?)?;
+    }
     let stat = rustix::fs::fstat(&fd).map_err(|_| ConfigError::Io)?;
     if !readable(
         kind_of(stat.st_mode),
@@ -236,6 +316,21 @@ fn read_document(path: &Path) -> Result<Option<(DocumentMut, Loaded)>, ConfigErr
     let bytes = read_bytes(fd, stat.st_size.unsigned_abs())?;
     let text = String::from_utf8(bytes).map_err(|_| ConfigError::Invalid)?;
     parse(&text).map(Some)
+}
+
+/// The value of `entry` in the shape `key` wants, or invalid.
+fn read_value(key: Key, entry: &Item) -> Result<Value, ConfigError> {
+    if key.is_list() {
+        let array = entry.as_array().ok_or(ConfigError::Invalid)?;
+        let mut items = Vec::new();
+        for item in array {
+            items.push(item.as_str().ok_or(ConfigError::Invalid)?.to_owned());
+        }
+        return Ok(Value::List(items));
+    }
+    Ok(Value::Text(
+        entry.as_str().ok_or(ConfigError::Invalid)?.to_owned(),
+    ))
 }
 
 fn parse(text: &str) -> Result<(DocumentMut, Loaded), ConfigError> {
@@ -258,11 +353,15 @@ fn parse(text: &str) -> Result<(DocumentMut, Loaded), ConfigError> {
                 loaded.unknown.push(format!("{table_name}.{name}"));
                 continue;
             };
-            let text = entry.as_str().ok_or(ConfigError::Invalid)?;
-            if !key.accepts(text) {
+            let value = read_value(key, entry)?;
+            let values = match &value {
+                Value::Text(text) => vec![text.clone()],
+                Value::List(items) => items.clone(),
+            };
+            if !key.accepts_values(&values) {
                 return Err(ConfigError::Invalid);
             }
-            loaded.values.insert(key, text.to_owned());
+            loaded.values.insert(key, value);
         }
     }
     Ok((document, loaded))
@@ -324,18 +423,26 @@ pub fn exists(path: &Path) -> bool {
 
 /// What `set` and `unset` do to the document.
 enum Edit<'a> {
-    Set(Key, &'a str),
+    Set(Key, &'a [String]),
     Unset(Key),
 }
 
 fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
     match edit {
-        Edit::Set(key, text) => {
+        Edit::Set(key, values) => {
             let (table_name, name) = key.path();
             let item = document.entry(table_name).or_insert_with(toml_edit::table);
             if let Some(table) = item.as_table_like_mut() {
                 // A replaced value keeps its key and the comments and spacing around both.
-                let mut new = toml_edit::Value::from(*text);
+                let mut new = if key.is_list() {
+                    values
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<toml_edit::Array>()
+                        .into()
+                } else {
+                    toml_edit::Value::from(values.first().map_or("", String::as_str))
+                };
                 match table.get_mut(name).and_then(Item::as_value_mut) {
                     Some(old) => {
                         *new.decor_mut() = old.decor().clone();
@@ -368,7 +475,17 @@ fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
 /// not valid (it is never rewritten); [`ConfigError::Io`] for another failure, with the old file
 /// untouched. The caller validates `value` against [`Key::accepts`].
 pub fn set(path: &Path, key: Key, value: &str) -> Result<(), ConfigError> {
-    write(path, &Edit::Set(key, value))
+    write(path, &Edit::Set(key, &[value.to_owned()]))
+}
+
+/// Write `key = values` to the file at `path`: one string for a scalar key, an array for
+/// `pinentry.args`.
+///
+/// # Errors
+///
+/// As [`set`]. The caller validates `values` against [`Key::accepts_values`].
+pub fn set_values(path: &Path, key: Key, values: &[String]) -> Result<(), ConfigError> {
+    write(path, &Edit::Set(key, values))
 }
 
 /// Remove `key` from the file at `path`. Nothing is written, and it succeeds, when the file is
