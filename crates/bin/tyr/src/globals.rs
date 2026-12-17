@@ -13,10 +13,8 @@ pub struct Globals {
     pub json: bool,
     /// `--no-prompt`: never prompt.
     pub no_prompt: bool,
-    /// Whether colour may be used on stdout; see [`color_enabled`].
-    pub color: bool,
-    /// Whether colour may be used on stderr (errors, warnings); see [`color_enabled`].
-    pub err_color: bool,
+    /// Whether colour may be used on each stream; see [`color_enabled`].
+    pub colors: Colors,
     /// The configured pinentry, when `pinentry.program` is set.
     pub pinentry: Option<&'static PinentrySettings>,
     /// The rule of a URI that has none: `cli.default_uri_match`.
@@ -47,8 +45,9 @@ pub fn scan_json(args: impl IntoIterator<Item = OsString>) -> bool {
         .any(|arg| arg == "--json")
 }
 
-/// Colour only when the stream is a terminal and `NO_COLOR` is unset or empty
-/// (<https://no-color.org>). Each stream asks for itself: stdout for the data and the help,
+/// Colour only when the stream is a terminal and `NO_COLOR` is unset or empty.
+///
+/// See <https://no-color.org>. Each stream asks for itself: stdout for the data and the help,
 /// stderr for errors, warnings and usage errors.
 #[must_use]
 pub fn color_enabled(stream_is_terminal: bool, no_color: Option<&OsStr>) -> bool {

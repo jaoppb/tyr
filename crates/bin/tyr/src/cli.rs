@@ -381,13 +381,26 @@ fn load_configuration(
         }) | Command::Config(_)
     );
     if loads_configuration {
-        let loaded = crate::config::load(globals.json, globals.err_color, stderr)?;
+        let loaded = crate::config::load(globals.json, globals.colors.err, stderr)?;
         // Kept for the life of the process: the one place the file is read for the prompts.
         globals.pinentry = crate::config::pinentry_settings(&loaded)
             .map(|settings| &*Box::leak(Box::new(settings)));
         globals.default_match = crate::config::default_match(&loaded);
     }
     Ok(())
+}
+
+/// Help and version are plain text on stdout, exit 0; painted only when stdout is.
+fn write_display(error: &clap::Error, color: bool, stdout: &mut impl Write) {
+    let text = error.render();
+    let shown = if color {
+        text.ansi().to_string()
+    } else {
+        text.to_string()
+    };
+    // Nothing more can be done when stdout itself is closed.
+    // arch-lint: allow(no-silent-result-drop)
+    write!(stdout, "{shown}").ok();
 }
 
 /// Run `tyr` with `args` (the first is the program name), writing on `stdout` and `stderr`.
@@ -417,14 +430,7 @@ pub fn run_with(
     {
         Ok(matches) => matches,
         Err(error) if usage::is_display(error.kind()) => {
-            // Help and version are plain text on stdout, exit 0; painted only when stdout is.
-            let text = error.render();
-            // arch-lint: allow(no-silent-result-drop)
-            if colors.out {
-                write!(stdout, "{}", text.ansi()).ok();
-            } else {
-                write!(stdout, "{text}").ok();
-            }
+            write_display(&error, colors.out, stdout);
             return 0;
         }
         Err(error) => {
@@ -440,15 +446,14 @@ pub fn run_with(
     let mut globals = Globals {
         json: cli.json,
         no_prompt: cli.no_prompt,
-        color: colors.out && !cli.json,
-        err_color: colors.err && !cli.json,
+        colors,
         pinentry: None,
         default_match: DefaultMatch::default(),
     };
     let stdout_is_terminal = std::io::stdout().is_terminal();
     // Usage is checked; now the configuration (`cli-surface.md` section 13.4).
     if let Err(error) = load_configuration(&cli.command, &mut globals, stderr) {
-        return report_color(&error, cli.json, globals.err_color, stderr);
+        return report_color(&error, cli.json, globals.colors.err, stderr);
     }
     let result: Result<(), CliError> = match cli.command {
         Command::Auth(AuthArgs {
@@ -516,6 +521,6 @@ pub fn run_with(
     };
     match result {
         Ok(()) => 0,
-        Err(error) => report_color(&error, globals.json, globals.err_color, stderr),
+        Err(error) => report_color(&error, globals.json, globals.colors.err, stderr),
     }
 }

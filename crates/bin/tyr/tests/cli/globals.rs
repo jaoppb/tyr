@@ -124,14 +124,14 @@ fn help_is_painted_only_when_stdout_is_and_never_under_json() {
     ] {
         let (code, out, err) = run_painted(&args, on);
         assert_eq!(code, 0);
-        assert!(err.is_empty());
+        assert_eq!(err, b"");
         let plain = String::from_utf8(run_painted(&args, Colors::NONE).1).unwrap();
         assert!(!plain.contains('\x1b'), "{args:?}");
         if args != ["--version"] {
             assert!(has_escape(&out), "{args:?}");
         }
         // The same words, painted or not.
-        let stripped: String = String::from_utf8(out.clone())
+        let stripped: String = String::from_utf8(out)
             .unwrap()
             .split('\x1b')
             .enumerate()
@@ -171,7 +171,7 @@ fn usage_errors_are_painted_by_stderr_alone_and_never_under_json() {
         },
     );
     assert_eq!(code, 2);
-    assert!(out.is_empty());
+    assert_eq!(out, b"");
     let err = String::from_utf8(err).unwrap();
     assert!(err.contains('\x1b') && err.contains("unknown command. Run: tyr --help"));
     for (args, colors) in [

@@ -66,7 +66,7 @@ fn warn_skipped(
     globals: Globals,
     stderr: &mut impl Write,
 ) {
-    let (json, color) = (globals.json, globals.err_color);
+    let (json, color) = (globals.json, globals.colors.err);
     if items > 0 {
         warn(&skipped_items_message(items), json, color, stderr);
     }
@@ -177,7 +177,7 @@ pub fn item_get(
             write_value(value, ending.flag, ending.stdout_is_terminal, stdout)
         }
         (None, true) => write_item_json(&detail, stdout),
-        (None, false) => write_item_human(&detail, globals.color, stdout),
+        (None, false) => write_item_human(&detail, globals.colors.out, stdout),
     };
     written.map_err(|error| write_failed(&error))
 }

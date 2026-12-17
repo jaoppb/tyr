@@ -54,7 +54,7 @@ pub fn vault_status(
                 warn(
                     &format!("not connecting to the agent: {reason}"),
                     globals.json,
-                    globals.err_color,
+                    globals.colors.err,
                     stderr,
                 );
             }
@@ -69,7 +69,7 @@ pub fn vault_status(
         }
     };
     status
-        .write(globals.json, globals.color, stdout)
+        .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| {
             tracing::debug!(kind = ?error.kind(), "cannot write stdout");
             CliError::internal()

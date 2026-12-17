@@ -627,9 +627,11 @@ fn push_notes(buffer: &mut Vec<u8>, text: &str) {
     }
 }
 
-/// Write the labelled human view of an item: a line for what the item has, the password masked
-/// (it is not decrypted), `totp: yes` or `totp: no` always, ending in a newline. Only the
-/// labels are painted, when `color`; a value never is.
+/// Write the labelled human view of an item.
+///
+/// A line for what the item has, the password masked (it is not decrypted), `totp: yes` or
+/// `totp: no` always, ending in a newline. Only the labels are painted, when `color`; a value
+/// never is.
 ///
 /// Built in one buffer, sized for the worst case, wiped on drop (`TM-MEM-12`).
 ///

@@ -1,4 +1,6 @@
-//! Colour: decoration only. Every word stays in the text, so nothing is carried by colour alone,
+//! Colour: decoration only.
+//!
+//! Every word stays in the text, so nothing is carried by colour alone,
 //! and a value that comes from the vault or the user is never painted. Whether a stream is
 //! painted at all is decided once, by [`crate::globals::color_enabled`].
 

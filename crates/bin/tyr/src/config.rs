@@ -106,13 +106,13 @@ pub fn config_list(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let loaded = load(globals.json, globals.err_color, stderr)?;
+    let loaded = load(globals.json, globals.colors.err, stderr)?;
     let loaded = &loaded;
     let entries: Vec<ConfigEntry> = KEYS
         .into_iter()
         .map(|key| ConfigEntry::new(&effective(loaded, key)))
         .collect();
-    write_config_list(&entries, globals.json, globals.color, stdout)
+    write_config_list(&entries, globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
 
@@ -129,7 +129,7 @@ pub fn config_get(
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let key = known(name)?;
-    let loaded = load(globals.json, globals.err_color, stderr)?;
+    let loaded = load(globals.json, globals.colors.err, stderr)?;
     ConfigEntry::new(&effective(&loaded, key))
         .write_get(globals.json, stdout)
         .map_err(|error| write_failed(&error))
@@ -163,7 +163,7 @@ pub fn config_set(
         warn(
             &format!("{variable} is set and overrides the configuration file"),
             globals.json,
-            globals.err_color,
+            globals.colors.err,
             stderr,
         );
     }
@@ -176,7 +176,7 @@ pub fn config_set(
         })
     };
     ConfigSet::new(key.name(), &written)
-        .write(globals.json, globals.color, stdout)
+        .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
 
@@ -189,7 +189,7 @@ pub fn config_unset(globals: Globals, name: &str, stdout: &mut impl Write) -> Re
     let key = known(name)?;
     tyr_config::unset(&path()?, key).map_err(from_config_write_error)?;
     ConfigUnset::new(key.name())
-        .write(globals.json, globals.color, stdout)
+        .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
 

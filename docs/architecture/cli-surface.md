@@ -352,8 +352,9 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
 - Human output: `label: value` lines in this order, a line only for what the item has: `id`,
   `name`, `username`, `password: ********` (eight asterisks, whatever the length), `uri` (one line
   per URI), `folder`, `totp: yes` or `totp: no` (always), `notes`. Control characters print as
-  `?`; in notes a line break starts a new line indented by two spaces. Only the labels may be painted (see the output rules, "Colour"). Always ends with
-  a newline. The password is not decrypted in this mode.
+  `?`; in notes a line break starts a new line indented by two spaces. Only the labels may be
+  painted (see the output rules, "Colour"). Always ends with a newline. The password is not
+  decrypted in this mode.
 
 - `--field <FIELD>` prints that one value and nothing else: its exact bytes, never sanitized and
   never masked, then the newline rule below. Fields: `id`, `name`, `username`, `password`, `uri`

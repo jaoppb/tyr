@@ -45,7 +45,7 @@ pub fn auth_status(globals: Globals, stdout: &mut impl Write) -> Result<(), CliE
         .as_ref()
         .map(|account| (account.server.as_str(), account.email.as_str()));
     AuthStatus::new(status.logged_in, account)
-        .write(globals.json, globals.color, stdout)
+        .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
 
@@ -80,7 +80,7 @@ pub fn auth_logout(
             warn(
                 &format!("not connecting to the agent: {reason}"),
                 globals.json,
-                globals.err_color,
+                globals.colors.err,
                 stderr,
             );
             None
@@ -95,7 +95,8 @@ pub fn auth_logout(
         tracing::debug!(%error, "sign-out failed");
         from_sign_out_error(error)
     })?;
-    AuthLogout::write(globals.json, globals.color, stdout).map_err(|error| write_failed(&error))
+    AuthLogout::write(globals.json, globals.colors.out, stdout)
+        .map_err(|error| write_failed(&error))
 }
 
 /// What `auth login` was asked, as typed. The email and the CA path are PRIVATE (`TM-LEAK-2`):
@@ -194,7 +195,7 @@ pub fn auth_login(
         .write(
             signed_in.email.as_str(),
             globals.json,
-            globals.color,
+            globals.colors.out,
             stdout,
         )
         .map_err(|error| write_failed(&error))?;
@@ -202,7 +203,7 @@ pub fn auth_login(
         warn(
             &dropped_message(report.dropped),
             globals.json,
-            globals.err_color,
+            globals.colors.err,
             stderr,
         );
     }
