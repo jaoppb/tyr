@@ -66,6 +66,7 @@ fn list_prints_the_documents_and_the_human_form() {
     assert_eq!(
         document,
         json!([
+            {"key": "cli.default_uri_match", "value": "domain", "source": "default"},
             {"key": "cli.log_level", "value": "warn", "source": "default"},
             {"key": "pinentry.args", "value": [], "source": "default"},
             {"key": "pinentry.program", "value": "", "source": "default"}
@@ -76,7 +77,7 @@ fn list_prints_the_documents_and_the_human_form() {
     let out = home.run(&["config", "list"]);
     assert_eq!(
         stdout(&out),
-        "cli.log_level  warn  default\npinentry.args    default\npinentry.program    default\n"
+        "cli.default_uri_match  domain  default\ncli.log_level  warn  default\npinentry.args    default\npinentry.program    default\n"
     );
 }
 
@@ -481,11 +482,11 @@ fn the_pinentry_keys_are_listed_set_read_and_unset() {
     let document = json_of(&out.stdout);
     assert_valid("config_list", &document);
     assert_eq!(
-        document[1]["value"],
+        document[2]["value"],
         json!(["--timeout", "30", "two words"])
     );
-    assert_eq!(document[1]["source"], "file");
-    assert_eq!(document[2]["value"], "/usr/bin/pinentry");
+    assert_eq!(document[2]["source"], "file");
+    assert_eq!(document[3]["value"], "/usr/bin/pinentry");
     let out = home.run(&["config", "get", "pinentry.args"]);
     assert_eq!(stdout(&out), "--timeout 30 two words\n");
     let out = home.run(&["config", "get", "pinentry.program", "--json"]);

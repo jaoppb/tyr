@@ -118,7 +118,7 @@ fn a_url_that_several_items_match_is_ambiguous_with_their_ids() {
     assert_eq!(document["error"]["exit_code"], 9);
     assert_eq!(
         document["error"]["candidates"],
-        json!([ITEM_A_ID, ITEM_C_ID])
+        json!([ITEM_C_ID, ITEM_A_ID])
     );
     // The typed URL is not echoed (`TM-LEAK-2`).
     assert!(!String::from_utf8(out.stderr).unwrap().contains(&url));
@@ -205,7 +205,8 @@ fn item_list_uri_keeps_the_matching_items() {
         .iter()
         .map(|item| item["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, [ITEM_A_ID, ITEM_C_ID]);
+    // By name, then username (none first): the twin C has none.
+    assert_eq!(ids, [ITEM_C_ID, ITEM_A_ID]);
     assert_eq!(warnings(&out), [UNCHECKED]);
     let out = run(
         &world,
