@@ -49,7 +49,7 @@ items = [
 [github.milestones]
 unmanaged = "error"
 items = [
-    { title = "v0.1.0", description = "MVP: log in, unlock, sync, and read logins on Vaultwarden", state = "open" },
+    { title = "v0.1.0", description = "MVP: log in, unlock, sync, and read logins on Vaultwarden", state = "closed" },
     { title = "v0.2.0", description = "bitwarden.com support", state = "open" },
     { title = "v0.3.0", description = "Write and edit vault items", state = "open" },
     { title = "v0.4.0", description = "Background sync and notifications", state = "open" },
