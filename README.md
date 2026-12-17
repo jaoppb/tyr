@@ -7,8 +7,56 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 
 ## Status
 
-Pre-alpha. There is no released crate yet; the repository currently holds tooling and design
-documents only.
+`tyr` is pre-1.0 and has had no security audit. Do not rely on it for anything you cannot
+afford to lose. What is protected and what is not yet is in the **Security status** section of
+each release and in [the threat model](docs/architecture/threat-model.md).
+
+Version 0.1.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
+items (list, get, the item's TOTP code) and folders. Nothing is ever written to the vault.
+
+## Supported platforms
+
+- Linux on x86_64 and aarch64 (static binaries).
+- macOS on Apple Silicon.
+
+Intel macOS and Windows are not supported.
+
+## Install
+
+Download the archive of your platform from the
+[releases page](https://github.com/jaoppb/tyr/releases), then verify it:
+
+```sh
+sha256sum -c tyr-<tag>-<target>.tar.gz.sha256
+gh attestation verify tyr-<tag>-<target>.tar.gz --repo jaoppb/tyr \
+  --signer-workflow jaoppb/tyr/.github/workflows/release.yml
+tar -xzf tyr-<tag>-<target>.tar.gz
+```
+
+On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-agent` on your
+`PATH`. See [docs/release.md](docs/release.md) for how releases are built.
+
+## First use
+
+`tyr` never starts the agent: you run it yourself, in its own terminal. It holds the key in
+memory only and locks itself after 15 minutes without use (`--idle-timeout` changes that).
+
+```sh
+# terminal 1: keep the agent running
+tyr-agent
+
+# terminal 2
+tyr auth login --server https://vault.example.com --email you@example.com
+tyr item list
+tyr item get <item>
+tyr item totp <item>
+tyr vault lock
+```
+
+`tyr auth login` asks for the master password and the second-factor code, and ends logged in,
+unlocked and synced. After a lock, read commands ask for the master password again. Run
+`tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
 ## Contributing
 
