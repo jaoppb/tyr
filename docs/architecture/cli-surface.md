@@ -23,7 +23,7 @@ Companion files, all under `docs/architecture/`:
 | `cli-examples/*.json` | One synthetic example per command and one per exit code |
 | `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
 | `local-state.md` | The state directory and the account and session files that `auth` commands read and write |
-| `threat-model.md` | `TM-DISK-9`, the read rule of the configuration file ([section 13](#13-the-configuration-file)), and `TM-ACTOR-8`, how the pinentry program is resolved |
+| `threat-model.md` | `TM-DISK-10`, the read rule of the configuration file ([section 13](#13-the-configuration-file)), and `TM-ACTOR-8`, how the pinentry program is resolved |
 | `pinentry-protocol.md` | The pinentry program, its check, the Assuan dialogue and its outcomes (section 5) |
 
 | Definition of Done line | Section |
@@ -1002,7 +1002,7 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 - `config set pinentry.program` rejects a value that is not an absolute path (exit 2) and does not
   look for the file.
 
-### 13.3 Reading (`TM-DISK-9`)
+### 13.3 Reading (`TM-DISK-10`)
 
 - The `tyr` directory: a symbolic link is followed; the result must be a directory owned by the
   user or by root with no group or other write bit. The file: opened following symbolic links,

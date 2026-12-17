@@ -277,7 +277,7 @@ fixed! {
     core_dumps_on => Internal, "cannot disable core dumps";
     /// The state is corrupt, of another version, or has no usable directory.
     state_unreadable => Internal, "the tyr state is unreadable. Remove the state directory and log in again.";
-    /// The configuration file or its directory fails `TM-DISK-9`.
+    /// The configuration file or its directory fails `TM-DISK-10`.
     config_unsafe => ConfigUnsafe, "the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path";
     /// The configuration file is not valid, or no location is usable.
     config_invalid => ConfigInvalid, "the configuration file is not valid. Fix it. Its path: tyr config path";
