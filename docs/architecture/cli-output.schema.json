@@ -173,8 +173,9 @@
       }
     },
     "config_value": {
-      "description": "The value of a configuration key. A string for cli.log_level; the types are open so that later keys add no contract change.",
-      "type": ["string", "boolean", "integer"]
+      "description": "The value of a configuration key: a string for cli.log_level and pinentry.program (the empty string when pinentry.program is unset), an array of strings for pinentry.args. The types are open so that later keys add no contract change.",
+      "type": ["string", "boolean", "integer", "array"],
+      "items": { "type": "string" }
     },
     "config_source": {
       "description": "Where the effective value of a key comes from.",
@@ -248,11 +249,11 @@
                 "session_expired", "server_unreachable", "sync_failed", "no_match",
                 "ambiguous_match", "prompt_required", "agent_unavailable",
                 "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced",
-                "totp_unsupported", "config_unsafe", "config_invalid"
+                "totp_unsupported", "config_unsafe", "config_invalid", "pinentry_unsafe", "pinentry_failed"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
-            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 130] },
+            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 130] },
             "candidates": {
               "description": "Item IDs; only on ambiguous_match.",
               "type": "array",
@@ -278,6 +279,7 @@
             { "properties": { "code": { "const": "not_synced" }, "exit_code": { "const": 14 } } },
             { "properties": { "code": { "const": "totp_unsupported" }, "exit_code": { "const": 15 } } },
             { "properties": { "code": { "enum": ["config_unsafe", "config_invalid"] }, "exit_code": { "const": 16 } } },
+            { "properties": { "code": { "enum": ["pinentry_unsafe", "pinentry_failed"] }, "exit_code": { "const": 17 } } },
             { "properties": { "code": { "const": "cancelled" }, "exit_code": { "const": 130 } } }
           ]
         }

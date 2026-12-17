@@ -59,7 +59,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`) |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`); also Identity's device-identifier port and Vault's snapshot store |
 | `crates/adapters/config` | `tyr-config` | adapter | CLI | the user-edited configuration file (`cli-surface.md` section 13): path, the `TM-DISK-9` read rule, the known keys, format-preserving writes; no `tyr-*` dependency |
-| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin and none |
+| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin, none and the configured pinentry (`pinentry-protocol.md`); the only crate that starts a child process, in its `pinentry` module |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC |
@@ -444,12 +444,14 @@ files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/ke
 deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
-# `tyr` starts no child process, so no secret can reach one (TM-LEAK-5).
+# The only child process `tyr` starts is the configured pinentry, in one module of `tyr-prompt`
+# (TM-LEAK-5, TM-ACTOR-8; pinentry-protocol.md section 4).
 [[restrict-use]]
 name = "no-child-process"
 files = ["crates/**/src/**"]
+exclude_files = ["crates/adapters/prompt/src/pinentry/**"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
-message = "tyr starts no child process (TM-LEAK-5)."
+message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 
 # `unsafe` and the raw memory and process calls live in `tyr-hardening` only (TM-MEM-9,
 # TM-MEM-10; crate-layout.md section 6).

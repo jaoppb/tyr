@@ -62,13 +62,13 @@ rust-fmt:
 
 # Clippy (levels from [workspace.lints]), the architecture boundaries (arch-lint.toml) and the
 # dependency tree of the CLI: `tyr-cli` must never pull in the crypto, the OTP crate, the keyring or the
-# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13)
+# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13) nor `tyr-prompt` (the only child process is the pinentry, TM-LEAK-5)
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(crypto|otp|keyring|keyring-domain|agent-server) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
-    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|toml_edit) '
+    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|toml_edit|tyr-prompt) '
 
 # Lint the live contract test (#87): shellcheck and a syntax check that leaves no bytecode behind
 live-lint:

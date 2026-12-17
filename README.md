@@ -58,6 +58,16 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
+To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
+plugin can unlock), name a pinentry program by its absolute path:
+
+```sh
+tyr config set pinentry.program /usr/bin/pinentry-gnome3
+```
+
+`PATH` is not searched, and the program must be owned by you or root and not be writable by
+others. See [the pinentry protocol](docs/architecture/pinentry-protocol.md).
+
 ## Contributing
 
 Contributor and agent guidelines live in [AGENTS.md](AGENTS.md).
