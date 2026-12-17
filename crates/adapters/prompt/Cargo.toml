@@ -11,11 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rustix = { workspace = true, features = ["fs", "termios"] }
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
 thiserror.workspace = true
+tracing.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["fs", "pty", "termios"] }
+rustix = { workspace = true, features = ["fs", "process", "pty", "termios"] }

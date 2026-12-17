@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tyr_config::{
-    ConfigError, EntryKind, Key, Loaded, Source, load, readable, resolve_path, set, unset, writable,
+    ConfigError, EntryKind, Key, Loaded, Source, Value, holder_readable, load, readable,
+    resolve_path, set, set_values, unset, writable,
 };
 
 fn scratch() -> PathBuf {
@@ -111,13 +112,13 @@ fn a_valid_file_is_read_and_unknown_keys_are_reported_not_rejected() {
     let (_, path) = place();
     write_file(
         &path,
-        "# mine\n[cli]\nlog_level = \"debug\"\nfuture = 1\n\n[pinentry]\nprogram = \"x\"\n\n[x]\n",
+        "# mine\n[cli]\nlog_level = \"debug\"\nfuture = 1\n\n[picker]\nstyle = \"x\"\n\n[x]\n",
         0o644,
     );
     let loaded = load(&path).unwrap();
     assert!(loaded.exists);
     assert_eq!(loaded.values.get(&Key::CliLogLevel).unwrap(), "debug");
-    assert_eq!(loaded.unknown, ["cli.future", "pinentry", "x"]);
+    assert_eq!(loaded.unknown, ["cli.future", "picker", "x"]);
 }
 
 #[test]
@@ -200,16 +201,28 @@ fn the_effective_value_is_env_then_file_then_default() {
     let (_, path) = place();
     let none = load(&path).unwrap();
     let e = none.effective(Key::CliLogLevel, None);
-    assert_eq!((e.value.as_str(), e.source), ("warn", Source::Default));
+    assert_eq!(
+        (e.value.as_text().unwrap(), e.source),
+        ("warn", Source::Default)
+    );
     write_file(&path, "[cli]\nlog_level = \"info\"\n", 0o600);
     let file = load(&path).unwrap();
     let e = file.effective(Key::CliLogLevel, None);
-    assert_eq!((e.value.as_str(), e.source), ("info", Source::File));
+    assert_eq!(
+        (e.value.as_text().unwrap(), e.source),
+        ("info", Source::File)
+    );
     let e = file.effective(Key::CliLogLevel, Some("debug"));
-    assert_eq!((e.value.as_str(), e.source), ("debug", Source::Env));
+    assert_eq!(
+        (e.value.as_text().unwrap(), e.source),
+        ("debug", Source::Env)
+    );
     // An invalid environment value does not win.
     let e = file.effective(Key::CliLogLevel, Some("loud"));
-    assert_eq!((e.value.as_str(), e.source), ("info", Source::File));
+    assert_eq!(
+        (e.value.as_text().unwrap(), e.source),
+        ("info", Source::File)
+    );
 }
 
 #[test]
@@ -358,4 +371,136 @@ fn errors_carry_no_path_and_no_value() {
         let text = format!("{error} {error:?}");
         assert!(!text.contains('/') && !text.contains("tyr-config-"));
     }
+}
+
+fn words(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+#[test]
+fn the_pinentry_keys_are_read_written_and_defaulted() {
+    let (_, path) = place();
+    let loaded = load(&path).unwrap();
+    let program = loaded.effective(Key::PinentryProgram, None);
+    assert_eq!(
+        (program.value, program.source),
+        (Value::Text(String::new()), Source::Default)
+    );
+    let args = loaded.effective(Key::PinentryArgs, None);
+    assert_eq!(
+        (args.value, args.source),
+        (Value::List(Vec::new()), Source::Default)
+    );
+    set(&path, Key::PinentryProgram, "/usr/bin/pinentry").unwrap();
+    set_values(
+        &path,
+        Key::PinentryArgs,
+        &words(&["--timeout", "30", "a b"]),
+    )
+    .unwrap();
+    let loaded = load(&path).unwrap();
+    assert_eq!(loaded.values[&Key::PinentryProgram], "/usr/bin/pinentry");
+    assert_eq!(
+        loaded.values[&Key::PinentryArgs],
+        Value::List(words(&["--timeout", "30", "a b"]))
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[pinentry]\nprogram = \"/usr/bin/pinentry\"\nargs = [\"--timeout\", \"30\", \"a b\"]\n"
+    );
+    unset(&path, Key::PinentryArgs).unwrap();
+    assert!(!load(&path).unwrap().values.contains_key(&Key::PinentryArgs));
+}
+
+#[test]
+fn the_pinentry_value_rules_hold_on_read_and_on_the_key() {
+    assert!(Key::PinentryProgram.accepts("/usr/bin/pinentry"));
+    assert!(!Key::PinentryProgram.accepts("pinentry"));
+    assert!(!Key::PinentryProgram.accepts("./pinentry"));
+    assert!(!Key::PinentryProgram.accepts(""));
+    assert!(!Key::PinentryProgram.accepts("/usr/bin/pin\0entry"));
+    assert!(!Key::PinentryProgram.accepts_values(&words(&["/a", "/b"])));
+    assert!(Key::PinentryArgs.accepts_values(&[]));
+    assert!(Key::PinentryArgs.accepts_values(&words(&["-x"])));
+    assert!(!Key::PinentryArgs.accepts_values(&words(&["a\0b"])));
+    let thirty_three = vec!["x".to_owned(); 33];
+    assert!(!Key::PinentryArgs.accepts_values(&thirty_three));
+    assert!(Key::PinentryArgs.accepts_values(&thirty_three[..32]));
+    let (_, path) = place();
+    for bad in [
+        "[pinentry]\nprogram = \"pinentry\"\n",
+        "[pinentry]\nprogram = 3\n",
+        "[pinentry]\nargs = \"--x\"\n",
+        "[pinentry]\nargs = [1]\n",
+        "pinentry = 1\n",
+    ] {
+        write_file(&path, bad, 0o600);
+        assert_eq!(load(&path), Err(ConfigError::Invalid), "{bad}");
+    }
+}
+
+#[test]
+fn the_holder_of_a_link_target_must_be_owned_by_user_or_root_and_closed_to_others() {
+    use EntryKind::{Directory, File};
+    let user = 1000;
+    let table = [
+        // (kind, owner, mode, holds)
+        (Directory, user, 0o755, true),
+        (Directory, 0, 0o755, true),
+        (Directory, user, 0o700, true),
+        (Directory, 4242, 0o755, false),
+        (Directory, user, 0o775, false),
+        (Directory, user, 0o757, false),
+        (Directory, user, 0o722, false),
+        (Directory, 0, 0o777, false),
+        // Sticky: others cannot remove or rename what they do not own (`/nix/store`).
+        (Directory, 0, 0o1775, true),
+        (Directory, 4242, 0o1777, false),
+        (File, user, 0o755, false),
+    ];
+    for (kind, owner, mode, holds) in table {
+        assert_eq!(
+            holder_readable(kind, owner, mode, user),
+            holds,
+            "{kind:?} {owner} {mode:o}"
+        );
+    }
+}
+
+#[test]
+fn a_link_into_a_directory_others_can_write_is_unsafe_on_read() {
+    // The file is a link.
+    let (dir, path) = place();
+    let holder = scratch().join("holder");
+    fs::DirBuilder::new().mode(0o755).create(&holder).unwrap();
+    let target = holder.join("real.toml");
+    write_file(&target, "[cli]\nlog_level = \"info\"\n", 0o600);
+    symlink(&target, &path).unwrap();
+    assert!(load(&path).is_ok());
+    fs::set_permissions(&holder, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(load(&path), Err(ConfigError::Unsafe));
+    assert_eq!(unset(&path, Key::CliLogLevel), Err(ConfigError::Unsafe));
+    // The sticky bit closes the swap: others cannot replace what they do not own.
+    fs::set_permissions(&holder, fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(load(&path).is_ok());
+    drop(dir);
+}
+
+#[test]
+fn a_linked_directory_into_a_place_others_can_write_is_unsafe_on_read() {
+    let base = scratch();
+    let real = base.join("real");
+    fs::DirBuilder::new().mode(0o755).create(&real).unwrap();
+    write_file(
+        &real.join("config.toml"),
+        "[cli]\nlog_level = \"info\"\n",
+        0o600,
+    );
+    let linked = base.join("tyr");
+    symlink(&real, &linked).unwrap();
+    assert!(load(&linked.join("config.toml")).is_ok());
+    // `real` is held by `base`.
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(load(&linked.join("config.toml")), Err(ConfigError::Unsafe));
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
 }

@@ -44,11 +44,23 @@ pub fn unknown_config_key() -> CliError {
 /// A value outside the set of a configuration key; the set is `tyr`'s own, never the typed text.
 #[must_use]
 pub fn invalid_config_value(key: tyr_config::Key) -> CliError {
-    CliError::usage(format!(
-        "invalid value for {}; the accepted values are: {}",
-        key.name(),
-        key.accepted().join(", ")
-    ))
+    let rule = match key {
+        tyr_config::Key::CliLogLevel => {
+            format!("the accepted values are: {}", key.accepted().join(", "))
+        }
+        tyr_config::Key::PinentryProgram => "it must be an absolute path".to_owned(),
+        tyr_config::Key::PinentryArgs => format!(
+            "it takes at most {} arguments. Put -- before values that start with a dash",
+            tyr_config::MAX_ARGS
+        ),
+    };
+    CliError::usage(format!("invalid value for {}; {rule}", key.name()))
+}
+
+/// `config set` was given more than one value for a key that holds one.
+#[must_use]
+pub fn config_value_count(key: tyr_config::Key) -> CliError {
+    CliError::usage(format!("{} takes exactly one value", key.name()))
 }
 
 /// `--field` was given with `--json`.

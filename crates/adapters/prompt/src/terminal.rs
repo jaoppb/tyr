@@ -63,6 +63,15 @@ impl Terminal {
         self.open().is_ok()
     }
 
+    /// Tell the person, on the terminal, that the master password was wrong before it is asked
+    /// again. Best effort: a terminal that is gone fails the next prompt anyway.
+    pub fn note_wrong_password(&self) {
+        if let Ok(mut terminal) = self.open() {
+            // arch-lint: allow(no-silent-result-drop)
+            terminal.write_all(b"Wrong master password.\n").ok();
+        }
+    }
+
     fn open(&self) -> io::Result<File> {
         OpenOptions::new().read(true).write(true).open(&self.path)
     }

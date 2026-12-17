@@ -65,12 +65,19 @@ fn list_prints_the_documents_and_the_human_form() {
     assert_valid("config_list", &document);
     assert_eq!(
         document,
-        json!([{"key": "cli.log_level", "value": "warn", "source": "default"}])
+        json!([
+            {"key": "cli.log_level", "value": "warn", "source": "default"},
+            {"key": "pinentry.args", "value": [], "source": "default"},
+            {"key": "pinentry.program", "value": "", "source": "default"}
+        ])
     );
     assert_eq!(document, example("config-list"));
     assert_eq!(out.stderr, [] as [u8; 0]);
     let out = home.run(&["config", "list"]);
-    assert_eq!(stdout(&out), "cli.log_level  warn  default\n");
+    assert_eq!(
+        stdout(&out),
+        "cli.log_level  warn  default\npinentry.args    default\npinentry.program    default\n"
+    );
 }
 
 #[test]
@@ -381,7 +388,7 @@ fn set_and_unset_refuse_a_symbolic_link_and_an_invalid_file() {
 fn unknown_keys_warn_once_each_and_the_command_still_runs() {
     let home = ConfigHome::new();
     home.write(
-        "[cli]\nlog_level = \"warn\"\nfuture = 1\n[pinentry]\nprogram = \"x\"\n",
+        "[cli]\nlog_level = \"warn\"\nfuture = 1\n[picker]\nstyle = \"x\"\n",
         0o600,
     );
     let out = home.run(&["config", "get", "cli.log_level"]);
@@ -391,7 +398,7 @@ fn unknown_keys_warn_once_each_and_the_command_still_runs() {
         stderr_lines(&out),
         [
             "tyr: warning: unknown configuration key cli.future",
-            "tyr: warning: unknown configuration key pinentry"
+            "tyr: warning: unknown configuration key picker"
         ]
     );
     // Under --json every stderr line is a JSON object.
@@ -430,4 +437,125 @@ fn nothing_but_config_path_prints_the_path() {
 #[test]
 fn the_error_examples_validate() {
     assert_valid("error", &example("error-exit-16-config_invalid"));
+}
+
+#[test]
+fn the_pinentry_keys_are_listed_set_read_and_unset() {
+    let home = ConfigHome::new();
+    let out = home.run(&[
+        "config",
+        "set",
+        "pinentry.program",
+        "/usr/bin/pinentry",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
+    let document = json_of(&out.stdout);
+    assert_valid("config_set", &document);
+    assert_eq!(
+        document,
+        json!({"key": "pinentry.program", "value": "/usr/bin/pinentry"})
+    );
+    let out = home.run(&[
+        "config",
+        "set",
+        "pinentry.args",
+        "--json",
+        "--",
+        "--timeout",
+        "30",
+        "two words",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
+    let document = json_of(&out.stdout);
+    assert_valid("config_set", &document);
+    assert_eq!(
+        document,
+        json!({"key": "pinentry.args", "value": ["--timeout", "30", "two words"]})
+    );
+    assert_eq!(
+        fs::read_to_string(home.file()).unwrap(),
+        "[pinentry]\nprogram = \"/usr/bin/pinentry\"\nargs = [\"--timeout\", \"30\", \"two words\"]\n"
+    );
+    let out = home.run(&["config", "list", "--json"]);
+    let document = json_of(&out.stdout);
+    assert_valid("config_list", &document);
+    assert_eq!(
+        document[1]["value"],
+        json!(["--timeout", "30", "two words"])
+    );
+    assert_eq!(document[1]["source"], "file");
+    assert_eq!(document[2]["value"], "/usr/bin/pinentry");
+    let out = home.run(&["config", "get", "pinentry.args"]);
+    assert_eq!(stdout(&out), "--timeout 30 two words\n");
+    let out = home.run(&["config", "get", "pinentry.program", "--json"]);
+    assert_valid("config_get", &json_of(&out.stdout));
+    for key in ["pinentry.args", "pinentry.program"] {
+        let out = home.run(&["config", "unset", key]);
+        assert_eq!(out.status.code(), Some(0));
+    }
+    let out = home.run(&["config", "get", "pinentry.program", "--json"]);
+    assert_eq!(
+        json_of(&out.stdout),
+        json!({"key": "pinentry.program", "value": "", "source": "default"})
+    );
+}
+
+#[test]
+fn the_pinentry_values_are_validated_before_anything_is_written() {
+    let home = ConfigHome::new();
+    for args in [
+        &["config", "set", "pinentry.program", "pinentry"][..],
+        &["config", "set", "pinentry.program", "./pinentry"],
+        &["config", "set", "pinentry.program", "/a", "/b"],
+        &["config", "set", "cli.log_level", "info", "debug"],
+        &["config", "set", "pinentry.program"],
+    ] {
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let out = home.run(&json_args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_error(&out, "usage");
+    }
+    assert!(!home.file().exists());
+    // The message names the key and the rule, never the typed text.
+    let out = home.run(&["config", "set", "pinentry.program", "secret-typed-text"]);
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(!message.contains("secret-typed-text"), "{message}");
+    assert!(message.contains("absolute path"), "{message}");
+}
+
+#[test]
+fn a_pinentry_value_of_the_wrong_kind_in_the_file_is_exit_16_without_the_value() {
+    let home = ConfigHome::new();
+    for text in [
+        "[pinentry]\nprogram = \"relative-secret\"\n",
+        "[pinentry]\nargs = \"not-an-array\"\n",
+        "[pinentry]\nargs = [1]\n",
+    ] {
+        home.write(text, 0o600);
+        let out = home.run(&["vault", "status", "--json"]);
+        assert_eq!(out.status.code(), Some(16), "{text}");
+        assert_error(&out, "config_invalid");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("relative-secret") && !stderr.contains("not-an-array"));
+    }
+}
+
+#[test]
+fn a_linked_config_into_a_directory_others_can_write_is_exit_16() {
+    let home = ConfigHome::new();
+    let holder = scratch().join("holder");
+    fs::create_dir(&holder).unwrap();
+    fs::set_permissions(&holder, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = holder.join("real.toml");
+    fs::write(&target, "[cli]\nlog_level = \"info\"\n").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&target, home.file()).unwrap();
+    let out = home.run(&["vault", "status", "--json"]);
+    assert_ne!(out.status.code(), Some(16));
+    fs::set_permissions(&holder, fs::Permissions::from_mode(0o777)).unwrap();
+    let out = home.run(&["vault", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(16));
+    assert_error(&out, "config_unsafe");
 }

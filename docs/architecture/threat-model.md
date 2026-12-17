@@ -88,8 +88,16 @@ or a crate layout; section 12 lists who owns those.
 - `TM-ACTOR-7` (mandatory, `v0.1.0`): root, the kernel, a hypervisor, physical access to a
   running unlocked machine, a compromised terminal or pinentry binary, and malicious
   dependencies are out of scope.
-- `TM-ACTOR-8` (mandatory, `v0.1.0`): The pinentry program is resolved the way #7 decides. A
-  same-user process that replaces it is out of scope under `TM-ACTOR-5`.
+- `TM-ACTOR-8` (mandatory, from the release that adds pinentry, #46): The pinentry program is
+  opt-in and resolved only from the `pinentry.program` key of the configuration file: an absolute
+  path, used as written. `tyr` MUST NOT search `PATH`, accept a bare name, or let an environment
+  variable, a flag or another file choose or override it. Before every start `tyr` MUST resolve
+  symbolic links and refuse a program that is not a regular executable file owned by the user or
+  by root with no group or other write bit, or whose directory is not owned by the user or by
+  root with no group or other write bit, and MUST start nothing then. A pinentry that cannot be
+  used MUST NOT fall back to another prompt. `pinentry-protocol.md` defines the check and the
+  dialogue. A same-user process that replaces the program, and a compromised pinentry binary,
+  are out of scope under `TM-ACTOR-5` and `TM-ACTOR-7`.
 
 ## 4. Memory
 
@@ -207,7 +215,11 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   the user or by root, or has a group or other write bit, or when the file is not a regular file.
   Symbolic links are followed and the target is checked (dotfile managers link the file). The rule
   protects integrity, not confidentiality: nobody else may choose what `tyr` reads, and a key may
-  one day name a program to run (`TM-ACTOR-8`, #46). Writing is stricter: `tyr config set` and
+  name a program to run (`TM-ACTOR-8`, #46). When a symbolic link is followed, for the `tyr`
+  directory or for the file, the directory that holds the resolved target MUST also be owned by
+  the user or by root with no group or other write bit, or be sticky (such as `/nix/store`, where
+  others cannot remove or rename what they do not own): otherwise another user could swap the
+  file and choose the program. Writing is stricter: `tyr config set` and
   `unset` refuse a symbolic link or any owner but the user, and write atomically as `TM-DISK-6`.
   The configuration file is user-authored, holds no secret, and is outside the closed list of
   `TM-DISK-3` (it is not state written by `tyr` about the account); `cli-surface.md` section 13
@@ -251,7 +263,7 @@ Three classes. Anything not classified is treated as SECRET.
 | Class | Data | Rule |
 | :-- | :-- | :-- |
 | SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
-| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path | Only in logs at debug level. Never in an error shown by default |
+| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values (the pinentry program and its arguments included) | Only in logs at debug level. Never in an error shown by default |
 | PUBLIC | Server host, KDF type and parameters, UUIDs, revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
@@ -265,7 +277,10 @@ Three classes. Anything not classified is treated as SECRET.
   channels are pinentry, a TTY with echo off, or stdin when the user asks for it explicitly. #7
   chooses among them.
 - `TM-LEAK-5` (mandatory, `v0.1.0`): Secrets MUST NOT be passed to a child process through argv
-  or the environment.
+  or the environment. The only child process `tyr` starts is the configured pinentry (#46): its
+  `argv` is the program and the configured arguments, its environment is inherited unchanged, and
+  the secret travels only on the pipe it answers on. `tyr-agent` starts none. Pinentry is never
+  asked to cache the password or hand it to a keyring.
 - `TM-LEAK-6` (mandatory, `v0.1.0`): A decrypted value MUST be written to stdout only by a
   command whose purpose is to print it. Nothing SECRET MUST go to stderr.
 - `TM-LEAK-7` (mandatory, `v0.1.0`): Fixtures, tests, docs, issues and PR text MUST use

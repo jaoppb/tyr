@@ -23,7 +23,8 @@ Companion files, all under `docs/architecture/`:
 | `cli-examples/*.json` | One synthetic example per command and one per exit code |
 | `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
 | `local-state.md` | The state directory and the account and session files that `auth` commands read and write |
-| `threat-model.md` | `TM-DISK-9`, the read rule of the configuration file ([section 13](#13-the-configuration-file)) |
+| `threat-model.md` | `TM-DISK-9`, the read rule of the configuration file ([section 13](#13-the-configuration-file)), and `TM-ACTOR-8`, how the pinentry program is resolved |
+| `pinentry-protocol.md` | The pinentry program, its check, the Assuan dialogue and its outcomes (section 5) |
 
 | Definition of Done line | Section |
 | :-- | :-- |
@@ -72,7 +73,9 @@ Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ip
 section 3, which also reads `XDG_RUNTIME_DIR`), `XDG_STATE_HOME` and `HOME` (the state directory
 of `local-state.md`), `XDG_CONFIG_HOME` and `HOME` (the configuration file, [section
 13](#13-the-configuration-file)), `TYR_LOG` (the log level: `error`, `warn`, `info`,
-`debug` or `trace`; default `warn`; logs go to stderr only) and `NO_COLOR`. No other variable
+`debug` or `trace`; default `warn`; logs go to stderr only), `NO_COLOR`, and, only to pass them on
+to a configured pinentry, `TERM`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES` and `LANG`
+([`pinentry-protocol.md`](pinentry-protocol.md)). No other variable
 changes `tyr`'s behaviour. The only configuration file is the one of section 13; `tyr-agent` reads
 none.
 
@@ -156,7 +159,7 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   Under it nothing is ever asked on the terminal, so an email that is needed and not given is
   exit 10.
 - Second factors other than TOTP fail with `unsupported_two_factor` (decided in #2).
-- Exit codes: 2, 5, 7, 10, 11, 12, 130, 1.
+- Exit codes: 2, 5, 7, 10, 11, 12, 17, 130, 1.
 - JSON: `auth_login`.
 
 ```console
@@ -197,18 +200,20 @@ logged in as user@example.test, 3 items, 1 folder
 
 ### 3.4 `tyr vault unlock`
 
-- Sends the master password to the agent, which runs the KDF and holds the user key. Prompts on the
-  terminal, or reads line 1 of stdin under `--password-stdin`.
+- Sends the master password to the agent, which runs the KDF and holds the user key. Prompts
+  through the configured pinentry, else on the terminal, or reads line 1 of stdin under
+  `--password-stdin`.
 - It always asks and sends, also when the agent is already unlocked: the agent verifies the
   password, replaces the key and restarts the idle timer (`ipc-contract.md` section 6.3). A wrong
   password on an unlocked agent is exit 5 and the agent keeps the old key.
 - Check order after usage: the local state (unsafe or unreadable is exit 1; no session, or an
   account without a session, is `not_logged_in`); then the agent (exit 11 or 12, before any input
   is read; an unsafe socket location prints the warning of section 3.7, then exit 11); then the
-  password; then one `unlock`, with no retry. `tyr` never starts the agent.
+  password; then `unlock`, up to 3 attempts in total when a wrong password is asked again
+  ([section 5](#5-prompting-and-non-interactive-use)). `tyr` never starts the agent.
 - It sends the password with the email, KDF parameters and protected key read from `account.json`
   and `session.json`: it works offline and writes nothing to disk.
-- Exit codes: 2, 3, 5, 10, 11, 12, 130, 1. JSON: `vault_unlock`.
+- Exit codes: 2, 3, 5, 10, 11, 12, 17, 130, 1. JSON: `vault_unlock`.
 
 ### 3.5 `tyr vault lock`
 
@@ -266,7 +271,7 @@ logged in as user@example.test, 3 items, 1 folder
   state is exit 1, no session is `not_logged_in` (3), no `vault.json` is `not_synced` (14); (2) the
   agent: 11 or 12 (never started by `tyr`); (3) the key: one `status` request; when the vault is
   locked and a prompt is possible ([section 5](#5-prompting-and-non-interactive-use)) the master
-  password is asked on the terminal and the vault is unlocked with one attempt, otherwise exit 4
+  password is asked and the vault is unlocked (up to 3 attempts), otherwise exit 4
   and no `unlock` or `decrypt` request is sent; (4) the decrypt and the output. These steps run
   also when the cache holds nothing to decrypt, so the exit code never depends on the content of
   the vault. A `locked` answer to the `decrypt` request itself (the idle timer fired in between)
@@ -293,7 +298,7 @@ logged in as user@example.test, 3 items, 1 folder
 - Human output: one line per item, no header, no padding, no colour, columns separated by two
   spaces: `<id>  <name>  <username>  <folder>`; a missing username or folder is an empty column.
   Every control character of a value is printed as `?`.
-- Exit codes: 3, 4, 5, 11, 12, 14, 130, 2, 1. JSON: `item_list`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 17, 130, 2, 1. JSON: `item_list`.
 
 ```console
 $ tyr item list --folder example-folder
@@ -362,7 +367,7 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
   and `--no-newline` never does. JSON documents and the human view of `item get` always end with
   a newline.
 
-- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 130, 2, 1. JSON: `item_get`, secrets unmasked.
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 17, 130, 2, 1. JSON: `item_get`, secrets unmasked.
 
 ### 3.10 `tyr item totp <item>`
 
@@ -389,7 +394,7 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --
   `item_totp` document and a newline. `remaining_secs` runs from `period` down to 1. `code` is 6
   to 8 digits, or 5 characters of the Steam alphabet for a `steam://` secret. The code is SECRET:
   never logged, never on stderr.
-- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 130, 2, 1. JSON: `item_totp` (`code`, `period`,
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 17, 130, 2, 1. JSON: `item_totp` (`code`, `period`,
   `remaining_secs`).
 
 ### 3.11 `tyr folder list`
@@ -401,7 +406,7 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --
   nothing could be decrypted the command is exit 1 `internal`.
 - Human output: `<id>  <name>`, one line per folder, control characters printed as `?`. An empty
   result is `[]` under `--json` and nothing in human mode.
-- Exit codes: 3, 4, 5, 11, 12, 14, 130, 2, 1. JSON: `folder_list`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 17, 130, 2, 1. JSON: `folder_list`.
 
 ### 3.12 `tyr config list`
 
@@ -409,12 +414,15 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--newline | --
   [section 13](#13-the-configuration-file)). It reads the configuration file only: no agent, no
   network, no state directory, no account.
 - Human output: one line per key, ordered by key, no header: `<key>  <value>  <source>`, two
-  spaces. `--json`: `config_list`, an array ordered by key.
+  spaces; an array value is printed space-joined and an unset `pinentry.program` as an empty
+  value. `--json`: `config_list`, an array ordered by key.
 - Exit codes: 16, 1. JSON: `config_list`.
 
 ```console
 $ tyr config list
 cli.log_level  warn  default
+pinentry.args    default
+pinentry.program    default
 ```
 
 ### 3.13 `tyr config get <key>`
@@ -425,15 +433,17 @@ cli.log_level  warn  default
 - `--json`: `config_get`, `{key, value, source}`.
 - Exit codes: 2, 16, 1. JSON: `config_get`.
 
-### 3.14 `tyr config set <key> <value>`
+### 3.14 `tyr config set <key> <value>...`
 
-- Validates the key and the value before touching the disk: an unknown key is exit 2 as above, a
-  value outside the key's set is exit 2 `tyr: invalid value; the accepted values are: <list>`
+- Takes exactly one value for a scalar key (more is exit 2 `usage`) and one or more for an array
+  key, for example `tyr config set pinentry.args -- --timeout 30`; an empty array is written by
+  `unset`. Validates the key and the values before touching the disk: an unknown key is exit 2 as
+  above, a value outside the key's set is exit 2 `tyr: invalid value; the accepted values are: <list>`
   (the list is `tyr`'s own, never the typed text). Then it writes the file
   ([section 13.6](#136-writing)).
 - Human output: `set <key>`. When the key has an environment variable and it is set, one warning
   `<VARIABLE> is set and overrides the configuration file`. `--json`: `config_set`, `{key, value}`,
-  the value written.
+  the value written (an array of strings for an array key).
 - A file `tyr` must not rewrite is exit 16: `config_unsafe` (a symbolic link, another owner, a
   group or other write bit) or `config_invalid` (the file is not valid, section 13.3).
 - Exit codes: 2, 16, 1. JSON: `config_set`.
@@ -525,15 +535,23 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
 
 ## 5. Prompting and non-interactive use
 
-- `v0.1.0` prompts on the controlling terminal with echo off. Prompt text goes to the terminal,
-  never to stdout, so `tyr item get x --field password | cmd` can still prompt. This follows the
-  prompting guidance of the Command Line Interface Guidelines (<https://clig.dev>).
+- By default `tyr` prompts on the controlling terminal with echo off. Prompt text goes to the
+  terminal, never to stdout, so `tyr item get x --field password | cmd` can still prompt. This
+  follows the prompting guidance of the Command Line Interface Guidelines (<https://clig.dev>).
+- **Pinentry is opt-in.** When `pinentry.program` is set ([section 13.2](#132-keys)) the master
+  password and the TOTP code are asked through that program, always, with or without a terminal,
+  and there is no fallback to the terminal. The email is not a secret and is never asked through
+  pinentry: it is asked on the terminal, or comes from `--email`. The protocol, the check of the
+  program and the child process are in [`pinentry-protocol.md`](pinentry-protocol.md).
 - The scripted path is `--password-stdin`, on `auth login` and `vault unlock` only, after the
   precedent of `docker login --password-stdin`. Line 1 of stdin is the master password. On
   `auth login`, line 2 is the TOTP code, read only when the server asks for a second factor.
 - The master password, TOTP codes, and tokens are never accepted in argv or in an environment
   variable (`TM-LEAK-4`, `TM-LEAK-5`).
-- A prompt is possible when a controlling terminal can be opened and `--no-prompt` is absent.
+- The source of the secrets is chosen once per command: `--password-stdin`, then `--no-prompt`
+  (nothing is asked), then the configured pinentry, then the terminal.
+- A prompt is possible when `--no-prompt` is absent and either a pinentry is configured or a
+  controlling terminal can be opened.
 - A read command (`item list`, `item get`, `item totp`, `folder list`) on a locked vault prompts for
   the master password, unlocks, and continues when a prompt is possible. Otherwise it fails with
   exit 4. The prompt comes after the state, cache and agent checks, and fails like `vault unlock`:
@@ -542,18 +560,26 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
   here), because it decrypts folder names.
 - A command that needs input it cannot get (`auth login` or `vault unlock` without a terminal and
   without `--password-stdin`, or `--email` on a first login) fails with exit 10.
-- Wrong password or wrong code: one attempt, no retry loop, on the terminal and on stdin alike.
+- Wrong password or wrong code: one attempt, no retry loop, on `auth login` and under
+  `--password-stdin`.
+- At unlock (`vault unlock` and the unlock of a read command) a wrong master password is asked
+  again, 3 attempts in total, then exit 5. Pinentry always asks again, and its dialog reopens with
+  `Wrong master password (attempt N of 3)`. The terminal asks again only when stdin is a
+  terminal (with stdin piped or redirected it is one attempt) and first writes `Wrong master
+  password.` on the terminal, never on stdout or stderr. Each attempt is one `unlock` request.
+  Ctrl-C or a cancel at any attempt is exit 130, and any other error ends the loop.
 - End of input on stdin before the wanted line is exit 10. An empty line is an empty value and is
   sent as it is.
 - Ctrl-C (or Ctrl-\\) typed at a terminal prompt restores the terminal and ends the command with
   `cancelled`, exit 130; stdout stays empty. Ctrl-Z is ignored while a prompt is open.
-- Pinentry is not in `v0.1.0`. **The terminal prompt is interim and not a stable contract:** a later
-  milestone replaces it with pinentry. `--password-stdin` stays. `TM-ACTOR-8` (how the pinentry
-  program is resolved) is answered by that milestone, not here.
+- A configured pinentry that cannot be used (an unsafe or missing program, a protocol error, no
+  display) is exit 17 `pinentry_unsafe` or `pinentry_failed`. Cancelling the dialog is `cancelled`,
+  exit 130, as Ctrl-C at the terminal. `TM-ACTOR-8` is answered in
+  [`pinentry-protocol.md`](pinentry-protocol.md) section 3.
 
-Consequence for scripts: a script that has a controlling terminal and runs a read command on a
-locked vault will be prompted. Such scripts must pass `--no-prompt`. GUI launchers and editor
-plugins cannot unlock in `v0.1.0`, because there is no terminal and no pinentry.
+Consequence for scripts: a script that has a controlling terminal, or a configured pinentry, and
+runs a read command on a locked vault will be prompted. Such scripts must pass `--no-prompt`. GUI
+launchers and editor plugins can unlock once a graphical pinentry is configured.
 
 ## 6. Item selection and ambiguity
 
@@ -606,7 +632,7 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   | `folder list` | `folder_list`: array of `id`, `name` |
   | `config list` | `config_list`: array of `key`, `value`, `source` |
   | `config get` | `config_get`: `key`, `value`, `source` |
-  | `config set` | `config_set`: `key`, `value` |
+  | `config set` | `config_set`: `key`, `value` (a string or an array of strings, as the key) |
   | `config unset` | `config_unset`: `key` |
   | `config path` | `config_path`: `path`, `exists` |
   | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 16, or 130 for `cancelled`), and `candidates` |
@@ -669,6 +695,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent |
 | 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support |
 | 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite |
+| 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list` ([`pinentry-protocol.md`](pinentry-protocol.md)) |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
@@ -716,6 +743,13 @@ The cases the issue names:
 | Non-TTY, no stdin flag | 10 | `tyr: a prompt is needed but not possible. Use --password-stdin or run from a terminal.` |
 | Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
 | Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
+
+Two messages are exit 17 (no path, no argument, no value; the program is `tyr config get pinentry.program`):
+
+| Case | Code | Message (human mode) |
+| :-- | :-- | :-- |
+| Unsafe program | `pinentry_unsafe` | `tyr: the pinentry program or its directory has unsafe ownership or permissions. Fix them, or choose another: tyr config set pinentry.program <PATH>` |
+| Unusable program | `pinentry_failed` | `tyr: the pinentry program could not be used. Check it: tyr config get pinentry.program` |
 
 Three messages are exit 16 (no path, no value; the path is `tyr config path`):
 
@@ -818,7 +852,9 @@ always one the server has not seen (`TYR_ACC_TOTP_LAST_STEP`).
 
 Not in `v0.1.0`. Each is a follow-up for #16:
 
-- Pinentry. A later milestone replaces the terminal prompt with it.
+- Pinentry: done after `v0.1.0` (#46), [section 5](#5-prompting-and-non-interactive-use) and
+  [`pinentry-protocol.md`](pinentry-protocol.md). Not done: searching `PATH`, a default pinentry,
+  the email through pinentry, a fallback to the terminal, retries at `auth login`.
 - A URL as the `<item>` argument, with Bitwarden's URI match rules, and the `--uri` narrowing flag.
 - An interactive picker on ambiguity, and fuzzy matching. Both are opt-in through configuration
   when they arrive.
@@ -833,13 +869,14 @@ Not in `v0.1.0`. Each is a follow-up for #16:
 Risks:
 
 - First use takes two steps the user must discover; exit 11 and its message are the only guide.
-- No pinentry: GUI launchers and editor plugins cannot unlock.
-- Users who script around the interim terminal prompt break when pinentry replaces it.
+- A script without a terminal opens a dialog on a locked vault once pinentry is configured, unless
+  it passes `--no-prompt`.
 - A read command that prompts on a locked vault can surprise a script that has a controlling
   terminal; such scripts must pass `--no-prompt`.
 - Ambiguity errors show only IDs, so a human needs a second command.
 - The schema precedes the code, so the first feature issue may find a field it cannot produce.
-- One attempt per prompt means a typo in the master password fails the whole command.
+- One attempt at `auth login` and under `--password-stdin` means a typo in the master password
+  fails the whole command.
 
 ## 12. What other documents own, and references
 
@@ -852,6 +889,7 @@ Risks:
 | Feature issues, acceptance-test issue, follow-ups for the non-goals | #16 |
 | `just check`, CI, dev shell packages, a schema gate | #9 and #11 |
 | The configuration file, its keys and the `config` noun | #48 (section 13) |
+| Pinentry: resolution, check, protocol, exit 17 | #46 (`pinentry-protocol.md`) |
 
 The CLI nouns map to the glossary in `docs/architecture/bounded-contexts.md` (#14) without
 changing it:
@@ -910,20 +948,38 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | Key | Type | Values | Default | Environment |
 | :-- | :-- | :-- | :-- | :-- |
 | `cli.log_level` | string | `error`, `warn`, `info`, `debug`, `trace` | `warn` | `TYR_LOG` |
+| `pinentry.args` | array of strings | at most 32 strings, none with a NUL byte | `[]` | none |
+| `pinentry.program` | string | an absolute path: starts with `/`, no NUL byte | unset (no pinentry) | none |
 
 - Precedence: the environment variable, then the file, then the default. `TYR_LOG` behaves as in
   `v0.1.0` in every other respect: a set but invalid value gives the default of the file or the
   built-in one, and one warning.
 - The `cli` table is for settings of the `tyr` binary, so that a later `agent` table is
-  unambiguous. The keys of the pinentry program (#46) and of the picker and fuzzy matching (#49)
-  are not reserved here: those issues add rows to this table.
+  unambiguous. The keys of the picker and fuzzy matching (#49) are not reserved here: that issue
+  adds rows to this table.
+- `pinentry.program` is the program that asks for the master password and the TOTP code. It is
+  used as written: no `PATH` search, no bare name, no environment override. When it is unset
+  `tyr` prompts on the terminal. `pinentry.args` are fixed arguments appended after it and are
+  ignored while it is unset. Both values are PRIVATE like the path (`TM-LEAK-2`): never in an
+  error or a warning. Reading checks the syntax only; the program is checked when a prompt needs
+  it ([`pinentry-protocol.md`](pinentry-protocol.md) section 3). A value of the wrong type, a
+  `pinentry.program` that is not an absolute path, or `pinentry.args` that is not an array of at
+  most 32 strings is `config_invalid`.
+- `config set pinentry.program` rejects a value that is not an absolute path (exit 2) and does not
+  look for the file.
 
 ### 13.3 Reading (`TM-DISK-9`)
 
 - The `tyr` directory: a symbolic link is followed; the result must be a directory owned by the
   user or by root with no group or other write bit. The file: opened following symbolic links,
   then checked on the open file: a regular file, owned by the user or by root, with no group or
-  other write bit. Readable by anyone is fine. Parents are not checked.
+  other write bit. Readable by anyone is fine. Parents are not checked, with one exception: when a
+  symbolic link is followed, for the `tyr` directory or for the file, the directory that holds the
+  resolved target MUST be owned by the user or by root with no group or other write bit, or be a
+  sticky directory owned by the user or by root (such as `/nix/store`, where others cannot remove
+  or rename what they do not own, so a link into it cannot be swapped). Without a link nothing
+  more is checked. This closes the swap by another user of a file that names a program to run
+  (`TM-ACTOR-8`).
 - Failing this is **unsafe** (`config_unsafe`). Not UTF-8, not TOML, over 64 KiB, unreadable, a
   known key of the wrong type or outside its set, a known table that is not a table, or no usable
   `XDG_CONFIG_HOME` and `HOME` is **invalid** (`config_invalid`).

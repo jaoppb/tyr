@@ -19,6 +19,7 @@ mod item_get;
 mod item_list;
 mod item_totp;
 mod leak;
+mod pinentry;
 mod preflight;
 mod state_errors;
 mod vault_lock;

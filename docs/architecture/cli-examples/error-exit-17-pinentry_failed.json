@@ -1,0 +1,1 @@
+{"error": {"code": "pinentry_failed", "message": "the pinentry program could not be used. Check it: tyr config get pinentry.program", "exit_code": 17}}

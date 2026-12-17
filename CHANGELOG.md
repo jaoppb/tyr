@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Pinentry. With `pinentry.program` set in the configuration file (an absolute path; no `PATH`
+  search), the master password and the two-factor code are asked through that program, with or
+  without a terminal, so GUI launchers and editor plugins can unlock. `pinentry.args` adds fixed
+  arguments; `tyr config set` takes several values for an array key. The program is checked
+  (owner, permissions, its directory) before every start, never receives a secret in its
+  arguments or environment, and does not fall back to the terminal: a program that cannot be used
+  is the new exit code 17 (`pinentry_unsafe`, `pinentry_failed`). `--password-stdin` and
+  `--no-prompt` still win. See `docs/architecture/pinentry-protocol.md`.
+- A wrong master password at `tyr vault unlock` (and the unlock of a read command) is asked
+  again, three attempts in total, through pinentry and at a terminal whose stdin is a terminal.
+  `auth login` and `--password-stdin` still make one attempt.
 - `tyr config list`, `get`, `set`, `unset` and `path`, and a user-edited configuration file,
   `$XDG_CONFIG_HOME/tyr/config.toml` (else `~/.config/tyr/config.toml`). The first key is
   `cli.log_level` (`error`, `warn`, `info`, `debug`, `trace`; `TYR_LOG` overrides it). A file with

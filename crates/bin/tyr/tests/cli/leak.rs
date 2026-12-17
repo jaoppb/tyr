@@ -110,6 +110,8 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::totp_unsupported(),
         CliError::config_unsafe(),
         CliError::config_invalid(),
+        CliError::pinentry_unsafe(),
+        CliError::pinentry_failed(),
         CliError::config_unmanaged(),
         CliError::item_undecryptable(),
     ];

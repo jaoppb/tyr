@@ -47,6 +47,8 @@ fn defaults() -> Vec<CliError> {
         CliError::totp_unsupported(),
         CliError::config_unsafe(),
         CliError::config_invalid(),
+        CliError::pinentry_unsafe(),
+        CliError::pinentry_failed(),
     ]
 }
 
@@ -62,7 +64,7 @@ fn document(error: &CliError) -> serde_json::Value {
 #[test]
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
-        1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15, 16, 16,
+        1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15, 16, 16, 17, 17,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -88,7 +90,7 @@ fn the_default_documents_equal_their_examples() {
         .map(|n| n.trim_end_matches(".json").to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
     let all = defaults();
     for name in names {
         let expected = example(&name);
@@ -389,6 +391,14 @@ fn unlock_errors_map_to_fixed_errors() {
         (
             UnlockError::Prompt(PromptError::Failed),
             CliError::internal(),
+        ),
+        (
+            UnlockError::Prompt(PromptError::PinentryUnsafe),
+            CliError::pinentry_unsafe(),
+        ),
+        (
+            UnlockError::Prompt(PromptError::PinentryFailed),
+            CliError::pinentry_failed(),
         ),
         (
             UnlockError::Custody(CustodyError::Unavailable),

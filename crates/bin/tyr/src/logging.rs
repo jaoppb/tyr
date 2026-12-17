@@ -30,7 +30,8 @@ fn file_level() -> Option<LevelFilter> {
     loaded
         .values
         .get(&tyr_config::Key::CliLogLevel)
-        .and_then(|value| level_of(value))
+        .and_then(tyr_config::Value::as_text)
+        .and_then(level_of)
 }
 
 /// Install the subscriber; `json` selects the JSON formatter.

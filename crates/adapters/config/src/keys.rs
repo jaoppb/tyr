@@ -1,17 +1,31 @@
 //! The known keys and their value rules (`cli-surface.md` section 13.2).
 
-/// A known configuration key.
+use crate::Value;
+
+/// A known configuration key. Declared in the order of their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     /// `cli.log_level`: the level `tyr` logs at.
     CliLogLevel,
+    /// `pinentry.args`: fixed arguments appended after the pinentry program.
+    PinentryArgs,
+    /// `pinentry.program`: the absolute path of the pinentry program.
+    PinentryProgram,
 }
 
 /// Every known key, ordered by name.
-pub const ALL: [Key; 1] = [Key::CliLogLevel];
+pub const ALL: [Key; 3] = [Key::CliLogLevel, Key::PinentryArgs, Key::PinentryProgram];
 
 /// The values `cli.log_level` accepts.
 pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
+
+/// The most items `pinentry.args` holds.
+pub const MAX_ARGS: usize = 32;
+
+/// Whether `text` can be one argument or the program: no NUL byte.
+fn no_nul(text: &str) -> bool {
+    !text.contains('\0')
+}
 
 impl Key {
     /// The dotted name, as typed on the command line.
@@ -19,6 +33,8 @@ impl Key {
     pub const fn name(self) -> &'static str {
         match self {
             Self::CliLogLevel => "cli.log_level",
+            Self::PinentryArgs => "pinentry.args",
+            Self::PinentryProgram => "pinentry.program",
         }
     }
 
@@ -26,6 +42,8 @@ impl Key {
     pub(crate) const fn path(self) -> (&'static str, &'static str) {
         match self {
             Self::CliLogLevel => ("cli", "log_level"),
+            Self::PinentryArgs => ("pinentry", "args"),
+            Self::PinentryProgram => ("pinentry", "program"),
         }
     }
 
@@ -34,29 +52,52 @@ impl Key {
     pub const fn env_var(self) -> Option<&'static str> {
         match self {
             Self::CliLogLevel => Some("TYR_LOG"),
+            Self::PinentryArgs | Self::PinentryProgram => None,
         }
+    }
+
+    /// Whether the key holds an array of strings rather than one string.
+    #[must_use]
+    pub const fn is_list(self) -> bool {
+        matches!(self, Self::PinentryArgs)
     }
 
     /// The value when neither the environment nor the file sets the key.
     #[must_use]
-    pub const fn default_value(self) -> &'static str {
+    pub fn default_value(self) -> Value {
         match self {
-            Self::CliLogLevel => "warn",
+            Self::CliLogLevel => Value::Text("warn".to_owned()),
+            Self::PinentryArgs => Value::List(Vec::new()),
+            Self::PinentryProgram => Value::Text(String::new()),
         }
     }
 
-    /// The values the key accepts.
+    /// The values the key accepts when they form a closed set, else empty.
     #[must_use]
     pub const fn accepted(self) -> &'static [&'static str] {
         match self {
             Self::CliLogLevel => &LOG_LEVELS,
+            Self::PinentryArgs | Self::PinentryProgram => &[],
         }
     }
 
-    /// Whether `value` is one the key accepts.
+    /// Whether `value` is one the scalar key accepts.
     #[must_use]
     pub fn accepts(self, value: &str) -> bool {
-        self.accepted().contains(&value)
+        self.accepts_values(&[value.to_owned()])
+    }
+
+    /// Whether `values` is what the key holds: exactly one string for a scalar key, at most
+    /// [`MAX_ARGS`] for `pinentry.args`.
+    #[must_use]
+    pub fn accepts_values(self, values: &[String]) -> bool {
+        match self {
+            Self::CliLogLevel => values.len() == 1 && LOG_LEVELS.contains(&values[0].as_str()),
+            Self::PinentryProgram => {
+                values.len() == 1 && values[0].starts_with('/') && no_nul(&values[0])
+            }
+            Self::PinentryArgs => values.len() <= MAX_ARGS && values.iter().all(|v| no_nul(v)),
+        }
     }
 
     /// The key named `name`, if it is known.
