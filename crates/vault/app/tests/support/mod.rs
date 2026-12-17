@@ -5,9 +5,12 @@
 use std::collections::{HashMap, HashSet};
 
 use tyr_cipherstring::CipherString;
-use tyr_vault::{DecryptError, DecryptGroup, Decryptor, FieldError};
+use tyr_vault::{
+    DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, MatchError, UriAnswer,
+    UriGroup, UriMatcher,
+};
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, Plaintext, RevisionDate, Snapshot, SyncTime,
+    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RevisionDate, Snapshot, SyncTime,
 };
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -47,6 +50,13 @@ impl World {
         let c = cipher(self.next);
         self.plain.insert(c.to_wire(), value.to_vec());
         c
+    }
+
+    pub fn uri(&mut self, value: &[u8], match_rule: Option<u8>) -> LoginUri {
+        LoginUri {
+            uri: self.text(value),
+            match_rule,
+        }
     }
 
     pub fn broken(&mut self) -> CipherString {
@@ -91,7 +101,7 @@ impl World {
             username: username.map(|u| self.text(u.as_bytes())),
             password: Some(self.text(format!("pw-{n}").as_bytes())),
             totp: Some(self.text(b"totp")),
-            uris: vec![self.text(format!("uri-{n}-1").as_bytes())],
+            uris: vec![self.uri(format!("uri-{n}-1").as_bytes(), None)],
         }
     }
 }
@@ -110,6 +120,9 @@ pub struct Fake<'w> {
     world: &'w World,
     pub fail: Option<DecryptError>,
     pub calls: Vec<Call>,
+    pub fail_match: Option<MatchError>,
+    /// One entry per `match-uri` request: the target, the default rule and the groups sent.
+    pub uri_calls: Vec<(String, DefaultMatch, Vec<Vec<(String, Option<u8>)>>)>,
 }
 
 impl<'w> Fake<'w> {
@@ -118,6 +131,8 @@ impl<'w> Fake<'w> {
             world,
             fail: None,
             calls: Vec::new(),
+            fail_match: None,
+            uri_calls: Vec::new(),
         }
     }
 }
@@ -160,6 +175,54 @@ impl Decryptor for Fake<'_> {
                         }
                     })
                     .collect()
+            })
+            .collect())
+    }
+}
+
+/// Matches when one readable URI is the target text itself, whatever its rule; a URI that cannot
+/// be read is counted as unchecked.
+impl UriMatcher for Fake<'_> {
+    fn match_uris(
+        &mut self,
+        target: &str,
+        default_match: DefaultMatch,
+        groups: &[UriGroup<'_>],
+    ) -> Result<Vec<UriAnswer>, MatchError> {
+        self.uri_calls.push((
+            target.to_owned(),
+            default_match,
+            groups
+                .iter()
+                .map(|group| {
+                    group
+                        .uris
+                        .iter()
+                        .map(|(uri, rule)| (uri.to_wire(), *rule))
+                        .collect()
+                })
+                .collect(),
+        ));
+        if let Some(error) = self.fail_match {
+            return Err(error);
+        }
+        Ok(groups
+            .iter()
+            .map(|group| {
+                let key_bad = group
+                    .item_key
+                    .is_some_and(|k| self.world.bad_keys.contains(&k.to_wire()));
+                let (mut matched, mut unchecked) = (false, 0);
+                for (uri, _) in &group.uris {
+                    let wire = uri.to_wire();
+                    match self.world.plain.get(&wire) {
+                        Some(bytes) if !key_bad && !self.world.bad.contains(&wire) => {
+                            matched |= bytes == target.as_bytes();
+                        }
+                        _ => unchecked += 1,
+                    }
+                }
+                UriAnswer { matched, unchecked }
             })
             .collect())
     }

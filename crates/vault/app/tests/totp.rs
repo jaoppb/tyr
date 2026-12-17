@@ -36,6 +36,8 @@ fn selector(n: usize) -> Selector {
         item: uuid('1', n),
         username: None,
         folder: None,
+        uri: None,
+        default_match: tyr_vault::DefaultMatch::Domain,
     }
 }
 

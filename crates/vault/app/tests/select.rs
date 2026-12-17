@@ -13,6 +13,8 @@ fn sel(item: &str) -> Selector {
         item: item.to_owned(),
         username: None,
         folder: None,
+        uri: None,
+        default_match: tyr_vault::DefaultMatch::Domain,
     }
 }
 
@@ -184,7 +186,8 @@ fn skipped_entries_are_counted_in_every_outcome() {
         Err(SelectError::NoMatch {
             skipped_items,
             skipped_folders,
-        }) => assert_eq!((skipped_items, skipped_folders), (1, 1)),
+            unchecked_uris,
+        }) => assert_eq!((skipped_items, skipped_folders, unchecked_uris), (1, 1, 0)),
         _ => panic!("expected NoMatch"),
     }
     let mut fake = Fake::new(&w);
@@ -277,7 +280,7 @@ fn the_groups_sent_are_those_of_item_list_and_never_a_secret() {
             assert!(!sent.contains(&&secret.to_wire()));
         }
         for uri in &item.uris {
-            assert!(!sent.contains(&&uri.to_wire()));
+            assert!(!sent.contains(&&uri.uri.to_wire()));
         }
     }
 }
@@ -296,4 +299,210 @@ fn the_selector_and_the_selection_debug_print_no_value() {
     let debug = format!("{found:?}");
     assert!(!debug.contains("alpha-name") && !debug.contains("alice-user"));
     assert!(debug.contains(&item_id(1).as_str().to_owned()));
+}
+
+fn url_sel(item: &str) -> Selector {
+    Selector {
+        item: item.to_owned(),
+        ..sel("")
+    }
+}
+
+/// Two items whose URIs are the URL `https://a.example/x`, one that has another URI, and one named
+/// like the URL.
+fn url_world() -> (World, Snapshot) {
+    let mut w = World::default();
+    let mut a = w.item(1, "alpha", Some("alice"), None);
+    a.uris = vec![w.uri(b"https://a.example/x", None)];
+    let mut b = w.item(2, "beta", Some("bob"), None);
+    b.uris = vec![
+        w.uri(b"https://other.example", None),
+        w.uri(b"https://a.example/x", Some(3)),
+    ];
+    let mut c = w.item(3, "gamma", None, None);
+    c.uris = vec![w.uri(b"https://c.example", None)];
+    let d = w.item(4, "https://named.example", None, None);
+    let snap = snapshot(vec![], vec![a, b, c, d]);
+    (w, snap)
+}
+
+#[test]
+fn a_url_selects_the_items_with_a_matching_uri() {
+    let (w, snap) = url_world();
+    let mut selector = url_sel("https://a.example/x");
+    selector.username = Some("BOB".to_owned());
+    assert_eq!(chosen(&snap, &w, &selector).unwrap(), uuid('1', 2));
+    match chosen(&snap, &w, &url_sel("https://a.example/x")) {
+        Err(SelectError::Ambiguous { candidates, .. }) => {
+            assert_eq!(ids(&candidates), [uuid('1', 1), uuid('1', 2)]);
+        }
+        other => panic!("expected Ambiguous, got {other:?}"),
+    }
+    assert!(matches!(
+        chosen(&snap, &w, &url_sel("https://c.example")),
+        Ok(id) if id == uuid('1', 3)
+    ));
+}
+
+#[test]
+fn a_url_that_matches_no_uri_is_tried_as_a_name() {
+    let (w, snap) = url_world();
+    assert_eq!(
+        chosen(&snap, &w, &url_sel("https://named.example")).unwrap(),
+        uuid('1', 4)
+    );
+    assert!(matches!(
+        chosen(&snap, &w, &url_sel("https://nothing.example")),
+        Err(SelectError::NoMatch { .. })
+    ));
+}
+
+#[test]
+fn a_value_without_a_scheme_separator_is_never_sent_as_a_url() {
+    let (w, snap) = url_world();
+    let mut fake = Fake::new(&w);
+    let _ = select_item(&snap, &mut fake, &url_sel("alpha"));
+    assert!(fake.uri_calls.is_empty());
+}
+
+#[test]
+fn the_url_is_sent_with_every_uri_of_every_item_that_has_one_and_the_default_rule() {
+    let (w, snap) = url_world();
+    let mut fake = Fake::new(&w);
+    let mut selector = url_sel("https://a.example/x");
+    selector.default_match = tyr_vault::DefaultMatch::Host;
+    let _ = select_item(&snap, &mut fake, &selector);
+    assert_eq!(fake.uri_calls.len(), 1);
+    let (target, default, groups) = &fake.uri_calls[0];
+    assert_eq!(target, "https://a.example/x");
+    assert_eq!(*default, tyr_vault::DefaultMatch::Host);
+    assert_eq!(groups.len(), 4);
+    assert_eq!(groups[1].len(), 2);
+    assert_eq!(groups[1][1].1, Some(3));
+}
+
+#[test]
+fn uri_narrows_what_is_left_and_sends_only_the_remaining_candidates() {
+    let (w, snap) = url_world();
+    let mut fake = Fake::new(&w);
+    let mut selector = sel("beta");
+    selector.uri = Some("https://a.example/x".to_owned());
+    assert_eq!(
+        select_item(&snap, &mut fake, &selector)
+            .unwrap()
+            .item
+            .id
+            .as_str(),
+        uuid('1', 2)
+    );
+    assert_eq!(fake.uri_calls.len(), 1);
+    assert_eq!(fake.uri_calls[0].2.len(), 1);
+
+    let mut selector = sel("alpha");
+    selector.uri = Some("https://c.example".to_owned());
+    assert!(matches!(
+        chosen(&snap, &w, &selector),
+        Err(SelectError::NoMatch { .. })
+    ));
+}
+
+#[test]
+fn uri_applies_after_a_positional_url_and_both_must_match() {
+    let (w, snap) = url_world();
+    let mut selector = url_sel("https://a.example/x");
+    selector.uri = Some("https://nothing.example".to_owned());
+    assert!(matches!(
+        chosen(&snap, &w, &selector),
+        Err(SelectError::NoMatch { .. })
+    ));
+    selector.uri = Some("https://a.example/x".to_owned());
+    selector.folder = None;
+    assert!(matches!(
+        chosen(&snap, &w, &selector),
+        Err(SelectError::Ambiguous { .. })
+    ));
+}
+
+#[test]
+fn an_empty_uri_matches_nothing_and_sends_nothing() {
+    let (w, snap) = url_world();
+    let mut fake = Fake::new(&w);
+    let mut selector = sel("alpha");
+    selector.uri = Some(String::new());
+    assert!(matches!(
+        select_item(&snap, &mut fake, &selector),
+        Err(SelectError::NoMatch { .. })
+    ));
+    assert!(fake.uri_calls.is_empty());
+}
+
+#[test]
+fn unreadable_uris_are_counted_and_do_not_match() {
+    let mut w = World::default();
+    let mut a = w.item(1, "alpha", None, None);
+    let broken = w.broken();
+    a.uris = vec![
+        tyr_vault_domain::LoginUri {
+            uri: broken,
+            match_rule: None,
+        },
+        w.uri(b"https://a.example/x", None),
+    ];
+    let snap = snapshot(vec![], vec![a]);
+    let mut fake = Fake::new(&w);
+    let found = select_item(&snap, &mut fake, &url_sel("https://a.example/x")).unwrap();
+    assert_eq!(found.unchecked_uris, 1);
+    let mut fake = Fake::new(&w);
+    match select_item(&snap, &mut fake, &url_sel("https://none.example")) {
+        Err(SelectError::NoMatch { unchecked_uris, .. }) => assert_eq!(unchecked_uris, 1),
+        _ => panic!("expected NoMatch"),
+    }
+}
+
+#[test]
+fn a_failed_match_request_is_the_error_of_the_selection() {
+    let (w, snap) = url_world();
+    for (given, expected) in [
+        (tyr_vault::MatchError::Locked, SelectError::Locked),
+        (tyr_vault::MatchError::Unavailable, SelectError::Unavailable),
+        (tyr_vault::MatchError::Failed, SelectError::Failed),
+    ] {
+        let mut fake = Fake::new(&w);
+        fake.fail_match = Some(given);
+        assert_eq!(
+            select_item(&snap, &mut fake, &url_sel("https://a.example/x")).unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_id_never_goes_through_the_uri_match() {
+    let (w, snap) = url_world();
+    let mut fake = Fake::new(&w);
+    let found = select_item(&snap, &mut fake, &sel(&uuid('1', 3))).unwrap();
+    assert_eq!(found.item.id.as_str(), uuid('1', 3));
+    assert!(fake.uri_calls.is_empty());
+}
+
+#[test]
+fn list_uri_keeps_the_items_with_a_matching_uri_and_combines_with_the_other_filters() {
+    let (w, snap) = url_world();
+    let mut fake = Fake::new(&w);
+    let filter = ItemFilter {
+        uri: Some("https://a.example/x".to_owned()),
+        ..ItemFilter::default()
+    };
+    let listed = list_items(&snap, &mut fake, &filter).unwrap();
+    let names: Vec<&str> = listed.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "beta"]);
+    let mut fake = Fake::new(&w);
+    let filter = ItemFilter {
+        uri: Some("https://a.example/x".to_owned()),
+        name: Some("BETA".to_owned()),
+        ..ItemFilter::default()
+    };
+    let listed = list_items(&snap, &mut fake, &filter).unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(fake.uri_calls[0].2.len(), 1);
 }
