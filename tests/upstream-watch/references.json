@@ -19,6 +19,13 @@
       "cited_paths": [
         { "path": "lib/x.ts", "sections": ["6-x"] }
       ]
+    },
+    {
+      "short_name": "GG",
+      "repo": "acme/gamma",
+      "tag": "v2026.1.0",
+      "sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "cited_paths": []
     }
   ]
 }
