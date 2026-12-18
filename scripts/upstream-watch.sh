@@ -10,6 +10,9 @@
 #   GITHUB_REPOSITORY  owner/name of the repository holding the tracking issue (required)
 #   REFERENCES         path to references.json (default: the bitwarden-contracts manifest)
 #   GH_BIN             the gh executable (default: gh); the tests point it at a stub
+# An entry whose `cited_paths` is `[]` (a reference nothing cites yet) still has its newest release
+# looked up, so a wrong repository or tag family fails the run, but no compare is requested. A
+# missing `cited_paths` key is a parse error.
 # Any API or parse error fails the run with no partial issue update. Drift is not a failure.
 # shellcheck disable=SC2016  # backticks in the printf formats are literal Markdown
 set -euo pipefail
@@ -89,6 +92,11 @@ for ((i = 0; i < count; i++)); do
     paths_json=$(jq -ec "[.references[$i].cited_paths[].path]" "$references")
     tag=$(newest_tag "$repo" "$pinned")
     tags+="${repo}=${tag};"
+    if [[ $paths_json == '[]' ]]; then
+        # A reference nothing cites yet: its repository and tag family were checked, no compare.
+        echo "${repo}: no cited path yet (pinned ${pinned}, newest release ${tag})"
+        continue
+    fi
     changed=$(changed_paths "$repo" "$sha" "$tag" "$paths_json")
     if [[ -z $changed ]]; then
         echo "${repo}: no cited path changed between ${pinned} and ${tag}"

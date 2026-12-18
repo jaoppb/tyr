@@ -30,6 +30,10 @@ new_case() {
         '[{"tag_name":"2.0.0-rc1","draft":false,"prerelease":true},{"tag_name":"2.0.0","draft":false,"prerelease":false},{"tag_name":"1.0.0","draft":false,"prerelease":false}]'
     put 'repos/acme/beta/releases?per_page=100&page=1' \
         '[{"tag_name":"desktop-v9.9.9","draft":false,"prerelease":false},{"tag_name":"web-v2026.2.0","draft":true,"prerelease":false},{"tag_name":"web-v2026.1.5","draft":false,"prerelease":false}]'
+    # acme/gamma cites nothing yet: it has releases and no compare answer, so a compare request
+    # for it is an API error and fails the run.
+    put 'repos/acme/gamma/releases?per_page=100&page=1' \
+        '[{"tag_name":"v2026.2.0","draft":false,"prerelease":false}]'
     put 'repos/acme/alpha/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...2.0.0?per_page=100' \
         '{"files":[{"filename":"src/unrelated.rs","status":"modified"}]}'
     put 'repos/acme/beta/compare/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...web-v2026.1.5?per_page=100' \
@@ -113,5 +117,33 @@ put 'repos/acme/beta/releases?per_page=100&page=1' '[{"tag_name":"desktop-v9.9.9
 if "${root}/scripts/upstream-watch.sh" >/dev/null 2>&1; then
     fail "a missing release must fail the run"
 fi
+
+# 8. An entry with no cited path: its newest release is looked up, it is never compared and never
+# listed, and its tag is tracked.
+new_case
+drift
+out=$("${root}/scripts/upstream-watch.sh")
+grep -q 'acme/gamma: no cited path yet (pinned v2026.1.0, newest release v2026.2.0)' <<<"$out" ||
+    fail "the entry with no cited path was not reported: ${out}"
+created="${STUB_DIR}/writes/POST_repos_me_tyr_issues.json"
+! grep -q '### acme/gamma' "$created" || fail "an entry with no cited path listed as drift"
+grep -q 'acme/gamma=v2026.2.0;' "$created" || fail "the tag of the entry with no cited path is not tracked"
+
+# 9. An entry with no cited path whose repository has no release: the run fails.
+new_case
+rm "${STUB_DIR}/repos_acme_gamma_releases_per_page_100_page_1.json"
+if "${root}/scripts/upstream-watch.sh" >/dev/null 2>&1; then
+    fail "an unreachable repository must fail the run, cited or not"
+fi
+
+# 10. A missing `cited_paths` key is a parse error, not an empty list.
+new_case
+REFERENCES="${STUB_DIR}/no-key.json"
+jq 'del(.references[2].cited_paths)' "${here}/references.json" >"$REFERENCES"
+if "${root}/scripts/upstream-watch.sh" >/dev/null 2>&1; then
+    fail "a missing cited_paths key must fail the run"
+fi
+[[ -z $(writes) ]] || fail "a failed run must not write: $(writes)"
+REFERENCES="${here}/references.json"
 
 echo "upstream-watch tests passed"

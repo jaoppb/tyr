@@ -74,8 +74,8 @@ Contributor and agent guidelines live in [AGENTS.md](AGENTS.md).
 
 ## References
 
-`bitwarden/clients` (GPL), `vaultwarden` (AGPL) and `bitwarden/sdk-internal` are protocol
-references only. No code is copied from them.
+`bitwarden/clients` (GPL), `vaultwarden` (AGPL), `bitwarden/sdk-internal` and `bitwarden/server`
+(AGPL) are protocol references only. No code is copied from them.
 
 ## License
 

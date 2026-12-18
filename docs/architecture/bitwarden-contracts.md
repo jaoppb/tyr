@@ -7,6 +7,9 @@ The target server is Vaultwarden. Everything here was verified against a local V
 `1.37.5` (Docker image `vaultwarden/server:1.37.5`, bundled web vault `2026.10.1`) on 2026-12-12,
 and against the reference sources pinned in section 2. Other server versions are unverified.
 
+The pins of section 2 were last moved on 2026-12-17 (#103), and the document was re-verified
+against them that day; section 15.1 says how. The observations keep the dates they were made on.
+
 `v0.1.0` calls: prelogin, the identity token endpoint (password grant with a TOTP second factor,
 and refresh), and `/sync` for read and list. It decrypts the user key, the item keys and the
 fields of personal-vault login items.
@@ -39,12 +42,23 @@ One pin per repository, fixed for the whole document:
 | Short name | Repository | Tag | Commit SHA | Licence used |
 | :-- | :-- | :-- | :-- | :-- |
 | `VW` | `dani-garcia/vaultwarden` | `1.37.5` | `6ed6921cc2b0e03b4d74189574d2a5e71c512e97` | AGPL-3.0 |
-| `CL` | `bitwarden/clients` | `web-v2026.11.3` | `91c44310dc234bcf3f47eae493289b2bd95985df` | GPL-3.0 parts |
+| `CL` | `bitwarden/clients` | `web-v2026.11.5` | `d1b0353cbc60759b0638baaf8b37241b436d3a7f` | GPL-3.0 parts |
 | `SDK` | `bitwarden/sdk-internal` | `rust-v4.0.0` | `b865d1db0025d9d12bea871a3a131c05aaeed205` | GPL-3.0 option |
+| `BW` | `bitwarden/server` | `v2026.11.4` | `36b47626c1d3924dc2f5a406aa2883f04359b94d` | AGPL-3.0 |
 
 The pinned `VW` tag matches the server image used for verification. The pinned `CL` tag is a
-slightly newer web release than the web vault bundled in that image (`2026.10.1`); the document
+newer web release than the web vault bundled in that image (`2026.10.1`); the document
 cites `CL` only for client-side behaviour, which is read at the pin.
+
+`BW` is the official server (#42, decision D1), pinned so that the bitwarden.com contracts of
+`v0.2.0` (#110) can cite its behaviour. This document cites no `BW` path yet, so its entry in
+`references.json` has an empty `cited_paths` list.
+
+Licence outcome for `bitwarden/server` (the root `LICENSE.txt` was read at the pinned tag on
+2026-12-17): the source is under the GNU AGPL v3.0 by default, except the `bitwarden_license/`
+directory, which is under the Bitwarden License. Decision: the repository is used as a read-only
+reference under the AGPL v3.0, with the same no-copy rule as the others, and nothing under
+`bitwarden_license/` is opened or cited (the rule of the next paragraph).
 
 Licence outcome for `bitwarden/sdk-internal` (the root `LICENSE` file was re-read at the pinned
 tag on 2026-12-12): the source is offered under the GNU GPL v3.0 or the Bitwarden SDK License
@@ -496,6 +510,9 @@ How they were produced:
 
 Every secret in the vectors file belongs to a destroyed throwaway account.
 
+The vectors belong to the `VW` pin: they are regenerated when it moves (section 15). The pin bump
+of 2026-12-17 left `VW` at `1.37.5`, so the file is the one generated on 2026-12-12.
+
 Cases (per KDF unless noted): master key; master password hash; stretched master key; user-key
 unwrap; field decryption under the user key (a folder name); item-key unwrap; field decryption
 under the item key (name, username, password, TOTP secret, URI, notes); a field of an item-key
@@ -520,37 +537,66 @@ Not contracts; constraints to respect when writes are specified:
 
 ## 15. Drift-sensitive values and the pin-bump rule
 
-Every value below was taken from a reference at its pin, or observed on `1.37.5`, and verified on
-2026-12-12.
+Every value below was taken from a reference at its pin, or observed on `1.37.5`. The `Verified`
+column is the date of the last check against the pins of section 2 (section 15.1).
 
 | Value | Where it matters | Citation | Verified |
 | :-- | :-- | :-- | :-- |
-| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-12 |
-| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-12 |
-| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-12 |
-| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-12 |
-| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-12 |
-| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-12 |
-| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-12 |
-| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-12 |
-| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-12 |
-| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-12 |
-| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-15 |
-| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-15 |
-| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-15 |
-| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-16 |
+| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-17 |
+| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-17 |
+| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-17 |
+| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-17 |
+| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-17 |
+| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-17 |
+| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-17 |
+| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-17 |
+| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-17 |
+| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-17 |
+| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-17 |
+| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-17 |
+| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-17 |
+| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-17 |
 | URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-17 |
 | `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-17 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
-`references.json` and regenerates the vectors against the new server. Each later milestone's
-contract work starts by bumping the pins.
+`references.json` and re-runs the vectors. The vectors are regenerated, against the new server,
+when the `VW` pin moves: they are made on that server (section 13), so a bump that leaves `VW`
+where it is has nothing to regenerate them against. Each later milestone's contract work starts by
+bumping the pins.
 
 The values of this table are watched by `scripts/upstream-watch.sh` (#19), which compares the cited
 paths between the pins and the newest release tags, and exercised against a live server by the
 contract test of #87 (`just live-contract`), which the `Live Contract` workflow (#20) runs daily
 against the newest Vaultwarden image and the pinned one, tracking a failure in one issue.
-Rows dated 2026-12-15 were observed by that test's seeder on `1.37.5`.
+The rows of sections 17.1 to 17.5 were first observed by that test's seeder on `1.37.5`, on
+2026-12-15.
+
+### 15.1 Verification at the current pins (2026-12-17, #103)
+
+`CL` moved from `web-v2026.11.3` to `web-v2026.11.5` and `BW` was added. `VW` and `SDK` stayed:
+`1.37.5` and `rust-v4.0.0` were still the newest releases of their repositories, so every `VW:`
+and `SDK:` citation refers to the commit it was first read at.
+
+- **Changed cited path, re-read.** Between the two `CL` pins the file list of the comparison (12
+  files, below the limit at which it is cut) holds one cited path:
+  `CL:libs/common/src/vault/services/cipher.service.ts`. Its change is about when the client
+  decrypts its cached item views again after a write that failed, and about a failed list
+  decryption no longer ending the stream. Nothing in it touches which key decrypts a cipher's
+  fields (section 10.5) or how the default URI match rule is chosen (section 19.4). Both sections
+  stand as written.
+- **Other cited paths.** No other cited `CL` path is in that file list, so they are unchanged
+  between the two pins.
+- **Live run.** `just acceptance` passed on `vaultwarden/server:1.37.5`: registration, the
+  authenticator second factor, the folder and cipher requests of section 17, sign-in with a TOTP
+  code, `/sync`, and decryption of both KDF accounts by the real `tyr` and `tyr-agent`.
+- **Vectors.** `vectors.json` is unchanged, because `VW` did not move (the pin-bump rule above);
+  its tests were run again and pass.
+- **Not repeated.** The observations made by hand (the remember-device token of section 7.2, the
+  omitted-field answers of sections 4 to 6 and 17, the rate limit, the reuse of an older refresh
+  token) keep their dates. They were made on the same server image.
+
+No drift was found, and no contract changed.
 
 ## 16. Document the protocol first
 
