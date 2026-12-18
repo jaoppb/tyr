@@ -14,4 +14,4 @@ Part of #
 ## Checklist
 
 - [ ] `CHANGELOG.md` updated under `[Unreleased]`, or the `skip-changelog` label is applied
-- [ ] No code copied from `bitwarden/clients`, `vaultwarden` or `bitwarden/sdk-internal`
+- [ ] No code copied from `bitwarden/clients`, `vaultwarden`, `bitwarden/sdk-internal` or `bitwarden/server`

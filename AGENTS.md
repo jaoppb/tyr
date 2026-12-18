@@ -10,8 +10,9 @@ and a feature-first architecture. It is the successor to
 
 ## Reference rule
 
-`bitwarden/clients` (GPL), `vaultwarden` (AGPL) and `bitwarden/sdk-internal` are protocol
-references only. Read them to understand behaviour; never copy code from them. The project is
+`bitwarden/clients` (GPL), `vaultwarden` (AGPL), `bitwarden/sdk-internal` and `bitwarden/server`
+(AGPL) are protocol references only. Read them to understand behaviour; never copy code from them.
+Nothing under a `bitwarden_license/` directory of any of them is opened or cited. The project is
 MIT licensed.
 
 ## Protocol first
@@ -78,7 +79,8 @@ uses the `REPO_AUDIT_TOKEN` repository secret: a fine-grained PAT owned by jaopp
 expires and re-run `Repo Audit`; the job fails until the secret exists.
 
 Upstream reference pins in `docs/architecture/bitwarden-contracts/references.json` move only in a
-PR that re-verifies the contracts and regenerates the known-answer vectors.
+PR that re-verifies the contracts and re-runs the known-answer vectors; the vectors are regenerated
+when the Vaultwarden pin (`VW`) moves.
 
 ## ai-memory
 
