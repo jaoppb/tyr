@@ -1,11 +1,18 @@
-# Bitwarden contracts for `v0.1.0`
+# Bitwarden contracts
 
 ## 1. Scope, target server, and non-goals
 
-This document states the Bitwarden wire and cryptography contracts that `tyr` `v0.1.0` relies on.
-The target server is Vaultwarden. Everything here was verified against a local Vaultwarden
-`1.37.5` (Docker image `vaultwarden/server:1.37.5`, bundled web vault `2026.10.1`) on 2026-12-12,
-and against the reference sources pinned in section 2. Other server versions are unverified.
+This document states the Bitwarden wire and cryptography contracts that `tyr` relies on. It has
+two target servers:
+
+- **Vaultwarden**, the server of `v0.1.0`: sections 3 to 19. Everything there was verified against
+  a local Vaultwarden `1.37.5` (Docker image `vaultwarden/server:1.37.5`, bundled web vault
+  `2026.10.1`) on 2026-12-12, and against the reference sources pinned in section 2. Other server
+  versions are unverified.
+- **bitwarden.com**, in its US and EU regions, the server of `v0.2.0` (#42): section 20, which
+  records what the official cloud demands beyond sections 4 to 9. It was read in `BW` and `CL` at
+  the pins and observed on both regions on 2026-12-19 (#110). Section 20 states what is observed
+  and what is only read.
 
 The pins of section 2 were last moved on 2026-12-17 (#103), and the document was re-verified
 against them that day; section 15.1 says how. The observations keep the dates they were made on.
@@ -16,8 +23,8 @@ fields of personal-vault login items.
 
 Non-goals:
 
-- bitwarden.com behaviour (client-version rejection, new-device verification, captcha), SSO,
-  API-key sign-in and second factors other than TOTP.
+- SSO, API-key sign-in, second factors other than TOTP, and self-hosted official servers (#64).
+  Section 20 documents bitwarden.com; it implements nothing.
 - Organizations and collections, cards, identities, secure notes, SSH keys, attachments, sends.
 - Any vault-mutating request, beyond the short constraint list in section 14 (section 17 lists
   the requests the test fixture makes; `tyr` does not).
@@ -51,8 +58,9 @@ newer web release than the web vault bundled in that image (`2026.10.1`); the do
 cites `CL` only for client-side behaviour, which is read at the pin.
 
 `BW` is the official server (#42, decision D1), pinned so that the bitwarden.com contracts of
-`v0.2.0` (#110) can cite its behaviour. This document cites no `BW` path yet, so its entry in
-`references.json` has an empty `cited_paths` list.
+`v0.2.0` can cite its behaviour. Section 20 cites it. The server deployed on bitwarden.com is not
+the pinned tag: where an observation and the pin disagree, section 20 records the observation and
+says so.
 
 Licence outcome for `bitwarden/server` (the root `LICENSE.txt` was read at the pinned tag on
 2026-12-17): the source is under the GNU AGPL v3.0 by default, except the `bitwarden_license/`
@@ -201,7 +209,8 @@ Sources: `VW:src/api/identity.rs` (second-factor handling),
 ### 7.2 Remember-device (documented, not used in `v0.1.0`)
 
 `v0.1.0` never requests or stores this token and asks for the TOTP code on every full sign-in.
-For later milestones, observed once by hand on the local server:
+Section 20.5 records the same token on bitwarden.com, with its expiry. For later milestones,
+observed once by hand on the local server:
 
 - Sending `twoFactorRemember=1` together with a valid TOTP code makes the success body include an
   extra `TwoFactorToken` (a long opaque string).
@@ -539,6 +548,8 @@ Not contracts; constraints to respect when writes are specified:
 
 Every value below was taken from a reference at its pin, or observed on `1.37.5`. The `Verified`
 column is the date of the last check against the pins of section 2 (section 15.1).
+The rows of section 20 were read at the pins and observed on bitwarden.com on the date shown;
+"(read)" marks a row that was not observed. The live contract test does not exercise them.
 
 | Value | Where it matters | Citation | Verified |
 | :-- | :-- | :-- | :-- |
@@ -558,6 +569,17 @@ column is the date of the last check against the pins of section 2 (section 15.1
 | TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-17 |
 | URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-17 |
 | `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-17 |
+| bitwarden.com hosts per region | section 20.1 | `CL:libs/common/src/platform/services/default-environment.service.ts` | 2026-12-19 |
+| `Bitwarden-Client-Version` required on the password grant; the floor `2026.10.1` (desktop `2026.10.2`) for the newer key format | section 20.2 | `BW:src/Identity/IdentityServer/RequestValidators/ClientVersionValidator.cs`, `BW:src/Core/KeyManagement/Constants.cs` | 2026-12-19 |
+| Order of the sign-in checks (password, version, second factor, device) | sections 20.2, 20.6 | `BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs` | 2026-12-19 |
+| US rule on the client name (password grant `429`, prelogin answer) | section 20.2 | observed only; not in `BW` | 2026-12-19 |
+| Prelogin `kdfSettings` and `salt`; new-account default Argon2id 6 / 32 MiB / 4 | section 20.3 | `BW:src/Identity/Models/Response/Accounts/PasswordPreloginResponseModel.cs` | 2026-12-19 |
+| `error` values `version_header_missing`, `invalid_client_version`, `device_error`; `error_description` of a wrong password | sections 20.4, 20.10 | `BW:src/Identity/IdentityServer/RequestValidators/ClientVersionValidator.cs`, `BW:src/Identity/IdentityServer/RequestValidators/DeviceValidator.cs` | 2026-12-19 |
+| Remember token: prefix, device binding, no renewal, 30 days (read) | section 20.5 | `BW:src/Core/Auth/Models/Business/Tokenables/TwoFactorRememberTokenable.cs`, `BW:src/Core/Settings/GlobalSettings.cs` | 2026-12-19 |
+| New-device verification: conditions, `newDeviceOtp`, 15 minutes, resend (all read) | section 20.6 | `BW:src/Identity/IdentityServer/RequestValidators/DeviceValidator.cs`, `BW:src/Core/Auth/Services/Implementations/NewDeviceVerificationOtpStore.cs`, `BW:src/Api/Auth/Controllers/AccountsController.cs` | 2026-12-19 (read) |
+| No captcha | section 20.8 | absence in `BW` and `CL` | 2026-12-19 |
+| Refresh token not replaced on use; `expires_in` 3600; item types filtered by client version | section 20.9 | `BW:src/Identity/IdentityServer/StaticClientStore.cs`, `BW:src/Api/Vault/Controllers/SyncController.cs` | 2026-12-19 |
+| Type 7 private key and signature keys of a new account | section 20.11 | `BW:src/Core/Entities/User.cs` | 2026-12-19 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and re-runs the vectors. The vectors are regenerated, against the new server,
@@ -885,3 +907,447 @@ command sends it with the request.
 
 The tests of `tyr-uri-match` hold one case per rule and per difference above; they were written
 from this section, not copied. No vector file is committed.
+
+## 20. bitwarden.com (US and EU)
+
+What the official cloud demands beyond sections 4 to 9, for prelogin, the password grant, refresh
+and `/sync` (#110, part of #42). Nothing here is implemented; #111, #112 and #114 implement
+against it.
+
+How to read this section:
+
+- **Observed** means observed on bitwarden.com on 2026-12-19, with three throwaway accounts made
+  that week ([`docs/live-accounts.md`](../live-accounts.md)): one with TOTP in each region and one
+  without a second factor in the US. The region is stated where the two differ. Requests were
+  made by an uncommitted probe that printed status codes, header names, and the key names and
+  value types of each body; section 20.13 lists the runs. Every example below is synthetic
+  (`TM-LEAK-7`).
+- **Read** means read in `BW` or `CL` at the pins of section 2 and not observed.
+- bitwarden.com runs a newer server than the `BW` pin and has a layer in front of it that the pin
+  does not show (section 20.2). Where the two disagree, the observation is what is recorded.
+- Some observations needed a version number above the floor of section 20.2. The probe borrowed
+  one for measurement; nothing here proposes that `tyr` does.
+
+Outcome for decision D7 of #42: **bitwarden.com does not accept `tyr`'s own version for the
+accounts it creates today.** A new account is rejected below client version `2026.10.1`
+(section 20.2), and its keys are in a format `tyr` does not read (section 20.11). The US region
+also rejects the client name `tyr`. Section 20.12 lists what this means for the later issues.
+
+### 20.1 Hosts
+
+Each region has three hosts. The paths carry no `/identity` or `/api` prefix, unlike Vaultwarden,
+where one origin serves everything.
+
+| Region | Vault (the URL a person types) | Identity | API |
+| :-- | :-- | :-- | :-- |
+| US | `https://vault.bitwarden.com` | `https://identity.bitwarden.com` | `https://api.bitwarden.com` |
+| EU | `https://vault.bitwarden.eu` | `https://identity.bitwarden.eu` | `https://api.bitwarden.eu` |
+
+| Request | Host | Path |
+| :-- | :-- | :-- |
+| prelogin | identity | `POST /accounts/prelogin` |
+| password grant, refresh | identity | `POST /connect/token` |
+| `/sync` | API | `GET /sync` |
+| resend of the new-device code (section 20.6) | API | `POST /accounts/resend-new-device-otp` |
+
+The first three rows are observed on both regions; the last is read. The host table is the
+official client's (`CL:libs/common/src/platform/services/default-environment.service.ts`).
+
+### 20.2 Client headers and the version floor
+
+| Header or field | Prelogin | Password grant | Refresh | `/sync` |
+| :-- | :-- | :-- | :-- | :-- |
+| `Bitwarden-Client-Version` | not required (EU); see below (US) | **required**, and it must pass the floor | not required | not required |
+| `Bitwarden-Client-Name` | not required (EU); see below (US) | not required; `tyr` is rejected in the US | not required | not required |
+| `Device-Type`, `Device-Identifier` headers | not required | not required | not required | not required |
+| `User-Agent: tyr/<version>` | accepted | accepted | accepted | accepted |
+| `client_id` (form) | - | **required**, an official identifier | sent as `cli` | - |
+
+All cells are observed, on both regions unless a region is named.
+
+**The version header.** On the password grant the server reads `Bitwarden-Client-Version` as a
+dotted number. Observed on both regions, after a correct password:
+
+- header absent, or a value that is not a dotted number: `400`, `error: version_header_missing`;
+- `0.2.0` or `2026.10.0`: `400`, `error: invalid_client_version`;
+- `2026.10.1`: the request goes on (second factor, then success).
+
+The floor exists for an account whose keys are in the newer format of section 20.11, and all
+three accounts, made in December 2026, are. Read: the floor is `2026.10.1`, or `2026.10.2` when
+the device type is a desktop one, and an account in the older format has no floor, only the
+requirement that the header is present and parses. No account in the older format was available,
+so that half is not observed.
+
+The check runs after the password check, so a wrong password never shows either answer, and
+before the second factor, so an outdated client is told before it is asked for a code.
+
+**The client name.** `BW` at the pin does not read `Bitwarden-Client-Name` for these requests
+(read). Observed on the EU: a password grant with the name `tyr` and a passing version signs in.
+Observed on the US: the same request answers `429` with an empty body and no content type, six
+times out of six, while it signs in with no name header or with the name `cli`, in the same
+minute. A name header without a version header reaches the server (`version_header_missing`). So
+the US region has a rule, in front of the server of the pin, that turns away a client name it
+does not know.
+
+**US prelogin depends on the same two headers.** Observed on the US only: prelogin answers
+truthfully when both a name and a version header are present (any values, `tyr` and `0.2.0`
+included). Without both, it answers `kdf` 0 with 600000 iterations, in the older body shape of
+section 5, both for a made-up address and for an account that uses Argon2id. A client that trusts
+that answer derives the wrong hash and is told its password is wrong. The EU answers truthfully
+whatever the headers.
+
+Together, on the US: the name `tyr` is needed for a truthful prelogin and is refused on the
+password grant. The probe sent the name on prelogin and left it out of the password grant.
+
+**`client_id`.** Observed (EU): `client_id=tyr` answers `400` with `error: invalid_client`, and
+an omitted `client_id` answers `400` with `error: invalid_request`, both before the password is
+checked. `cli` is one of the identifiers the server registers (read). Section 4 already sends it.
+
+**The other form fields.** With a wrong password, omitting `scope`, `deviceType`, `deviceName` or
+`deviceIdentifier`, or sending `scope=api` or `deviceType=999`, gives the wrong-password answer
+(observed, EU): the password is checked first. Read: with a correct password, a missing or
+unparsable device field answers `device_error` (section 20.6), and a device identifier may be at
+most 50 characters.
+
+Sources: `BW:src/Identity/IdentityServer/RequestValidators/ClientVersionValidator.cs`,
+`BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs` (the order of the
+checks), `BW:src/Core/Context/CurrentContext.cs` (which headers are read),
+`BW:src/Core/KeyManagement/Constants.cs` (the floor), `BW:src/Core/Entities/User.cs`,
+`BW:src/Core/Entities/Device.cs`, `BW:src/Identity/IdentityServer/StaticClientStore.cs`,
+`CL:libs/common/src/services/api.service.ts` (the headers the official client sends).
+
+### 20.3 Prelogin
+
+Request as in section 5, on the identity host. The same handler also answers
+`POST /accounts/prelogin/password` (read; the older path is marked for replacement, with no end
+date).
+
+Answer (observed): the four fields of section 5, plus `kdfSettings` (an object with `kdfType`,
+`iterations`, `memory`, `parallelism` holding the same values) and `salt`.
+
+```json
+{
+  "kdf": 1,
+  "kdfIterations": 6,
+  "kdfMemory": 32,
+  "kdfParallelism": 4,
+  "kdfSettings": { "kdfType": 1, "iterations": 6, "memory": 32, "parallelism": 4 },
+  "salt": "person@example.invalid"
+}
+```
+
+- **A new account uses Argon2id with 6 iterations, 32 MiB and 4 lanes** (observed, all three
+  accounts, none of which changed its settings). This is inside the floors and ceilings of
+  section 12. PBKDF2 is no longer what a new account gets.
+- **`salt`** was the lower-cased address for each of the three accounts (observed). For an unknown
+  address it was that address or `null` (observed). Read: the server intends to return a salt
+  that is not the address one day. Section 10.1 derives the salt from the address, so a `salt`
+  string that is not the normalized address must stop the sign-in as "not understood" (proposed
+  for #111) instead of deriving a key that cannot be right.
+- **An unknown address** gets a made-up answer that stays the same for that address (observed,
+  twice each). On the EU the made-up numbers differ between addresses (PBKDF2 with 5000 or 100000
+  iterations, Argon2id 3/64 MiB/4 were seen); on the US the one seen equalled the new-account
+  default. As in section 5, nothing may be inferred from prelogin, and a made-up answer can be
+  below the floors of section 12: an account of the other region (section 20.7) can be refused
+  for its KDF before any password is sent.
+- The four top-level fields are marked for removal in favour of `kdfSettings` (read).
+
+Sources: `BW:src/Identity/Controllers/AccountsController.cs`,
+`BW:src/Identity/Models/Response/Accounts/PasswordPreloginResponseModel.cs`.
+
+### 20.4 Password grant
+
+Request as in section 6, on the identity host, with the version header of section 20.2.
+
+Success (`200`, observed on both regions): the keys of section 6, with these differences.
+
+- `expires_in` is 3600.
+- `Key` is a type 2 cipherstring; `PrivateKey` is a **type 7** string.
+- `AccountKeys` holds `publicKeyEncryptionKeyPair` (`publicKey`, `signedPublicKey`,
+  `wrappedPrivateKey`), `signatureKeyPair` (`verifyingKey`, `wrappedSigningKey`) and
+  `securityState` (`securityState`, `securityVersion`).
+- `UserDecryptionOptions` holds `HasMasterPassword` and `MasterPasswordUnlock`, an object with
+  `Kdf` (`KdfType`, `Iterations`, `Memory`, `Parallelism`), `MasterKeyEncryptedUserKey` (type 2)
+  and `Salt`. Read: `Key` is on its way out in favour of `MasterKeyEncryptedUserKey`.
+- There is no `TwoFactorToken` unless one was asked for (section 20.5).
+
+Wrong password, or an address the region does not know (`400`, observed):
+
+```json
+{
+  "error": "invalid_grant",
+  "error_description": "invalid_username_or_password",
+  "ErrorModel": { "Message": "(text, not used)", "Object": "error" }
+}
+```
+
+There is no lower-case `message` and no `errorModel`, unlike section 6. The `error_description`
+value is not in `BW` at the pin (the deployed server is newer). Read: every failed attempt is
+answered about two seconds late.
+
+Rate limit. Read: the pinned configuration allows ten requests a minute to the token endpoint for
+one address. It was not reached: nine password grants in a little over a minute were all answered
+(observed, EU). The only `429` seen is the one of section 20.2.
+
+Sources: `BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs`,
+`BW:src/Identity/IdentityServer/RequestValidators/ResourceOwnerPasswordValidator.cs`,
+`BW:src/Identity/appsettings.json`.
+
+### 20.5 Second factor and remember-device
+
+Second factor required (`400`, observed, EU): `error: invalid_grant`,
+`error_description: Two factor required.`, `TwoFactorProviders` (`["0"]`), `TwoFactorProviders2`
+(`{"0": null}`) and a `MasterPasswordPolicy` object. Section 7.1 holds, and section 8.1's row
+matches it unchanged.
+
+A wrong code, and provider 1 asked of an account that only has TOTP (`400`, observed, EU): the
+body of a wrong password in section 20.4, with a different text. Structurally a wrong code and a
+wrong password are the same answer; section 8.1 already tells them apart by whether a code was
+sent. On Vaultwarden the wrong provider gave "second factor required" again (section 7.1); both
+are `wrong_totp_code` under section 8.1.
+
+Remember-device (observed, EU), confirming section 7.2 and adding to it:
+
+- `twoFactorRemember=1` with a valid code adds `TwoFactorToken` to the success body: a string of
+  about 620 characters that begins with `BwTwoFactorRemember_`. Storage must not assume a short
+  value.
+- Presenting it as `twoFactorProvider=5` with the same `deviceIdentifier` signs in. **No new
+  token comes back**, even when `twoFactorRemember=1` is sent again: a remember sign-in does not
+  renew itself (read: by design).
+- With another `deviceIdentifier`, or with one character changed, the answer is "second factor
+  required", not an error of its own. Read: an expired token gets the same answer. So a client
+  that presented a token and is asked for a second factor again must drop the token and ask for
+  the code.
+- **Expiry** (read, not observed): 30 days from issue, by the server's default setting. The token
+  also stops working when the account's security stamp changes, or when the server's record of
+  that device's token does.
+- Read: tokens in an older format are still accepted for now and are answered with a replacement
+  token in the same success body. A client that sent provider 5 must therefore store a
+  `TwoFactorToken` if one comes back, and must not rely on one coming back.
+
+Sources: `BW:src/Identity/IdentityServer/RequestValidators/TwoFactorAuthenticationValidator.cs`,
+`BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs`,
+`BW:src/Core/Auth/Models/Business/Tokenables/TwoFactorRememberTokenable.cs`,
+`BW:src/Core/Auth/UserFeatures/TwoFactorAuth/Implementations/ValidateTwoFactorRememberTokenQuery.cs`,
+`BW:src/Core/Settings/GlobalSettings.cs` (the lifetime).
+
+### 20.6 New-device verification
+
+**Read, not observed.** On 2026-12-19 the account without a second factor was signed in from a
+device identifier the server had never seen, and it was accepted without a code: the account was
+less than a day old. #112 observes this section before it relies on it.
+
+When it is asked. All of these must hold:
+
+- the request is a password grant, and the account needs no second factor and no SSO;
+- the account has not turned the check off (`verifyDevices` in the `/sync` profile);
+- the account is at least 24 hours old and already has one saved device;
+- the `deviceIdentifier` is not one of the account's devices.
+
+**It is never asked together with TOTP**: an account that needs a second factor skips the check,
+and the second factor is checked first. S2's rule for a third `--password-stdin` line (a TOTP
+code and a device code in one run) is therefore not needed.
+
+The answer is `400`:
+
+```json
+{
+  "error": "device_error",
+  "error_description": "(text, not used)",
+  "ErrorModel": { "Message": "(text, not used)", "Object": "error" }
+}
+```
+
+The server mails a code to the account's address each time it gives this answer, so a client
+that repeats the request without a code sends another mail. The code is valid for 15 minutes and
+belongs to the device identifier it was issued for.
+
+The client repeats the same request with one more form field, `newDeviceOtp`, and the same
+`deviceIdentifier`. A wrong code, or an empty one, is answered `400` with `error: device_error`
+again. A right one saves the device and the sign-in goes on; the next sign-in from that
+identifier asks nothing.
+
+Three answers share `error: device_error`: a code is required, the code is wrong, and no device
+information was sent. Only their text differs, and the official client matches on that text
+(`CL:libs/common/src/services/api.service.ts`). `tyr` does not need to (section 20.10): it
+always sends the device fields, so `device_error` to a request without `newDeviceOtp` means a
+code is required, and to a request with one it means the code was wrong.
+
+Resend: `POST /accounts/resend-new-device-otp` on the API host, without a bearer, JSON body with
+`email` and `masterPasswordHash`, and the `Device-Identifier` header. It answers an empty `200`
+whether or not the address and hash were right, so the client cannot learn whether a mail left.
+Repeating the password grant without a code has the same effect and a checkable answer.
+
+Sources: `BW:src/Identity/IdentityServer/RequestValidators/DeviceValidator.cs`,
+`BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs`,
+`BW:src/Core/Auth/Services/Implementations/NewDeviceVerificationOtpStore.cs`,
+`BW:src/Api/Auth/Controllers/AccountsController.cs`,
+`CL:libs/common/src/auth/models/request/identity-token/password-token.request.ts`,
+`CL:libs/auth/src/angular/new-device-verification/new-device-verification.component.ts`.
+
+### 20.7 An account of the other region
+
+Observed with the US TOTP account's address and password given to the EU hosts:
+
+- prelogin answers `200` with made-up numbers for that address (PBKDF2 with 5000 iterations, not
+  the account's Argon2id), as for any unknown address (section 20.3);
+- the password grant answers the wrong-password body of section 20.4.
+
+Nothing in either answer says "wrong region". It is `wrong_password`, unless the made-up KDF
+numbers are refused first under section 12. The message for `wrong_password` on a cloud server
+can name the other region as a thing to check; that wording belongs to #111 and the CLI surface.
+
+### 20.8 Captcha
+
+**bitwarden.com no longer issues a captcha** (decision D5 of #42: #117 records it as out of
+scope).
+
+- Read: the word does not occur under `src/Identity`, `src/Core`, `src/Api` or `src/SharedWeb` of
+  `BW` at the pin, nor under `libs/common/src`, `libs/auth/src` or `apps/cli/src` of `CL`.
+- Observed (US, the account without a second factor): five wrong passwords in a row each got the
+  wrong-password body of section 20.4, with no captcha field, and the right password then signed
+  in.
+
+### 20.9 Refresh and `/sync`
+
+Refresh (observed, both regions): the request of section 8, on the identity host, needs no client
+header. The success body has the five keys of section 8, with `expires_in` 3600. **The refresh
+token that comes back is the one that was sent**: it is not replaced on use, unlike Vaultwarden.
+A token that was never issued answers `400` with `error: invalid_grant` and nothing else, as in
+section 8.1. Read: the command-line client's refresh token lapses after 30 days without use.
+
+`/sync` (observed, both regions): `GET /sync` on the API host with the bearer, and no client
+header needed. A bearer that was never issued, or none, answers `401` with an empty body and no
+content type.
+
+Top-level keys: `ciphers`, `collections`, `domains`, `folders`, `object`, `policies`,
+`policiesNew`, `profile`, `sends`, `userDecryption`. In `profile`, `key` is type 2 and
+`privateKey` is type 7, and `accountKeys` repeats section 20.4's object in `camelCase`.
+`userDecryption` holds `masterPasswordUnlock` (`kdf`, `masterKeyEncryptedUserKey`, `salt`,
+`containedKeyId`) and `userKeyId`.
+
+Not observed: the shape of a cipher or a folder. The accounts held no item on 2026-12-19, so
+whether an item of a new account uses the cipherstring type of section 11 is unknown
+(section 20.11).
+
+Read: the server leaves out item types the client's version does not know. With no version
+header, or a low one, SSH key items and the item types added after them are missing from the
+answer. `tyr` reads login items only, so nothing it shows is lost.
+
+Sources: `BW:src/Identity/IdentityServer/RequestValidators/CustomTokenRequestValidator.cs`,
+`BW:src/Identity/IdentityServer/StaticClientStore.cs`,
+`BW:src/Api/Vault/Controllers/SyncController.cs`.
+
+### 20.10 Classifying the new answers
+
+Decision D6 of #42: a new answer is told apart by status and a field, never by text, and none may
+fall through to `wrong_password`. Every answer of this section can be:
+
+| Request | Answer | Result | Seen |
+| :-- | :-- | :-- | :-- |
+| password grant | `400` with `error` = `version_header_missing` | not understood (`tyr` sent no version: a defect) | observed |
+| password grant | `400` with `error` = `invalid_client_version` | the server refuses this client version | observed |
+| password grant | `400` with `error` = `invalid_client` or `invalid_request` | not understood | observed |
+| password grant without `newDeviceOtp` | `400` with `error` = `device_error` | a device code is required | read |
+| password grant with `newDeviceOtp` | `400` with `error` = `device_error` | the device code is wrong | read |
+| password grant with provider 5 | `400` whose body has a `TwoFactorProviders` array | the remember token is no longer valid: drop it, ask for the code | observed |
+| password grant | `400` with `error` = `invalid_grant`, no `TwoFactorProviders` | `wrong_password`, or `wrong_totp_code` when a code was sent (section 8.1 unchanged) | observed |
+| password grant (US) | `429`, empty body | rate limited (section 8.1 unchanged); also what an unknown client name gets | observed |
+| prelogin | `200` whose `salt` is a string other than the normalized address | not understood | read |
+| `/sync` | `401`, empty body | section 8: refresh once, retry once | observed |
+
+**Proposed amendment of section 8.1, before #111 starts.** Today the row "password grant without
+a code, any other `400`" gives `wrong_password`. On bitwarden.com that row would swallow
+`invalid_client_version`, `version_header_missing` and `device_error`. The amendment adds the
+rows above ahead of it, each keyed on the string value of `error`. No text is matched anywhere.
+
+Its risk: the catch-all stays, because Vaultwarden's wrong-password body has an empty `error`
+(section 6), so an `error` value the server adds later is still read as `wrong_password` until
+this table learns it. Narrowing the catch-all to "`error` is empty or `invalid_grant`", with
+every other value "not understood", removes that risk and is the stricter choice; #111 decides
+between the two and records it in section 8.1.
+
+The exit codes and error names for "refuses this client version", "device code required" and
+"device code wrong" belong to the CLI surface document (#111, #112).
+
+### 20.11 Account encryption of new accounts
+
+Observed on all three accounts, in the password-grant answer and in `/sync`:
+
+- the private key is a type 7 string, where section 11 lists types 3 to 7 as known and not
+  accepted;
+- the account has a signature key pair and a signed security state, with a `securityVersion`;
+- the user key is still delivered as a type 2 cipherstring under the stretched master key
+  (`Key`, `MasterKeyEncryptedUserKey`), so the unwrap of section 10.4 applies to its outer layer.
+
+Read: this is the "V2" account encryption, and it is what the version floor of section 20.2
+protects. The server decides it from the shape of the private key and the security version.
+
+Not determined by this spike: what the unwrapped user key is for such an account (section 10.4
+expects 64 bytes: an encryption key and a MAC key), and which cipherstring type its items and
+folders use. The probe never decrypted anything and the vaults were empty. Until that is
+documented from `SDK` and verified with vectors, section 10 and section 11 cannot be assumed to
+hold for an account made on bitwarden.com today.
+
+Source: `BW:src/Core/Entities/User.cs`.
+
+### 20.12 What the later issues need
+
+Decision D7 of #42 stops #111, #112, #114, #115 and #116 until the epic is planned again. The
+facts the new plan has to deal with:
+
+1. **The version floor.** A new account needs `Bitwarden-Client-Version` at or above `2026.10.1`.
+   `tyr` sends its own version or none (section 4), so it is refused. An account in the older
+   format would only need the header to be present, but none could be made to check.
+2. **The key format.** Passing the floor is not enough: section 20.11 has to be answered first,
+   and it may add cryptography that the threat model's crate allowlist does not cover.
+3. **The US client-name rule.** `tyr` must not send `Bitwarden-Client-Name` on the US password
+   grant, and US prelogin lies without both headers (section 20.2). The rule is not in `BW`; it
+   can change without a release.
+
+If the epic goes on, by an exception to section 4 or otherwise:
+
+- **#111**: the host table of section 20.1 for decision D3; the version header on the password
+  grant; Argon2id as the usual KDF; the `salt` rule of section 20.3; the amendment of
+  section 20.10 written into section 8.1; refresh tokens that do not change; `401` with an empty
+  body. Captcha needs nothing (section 20.8).
+- **#112**: section 20.6, observed first, on an account older than a day; no third
+  `--password-stdin` line; one mail per attempt without a code, so no automatic retry.
+- **#114**: section 20.5: a token of 620 characters or more, 30 days, not renewed by use, dropped
+  when "second factor required" answers it, replaced when a success body carries a new one.
+- **#116**: two sign-ins a week are far below the rate limit of section 20.4. Whether the three
+  accounts may exist at all is open ([`docs/live-accounts.md`](../live-accounts.md)).
+- **#117**: captcha is out of scope (section 20.8); the roadmap's `v0.2.0` scope still names it.
+
+### 20.13 Record of the live runs
+
+All on 2026-12-19, from one address, with `User-Agent: tyr/0.2.0`, `client_id=cli`,
+`deviceType=25` and `deviceName=tyr`. "V" is the `Bitwarden-Client-Version` value, "N" the
+`Bitwarden-Client-Name` value.
+
+| Region, account | Request | Headers | Status and discriminator |
+| :-- | :-- | :-- | :-- |
+| US and EU, TOTP | password grant, right password | none; N `tyr` only; V `tyr` | `400` `version_header_missing` |
+| US and EU, TOTP | password grant, right password | V `0.2.0` | `400` `invalid_client_version` |
+| EU, TOTP | password grant, right password and code | V `0.2.0`, N `tyr`; V `2026.10.0`, N `tyr` | `400` `invalid_client_version` |
+| EU, TOTP | password grant, right password and code | V `2026.10.1`, N `tyr` | `200` |
+| US, TOTP | password grant, right password and code | V `2026.10.1`; V `2026.10.1`, N `cli` | `200` |
+| US, TOTP | password grant, right password and code | V `0.2.0` or `2026.10.1`, N `tyr` | `429`, empty body (6 of 6) |
+| US, TOTP and a made-up address | prelogin | none; V only; N only (made-up address) | `200`, PBKDF2 600000, older shape |
+| US, three addresses and a made-up one | prelogin | V and N, any values | `200`, Argon2id 6/32/4, `kdfSettings`, `salt` |
+| EU, TOTP | prelogin | none; V only; V and N | `200`, Argon2id 6/32/4, `kdfSettings`, `salt` |
+| EU, TOTP | password grant, no code | V `2026.10.1` | `400` with `TwoFactorProviders` |
+| EU, TOTP | password grant, wrong code; provider 1 | V `2026.10.1` | `400` `invalid_grant`, no `TwoFactorProviders` |
+| EU, TOTP | password grant, code and `twoFactorRemember=1` | V `2026.10.1` | `200` with `TwoFactorToken` |
+| EU, TOTP | password grant, provider 5, same device (with and without `twoFactorRemember=1`) | V `2026.10.1` | `200`, no `TwoFactorToken` |
+| EU, TOTP | password grant, provider 5, other device; altered token | V `2026.10.1` | `400` with `TwoFactorProviders` |
+| EU, TOTP | password grant, wrong password, each form field omitted or changed | V `0.2.0` | `400` `invalid_grant`; `invalid_request` without `client_id`; `invalid_client` for `client_id=tyr` |
+| US and EU, TOTP | `/sync` | none; V `0.2.0`; V `2026.10.1` | `200` |
+| US and EU, TOTP | `/sync`, unknown bearer; no bearer | none | `401`, empty body |
+| US and EU, TOTP | refresh | none; V `0.2.0` | `200`, same refresh token |
+| US and EU, TOTP | refresh, unknown token | none | `400` `invalid_grant` |
+| EU, with the US TOTP account's credentials | prelogin, then password grant | V `2026.10.1` | `200` made-up PBKDF2 5000; `400` `invalid_grant` |
+| US, no second factor | five wrong passwords, then the right one, unknown device | V `2026.10.1` | five `400` `invalid_grant`, then `200` |
+
+Not run: the new-device steps of section 20.6 (the account was too new), and anything that
+needs an account in the older key format.

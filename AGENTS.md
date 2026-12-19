@@ -73,6 +73,11 @@ dispatch, and on pull requests that touch its files (those runs never write an i
 `Vaultwarden Live Contract`, is not a required check and is not in `tools.toml`; a failure on the
 newest release is tracked in one issue, which a person closes.
 
+The throwaway bitwarden.com accounts behind section 20 of the contracts (#110) are described in
+`docs/live-accounts.md`: roles, owner, recovery, rotation and the open terms question. No
+address, credential, token or device identifier of theirs goes into the repository, an issue or a
+pull request (`TM-LEAK-7`).
+
 `Repo Audit` reads the ruleset's bypass actors, which `GITHUB_TOKEN` cannot (admin-only), so it
 uses the `REPO_AUDIT_TOKEN` repository secret: a fine-grained PAT owned by jaoppb, limited to
 `jaoppb/tyr`, with Administration (read-only) and Metadata (read-only). Rotate it before it

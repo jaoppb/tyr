@@ -127,9 +127,21 @@
       "licence_used": "GPL-3.0 parts",
       "cited_paths": [
         {
+          "path": "libs/auth/src/angular/new-device-verification/new-device-verification.component.ts",
+          "sections": [
+            "206-new-device-verification"
+          ]
+        },
+        {
           "path": "libs/common/src/auth/enums/two-factor-provider-type.ts",
           "sections": [
             "72-remember-device-documented-not-used-in-v010"
+          ]
+        },
+        {
+          "path": "libs/common/src/auth/models/request/identity-token/password-token.request.ts",
+          "sections": [
+            "206-new-device-verification"
           ]
         },
         {
@@ -157,6 +169,20 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "19-uri-match-rules"
+          ]
+        },
+        {
+          "path": "libs/common/src/platform/services/default-environment.service.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "201-hosts"
+          ]
+        },
+        {
+          "path": "libs/common/src/services/api.service.ts",
+          "sections": [
+            "202-client-headers-and-the-version-floor",
+            "206-new-device-verification"
           ]
         },
         {
@@ -270,7 +296,145 @@
       "tag": "v2026.11.4",
       "sha": "36b47626c1d3924dc2f5a406aa2883f04359b94d",
       "licence_used": "AGPL-3.0",
-      "cited_paths": []
+      "cited_paths": [
+        {
+          "path": "src/Api/Auth/Controllers/AccountsController.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "206-new-device-verification"
+          ]
+        },
+        {
+          "path": "src/Api/Vault/Controllers/SyncController.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "209-refresh-and-sync"
+          ]
+        },
+        {
+          "path": "src/Core/Auth/Models/Business/Tokenables/TwoFactorRememberTokenable.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "205-second-factor-and-remember-device"
+          ]
+        },
+        {
+          "path": "src/Core/Auth/Services/Implementations/NewDeviceVerificationOtpStore.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "206-new-device-verification"
+          ]
+        },
+        {
+          "path": "src/Core/Auth/UserFeatures/TwoFactorAuth/Implementations/ValidateTwoFactorRememberTokenQuery.cs",
+          "sections": [
+            "205-second-factor-and-remember-device"
+          ]
+        },
+        {
+          "path": "src/Core/Context/CurrentContext.cs",
+          "sections": [
+            "202-client-headers-and-the-version-floor"
+          ]
+        },
+        {
+          "path": "src/Core/Entities/Device.cs",
+          "sections": [
+            "202-client-headers-and-the-version-floor"
+          ]
+        },
+        {
+          "path": "src/Core/Entities/User.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "2011-account-encryption-of-new-accounts",
+            "202-client-headers-and-the-version-floor"
+          ]
+        },
+        {
+          "path": "src/Core/KeyManagement/Constants.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "202-client-headers-and-the-version-floor"
+          ]
+        },
+        {
+          "path": "src/Core/Settings/GlobalSettings.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "205-second-factor-and-remember-device"
+          ]
+        },
+        {
+          "path": "src/Identity/Controllers/AccountsController.cs",
+          "sections": [
+            "203-prelogin"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "202-client-headers-and-the-version-floor",
+            "204-password-grant",
+            "205-second-factor-and-remember-device",
+            "206-new-device-verification"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/RequestValidators/ClientVersionValidator.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "202-client-headers-and-the-version-floor"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/RequestValidators/CustomTokenRequestValidator.cs",
+          "sections": [
+            "209-refresh-and-sync"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/RequestValidators/DeviceValidator.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "206-new-device-verification"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/RequestValidators/ResourceOwnerPasswordValidator.cs",
+          "sections": [
+            "204-password-grant"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/RequestValidators/TwoFactorAuthenticationValidator.cs",
+          "sections": [
+            "205-second-factor-and-remember-device"
+          ]
+        },
+        {
+          "path": "src/Identity/IdentityServer/StaticClientStore.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "202-client-headers-and-the-version-floor",
+            "209-refresh-and-sync"
+          ]
+        },
+        {
+          "path": "src/Identity/Models/Response/Accounts/PasswordPreloginResponseModel.cs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "203-prelogin"
+          ]
+        },
+        {
+          "path": "src/Identity/appsettings.json",
+          "sections": [
+            "204-password-grant"
+          ]
+        }
+      ]
     }
   ]
 }
