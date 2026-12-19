@@ -198,6 +198,9 @@ jobs:
       - name: Test tyr-hardening and tyr-agent
         run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent --locked --no-capture
 
+      - name: Lint the whole workspace
+        run: nix develop --command cargo clippy --workspace --all-targets --locked -- -D warnings
+
   workspace:
     name: Workspace Check & Test
     needs: [markdown, workflows, cli-contract, repo-audit, rust-lint, dependency-audit]
