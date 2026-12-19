@@ -16,7 +16,7 @@ only scope and non-goals.
 | Milestone | Theme | Epic | Exit condition |
 | :-- | :-- | :-- | :-- |
 | `v0.1.0` | Log in, unlock, sync, and read logins on Vaultwarden | #4 | Acceptance scenario green for PBKDF2 and Argon2id; release tagged with binaries, checksums, and attestations |
-| `v0.2.0` | bitwarden.com support | #42 | Sign-in and sync work on bitwarden.com (US and EU) with a throwaway account |
+| `v0.2.0` | Pinentry, URL matching, config and colour on Vaultwarden | #42 | Ships #46, #47, #48, #75 and #103; bitwarden.com support moved to `Backlog` (section 4) |
 | `v0.3.0` | Write and edit vault items | #43 | Login items and folders can be created, edited, and deleted |
 | `v0.4.0` | Background sync and notifications | #44 | The agent owns sync and re-syncs on server notifications |
 | `v0.5.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
@@ -94,24 +94,29 @@ The scripted scenario of `cli-surface.md` section 10 is green in CI for a PBKDF2
 Argon2id account (#39), and `v0.1.0` is tagged with binaries, a checksum file, and attestations
 (#41). The release notes carry the `not yet` rows of the protection table (`TM-REL-3`).
 
-## 4. `v0.2.0`: bitwarden.com support
+## 4. `v0.2.0`: pinentry, URL matching, config and colour
 
-Epic: #42. Scope: sign-in and sync on bitwarden.com in the US and EU regions, including client
-identification and client-version rejection, new-device verification, captcha handling, and the
-remember-device token (`bitwarden-contracts.md` section 7.2).
+Epic: #42 (bitwarden.com support, moved out; see below). Re-planned on 2026-12-19: decision D7
+fired, so `v0.2.0` ships what merged and the epic moved to `Backlog`.
 
-Non-goals: email and hardware second factors, SSO, API-key login, self-hosted official servers,
-any write, and organizations.
+Shipped: #46 (pinentry), #47 (a URL as the item argument and `--uri`), #48 (the `config` noun),
+#75 (colour), #103 (the upstream reference pins and `BW`) and #110 (the bitwarden.com contracts,
+section 20 of `bitwarden-contracts.md`, as documentation only). Still Vaultwarden only and
+read-only. `TM-ACTOR-8` is answered by #46 and `TM-DISK-10` by #48.
 
-Children: #46 (pinentry), #47 (a URL as the item argument and `--uri`), #48 (the `config` noun).
-Issues #47 and #48 wait for #41; #46 waits for #48.
+Moved to `Backlog` (#42, #111 to #116, #121):
 
-First step: bump the upstream reference pins from #15, re-verify the contracts, regenerate the
-vectors, then document this milestone's contracts. Open question: how bitwarden.com is verified
-without real vault data; the proposal is a dedicated throwaway account under `TM-LEAK-7`.
+- bitwarden.com sign-in and sync in the US and EU regions, with client identification, the
+  new-device verification and the remember-device token. D7 fired in #110: bitwarden.com refuses
+  the version `tyr` reports (`Bitwarden-Client-Version` floor, contracts section 20.2), rate-limits
+  the client name `tyr` in the US region, and new accounts use the V2 account encryption
+  (section 20.11, #121), which `tyr` cannot read.
+- Captcha is not issued (D5, observed in #110), so it needs no handling.
+- Planning it again needs an answer to the version floor (a documented exception to contracts
+  section 4, or not) and #121 first.
 
-Recorded constraints: `TM-ACTOR-8` is answered by #46; the second-factor failure code of
-`cli-surface.md` section 8 stays for unsupported providers.
+Non-goals of the milestone as shipped: bitwarden.com, email and hardware second factors, SSO,
+API-key login, self-hosted official servers, any write, and organizations.
 
 ## 5. `v0.3.0`: write and edit
 
@@ -194,8 +199,8 @@ An item gets a parent epic and a real milestone when it is scheduled.
 - **Upstream drift.** Vaultwarden and Bitwarden change without notice; the pinned vectors and the
   scheduled live test (#20) are the alarms.
 - **Item TOTP secret formats are not yet documented.** #38 documents them before implementing.
-- **bitwarden.com cannot be tested with real data.** A throwaway account is the proposal for
-  `v0.2.0`.
+- **bitwarden.com is not supported.** Throwaway accounts exist (`docs/live-accounts.md`), but the
+  version floor and the V2 account encryption block it (section 4, #121).
 - **The agent shift in `v0.4.0` reopens the disk and socket rules.** It is gated by `TM-DISK-9`.
 
 ## 11. References
