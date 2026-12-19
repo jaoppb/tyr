@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -63,6 +63,7 @@ impl Agent {
         self.child.id()
     }
 
+    #[cfg(target_os = "linux")]
     fn socket(&self) -> PathBuf {
         self.dir.join("agent.sock")
     }
@@ -83,8 +84,9 @@ impl Drop for Agent {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
 
-    use super::{Agent, Path, fs};
+    use super::{Agent, fs};
 
     /// The soft value of a `limits` row, for example `Max core file size`.
     fn limit(path: &Path, name: &str) -> (String, String) {

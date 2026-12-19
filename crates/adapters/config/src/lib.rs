@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode};
 use rustix::io::Errno;
 use toml_edit::{DocumentMut, Item};
 
@@ -539,7 +539,7 @@ fn write(path: &Path, edit: &Edit<'_>) -> Result<(), ConfigError> {
 }
 
 /// The existing file and its permission bits, checked for writing; `None` when absent.
-fn open_existing(dir: &OwnedFd, name: &OsStr) -> Result<Option<(OwnedFd, u32)>, ConfigError> {
+fn open_existing(dir: &OwnedFd, name: &OsStr) -> Result<Option<(OwnedFd, RawMode)>, ConfigError> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let fd = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
         Ok(fd) => fd,
@@ -564,7 +564,7 @@ fn open_existing(dir: &OwnedFd, name: &OsStr) -> Result<Option<(OwnedFd, u32)>, 
 fn write_temporary(
     dir: &OwnedFd,
     name: &str,
-    mode: u32,
+    mode: RawMode,
     contents: &[u8],
 ) -> Result<(), ConfigError> {
     let fd = rustix::fs::openat(

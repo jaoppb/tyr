@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::FileType;
+use rustix::fs::{FileType, RawMode};
 use tyr_identity::PromptError;
 
 /// What the file system says an entry is.
@@ -22,25 +22,31 @@ pub enum Kind {
 /// The rule for the program: a regular file with an execute bit, owned by the user or by root,
 /// with no group or other write bit.
 #[must_use]
-pub const fn program_rule(kind: Kind, owner: u32, mode: u32, user: u32) -> bool {
+pub const fn program_rule(kind: Kind, owner: u32, mode: RawMode, user: u32) -> bool {
     matches!(kind, Kind::File) && mode & 0o111 != 0 && trusted(owner, mode, user)
 }
 
 /// The rule for the directory that holds the program: a directory owned by the user or by root
 /// with no group or other write bit. There is no sticky-bit exception.
 #[must_use]
-pub const fn directory_rule(kind: Kind, owner: u32, mode: u32, user: u32) -> bool {
+pub const fn directory_rule(kind: Kind, owner: u32, mode: RawMode, user: u32) -> bool {
     matches!(kind, Kind::Directory) && trusted(owner, mode, user)
 }
 
-const fn trusted(owner: u32, mode: u32, user: u32) -> bool {
+const fn trusted(owner: u32, mode: RawMode, user: u32) -> bool {
     (owner == user || owner == 0) && mode & 0o022 == 0
 }
 
+/// The mode in the platform's type (`u16` on macOS, `u32` elsewhere); unsafe when it does not
+/// fit, which no real file system produces. It is never truncated.
+fn mode_of(metadata: &fs::Metadata) -> Result<RawMode, PromptError> {
+    RawMode::try_from(metadata.mode()).map_err(|_| PromptError::PinentryUnsafe)
+}
+
 fn kind_of(metadata: &fs::Metadata) -> Kind {
-    match FileType::from_raw_mode(metadata.mode()) {
-        FileType::RegularFile => Kind::File,
-        FileType::Directory => Kind::Directory,
+    match mode_of(metadata).map(FileType::from_raw_mode) {
+        Ok(FileType::RegularFile) => Kind::File,
+        Ok(FileType::Directory) => Kind::Directory,
         _ => Kind::Other,
     }
 }
@@ -63,8 +69,10 @@ pub fn resolve(program: &Path) -> Result<PathBuf, PromptError> {
     let directory = canonical.parent().ok_or(PromptError::PinentryFailed)?;
     let holder = fs::metadata(directory).map_err(|_| PromptError::PinentryFailed)?;
     let user = rustix::process::geteuid().as_raw();
-    let file_ok = program_rule(kind_of(&metadata), metadata.uid(), metadata.mode(), user);
-    let directory_ok = directory_rule(kind_of(&holder), holder.uid(), holder.mode(), user);
+    let file_mode = mode_of(&metadata)?;
+    let directory_mode = mode_of(&holder)?;
+    let file_ok = program_rule(kind_of(&metadata), metadata.uid(), file_mode, user);
+    let directory_ok = directory_rule(kind_of(&holder), holder.uid(), directory_mode, user);
     if file_ok && directory_ok {
         Ok(canonical)
     } else {
