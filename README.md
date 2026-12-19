@@ -65,6 +65,8 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
+Upgrading from 0.1.0: run `tyr vault sync` once; the cache of 0.1.0 reads as not synced (exit 14).
+
 To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
 plugin can unlock), name a pinentry program by its absolute path:
 
