@@ -11,9 +11,16 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 afford to lose. What is protected and what is not yet is in the **Security status** section of
 each release and in [the threat model](docs/architecture/threat-model.md).
 
-Version 0.1.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+Version 0.2.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
 logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
-items (list, get, the item's TOTP code) and folders. Nothing is ever written to the vault.
+items (list, get, the item's TOTP code) and folders, selecting an item by ID, name or URL
+(`--uri`). It can ask for the master password through pinentry, reads a user-edited
+configuration file (`tyr config`) and colours human output. Nothing is ever written to the
+vault.
+
+bitwarden.com is not supported yet: it refuses the version `tyr` reports and its new accounts
+use an encryption `tyr` cannot read. See section 20 of
+[the Bitwarden contracts](docs/architecture/bitwarden-contracts.md) for what was measured.
 
 ## Supported platforms
 

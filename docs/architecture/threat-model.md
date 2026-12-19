@@ -404,6 +404,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 
 | ID | Protection | Tier | Platform | Delivered |
 | :-- | :-- | :-- | :-- | :-- |
+| `TM-ACTOR-8` | Pinentry only from the configured absolute path, checked before every start, no fallback | mandatory | Linux, macOS | `v0.2.0` |
 | `TM-ASSET-2` | Device identifier is random and local | mandatory | all | `v0.1.0` |
 | `TM-MEM-1` | Agent keeps the user key only | mandatory | all | `v0.1.0` |
 | `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes) | mandatory | all | `v0.1.0` |
