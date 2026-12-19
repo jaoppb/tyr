@@ -100,7 +100,7 @@ Epic: #42 (bitwarden.com support, moved out; see below). Re-planned on 2026-12-1
 fired, so `v0.2.0` ships what merged and the epic moved to `Backlog`.
 
 Shipped: #46 (pinentry), #47 (a URL as the item argument and `--uri`), #48 (the `config` noun),
-#75 (colour), #103 (the upstream reference pins and `BW`) and #110 (the bitwarden.com contracts,
+colour (#75), the upstream reference pins and `BW` (#103) and the bitwarden.com contracts (#110,
 section 20 of `bitwarden-contracts.md`, as documentation only). Still Vaultwarden only and
 read-only. `TM-ACTOR-8` is answered by #46 and `TM-DISK-10` by #48.
 
