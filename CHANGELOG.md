@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Security status
 
 `tyr` is pre-1.0 and has had no security audit. The threat model is
@@ -27,6 +29,11 @@ Protections absent or best-effort per platform (`TM-MEM-13`):
 
 Other platforms are not supported: they do not build. The `info` line `tyr-agent` logs at start
 states the outcome of `TM-MEM-9` and `TM-MEM-10` on the running system.
+
+### Upgrading from 0.1.0
+
+Run `tyr vault sync` once after upgrading: the cache now keeps each URI's rule, and the cache of
+`v0.1.0` reads as not synced (exit 14).
 
 ### Added
 
