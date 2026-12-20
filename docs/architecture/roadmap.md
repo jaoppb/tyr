@@ -120,16 +120,60 @@ API-key login, self-hosted official servers, any write, and organizations.
 
 ## 5. `v0.3.0`: write and edit
 
-Epic: #43. Scope: `item create`, `item edit`, and `item delete` (with restore) for login items;
-folder create, rename, and delete; a password generator; encryption behind the agent.
+Epic: #43, refined on 2026-12-19 (decisions D1 to D16 are in its body). Scope: `item create`,
+`item edit`, `item delete` and `item restore` for login items, with `item list --trash`; folder
+create, rename, and delete; a generator of passwords and passphrases (`tyr password generate`);
+encryption behind the agent; the version 3 cache, which keeps every cipher as the server sent it.
+Writes are specified and tested on the pinned Vaultwarden only.
 
-Non-goals: other item types, organizations, attachments, sends, import and export.
+Non-goals: other item types, organization items, custom fields (preserved, never edited),
+attachments, sends, import and export, bulk operations, offline or queued writes, bitwarden.com
+and the V2 account encryption (#121), and moving sync or writes into the agent (`v0.4.0`).
 
-Child: #49 (opt-in interactive picker and fuzzy matching), blocked by #48.
+First step: the pin bump (#129), then the write-path contracts (#130) beside the design that does
+not depend on the server (#131), then the design of the write commands (#132). Recorded
+constraints: the write-path rules of `bitwarden-contracts.md` section 14, and the output contract
+of `cli-surface.md` section 7, which grows only by amending the schema first.
 
-First step: the pin bump, then the write-path contracts. Recorded constraints: the write-path
-rules of `bitwarden-contracts.md` section 14, and the output contract of `cli-surface.md` section
-7, which grows only by amending the schema first.
+### Issues
+
+| Issue | Kind | Title | Blocked by |
+| :-- | :-- | :-- | :-- |
+| #129 | task | Bump the pins, re-verify the contracts | none |
+| #130 | spike | Write-path contracts and encryption vectors | #129 |
+| #131 | task | Design `encrypt`, the version 3 cache and the generator | #129 |
+| #132 | task | Design the write commands, their errors and the cache rules | #130, #131 |
+| #133 | story | Encrypt in the agent | #130, #131 |
+| #134 | story | Keep every cipher as sent; `item list --trash` | #131 |
+| #135 | story | Generate passwords and passphrases | #131 |
+| #136 | story | Create, rename and delete folders (write path skeleton, the state lock) | #132, #133, #134 |
+| #137 | story | Create login items | #136, #135 |
+| #138 | story | Edit login items | #137 |
+| #139 | story | Delete and restore login items | #136 |
+| #49 | story | Opt-in interactive picker and fuzzy matching | #48, #138, #139 |
+| #140 | task | Write acceptance scenario | #138, #139 |
+| #141 | task | Close out the milestone | #140, #49 |
+
+### Dependency graph
+
+```text
+#129 pin bump -> #130 wire contracts -> #132 write-command design
+#129          -> #131 foundations design -> #132
+#130, #131 -> #133 encrypt in the agent
+#131 -> #134 version 3 cache
+#131 -> #135 generator
+#132, #133, #134 -> #136 folder writes -> #139 item delete and restore
+#136, #135 -> #137 item create -> #138 item edit
+#138, #139 -> #49 picker
+#138, #139 -> #140 acceptance
+#140, #49 -> #141 close-out
+```
+
+If #130 finds that the pinned server cannot be made to refuse a stale write, #132, #133 and #136
+to #141 are not started and the epic is re-planned; #131, #134 and #135 proceed.
+
+The picker and fuzzy matching of #49 reach `item get` and `item totp` only: a write command
+selects by the exact rules of `cli-surface.md` section 6.
 
 ## 6. `v0.4.0`: background sync and server notifications
 
