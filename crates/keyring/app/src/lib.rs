@@ -9,10 +9,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tyr_cipherstring::{CipherString, ParseError};
+use tyr_crypto::ItemKey;
 use tyr_crypto::{DecryptError, HmacAlgorithm, Kdf, MasterKey, UserKey, hmac};
 use tyr_keyring_domain::{
-    Custody, IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, TotpError, UnlockError,
+    Custody, EncryptEntryError, IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, TotpError,
+    UnlockError,
 };
+use zeroize::Zeroizing;
 
 pub use tyr_crypto::{Plaintext, SecretString};
 pub use tyr_keyring_domain::LockState;
@@ -29,6 +32,21 @@ pub trait Clock: Send + Sync {
 pub trait WallClock: Send + Sync {
     /// Seconds since the UNIX epoch, or `None` when the clock reads a time before it.
     fn unix_secs(&self) -> Option<u64>;
+}
+
+/// The random source could not supply bytes. Carries no data (`TM-LEAK-1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomFailure;
+
+/// The source of random bytes for `encrypt`: the IVs and the new item keys. The agent wires the
+/// OS source (`tyr-random`); tests script one. Uniqueness of the bytes is the source's property.
+pub trait RandomSource: Send + Sync {
+    /// Fill `buffer` with random bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`RandomFailure`] when the source cannot supply them.
+    fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomFailure>;
 }
 
 /// An item TOTP code with its timing. The code zeroizes on drop and cannot be printed.
@@ -185,6 +203,140 @@ pub enum GroupOutcome {
     ItemKeyFailed(ItemError),
 }
 
+/// The key a group of an `encrypt` batch is encrypted under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncryptKey<'a> {
+    /// The user key.
+    User,
+    /// A wrapped item key, a type 2 cipherstring the user key unwraps.
+    Item(&'a str),
+    /// A fresh item key, made in the agent and returned wrapped under the user key.
+    New,
+}
+
+/// One value of an `encrypt` group. The bytes are plaintext: the caller owns and zeroizes them.
+#[derive(Clone, Copy)]
+pub struct EncryptEntry<'a> {
+    /// The plaintext bytes.
+    pub value: &'a [u8],
+    /// Whether the value is a TOTP secret, checked against section 18 before it is encrypted.
+    pub totp: bool,
+}
+
+/// One group of an `encrypt` batch.
+pub struct EncryptGroup<'a> {
+    /// The key of the group.
+    pub key: EncryptKey<'a>,
+    /// The values, in order.
+    pub entries: Vec<EncryptEntry<'a>>,
+}
+
+/// The outcome of one `encrypt` group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncryptOutcome {
+    /// The supplied item key could not be unwrapped: every value of the group fails with it.
+    ItemKeyFailed(ItemError),
+    /// The group was encrypted.
+    Encrypted {
+        /// The new item key, wrapped under the user key; `Some` only for [`EncryptKey::New`].
+        item_key: Option<CipherString>,
+        /// One result per value, in order.
+        results: Vec<Result<CipherString, EncryptEntryError>>,
+    },
+}
+
+/// The outcomes of an `encrypt` batch, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encrypted {
+    /// One outcome per group.
+    pub outcomes: Vec<EncryptOutcome>,
+    /// Values encrypted; the idle timer restarts only when this is above zero.
+    pub encrypted: usize,
+}
+
+/// A draw from the random source failed (or there is no source): the whole `encrypt` request
+/// fails and nothing made so far is returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomFailed;
+
+/// Fill a zeroizing array of `N` bytes from the source, as one `fill` call.
+fn draw<const N: usize>(
+    random: Option<&dyn RandomSource>,
+) -> Result<Zeroizing<[u8; N]>, RandomFailed> {
+    let mut bytes = Zeroizing::new([0_u8; N]);
+    random
+        .ok_or(RandomFailed)?
+        .fill(bytes.as_mut_slice())
+        .map_err(|RandomFailure| RandomFailed)?;
+    Ok(bytes)
+}
+
+/// Encrypt the entries of a group under `key`, drawing one IV per entry in order. An entry marked
+/// as a TOTP secret is checked first and refused alone, with no draw. The parsed secret is
+/// dropped at once.
+fn encrypt_entries(
+    entries: &[EncryptEntry<'_>],
+    random: Option<&dyn RandomSource>,
+    encrypt: impl Fn(&[u8], &[u8; 16]) -> CipherString,
+) -> Result<Vec<Result<CipherString, EncryptEntryError>>, RandomFailed> {
+    let mut results = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.totp && tyr_otp::parse(entry.value).is_err() {
+            results.push(Err(EncryptEntryError::UnsupportedTotp));
+            continue;
+        }
+        let iv = draw::<16>(random)?;
+        results.push(Ok(encrypt(entry.value, &iv)));
+    }
+    Ok(results)
+}
+
+fn encrypt_group(
+    key: &UserKey,
+    group: &EncryptGroup<'_>,
+    random: Option<&dyn RandomSource>,
+) -> Result<EncryptOutcome, RandomFailed> {
+    match group.key {
+        EncryptKey::User => Ok(EncryptOutcome::Encrypted {
+            item_key: None,
+            results: encrypt_entries(&group.entries, random, |value, iv| {
+                key.encrypt_field(value, iv)
+            })?,
+        }),
+        EncryptKey::Item(wrapped) => {
+            let unwrapped = wrapped
+                .parse::<CipherString>()
+                .map_err(item_error)
+                .and_then(|wrapped| key.unwrap_item_key(&wrapped).map_err(decrypt_error));
+            let item_key = match unwrapped {
+                Ok(item_key) => item_key,
+                Err(error) => return Ok(EncryptOutcome::ItemKeyFailed(error)),
+            };
+            Ok(EncryptOutcome::Encrypted {
+                item_key: None,
+                results: encrypt_entries(&group.entries, random, |value, iv| {
+                    item_key.encrypt_field(value, iv)
+                })?,
+            })
+        }
+        EncryptKey::New => {
+            // Draw order: the 64 bytes of the key, the IV that wraps it, then one IV per value.
+            let bytes = draw::<64>(random)?;
+            let wrap_iv = draw::<16>(random)?;
+            let Ok(item_key) = ItemKey::from_bytes(bytes.as_slice()) else {
+                unreachable!("64 drawn bytes are a valid item key")
+            };
+            let wrapped = key.wrap_item_key(&item_key, &wrap_iv);
+            Ok(EncryptOutcome::Encrypted {
+                item_key: Some(wrapped),
+                results: encrypt_entries(&group.entries, random, |value, iv| {
+                    item_key.encrypt_field(value, iv)
+                })?,
+            })
+        }
+    }
+}
+
 const fn item_error(error: ParseError) -> ItemError {
     match error {
         ParseError::Malformed => ItemError::Malformed,
@@ -315,6 +467,7 @@ pub struct Keyring {
     idle_timeout: IdleTimeout,
     clock: Arc<dyn Clock>,
     wall_clock: Option<Arc<dyn WallClock>>,
+    random: Option<Arc<dyn RandomSource>>,
     custody: Custody,
 }
 
@@ -334,6 +487,7 @@ impl Keyring {
             idle_timeout,
             clock,
             wall_clock: None,
+            random: None,
             custody: Custody::locked(),
         }
     }
@@ -343,6 +497,14 @@ impl Keyring {
     #[must_use]
     pub fn with_wall_clock(mut self, wall_clock: Arc<dyn WallClock>) -> Self {
         self.wall_clock = Some(wall_clock);
+        self
+    }
+
+    /// Set the random source that `encrypt` draws from. Without one, `encrypt` fails as a failed
+    /// source does.
+    #[must_use]
+    pub fn with_random_source(mut self, random: Arc<dyn RandomSource>) -> Self {
+        self.random = Some(random);
         self
     }
 
@@ -386,6 +548,52 @@ impl Keyring {
             .iter()
             .map(|group| decrypt_group(key, group))
             .collect())
+    }
+
+    /// Use case "encrypt": one outcome per group, each value encrypted to a type 2 cipherstring
+    /// with a fresh IV from the random source. Draws happen in a fixed order: groups in request
+    /// order; per group, for a new key the 64 key bytes then the 16 bytes of the IV that wraps it;
+    /// then 16 bytes per value, in order, none for a refused TOTP value or for a group whose item
+    /// key failed. Every draw is its own `fill` call. Does not move the deadline; call
+    /// [`Keyring::confirm_encrypt`] when `encrypted` is above zero and the answer was sent.
+    ///
+    /// Nothing made outlives the call except the returned cipherstrings: the plain item keys are
+    /// dropped (zeroized) here (`TM-MEM-3`).
+    ///
+    /// # Errors
+    ///
+    /// [`Locked`] when the agent holds no key. The inner [`RandomFailed`] when any draw failed or
+    /// there is no source: nothing is returned then.
+    pub fn encrypt(
+        &mut self,
+        groups: &[EncryptGroup<'_>],
+    ) -> Result<Result<Encrypted, RandomFailed>, Locked> {
+        self.expire_if_due();
+        let key = self.custody.user_key().ok_or(Locked)?;
+        let random = self.random.as_deref();
+        let mut outcomes = Vec::with_capacity(groups.len());
+        let mut encrypted = 0;
+        for group in groups {
+            match encrypt_group(key, group, random) {
+                Ok(outcome) => {
+                    if let EncryptOutcome::Encrypted { results, .. } = &outcome {
+                        encrypted += results.iter().filter(|result| result.is_ok()).count();
+                    }
+                    outcomes.push(outcome);
+                }
+                Err(RandomFailed) => return Ok(Err(RandomFailed)),
+            }
+        }
+        Ok(Ok(Encrypted {
+            outcomes,
+            encrypted,
+        }))
+    }
+
+    /// Restart the idle timer after an `encrypt` that encrypted a value and was answered `ok`.
+    /// A request that only returned a wrapped key does not restart it.
+    pub fn confirm_encrypt(&mut self) {
+        self.confirm_decrypt();
     }
 
     /// Use case "item TOTP code": decrypt `secret` as `decrypt` does (the unwrapped item key, or
