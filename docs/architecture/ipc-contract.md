@@ -13,7 +13,8 @@ In scope for `v0.1.0`:
 
 - Transport, framing, encoding, and versioning.
 - The seven requests `hello`, `status`, `unlock`, `lock`, `password-hash`, `decrypt`, and `totp`
-  (the last one a capability, section 5).
+  (the last one a capability, section 5). `match-uri` (6.8, `v0.2.0`) and `encrypt` (6.9, `v0.3.0`)
+  were added later as capabilities.
 - Error codes, agent lifecycle, and the split of work between CLI and agent.
 - The extension path for `v0.4.0` and `v0.5.0`.
 
@@ -87,11 +88,11 @@ through `TYR_AGENT_SOCK`.
 
 - Newline-delimited JSON (the JSON Lines / NDJSON convention): one UTF-8 JSON object per line, in
   both directions. JSON follows RFC 8259.
-- The maximum line length is 1 MiB (1,048,576 bytes), newline included. Reason: the largest
-  expected message is a `decrypt` batch, and 1 MiB holds thousands of cipherstrings while bounding
-  the agent's memory per connection. A longer line is answered with `too_large` and the connection
-  is closed. The CLI splits large batches into several requests. The same limit binds an answer:
-  see 6.6.
+- The maximum line length is 1 MiB (1,048,576 bytes), newline included. Reason: the largest expected
+  message is a `decrypt` batch, and 1 MiB holds thousands of cipherstrings while bounding the
+  agent's memory per connection. A longer line is answered with `too_large` and the connection is
+  closed. The CLI splits large batches into several requests (an `encrypt` batch too: 6.9). The same
+  limit binds an answer: see 6.6.
 - Every request is an object with `id` (a string or integer chosen by the CLI) and `type` (the
   request name). The response echoes the same `id`.
 - Responses are objects with `id` and either `ok` (an object) or `error` (an object with `code` and
@@ -120,11 +121,11 @@ is answered with `unsupported` and the connection stays open.
   agent. The agent also closes the connection after answering `hello` with a mismatch.
 - Additive changes are new capabilities and ignored unknown fields, with no version bump. The
   version is bumped only for a change that would break an existing receiver.
-- Capabilities in `v0.1.0`: none are required. `totp` (section 6.7) and `uri-match` (section 6.8)
-  are announced by an agent that serves them; an agent built before one answers it with
-  `unsupported` and announces no such capability, so a client reads the list to tell the two apart
-  before sending. Later capabilities (for example `sync`, `events`, `account`) are announced
-  here.
+- Capabilities in `v0.1.0`: none are required. `totp` (section 6.7), `uri-match` (section 6.8) and
+  `encrypt` (section 6.9) are announced by an agent that serves them; an agent built before one
+  answers it with `unsupported` and announces no such capability, so a client reads the list to tell
+  the two apart before sending. Later capabilities (for example `sync`, `events`, `account`) are
+  announced here.
 
 ## 6. Requests and responses
 
@@ -138,7 +139,7 @@ capabilities.
 
 ```json
 {"id": 1, "type": "hello", "protocol": 1}
-{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match"]}}
+{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match", "encrypt"]}}
 ```
 
 Errors: `invalid_request`.
@@ -341,7 +342,78 @@ leaves the agent.
   `unsupported`.
 - The timeout is the ordinary 2 seconds.
 
-### 6.9 Reserved account field
+### 6.9 `encrypt`
+
+Carries a batch of groups of plaintext values and returns type 2 cipherstrings: the write
+counterpart of `decrypt`. It lets the CLI create and change items without ever holding a key
+(`bitwarden-contracts.md` section 6 for the cipherstring, `crate-layout.md` section 4 for the
+split).
+
+```json
+{"id": 9, "type": "encrypt", "groups": [
+  {"item_key": null, "new_item_key": true,
+   "items": [{"value": "ZXhhbXBsZQ=="}, {"value": "ZXhhbXBsZS1zZWVk", "kind": "totp"}]}]}
+{"id": 9, "ok": {"groups": [
+  {"item_key": "2.example-iv|example-ciphertext|example-mac",
+   "results": [{"cipher": "2.example-iv|example-ciphertext|example-mac"},
+               {"error": {"code": "unsupported", "message": "unsupported TOTP secret"}}]}]}}
+```
+
+(Request lines are shown wrapped; on the wire each is one line. The cipherstrings are placeholders.)
+
+**Request.**
+
+- `groups` is an array; `groups: []` and `items: []` are valid.
+- `item_key` is absent, `null` or a type 2 cipherstring (a plain JSON string): absent or `null`
+  means the user key; otherwise the agent unwraps it with the user key and encrypts the group under
+  it.
+- `new_item_key` is optional (absent means `false`). With `true` the agent makes a fresh 64-byte
+  item key, encrypts the group under it and returns it wrapped under the user key. `new_item_key:
+  true` together with a non-null `item_key` is `invalid_request`.
+- Every entry of `items` is an object with `value`, standard padded base64 of the plaintext bytes
+  (never a plain JSON string, as for `password` in 6.3: `TM-MEM-12`; an empty value is valid), and
+  an optional `kind`: absent, or `"totp"`. Any other `kind` is `invalid_request`. A missing field or
+  a wrong JSON type is `invalid_request`.
+
+**Answer.**
+
+- One entry per group, in request order. A group's `item_key` appears only when the agent made one
+  (`new_item_key`), as the wrapped key (a type 2 cipherstring). `results` has one entry per item, in
+  request order: `{"cipher": "<type 2 cipherstring>"}` or `{"error": {"code": .., "message": ..}}`.
+  Every cipherstring is type 2.
+- A `totp` entry is parsed as `bitwarden-contracts.md` section 18 says before it is encrypted. A
+  failure answers that entry alone with the code `unsupported` and the fixed message `unsupported
+  TOTP secret` (as `totp` does, 6.7) and no cipherstring; the other entries of the group and its
+  wrapped key are answered as usual. The CLI sends nothing to the server when any entry failed.
+- A group whose supplied `item_key` cannot be unwrapped fails every result of that group with the
+  codes and fixed messages of the per-item table of 6.6, prefixed `item key: `; other groups are
+  unaffected.
+- While locked, the whole request fails with `locked`.
+- A failure of the random source is `internal` (the request level).
+
+**Limits and timer.**
+
+- The idle timer restarts only when at least one value was encrypted and the answer was sent as
+  `ok`.
+- The 1 MiB limit binds the request line and the answer. An answer over the limit is a request-level
+  `too_large` (the `id` echoed, no partial results); the connection is closed and the timer is not
+  restarted. Unlike `decrypt`, valid input can cause it, because a cipherstring is longer than its
+  plaintext, so the CLI sizes its batches. A group that needs several requests asks for the new key
+  in the first and passes it as `item_key` in the next ones.
+- The timeout is the ordinary 2 seconds.
+
+**Zeroization.** The agent zeroizes every plaintext it decoded and every key it made, after use; the
+CLI zeroizes its own buffers of the values after sending (`TM-MEM-12`). Nothing of a request is
+logged (`TM-LEAK-1`): a value is SECRET.
+
+**Capability** `encrypt`, no version bump (section 5): the protocol stays `1`, `hello` announces
+`"capabilities": ["totp", "uri-match", "encrypt"]`. An agent built before it answers `encrypt` with
+`unsupported`; the CLI treats that as exit 12 (the wording of that row is #132's if it needs more).
+
+Errors (request level): `locked`, `invalid_request`, `unsupported`, `too_large`, `internal`.
+Per-item errors: `invalid_request`, `unsupported` (a TOTP secret, an item key).
+
+### 6.10 Reserved account field
 
 No request has an account field in `v0.1.0`. An optional `account` field is reserved on every
 request so multi-account can arrive as a capability (see section 9). Agents ignore it until that
@@ -426,6 +498,10 @@ Risks:
 - The master password crosses the socket on `unlock` and `password-hash`; its protection rests
   entirely on the socket rules of #6.
 - `decrypt` is a general decryption service for any process allowed on the socket while unlocked.
+- `encrypt` is the matching encryption service: any same-user process that can reach the socket
+  while the agent is unlocked can encrypt under the unlocked user key (and ask for a wrapped item
+  key). This is no wider than what that process can already do with `decrypt` (`TM-ACTOR-5`); it
+  lets it produce ciphertext, not read any.
 - `totp` hands the current code of any TOTP cipherstring to any process allowed on the socket while
   unlocked. This is no wider than `decrypt`, which already returns the seed.
 - A new `tyr` against an agent started before `totp` existed finds no `totp` capability and must

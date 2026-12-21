@@ -90,12 +90,17 @@ fn the_default_documents_equal_their_examples() {
         .map(|n| n.trim_end_matches(".json").to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 19);
     let all = defaults();
     for name in names {
         let expected = example(&name);
         assert_valid("error", &expected);
         let code = expected["error"]["code"].as_str().unwrap();
+        // Codes the CLI does not emit yet (`v0.3.0` design, #131): the example and the schema
+        // exist, the code arrives with the state lock.
+        if code == "state_busy" {
+            continue;
+        }
         let rendered = all
             .iter()
             .map(document)

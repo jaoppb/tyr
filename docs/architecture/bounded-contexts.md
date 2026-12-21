@@ -40,7 +40,8 @@ crates outside the contexts. Binaries are composition roots. The terms *port*, *
               ^                                      ^
         tyr-cli (CLI process)               tyr-agent (agent process)
 
-        Shared kernel, used by the layers above: tyr-cipherstring, tyr-crypto, tyr-otp
+        Shared kernel, used by the layers above: tyr-cipherstring, tyr-crypto, tyr-otp,
+        tyr-generator
 ```
 
 Rules of the map:
@@ -62,7 +63,9 @@ Examples of ports wired from outside:
 | Credential prompt (Identity)       | `tyr-prompt`         | Terminal, `--password-stdin` or none (`cli-surface.md` section 5) |
 | Server access (Identity, Vault)    | `tyr-api`            | HTTP towards the Vaultwarden server          |
 | Local state (Identity)             | `tyr-store`          | What may be stored is owned by #6            |
-| Snapshot store (Vault)             | `tyr-store`          | `vault.json`, the ciphertext cache (`local-state.md` section 3) |
+| Snapshot store (Vault)             | `tyr-store`          | `vault.json`, the cache of raw ciphers (`local-state.md` section 3) |
+| Raw cipher reading (Vault)         | `tyr-cipher-json`    | The read view of the kept login items, derived from the raw ciphers (`local-state.md` section 3) |
+| Random source (Keyring)            | `tyr-random`         | Wired by `tyr-agent`: the IVs and item keys of `encrypt` (`ipc-contract.md` section 6.9) |
 | Key handover (Identity)            | `tyr-agent-client`   | Over IPC, `unlock` and `lock` requests       |
 | Access-token source (Vault)        | `tyr-cli`            | Reads the token Identity obtained, refreshing it through Identity's use case |
 | Account-key check (Vault)          | `tyr-cli`            | Compares `profile.key` with the session's protected key |
@@ -119,7 +122,7 @@ Responsibility: the user's encrypted data and how it is listed and read.
   item TOTP code, through a port that asks the agent.
 - Ports it declares: server access for sync, a snapshot store, an account-key check, a clock,
   decrypt, the item TOTP code source (implemented by `tyr-agent-client`), and an access-token
-  source.
+  source, and (`v0.3.0`) the reading of a raw cipher (`tyr-cipher-json`).
 
 ### Keyring
 
@@ -132,8 +135,8 @@ Responsibility: custody of the user key and every operation that needs it.
 - `v0.1.0` use cases: report status, unlock, lock, compute a password hash, decrypt, compute an
   item TOTP code.
 - Ports it declares: a monotonic clock for the idle timeout and a wall clock (Unix seconds) for
-  TOTP. Nothing else: the agent has no network and no
-  disk in `v0.1.0`.
+  TOTP, and (`v0.3.0`) a random source for `encrypt` (`tyr-random`, wired by `tyr-agent`). Nothing
+  else: the agent has no network and no disk in `v0.1.0`.
 - The user key cannot be linked into the CLI: nothing on the CLI side depends on Keyring or on
   `tyr-crypto` (`crate-layout.md` section 4).
 
@@ -146,6 +149,7 @@ has no application crate, and has no use cases.
 | ------------------ | ----------------------------------------------------------------------------- |
 | `tyr-cipherstring` | Every context carries encrypted values. The format is key-free: parse, validate, serialize. It lets the CLI hold ciphertext without ever holding a key. |
 | `tyr-crypto`       | Key types, KDF, user-key unwrap, and decryption, in one crate so that primitives are called from one place (`TM-CRYPTO-3`). Only the agent side links it in `v0.1.0`. |
+| `tyr-generator`    | The password and passphrase generator (`cli-surface.md` section 3.17): pure, no `tyr-*` dependency, driven by a random byte source its caller supplies. Only the CLI side links it. |
 | `tyr-otp`          | The item TOTP secret formats and the code formatting, from a digest the caller supplies (no primitive). The agent computes the code (`ipc-contract.md` section 2); Keyring links it. |
 
 A kernel crate changes more slowly and for more reasons than a context crate, so it is kept
@@ -153,10 +157,10 @@ small. Adding a kernel crate needs an amendment of this document.
 
 ## 5. Ubiquitous language
 
-The glossary defines `tyr`'s own domain terms. Each entry gives the Bitwarden wire name it maps
-to. Wire names are used only inside `tyr-api`; everywhere else the `tyr` term is used. The wire
-names in the table are indicative: #15 confirms them against the protocol. The glossary is
-normative for crate, module, and type names.
+The glossary defines `tyr`'s own domain terms. Each entry gives the Bitwarden wire name it maps to.
+Wire names are used only inside `tyr-api` and `tyr-cipher-json`; everywhere else the `tyr` term is
+used. The wire names in the table are indicative: #15 confirms them against the protocol. The
+glossary is normative for crate, module, and type names.
 
 Crypto terms get a one-line meaning here. The precise definition belongs to #15
 (`bitwarden-contracts.md`), and no algorithm detail is repeated in this document.
@@ -182,6 +186,11 @@ Crypto terms get a one-line meaning here. The precise definition belongs to #15
 | Cipherstring | A key-free, self-describing encrypted value: type, IV, ciphertext, and MAC. | Kernel | EncString |
 | Vault | All of an account's items and folders. | Vault | vault |
 | Snapshot | The encrypted vault as last synced, as the server returned it. | Vault | sync response |
+| Raw cipher | One cipher object of the sync response, kept as the exact JSON text the server sent. An opaque text value in `tyr-vault-domain`; only `tyr-cipher-json` reads its fields. | Vault | cipher (the JSON object) |
+| Read view | The personal login items, untrashed (or trashed, for `--trash`), derived on every read from the raw ciphers and never stored. | Vault | none |
+| User id | The account's UUID, kept in the cache and sent by a create as the user it is encrypted for. | Vault | profile `id`, `encryptedFor` |
+| State lock | The advisory lock on the `lock` file of the state directory that serialises the commands changing the account's state (`local-state.md` section 6). | Identity | none |
+| Generated password | A password or passphrase made by `tyr password generate`; a secret that exists only on stdout. | Kernel (`tyr-generator`) | none |
 | Sync | Fetching the current snapshot from the server. | Vault | sync |
 | Item | One entry of the vault. The collective name for all item types. | Vault | cipher |
 | Login item | The item type holding a username, a password, URIs, and optionally a TOTP secret. "Login" names only this item type. | Vault | login cipher |
@@ -217,7 +226,7 @@ Naming rules that follow from the glossary:
 
 ## 7. References
 
-- Issues in `jaoppb/tyr`: epic #1, #2, #3, #5, #6, #7, #12, #14, #15, #16.
+- Issues in `jaoppb/tyr`: epic #1, #2, #3, #5, #6, #7, #12, #14, #15, #16, #131.
 - [CLI-to-agent IPC contract](ipc-contract.md) (#5): the process split, the request set, and the
   `v0.4.0` shift.
 - [Threat model](threat-model.md) (#6): `TM-CRYPTO-3`, the crypto-crate allowlist, and what may be
