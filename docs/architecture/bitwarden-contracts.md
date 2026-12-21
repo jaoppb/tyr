@@ -307,8 +307,10 @@ Top-level keys (observed, `camelCase`): `object`, `profile`, `folders`, `ciphers
 `policies`, `policiesNew`, `sends`, `domains`, `userDecryption`. `v0.1.0` reads only `profile`,
 `folders` and `ciphers`.
 
-Needed from `profile`: `key` only (the protected user key, identical to the token response
-`Key`); `email` and `id` are not read. Needed from each folder: `id`, `name` (encrypted),
+Needed from `profile`: `key` (the protected user key, identical to the token response `Key`) and,
+from `v0.3.0`, `id` (the user's UUID, kept as `user_id` in the cache, `local-state.md` section 3,
+and sent by a create as `encryptedFor`, section 17.5); `null` in the cache when it is missing or
+not a UUID. `email` is not read. Needed from each folder: `id`, `name` (encrypted),
 `revisionDate`.
 
 Needed from each cipher:
