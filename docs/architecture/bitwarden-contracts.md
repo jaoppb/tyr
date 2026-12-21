@@ -14,6 +14,11 @@ two target servers:
   the pins and observed on both regions on 2026-12-19 (#110). Section 20 states what is observed
   and what is only read.
 
+Section 21 is the write contract of `v0.3.0` (#43, #130): creating, updating, trashing, restoring
+and purging a personal login cipher, and creating, renaming and deleting a folder, on Vaultwarden
+`1.37.5` only. It was observed on 2026-12-21 and read at the pins. It is the one place the write
+path of `tyr` is specified.
+
 The pins of section 2 were last moved on 2026-12-17 (#103). The document was re-verified against
 them on 2026-12-21 (#129): section 15.2 says how, and why `VW` did not move. The observations keep
 the dates they were made on.
@@ -27,8 +32,11 @@ Non-goals:
 - SSO, API-key sign-in, second factors other than TOTP, and self-hosted official servers (#64).
   Section 20 documents bitwarden.com; it implements nothing.
 - Organizations and collections, cards, identities, secure notes, SSH keys, attachments, sends.
-- Any vault-mutating request, beyond the short constraint list in section 14 (section 17 lists
-  the requests the test fixture makes; `tyr` does not).
+- Any vault-mutating request in sections 3 to 19: `v0.1.0` makes none. Section 21 specifies the
+  writes of `v0.3.0`; section 17 lists the requests the test fixture makes, which is a fixture
+  note, not a contract.
+- Writes on bitwarden.com, organization items, other item types, attachments, sends, and the bulk
+  and import endpoints (section 21 leaves them out as well).
 - Notifications, WebSocket and background sync.
 - Implementing remember-device in `v0.1.0` (it is documented in section 7.2 only).
 - Key lifetime, zeroization, token and device-identifier storage, attacker assumptions (the threat
@@ -535,6 +543,20 @@ cipher refused under the user key; and negative cases built from those strings: 
 byte, ciphertext byte or IV byte, the unauthenticated type prefix, a removed type, an RSA type,
 an unknown type, and three malformed forms, each with its expected rejection class.
 
+Encryption known answers (#130). The file also holds the cases whose name has `_encrypt_` in it:
+per KDF account, a field under the user key and a field under the item key, each for a plaintext
+of 0, 15, 16 and 17 bytes and one with multi-byte UTF-8, and a fixed 64-byte item key wrapped
+under the user key. Each has a fixed key (the user key or the item key of the same account, as
+the cases above publish them), a fixed IV of sequential bytes, the plaintext and the exact
+cipherstring. They were made on 2026-12-21 by a second independent script, written for #130 from
+section 11 alone, without reading `tyr-crypto` or any reference code. It encrypted with a general
+AES library and, before writing any case, checked its output two ways: by decrypting it with the
+method of the existing decryption cases (MAC first, then CBC, then PKCS#7), and by decrypting and
+authenticating it with the `openssl` command-line tool. It decrypted four existing cases of the
+file as well. Like the first script it is not committed, and it was destroyed on the day. No new
+account and no KDF run was involved, so nothing here depends on the Vaultwarden image. The tests
+run the new cases in the decrypt direction; #133 adds the encrypt direction.
+
 Gap, stated plainly: the web vault always attaches an item key, so no official-client cipher
 without an item key exists, and no password-under-the-user-key vector exists. The user-key field
 case therefore uses a folder name. The "no item key" path in section 10.5 follows the reference
@@ -542,13 +564,15 @@ reading but has no official-client vector.
 
 ## 14. Write-path constraints for later milestones
 
-Not contracts; constraints to respect when writes are specified:
+Superseded by [section 21](#21-write-contracts-ciphers-and-folders-vaultwarden), which turns each
+of these constraints into a contract, observed on Vaultwarden `1.37.5`:
 
-- Round-trip unmodelled fields: a write must preserve cipher fields `tyr` does not model.
-- Honour the revision date: the server rejects updates based on a stale `revisionDate`.
-- Preserve item keys: never drop or re-wrap an existing `key` without rewriting its fields.
-- Never downgrade the encryption type of any string.
-- Never write a cipher type or field that `v0.1.0` skips on read.
+- Round-trip unmodelled fields: the update body is built from the cipher object by the table of
+  section 21.4.
+- Honour the revision date: `lastKnownRevisionDate`, and the rule of section 21.6.
+- Preserve item keys: section 21.5 (what an absent `key` does) and rule 5 of section 21.14.
+- Never downgrade the encryption type of any string: section 21.14, rule 1.
+- Never write a cipher type or field that `v0.1.0` skips on read: section 21.2 (type 1 only).
 
 ## 15. Drift-sensitive values and the pin-bump rule
 
@@ -586,6 +610,17 @@ The rows of section 20 were read at the pins and observed on bitwarden.com on th
 | No captcha | section 20.8 | absence in `BW` and `CL` | 2026-12-19 |
 | Refresh token not replaced on use; `expires_in` 3600; item types filtered by client version | section 20.9 | `BW:src/Identity/IdentityServer/StaticClientStore.cs`, `BW:src/Api/Vault/Controllers/SyncController.cs` | 2026-12-19 |
 | Type 7 private key and signature keys of a new account | section 20.11 | `BW:src/Core/Entities/User.cs` | 2026-12-19 |
+| Write routes the `CL` pin sends: `POST /ciphers`, `PUT /ciphers/<id>`, `PUT /ciphers/<id>/delete`, `PUT /ciphers/<id>/restore`, `DELETE /ciphers/<id>`, `POST`, `PUT` and `DELETE` on `/folders` | section 21.1 | `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/create.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/edit.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/delete.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/restore.rs`, `CL:libs/common/src/vault/services/folder/folder-api.service.ts`, `CL:libs/common/src/vault/models/request/folder.request.ts`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs` | 2026-12-21 |
+| The cipher body: required keys, ignored keys, the answer statuses | section 21.2 | `VW:src/api/core/ciphers.rs` | 2026-12-21 |
+| The update replaces the whole cipher: what an absent field does, and the keys a `/sync` object maps to | sections 21.4, 21.5 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs` | 2026-12-21 |
+| `lastKnownRevisionDate`: refused when the stored date is 2 s or more later; unparseable dates skip the check; only an update checks | section 21.6 | `VW:src/api/core/ciphers.rs`, `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-21 |
+| A write answer is the same object as `/sync` (cipher and folder); trash, purge and folder delete answer empty | section 21.7 | `VW:src/db/models/cipher.rs`, `VW:src/db/models/folder.rs` | 2026-12-21 |
+| The error body and its statuses (`400` JSON for refusals, `422` and `401` HTML); no write route is rate limited (read) | section 21.8 | `VW:src/error.rs`, `VW:src/ratelimit.rs` | 2026-12-21 |
+| `encryptedFor` required on update, compared on create only; the id is `profile.id` | section 21.10 | `VW:src/api/core/ciphers.rs`, `VW:src/auth.rs` | 2026-12-21 |
+| Password history: new entry on a password change, newest first, cap 5, entry under the item's key (read), no server cap and date rewriting (observed) | section 21.11 | `SDK:crates/bitwarden-vault/src/cipher/cipher.rs`, `SDK:crates/bitwarden-vault/src/cipher/login.rs`, `SDK:crates/bitwarden-vault/src/password_history.rs`, `VW:src/util.rs` | 2026-12-21 (read for the client rule) |
+| Folder delete unlinks its items, no name uniqueness, no revision check | section 21.12 | `VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs` | 2026-12-21 |
+| Trash, restore and purge: shape in `/sync`, already-in-state answers; retention `TRASH_AUTO_DELETE_DAYS` (read) | section 21.13 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs`, `VW:src/config.rs` | 2026-12-21 (read for retention) |
+| Encrypt direction: item key arrangement of an edit and of a new item (read) | section 21.14 | `CL:libs/common/src/vault/services/cipher.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-21 (read) |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and re-runs the vectors. The vectors are regenerated, against the new server,
@@ -691,12 +726,13 @@ document, before any issue implements API integration for it.
 
 `tyr` `v0.1.0` calls none of the endpoints in this section. They exist so that the live contract
 test (`tests/live/`, #87) can build a throwaway fixture on a local Vaultwarden: accounts, a second
-factor, a folder and login items. Section 14 still governs any future write path of `tyr`; nothing
-here relaxes it. "Observed" in this section means observed on Vaultwarden `1.37.5`
-(`vaultwarden/server:1.37.5`) on 2026-12-15, by omitting each field in turn and reading the
-status; the fixture itself is the proof that the whole sequence works. Every call is JSON unless
-stated, and the authenticated calls carry `Authorization: Bearer <access_token>` from a section 6
-sign-in. Sources are `VW:` paths at the pin of section 2.
+factor, a folder and login items. Section 21 governs any write path of `tyr`; nothing here
+relaxes it, and nothing here is a write contract: sections 17.4 and 17.5 record what a fixture
+needs, section 21 what an edit must preserve. "Observed" in this section means observed on
+Vaultwarden `1.37.5` (`vaultwarden/server:1.37.5`) on 2026-12-15, by omitting each field in turn
+and reading the status; the fixture itself is the proof that the whole sequence works. Every
+call is JSON unless stated, and the authenticated calls carry `Authorization: Bearer
+<access_token>` from a section 6 sign-in. Sources are `VW:` paths at the pin of section 2.
 
 ### 17.1 Registration without mail
 
@@ -775,6 +811,9 @@ that `name` is a cipherstring.
 
 Source: `VW:src/api/core/folders.rs` (`post_folders`).
 
+This is the fixture's view. The folder write contract (rename, delete, the answer) is section
+21.12.
+
 ### 17.5 Creating a login cipher
 
 `POST /api/ciphers`, body (camelCase):
@@ -797,6 +836,9 @@ that any field is a cipherstring. Section 13 notes that no official client creat
 failure.
 
 Source: `VW:src/api/core/ciphers.rs` (`post_ciphers`, `CipherData`).
+
+This is the fixture's view, and what the seeder needs, not what an edit must preserve: the full
+body of a create and of an update, and what each absent field does, are sections 21.2 to 21.5.
 
 ### 17.6 How the seeder builds what it sends
 
@@ -1413,3 +1455,490 @@ All on 2026-12-19, from one address, with `User-Agent: tyr/0.2.0`, `client_id=cl
 
 Not run: the new-device steps of section 20.6 (the account was too new), and anything that
 needs an account in the older key format.
+
+## 21. Write contracts: ciphers and folders (Vaultwarden)
+
+The contracts of a personal login cipher's create, update, trash, restore and purge, and of a
+folder's create, rename and delete (#130). The writes of `v0.3.0` (#132, #133, #136 to #139) work
+against this section and nothing else; section 17 is the seeder's list of what a fixture needs,
+not a contract.
+
+The target is Vaultwarden, personal logins, cipherstring type 2 (epic #43, D5 and D11).
+bitwarden.com is not covered.
+
+Two labels, on every statement that is not plain definition:
+
+- **Observed**: seen on `vaultwarden/server:1.37.5` on 2026-12-21, by the probe of section 21.15,
+  over plain HTTP, with no web vault.
+- **Read**: taken from the sources at the pins of section 2 and not exercised. Where the reading
+  and an observation disagreed, the observation is what is written and the difference is said.
+  No observed answer contradicted the reading of `VW`; where the observation says more than the
+  reading (the date forms of section 21.6) the observation is what is written.
+
+A **cipher object** is one element of `ciphers` in `/sync` (section 9). A **write answer** is the
+body of the `2xx` of a write.
+
+### 21.1 The wire at a glance
+
+One method and path per write, the one the `CL` pin sends. The cipher routes are those of the
+SDK that `CL` calls for every cipher write; the folder routes are called by `CL` directly. The
+server has other routes for the same writes (for example `POST /api/ciphers/<id>` for an update,
+`POST /api/ciphers/<id>/delete` for a purge); they are not contracted.
+
+| Write | Method and path | Body | Success answer |
+| :-- | :-- | :-- | :-- |
+| Cipher create | `POST /api/ciphers` | the cipher body (21.2) | `200`, a full cipher object (21.7) |
+| Cipher update | `PUT /api/ciphers/<id>` | the cipher body with `lastKnownRevisionDate` | `200`, a full cipher object |
+| Cipher trash | `PUT /api/ciphers/<id>/delete` | none | `200`, empty body |
+| Cipher restore | `PUT /api/ciphers/<id>/restore` | none | `200`, a full cipher object |
+| Cipher purge | `DELETE /api/ciphers/<id>` | none | `200`, empty body |
+| Folder create | `POST /api/folders` | `{"name": <cipherstring>}` | `200`, `id`, `name`, `object`, `revisionDate` |
+| Folder rename | `PUT /api/folders/<id>` | `{"name": <cipherstring>}` | `200`, the same four keys |
+| Folder delete | `DELETE /api/folders/<id>` | none | `200`, empty body |
+
+Every request carries `Authorization: Bearer <access_token>`; a body is JSON. An id in a path is
+the UUID text the server gave; anything else in that place is `422` (observed). Trash, restore and
+purge need no body: observed for trash and restore, a stray body, with a stale date in it, changed
+nothing; read, purge takes none.
+
+Sources: `CL:libs/common/src/vault/services/cipher-sdk.service.ts` (which write calls which SDK
+function), `SDK:crates/bitwarden-vault/src/cipher/cipher_client/create.rs`, `edit.rs`,
+`delete.rs` and `restore.rs` (the calls), `CL:libs/common/src/vault/services/folder/folder-api.service.ts`
+and `CL:libs/common/src/vault/models/request/folder.request.ts` (the folder calls and their one-field
+body), `VW:src/api/core/ciphers.rs` and `VW:src/api/core/folders.rs` (the routes). Read, for the
+routes the pins send; observed, for each answer.
+
+### 21.2 The cipher body
+
+JSON, `camelCase`. A key that is not in the table is ignored by the server (observed with an
+unknown top-level key). Required means that omitting it, or sending `null`, fails (observed).
+
+| Key | Create | Update | Notes |
+| :-- | :-- | :-- | :-- |
+| `type` | required, `1` | required, `1` | Omitted or `null`: `422`. An update whose `type` is not the stored one reads the type data of the other type and fails with `400` "Data missing" (observed with `2` on a login) |
+| `name` | required | required | A cipherstring; the server does not check that it is one. Omitted or `null`: `422` |
+| `encryptedFor` | required | required | The account's user id (21.10). Omitted or `null`: `422` |
+| `login` | required | required | The login object (21.4). Omitted or `null`: `400` "Data missing" |
+| `key` | optional | optional | The wrapped item key, or `null` (21.5) |
+| `folderId` | optional | optional | A folder id, `null`, or the empty string (the last two mean no folder). An unknown id, or another account's: `400` "Invalid folder" |
+| `notes` | optional | optional | A cipherstring or `null`. Longer than 10,000 characters: `400` |
+| `fields` | optional | optional | The custom fields (21.4) |
+| `passwordHistory` | optional | optional | The history entries (21.11) |
+| `favorite` | optional | optional | A boolean |
+| `reprompt` | optional | optional | `0` or `1`; any other number is stored as `0` |
+| `archivedDate` | optional | optional | A date, or `null` |
+| `organizationId` | optional | optional | `null` for a personal item; read: another value is refused |
+| `lastKnownRevisionDate` | ignored | optional | Section 21.6 |
+| `card`, `identity`, `secureNote`, `sshKey`, `bankAccount`, `driversLicense`, `passport` | ignored | ignored | The placeholders of the other types; observed: present as `null` or absent, no difference |
+| `id`, `object`, `attachments`, `collectionIds`, `creationDate`, `deletedDate`, `edit`, `organizationUseTotp`, `permissions`, `viewPassword` | ignored | ignored | Server-computed. Observed (all but `attachments`): sending them back changes nothing; `id` in the body is not used, on create either (the server picks its own) |
+
+Observed: a create whose `lastKnownRevisionDate` is `"garbage"` or the epoch is `200`. A create
+with an unknown folder is `400`; one with another account's `encryptedFor` is `422`.
+
+Read, not observed (attachments are out of scope): the body's `attachments` key is unused, and
+an update does not touch an item's attachments unless the key-rotation key `attachments2` is sent.
+
+Source: `VW:src/api/core/ciphers.rs` (`CipherData`, `post_ciphers`, `put_cipher`,
+`update_cipher_from_data`).
+
+### 21.3 What the official client sends
+
+For `CL` and the SDK it calls, an edit builds the body from the decrypted cipher, so every key
+of 21.2 is present on the wire, `lastKnownRevisionDate` included. That is the "replace the whole
+cipher" shape, and it is the shape the next sections make safe.
+
+Read: `lastKnownRevisionDate` is the revision date of the cipher the client holds, as RFC 3339 UTC
+text with milliseconds (the SDK cuts the microseconds of the server's date to three digits);
+`archivedDate` is sent in the same form; `encryptedFor` is the user id; `encryptedByKeyId` is the
+id of the key the item was encrypted by, when the account has one.
+
+Source: `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` (the conversion to the request model),
+`SDK:crates/bitwarden-vault/src/cipher/cipher_client/edit.rs`.
+
+### 21.4 Building an update from a `/sync` cipher object
+
+This table is normative: #132 and #138 implement it and decide nothing about the wire. Every key
+of a cipher object of `1.37.5` has a row. Observed, for all rows together: an update built by the
+table from a cipher object, with no edit, leaves that cipher equal in `/sync` to what it was,
+except `revisionDate`. It was run on both KDF accounts, on a cipher with an item key and one with
+`key: null`, and on a cipher carrying every optional part (custom fields of the four kinds, two
+history entries, favorite, reprompt, a folder, an archived date, URIs with their match rule and a
+checksum, and the extra login keys `passwordRevisionDate`, `autofillOnPageLoad` and
+`fido2Credentials`).
+
+| Key of the cipher object | In the update body | Why |
+| :-- | :-- | :-- |
+| `archivedDate` | as is | Absent or `null` unarchives the item (21.5) |
+| `attachments` | dropped | Read: the server's attachment list; the body's key is unused |
+| `bankAccount`, `card`, `driversLicense`, `identity`, `passport`, `secureNote`, `sshKey` | as is (`null`) | Placeholders; may be omitted with no effect |
+| `collectionIds` | dropped | Computed from collection membership; none for a personal item |
+| `creationDate` | dropped | An update never changes it |
+| `deletedDate` | dropped | An update never changes it: an update of a trashed item leaves it trashed |
+| `edit`, `viewPassword`, `permissions`, `organizationUseTotp` | dropped | Computed per request |
+| `favorite` | as is | Absent or `null` leaves the flag alone; `true` or `false` sets it |
+| `fields` | as is, every entry whole | Absent or `null` empties the list; an entry keeps `name`, `value`, `type` and `linkedId`, and an entry with no `type` becomes type `1` (hidden) |
+| `folderId` | as is | Absent or `null` takes the item out of its folder |
+| `id` | the path | Not used from the body |
+| `key` | as is | Absent or `null` drops the item key (21.5). It is never rebuilt on an update |
+| `login` | as is, minus `uri` (below) | The server stores the whole object as sent and replaces the stored one |
+| `name` | as is | Required |
+| `notes` | as is | Absent or `null` clears them |
+| `object` | dropped | `"cipherDetails"`, never read back |
+| `organizationId` | as is (`null`) | Must match the stored one |
+| `passwordHistory` | as is, every entry whole | Absent or `null` empties it (21.11) |
+| `reprompt` | as is | Absent or `null` resets it to `0` |
+| `revisionDate` | renamed `lastKnownRevisionDate` | Section 21.6; the text is sent unchanged |
+| `type` | as is | Required |
+| (none) | added `encryptedFor` | The account's user id (21.10); required on update |
+
+Inside `login`: `username`, `password`, `totp`, `uris`, and every other key the object carries
+(`passwordRevisionDate`, `autofillOnPageLoad`, `fido2Credentials`, and any key a later client
+adds) go back as is, because the object replaces the stored one (observed: leaving any one of
+them out loses it). `uri` is dropped: the server computes it from the first entry of `uris`
+(sending it back changes nothing, observed). Each entry of `uris` goes back whole (`uri`,
+`match`, `uriChecksum`, and whatever else it carries).
+
+A key of the cipher object that this table does not list is not sent; the server ignores an
+unknown top-level key (observed).
+
+Sources: `VW:src/api/core/ciphers.rs` (`update_cipher_from_data`), `VW:src/db/models/cipher.rs`
+(`to_json`, which builds the answer and `/sync` alike).
+
+### 21.5 What the server does with a field that is absent
+
+The server replaces the whole stored cipher with the body, so an absent field is not "keep it".
+Observed by omitting each key in turn, and sending `null` for each that can be `null`, then
+reading `/sync`:
+
+| Absent or `null` | Effect |
+| :-- | :-- |
+| `key` | The item key is dropped: `key` is `null` in `/sync` and the stored fields are untouched, so (reasoned) they are under a key the item no longer names. The one loss that cannot be told from outside |
+| `notes` | Cleared |
+| `folderId` | The item leaves its folder |
+| `fields`, `passwordHistory` | Emptied |
+| `reprompt` | `0` |
+| `archivedDate` | Unarchived |
+| `favorite` | Unchanged (only `true` and `false` change it) |
+| `lastKnownRevisionDate` | No revision check (21.6) |
+| `login` | `400` "Data missing" |
+| `name`, `type`, `encryptedFor` | `422` |
+| `card`, `identity`, `secureNote`, `sshKey`, `bankAccount`, `driversLicense`, `passport`, `organizationId` (personal item) | No effect |
+
+Inside an entry or an object: an absent `login` key is lost (21.4); an absent `uris[].match` or
+`uriChecksum` is lost with its entry; an absent `fields[].type` becomes `1`; an absent
+`passwordHistory[].lastUsedDate` becomes `1970-01-01T00:00:00.000000Z`.
+
+So "send the cached cipher object back with the edited fields replaced" preserves everything,
+provided the body is built by the table of 21.4: the round trip is the proof. Exceptions: none
+for the keys of `1.37.5`. A cipher that carries attachments is not covered (not observed).
+
+### 21.6 The revision rule
+
+The field of an update that carries the revision date of the client's copy is
+`lastKnownRevisionDate`, and the value is the cipher's `revisionDate`, as `/sync` or a write
+answer gave it. Only an update checks it.
+
+The rule, observed on both KDF accounts:
+
+- The server compares its stored `revisionDate` with the date sent, in whole seconds, dropping
+  the fraction. It refuses when the stored date is **2 seconds or more** after the date sent.
+  Observed: a date 1.999999 s older than the stored one is accepted, 2.000000 s older is refused,
+  and so is every older one tested up to a year; a date in the future is accepted.
+- So the window is **just under 2 seconds**: two writes of one item that the second client based
+  on the same copy overwrite each other with no refusal when the first one landed less than 2 s
+  after the date the second one holds. Observed: client A writes, client B writes from the older
+  copy within the window, B's content stays. Outside the window B is refused, and the refusal
+  changes nothing (`/sync` is the same before and after the refused request).
+- The date that counts is the stored one, not the clock: a replay of an update is refused only if
+  someone else wrote at least 2 s after the date the update carries (observed: replaying one
+  body twice, 2.2 s apart, is `200` both times).
+- Read, and observed to hold: the SDK sends the cached date cut to milliseconds, which is up to
+  1 ms older than the stored one. It is inside the window: observed `200`.
+- A date that does not parse is not checked: observed `200` for a stale value in these forms:
+  no zone (`2026-12-21T19:49:41.639`), date only, `garbage`, the empty string, and `null`. A
+  value that parses is checked: `Z`, with or without a fraction, `+00:00`, a space instead of
+  `T`. The zone is read but not applied: `+02:00` is read as the same wall clock in UTC
+  (observed: a stale wall clock with `+02:00` is refused, and a wall clock two hours ahead with
+  `+02:00` is accepted). A value that is not a JSON string or `null` (an integer, an object) is
+  `422`. The client therefore sends the date as the server gave it, `Z` and all.
+- An absent field is not checked either (observed), so a client that omits it gets no conflict
+  detection at all. This is what makes the field mandatory in 21.4.
+- The write that moves the date: an update (always, even with no edit), a trash, a restore (even of
+  an item that is not trashed). A trash or a restore `2` s or more after the cached date makes
+  the cached date stale for the next update (observed). Trash answers nothing, so the new date
+  is learned from a `/sync`; restore answers the full object, which carries it. Purge removes
+  the item. Deleting a folder does not move the dates of its items (observed).
+- No other write checks a revision date. Observed: trash, restore and purge read none; folder
+  create, rename and delete have no revision check at all (a rename sent with a date of the year
+  2000 is `200`); create ignores the field.
+
+The stale refusal is `400` with the standard error body of 21.8. The message is "The client copy
+of this cipher is out of date. Resync the client and try again."
+
+Sources: `VW:src/api/core/ciphers.rs` (`update_cipher_from_data`: the text is parsed as a date
+and time with the RFC 3339 pattern into a value that has no zone, which is why the zone is
+ignored, and the stored date minus the sent one is compared with `num_seconds() > 1`),
+`CL:libs/common/src/vault/services/cipher-sdk.service.ts`,
+`SDK:crates/bitwarden-vault/src/cipher/cipher.rs`.
+
+### 21.7 Answers and the `/sync` shape
+
+D3 of the epic patches the cache from an answer only when it is the full object. Observed, with
+a field-by-field comparison (every key and every nested value) of each answer with the same item
+as `/sync` returned it right after:
+
+| Write | Answer | Equal to `/sync` |
+| :-- | :-- | :-- |
+| Cipher create | the cipher object, all 30 keys of 21.4, `object` `"cipherDetails"` | Yes, no difference, for an item with a key and one without, on both accounts |
+| Cipher update | the same | Yes, no difference |
+| Cipher restore | the same | Yes, no difference |
+| Cipher trash | empty body | Not an object |
+| Cipher purge | empty body | Not an object |
+| Folder create | `id`, `name`, `object` `"folder"`, `revisionDate` | Yes, no difference |
+| Folder rename | the same four keys | Yes, no difference |
+| Folder delete | empty body | Not an object |
+
+`collectionIds` is `[]`, `attachments` is `null` for an item with none, and `passwordHistory` is
+an array, in both the answer and `/sync`. Read: the answers and `/sync` come from the same
+function with different inputs (`collectionIds`, attachments, favorite and folder are looked up
+per request), so an item with attachments or in a collection is the case to check again if one
+is ever in scope.
+
+The answer to trash and purge is `200` with a zero-length body and no `Content-Type`; a client must
+not parse it.
+
+Sources: `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs` (`to_json`),
+`VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs` (`to_json`).
+
+### 21.8 Classifying the answers
+
+As in sections 8.1 and 9.1, by status and structure, never by message text.
+
+The server has two kinds of refusal. An **application error** is `400` (or `422`) with
+`Content-Type: application/json` and one fixed body: `message`, `validationErrors` (an object with
+the key `""` holding the message), `errorModel` (`message`, `object: "error"`), `error` and
+`error_description` (both empty), `exceptionMessage`, `exceptionStackTrace` and
+`innerExceptionMessage` (all `null`) and `object: "error"`. A **framework refusal** is `text/html`
+(an HTML page): `401`, `422`, and `400` for a body that is not JSON.
+
+| Answer | Result |
+| :-- | :-- |
+| `200` with the expected body (a cipher object with a string `id`; a folder object; or empty for trash, purge and folder delete) | success |
+| `401`, HTML | unauthorized: refresh once, repeat the write once, then session expired (section 8). Read: the check runs before the handler, so no write was applied |
+| `400`, JSON error, on a cipher update | rejected: not applied. The stale revision, "Cipher doesn't exist" (an item that is gone), "Cipher is not write accessible", "Invalid folder", "Data missing" and the notes limit all look the same; **only the message text tells them apart** |
+| `400`, JSON error, on a trash, restore or purge | not found ("Cipher doesn't exist"), or the item is another account's ("Cipher can't be deleted by user", "can't be restored by user") |
+| `400`, JSON error, on a folder write | "Invalid folder": gone, never existed, or another account's |
+| `422`, JSON error, on a create | `encryptedFor` is not the signed-in account ("Invalid user cipher") |
+| `422`, HTML | the body is not what the server reads: a required key missing or null, a key of the wrong type, an id in the path that is not a UUID |
+| `400`, HTML | the body is not JSON |
+| `429` | rate limited. Read: no write route of the cipher and folder files calls the limiter (it guards sign-in, administration and unauthenticated routes), so none was seen; a proxy can send it |
+| connection, DNS or timeout failure | unreachable (the write may have been applied, 21.9) |
+| TLS or certificate failure | certificate not accepted (no request was sent) |
+| a `2xx` whose body is not what the row above expects, anything else: 3xx, `5xx`, over 1 MiB | not understood (the write may have been applied, 21.9) |
+
+**The discriminator of a stale update.** There is none beyond text: status `400`, content type
+and body shape are the same for a stale update and for the item being gone. Message text is not
+read (section 8.1), so #132 applies the fallback of D13: any `400` of an update, JSON error body,
+is "rejected, sync, and retry once". The retry is safe because a refusal changes nothing and an
+update built from a fresh `/sync` carries the current date. Observed: the sequence stale, resync,
+update is `400`, then `200`.
+
+Sources: `VW:src/error.rs` (the JSON error and its status), `VW:src/api/core/ciphers.rs`,
+`VW:src/api/core/folders.rs`, `VW:src/ratelimit.rs`. Observed for every row but `429`, `5xx` and
+the transport rows.
+
+### 21.9 After the request was sent
+
+What a client can know when it sent a write and has no usable answer: a timeout, a dropped
+connection, or a `2xx` whose body does not parse. Reasoned from the observations below, not seen
+(no fault was injected):
+
+- **The client cannot know whether the write was applied.** The server answers after it has
+  committed, so a `2xx` means applied (read: the handler returns after the save), and no answer
+  means unknown. The one source of truth is a `/sync`.
+- **An unparseable `2xx` means applied**, with an answer the client cannot use. It must not
+  repeat a create. After an update or a restore it must not patch the cache from the answer.
+- **Repeating is safe or not, per write**, from the second send of each, observed:
+
+| Write | Repeat | Observed |
+| :-- | :-- | :-- |
+| Create | **not safe** | Two creates of one body make two items with two ids; the server ignores a client-chosen `id`. There is no idempotency key |
+| Update | safe | The same body twice is `200` twice and leaves the same content (the date it carries is compared with the stored one, 21.6, so it is refused only if someone else wrote 2 s or more after it) |
+| Trash | safe | `200`, empty, again; the trash date and the revision date move (21.13) |
+| Restore | safe | `200` and the full object, again, also for an item that is not trashed; the revision date moves |
+| Purge | answers `400` once applied | The second is `400` "Cipher doesn't exist": the same as an item that was never there. The client treats a `/sync` without the item as done |
+| Folder create | **not safe** | Two folders, two ids, same name |
+| Folder rename | safe | `200` again |
+| Folder delete | answers `400` once applied | The second is `400` "Invalid folder" |
+
+- **A timeout after a create** leaves a possible duplicate. The server offers nothing to match on
+  but content, so detection is for #136 to design; the wire gives nothing for it.
+
+### 21.10 The account id for `encryptedFor`
+
+`encryptedFor` is the signed-in account's user id, a UUID, and it is required in the body of a
+create and of an update (`422` without it). Observed: its value is compared only on create
+(another account's id is `422` "Invalid user cipher"); an update accepts any string, another
+account's id and non-UUID text included. The client sends the real id on both.
+
+The id comes from `profile.id` of `/sync` (section 9), where the cache can keep it. Observed: it
+is the same text as the `sub` claim of the access token and as `id` of `GET /api/accounts/profile`;
+only the first is contracted, because `tyr` does not decode its access token and the second is one
+more request.
+
+`encryptedByKeyId` is an optional key id. Read: only a create compares it, and only for an account
+that has a key id; the probe's accounts could not exercise it, so it is not observed. The body
+does not need it.
+
+Sources: `VW:src/api/core/ciphers.rs` (`post_ciphers`), `VW:src/auth.rs` (the token claims).
+
+### 21.11 Password history (D14)
+
+Read only: no official client was run. At `CL` and `SDK`, an edit of a cipher compares the saved
+password with the new one, as plain text, after decrypting both. Then:
+
+- **Password changed** (the saved one is not empty and differs): one new entry whose `password` is
+  the **old** password and whose `lastUsedDate` is the time of the change, in UTC, and the login's
+  `passwordRevisionDate` is set to the same time.
+- **Unchanged**: no entry, and `passwordRevisionDate` is kept.
+- **Saved password empty, new one not**: no entry; `passwordRevisionDate` is set.
+- The new entries go **in front of** the old ones (newest first) and the list is cut to **5**
+  entries, dropping the oldest.
+- A change to a hidden custom field (type `1`) adds an entry too, whose text is the field's name,
+  a colon and a space, and the old value. Not contracted for `tyr` (it keeps only the password
+  rule unless #138 says otherwise).
+- An entry is `{"password": <cipherstring>, "lastUsedDate": <date>}`. The cipherstring is under the
+  same key as the cipher's other fields: the item key, or the user key when `key` is `null`.
+
+Observed: **the old password's cipherstring can be moved into the history unchanged, with no
+decryption**. On both KDF accounts, an update that sets a new `login.password` (under the item
+key), puts the old `login.password` string, byte for byte, as the first history entry, and sets
+`login.passwordRevisionDate` was accepted; the entry then decrypted under the item key to the old
+password, the new password decrypted under the item key, and the user key could not open the entry.
+For a cipher with `key: null` an entry decrypts under the user key. The official client decrypts and
+re-encrypts the old password (a new IV); the result differs only in the IV. There is nothing to
+report to #132.
+
+Observed about what the server does with the list: it stores what it is sent, with no cap
+(seven entries were kept) and no reordering; an entry without a string `password` (`null`) is
+dropped; `lastUsedDate` is read as RFC 3339 and rewritten as UTC with microseconds
+(`…:18.123Z` and `…:18.123456789+00:00` are accepted), and a missing or unparseable one becomes
+`1970-01-01T00:00:00.000000Z`. `passwordRevisionDate`, inside `login`, is rewritten the same way
+and is otherwise not checked. So the cap and the order are the client's job.
+
+Sources: `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` (`update_password_history`),
+`SDK:crates/bitwarden-vault/src/cipher/login.rs` (`detect_password_change`),
+`SDK:crates/bitwarden-vault/src/password_history.rs` (the entry, the cap),
+`SDK:crates/bitwarden-vault/src/cipher/cipher_client/edit.rs`, `VW:src/db/models/cipher.rs`
+(`to_json`), `VW:src/util.rs` (`validate_and_format_date`).
+
+### 21.12 Folders
+
+- **Create**: `POST /api/folders`, `{"name": <cipherstring>}`, under the user key. A missing or
+  `null` `name` is `422`. The server stores any string: observed `200` for the empty string, plain
+  text and 1000 characters. The answer is the folder object (21.7).
+- **Rename**: `PUT /api/folders/<id>`, the same body. The answer is the folder object with the same
+  `id` and a new `revisionDate`. There is no revision check and no date in the body is read
+  (observed). An id that is unknown, deleted, or another account's: `400` "Invalid folder".
+- **Delete**: `DELETE /api/folders/<id>`, `200`, empty. Observed: the **items of a deleted folder
+  are not deleted**: each stays in `/sync` with `folderId: null` and its `revisionDate` unchanged.
+  So a cached item that was in the folder keeps a dangling `folderId` until the next sync, and an
+  update that sends it is `400` "Invalid folder" (observed). A second delete, or a rename of a
+  deleted folder, is `400`.
+- **Names**: two folders may share a name, and even the same cipherstring (observed: both `200`,
+  two ids). The server cannot see the names, so the check is the client's (the epic's decision).
+- Another account's folder behaves as an unknown one for rename and delete (`400`, nothing changed).
+
+Sources: `VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs`.
+
+### 21.13 Trash, restore and purge (D8)
+
+- **In `/sync`**: a trashed cipher stays in `ciphers` with the same set of keys, and `deletedDate`
+  set (UTC, microseconds, `Z`). Everything else is as before; the revision date has moved. A
+  purged cipher is gone.
+- **Trash** (`PUT /api/ciphers/<id>/delete`): `200`, empty. It sets `deletedDate` and moves
+  `revisionDate`. Trashing a trashed item is `200` and moves both dates again (observed 1.1 s
+  later).
+- **Update of a trashed item**: allowed, keeps it trashed (`deletedDate` is not touched; the answer
+  shows it).
+- **Restore** (`PUT /api/ciphers/<id>/restore`): `200` with the full object, `deletedDate` `null`
+  and a new `revisionDate`. For an item that is not trashed it is `200` too, and the date moves.
+- **Purge** (`DELETE /api/ciphers/<id>`): `200`, empty, for a trashed item and also for one that
+  was never trashed (it is deleted outright, with no need to trash it first).
+- **Gone item**: purge, trash, restore and update of an item that does not exist are all `400`
+  "Cipher doesn't exist". Another account's item is `400` for each, and nothing changes.
+- **Retention**: read only. The server setting `TRASH_AUTO_DELETE_DAYS` (a whole number of days) is
+  unset by default and `0` is the same: no trashed item is deleted automatically. When it is set,
+  a scheduled job (`TRASH_PURGE_SCHEDULE`, daily at 00:05 by default) deletes every cipher whose
+  `deletedDate` is older than that many days, so the clock runs from `deletedDate`, which a second
+  trash moves. The probe's container set none, and the job is scheduled, so it was not observed.
+
+Sources: `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs` (`purge_trash`),
+`VW:src/config.rs` (`trash_auto_delete_days`, `trash_purge_schedule`),
+`SDK:crates/bitwarden-vault/src/cipher/cipher_client/delete.rs` and `restore.rs`.
+
+### 21.14 Encryption rules for the component that encrypts
+
+The agent holds the keys and encrypts, so these are obligations on it (decision D5). They extend
+sections 10 to 12 to the encrypt direction.
+
+1. **Type 2 only.** Never write another cipherstring type, and never replace a string by one of a
+   weaker type.
+2. **One string**: a fresh random 16-byte IV from the system's secure random source for every
+   string encrypted, PKCS#7 padding, AES-256-CBC with the 32-byte encryption half of the key, then a
+   MAC: HMAC-SHA256 with the 32-byte MAC half over the IV followed by the ciphertext
+   (encrypt, then MAC). The text is `2.` and the standard base64 (with padding) of the IV, the
+   ciphertext and the MAC, joined by `|`. An IV is never reused, and never derived from the plaintext.
+3. **A string that is not edited is sent back byte for byte**, never decrypted and re-encrypted.
+4. **A new item** gets a fresh random 64-byte item key, wrapped under the user key as a type 2
+   string (64 bytes of plaintext make an 80-byte ciphertext), sent as `key`; every encrypted field
+   of the item (`name`, `notes`, `login.username`, `login.password`, `login.totp`, each `uris[].uri`,
+   every custom field's `name` and `value`, every history `password`) is encrypted under the item
+   key, never under the user key.
+5. **An edit** reuses the item's key arrangement: `key` is sent back unchanged, so it is not
+   re-wrapped and not replaced; an edited field is encrypted under the item key (unwrapped with the
+   user key); when `key` is `null`, under the user key, and `key` stays `null` (no upgrade). A body
+   that drops `key` loses the item key (21.5).
+6. **A folder name** is under the user key.
+7. The server never checks any of this (observed: it accepts any string for any field), so the
+   rules are the encryptor's alone, and a test is the only check.
+
+Known answers for rule 2 and rule 4 are in `vectors.json` (section 13): the cases whose name has
+`_encrypt_` in it. They are fixed key, fixed IV and plaintext with the exact cipherstring; the tests
+run them in the decrypt direction, and #133 adds the encrypt direction.
+
+Sources: `SDK:crates/bitwarden-crypto/src/enc_string/symmetric.rs` (section 11),
+`CL:libs/common/src/vault/services/cipher.service.ts` (read: the key arrangement),
+`SDK:crates/bitwarden-vault/src/cipher/cipher.rs` (read: the item key and the history under it).
+
+### 21.15 How this section was observed
+
+One Python probe, written for the spike, not committed and destroyed on 2026-12-21 with the
+container it ran against. It started `vaultwarden/server:1.37.5` with signups open, no mail, the
+sign-in rate limit relaxed and the data on a memory file system, on `127.0.0.1` over plain HTTP,
+and made everything through the API, as the seeder does (sections 17.1 to 17.6): three accounts
+(PBKDF2, Argon2id, and a third PBKDF2 account to be the "other account"), a folder, and login
+ciphers with custom fields, password history, the favorite flag, reprompt, an archived date and
+extra login keys, all with made-up values. Each write was sent at least twice.
+
+It made 1,055 requests: 603 reads of `/sync` and one of the profile; 25 ciphers created; 344
+updates sent (`200` 295, `400` 35, `422` 12, `401` 2); 9 trashes, 8 restores and 2 purges that
+were applied; 22 folders created, 3 renamed and one deleted, plus the refusals of each; the rest
+sign-up and sign-in. One omission run was repeated after a bug of the probe, and the counts
+include the first. The list by method, path and status is in the pull request of #130. No token,
+key, password or body content is in the repository, an issue or a pull request (`TM-LEAK-7`).
+
+Not observed: a server error (`5xx`), a rate limit, a fault in the connection, an account with a
+key id, an item with attachments or in a collection, the trash retention job, and any official
+client (the history rule is read).
+
+### 21.16 What the later issues need
+
+- **#132 (update)**: the table of 21.4 and the rule of 21.6; D13 for the stale answer (21.8); a
+  trash makes the cached date stale and answers nothing (21.6, 21.13): sync before the next
+  update; an edit within 2 s of another write is not refused (21.6).
+- **#133 (encrypt)**: 21.14, and the vectors with `_encrypt_` in their names.
+- **#136 (create)**: no idempotency (21.9); `key` is a fresh item key (21.14).
+- **#137 (folders)**: 21.12; a folder delete leaves cached items with a dangling `folderId`.
+- **#138 (password history)**: 21.11.
+- **#139 (trash, restore, purge)**: 21.13, 21.9.

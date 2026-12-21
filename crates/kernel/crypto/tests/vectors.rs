@@ -9,7 +9,7 @@ use support::{cases, hex, input, pair};
 use tyr_cipherstring::{CipherString, ParseError};
 use tyr_crypto::{DecryptError, ItemKey, Kdf, MasterKey, StretchedMasterKey, UserKey};
 
-const CASES: usize = 66;
+const CASES: usize = 88;
 
 fn kdf(case: &Value) -> Kdf {
     let number =

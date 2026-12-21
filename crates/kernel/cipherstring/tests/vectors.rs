@@ -36,5 +36,5 @@ fn vectors_parse_or_are_refused_with_their_class() {
             }
         }
     }
-    assert_eq!((refused, accepted), (28, 32), "cases seen by this test");
+    assert_eq!((refused, accepted), (28, 54), "cases seen by this test");
 }
