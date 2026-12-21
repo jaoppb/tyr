@@ -1,5 +1,5 @@
 //! Client side of the agent protocol: connect, `hello`, and the requests `status`, `unlock`,
-//! `lock`, `password-hash`, `decrypt` and `totp`.
+//! `lock`, `password-hash`, `decrypt`, `totp`, `match-uri` and `encrypt`.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
@@ -18,16 +18,19 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
-    ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader, LineTooLong, MAX_LINE_BYTES, Outcome,
-    PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SafetyError, Step, check_socket_dir,
-    check_socket_file, decode_response, encode_decrypt, encode_match_uri, encode_password_hash,
-    encode_request, encode_totp, encode_unlock, match_group_len, match_overhead_len, socket_dir,
+    EncryptGroupShape, EncryptItemShape, ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader,
+    LineTooLong, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind,
+    Response, SafetyError, Step, check_socket_dir, check_socket_file, decode_response,
+    encode_decrypt, encode_encrypt, encode_match_uri, encode_password_hash, encode_request,
+    encode_totp, encode_unlock, encrypt_answer_len, encrypt_request_len, match_group_len,
+    match_overhead_len, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
 pub use tyr_ipc::{
-    DecryptGroup, ErrorBody, ItemAnswer, LockState, MatchAnswer as UriMatchAnswer, MatchEntry,
-    MatchGroup, SecretBytes, SecretText, TotpOk as TotpCode,
+    CipherAnswer, DecryptGroup, EncryptGroupAnswer, EncryptGroupRef, EncryptItemRef, EncryptOk,
+    ErrorBody, ItemAnswer, LockState, MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup,
+    SecretBytes, SecretText, TotpOk as TotpCode,
 };
 
 /// The capability that announces the `totp` request (`ipc-contract.md` sections 5 and 6.7).
@@ -35,6 +38,9 @@ pub const TOTP_CAPABILITY: &str = "totp";
 
 /// The capability that announces the `match-uri` request.
 pub const URI_MATCH_CAPABILITY: &str = "uri-match";
+
+/// The capability that announces the `encrypt` request (`ipc-contract.md` sections 5 and 6.9).
+pub const ENCRYPT_CAPABILITY: &str = "encrypt";
 
 /// Time allowed to connect, and for each response.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
@@ -233,6 +239,15 @@ impl Agent {
         self.capabilities
             .iter()
             .any(|capability| capability == URI_MATCH_CAPABILITY)
+    }
+
+    /// Whether the agent announced `encrypt`. An agent built before the request answers it with
+    /// `unsupported`; [`Agent::encrypt`] does not send it to such an agent.
+    #[must_use]
+    pub fn supports_encrypt(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == ENCRYPT_CAPABILITY)
     }
 
     const fn take_id(&mut self) -> Id {
@@ -506,5 +521,67 @@ impl Agent {
             }
         }
         Ok(results)
+    }
+
+    /// Encrypt the groups in one request: the agent makes the IVs and any new item key, and the
+    /// answer has the shape of `groups`. The batch is never split. Before anything is written
+    /// the exact length of the request line and of the answer line are computed; when either
+    /// passes the 1 MiB limit nothing is sent. The request line is wiped after it was written
+    /// and the plaintext is only ever borrowed.
+    ///
+    /// An agent that did not announce [`ENCRYPT_CAPABILITY`] is not sent the request: the call
+    /// fails as if the agent had answered `unsupported`.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::Oversized`] before anything is sent when the request or its answer would
+    /// not fit a line; otherwise [`RequestError`]. `locked`, `unsupported`, `invalid_request`,
+    /// `too_large` and `internal` arrive as [`RequestError::Agent`].
+    pub async fn encrypt(
+        &mut self,
+        groups: &[EncryptGroupRef<'_>],
+    ) -> Result<EncryptOk, RequestError> {
+        if !self.supports_encrypt() {
+            return Err(RequestError::Agent {
+                code: ErrorCode::Unsupported,
+                message: "the agent does not announce `encrypt`".to_owned(),
+            });
+        }
+        let id = Id::Int(self.next_id);
+        if encrypt_request_len(&id, groups) > MAX_LINE_BYTES {
+            return Err(RequestError::Oversized);
+        }
+        let shapes: Vec<EncryptGroupShape> = groups
+            .iter()
+            .map(|group| EncryptGroupShape {
+                new_item_key: group.new_item_key,
+                items: group
+                    .items
+                    .iter()
+                    .map(|item| EncryptItemShape {
+                        plaintext_len: item.value.len(),
+                        totp: item.totp,
+                    })
+                    .collect(),
+            })
+            .collect();
+        if encrypt_answer_len(&id, &shapes) > MAX_LINE_BYTES {
+            return Err(RequestError::Oversized);
+        }
+        let id = self.take_id();
+        let line = encode_encrypt(&id, groups).map_err(|_| RequestError::Oversized)?;
+        let Payload::Encrypt(answer) = self.exchange((id, line), Expect::Encrypt, TIMEOUT).await?
+        else {
+            return Err(RequestError::Protocol("unexpected `encrypt` payload"));
+        };
+        let as_asked = answer.groups.len() == groups.len()
+            && answer.groups.iter().zip(groups).all(|(answered, asked)| {
+                answered.results.len() == asked.items.len()
+                    && answered.item_key.is_some() == asked.new_item_key
+            });
+        if !as_asked {
+            return Err(RequestError::Protocol("the answer has the wrong shape"));
+        }
+        Ok(answer)
     }
 }

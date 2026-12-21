@@ -18,7 +18,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tyr_agent_client::{
-    Agent, DecryptGroup, ItemAnswer, Kdf, LockState, RequestError, SecretBytes,
+    Agent, DecryptGroup, EncryptGroupRef, EncryptItemRef, ItemAnswer, Kdf, LockState, RequestError,
+    SecretBytes,
 };
 use tyr_ipc::ErrorCode;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
@@ -46,6 +47,11 @@ struct Running {
 }
 
 async fn start() -> Running {
+    start_with(None).await
+}
+
+/// A running agent whose `encrypt` draws from `random`, when given.
+async fn start_with(random: Option<Arc<vectors::ScriptedRandom>>) -> Running {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "tyr-real-{}-{}",
@@ -60,6 +66,10 @@ async fn start() -> Running {
         Arc::new(TokioClock),
     )
     .with_wall_clock(Arc::new(FixedWall));
+    let keyring = match random {
+        Some(random) => keyring.with_random_source(random),
+        None => keyring,
+    };
     let server = bind(&sock, keyring).await.unwrap();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
@@ -175,7 +185,7 @@ async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
     ] {
         let running = start().await;
         let mut agent = Agent::connect(&running.sock).await.unwrap();
-        assert_eq!(agent.capabilities(), ["totp", "uri-match"]);
+        assert_eq!(agent.capabilities(), ["totp", "uri-match", "encrypt"]);
         assert!(agent.supports_uri_match());
         assert!(agent.supports_totp());
         let password = SecretBytes::new(account.password.clone().into_bytes());
@@ -348,6 +358,158 @@ async fn a_batch_over_one_mib_is_split_and_answered_in_order() {
     running.finish().await;
 }
 
+fn ivs(vectors: &[vectors::EncryptVector]) -> Vec<Vec<u8>> {
+    vectors.iter().map(|vector| vector.iv.clone()).collect()
+}
+
+async fn unlocked_agent(running: &Running, account: &Account) -> Agent {
+    let mut agent = Agent::connect(&running.sock).await.unwrap();
+    agent
+        .unlock(
+            &SecretBytes::new(account.password.clone().into_bytes()),
+            kdf(account),
+            &account.email,
+            &account.protected_key,
+        )
+        .await
+        .unwrap();
+    agent
+}
+
+fn cipher_texts(group: &tyr_agent_client::EncryptGroupAnswer) -> Vec<&str> {
+    group
+        .results
+        .iter()
+        .map(|result| match result {
+            tyr_agent_client::CipherAnswer::Cipher(text) => text.as_str(),
+            tyr_agent_client::CipherAnswer::Error(error) => panic!("an error result: {error:?}"),
+        })
+        .collect()
+}
+
+fn encrypt_group<'a>(
+    item_key: Option<&'a str>,
+    new_item_key: bool,
+    values: &[&'a [u8]],
+) -> EncryptGroupRef<'a> {
+    EncryptGroupRef {
+        item_key,
+        new_item_key,
+        items: values
+            .iter()
+            .map(|value| EncryptItemRef { value, totp: false })
+            .collect(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn encrypt_gives_the_vector_cipherstrings_and_a_new_key_that_decrypt_accepts() {
+    for account in [vectors::pbkdf2(), vectors::argon2id()] {
+        let mut draws = ivs(&account.encrypt_user);
+        draws.extend(ivs(&account.encrypt_item));
+        draws.extend([
+            account.wrap.item_key.clone(),
+            account.wrap.iv.clone(),
+            vec![0x42; 16],
+        ]);
+        let random = vectors::ScriptedRandom::new(draws);
+        let running = start_with(Some(Arc::clone(&random))).await;
+        let mut agent = unlocked_agent(&running, &account).await;
+        assert!(agent.supports_encrypt());
+
+        let user: Vec<&[u8]> = account
+            .encrypt_user
+            .iter()
+            .map(|v| v.plaintext.as_slice())
+            .collect();
+        let item: Vec<&[u8]> = account
+            .encrypt_item
+            .iter()
+            .map(|v| v.plaintext.as_slice())
+            .collect();
+        let answer = agent
+            .encrypt(&[
+                encrypt_group(None, false, &user),
+                encrypt_group(Some(&account.wrapped_item_key), false, &item),
+                encrypt_group(None, true, &[b"fresh"]),
+            ])
+            .await
+            .unwrap();
+        let expected_user: Vec<&str> = account
+            .encrypt_user
+            .iter()
+            .map(|v| v.cipherstring.as_str())
+            .collect();
+        let expected_item: Vec<&str> = account
+            .encrypt_item
+            .iter()
+            .map(|v| v.cipherstring.as_str())
+            .collect();
+        assert_eq!(cipher_texts(&answer.groups[0]), expected_user);
+        assert_eq!(cipher_texts(&answer.groups[1]), expected_item);
+        assert_eq!(
+            answer.groups[2].item_key.as_deref(),
+            Some(account.wrap.cipherstring.as_str())
+        );
+
+        // The new key and its value go back through `decrypt`.
+        let back = agent
+            .decrypt(&[DecryptGroup {
+                item_key: answer.groups[2].item_key.clone(),
+                items: cipher_texts(&answer.groups[2])
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(text(&back[0][0]), "fresh");
+        assert_eq!(random.left(), 0);
+        drop(agent);
+        running.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_too_large_by_request_or_by_answer_is_refused_and_the_connection_works() {
+    let account = vectors::pbkdf2();
+    let random = vectors::ScriptedRandom::new(vec![vec![0x01; 16]; 25_000]);
+    let running = start_with(Some(Arc::clone(&random))).await;
+    let mut agent = unlocked_agent(&running, &account).await;
+    let big = vec![b'x'; 800_000];
+    let empty: Vec<&[u8]> = vec![b""; 20_000];
+    for batch in [
+        encrypt_group(None, false, &[big.as_slice()]),
+        encrypt_group(None, false, &empty),
+    ] {
+        let error = agent.encrypt(&[batch]).await.unwrap_err();
+        assert!(matches!(error, RequestError::Oversized), "{error}");
+    }
+    assert_eq!(random.left(), 25_000, "the agent drew nothing");
+    assert_eq!(agent.status().await.unwrap().state, LockState::Unlocked);
+    drop(agent);
+    running.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn encrypt_while_locked_is_a_locked_agent_error() {
+    let running = start_with(Some(vectors::ScriptedRandom::new(vec![]))).await;
+    let mut agent = Agent::connect(&running.sock).await.unwrap();
+    let error = agent.encrypt(&[]).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::Locked,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    drop(agent);
+    running.finish().await;
+}
+
 mod blocking {
     //! `BlockingAgent` as Vault's decrypt port, against the real agent. The agent runs on its own
     //! thread and runtime, because the blocking handle owns a runtime of its own.
@@ -357,7 +519,11 @@ mod blocking {
 
     use tyr_agent_client::BlockingAgent;
     use tyr_cipherstring::CipherString;
-    use tyr_vault::{DecryptError, DecryptGroup as Group, Decryptor};
+    use tyr_vault::{
+        DecryptError, DecryptGroup as Group, Decryptor, EncryptError, EncryptField,
+        EncryptFieldError, EncryptGroup, EncryptKey, Encryptor, FieldKind,
+    };
+    use tyr_vault_domain::Plaintext;
 
     use super::*;
 
@@ -369,6 +535,14 @@ mod blocking {
 
     /// Serve an agent; unlocked with the account's key when `account` is given.
     fn serve(account: Option<&Account>) -> Served {
+        serve_with(account, None)
+    }
+
+    /// As [`serve`], with the random source of `encrypt`.
+    fn serve_with(
+        account: Option<&Account>,
+        random: Option<Arc<vectors::ScriptedRandom>>,
+    ) -> Served {
         let unlock = account.map(|a| {
             (
                 a.password.clone(),
@@ -385,7 +559,7 @@ mod blocking {
                 .build()
                 .unwrap();
             runtime.block_on(async move {
-                let running = start().await;
+                let running = start_with(random).await;
                 if let Some((password, kdf, email, key)) = unlock {
                     let mut agent = Agent::connect(&running.sock).await.unwrap();
                     agent
@@ -566,6 +740,169 @@ mod blocking {
         assert_eq!(
             CodeSource::totp(&mut agent, None, &secret).err(),
             Some(CodeError::Unavailable)
+        );
+    }
+
+    fn field(text: &str, kind: FieldKind) -> (Plaintext, FieldKind) {
+        (Plaintext::new(text.as_bytes().to_vec()), kind)
+    }
+
+    #[test]
+    fn the_encryptor_port_gives_the_vectors_and_round_trips_through_the_decryptor() {
+        for account in [vectors::pbkdf2(), vectors::argon2id()] {
+            let mut draws = ivs(&account.encrypt_user);
+            draws.extend([
+                account.wrap.item_key.clone(),
+                account.wrap.iv.clone(),
+                vec![0x42; 16],
+            ]);
+            let served = serve_with(Some(&account), Some(vectors::ScriptedRandom::new(draws)));
+            let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+            assert!(agent.supports_encrypt());
+
+            let plain: Vec<Plaintext> = account
+                .encrypt_user
+                .iter()
+                .map(|v| Plaintext::new(v.plaintext.clone()))
+                .collect();
+            let fresh = Plaintext::new(b"fresh".to_vec());
+            let answer = agent
+                .encrypt(&[
+                    EncryptGroup {
+                        key: EncryptKey::User,
+                        fields: plain
+                            .iter()
+                            .map(|value| EncryptField {
+                                value,
+                                kind: FieldKind::Plain,
+                            })
+                            .collect(),
+                    },
+                    EncryptGroup {
+                        key: EncryptKey::New,
+                        fields: vec![EncryptField {
+                            value: &fresh,
+                            kind: FieldKind::Plain,
+                        }],
+                    },
+                ])
+                .unwrap();
+            for (vector, result) in account.encrypt_user.iter().zip(&answer[0].results) {
+                assert_eq!(
+                    result.as_ref().unwrap().to_wire(),
+                    vector.cipherstring,
+                    "{}",
+                    vector.name
+                );
+            }
+            assert!(answer[0].item_key.is_none());
+            let wrapped = answer[1].item_key.clone().expect("the new key");
+            assert_eq!(wrapped.to_wire(), account.wrap.cipherstring);
+            let cipher = answer[1].results[0].clone().unwrap();
+            // Encrypt, then decrypt through the two ports.
+            let back = agent
+                .decrypt(&[Group {
+                    item_key: Some(&wrapped),
+                    fields: vec![&cipher],
+                }])
+                .unwrap();
+            assert_eq!(back[0][0].as_ref().unwrap().as_utf8(), Some("fresh"));
+            drop(agent);
+            served.finish();
+        }
+    }
+
+    #[test]
+    fn an_unsupported_totp_field_has_its_own_failure_and_the_others_succeed() {
+        let account = vectors::pbkdf2();
+        let served = serve_with(
+            Some(&account),
+            Some(vectors::ScriptedRandom::new(vec![vec![1; 16], vec![2; 16]])),
+        );
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        let fields = [
+            field("JBSWY3DPEHPK3PXP", FieldKind::TotpSecret),
+            field(
+                "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP",
+                FieldKind::TotpSecret,
+            ),
+            field("just a note", FieldKind::Plain),
+        ];
+        let answer = agent
+            .encrypt(&[EncryptGroup {
+                key: EncryptKey::User,
+                fields: fields
+                    .iter()
+                    .map(|(value, kind)| EncryptField { value, kind: *kind })
+                    .collect(),
+            }])
+            .unwrap();
+        assert!(answer[0].results[0].is_ok());
+        assert_eq!(
+            answer[0].results[1],
+            Err(EncryptFieldError::UnsupportedTotp)
+        );
+        assert!(answer[0].results[2].is_ok());
+        drop(agent);
+        served.finish();
+    }
+
+    #[test]
+    fn a_failed_supplied_key_fails_each_field_as_failed_not_as_a_totp_refusal() {
+        let account = vectors::pbkdf2();
+        let served = serve_with(Some(&account), Some(vectors::ScriptedRandom::new(vec![])));
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        // A well-formed type 2 cipherstring that is not a wrapped item key: a MAC failure, which
+        // the agent answers as `invalid_request`.
+        let not_a_key = cs(&account.folder_cipher);
+        let value = Plaintext::new(b"JBSWY3DPEHPK3PXP".to_vec());
+        let answer = agent
+            .encrypt(&[EncryptGroup {
+                key: EncryptKey::Item(&not_a_key),
+                fields: vec![EncryptField {
+                    value: &value,
+                    kind: FieldKind::TotpSecret,
+                }],
+            }])
+            .unwrap();
+        assert_eq!(answer[0].results[0], Err(EncryptFieldError::Failed));
+        drop(agent);
+        served.finish();
+    }
+
+    #[test]
+    fn encrypt_errors_map_as_decrypt_errors_do() {
+        let value = Plaintext::new(b"a".to_vec());
+        let groups = [EncryptGroup {
+            key: EncryptKey::User,
+            fields: vec![EncryptField {
+                value: &value,
+                kind: FieldKind::Plain,
+            }],
+        }];
+        // Locked.
+        let served = serve_with(None, Some(vectors::ScriptedRandom::new(vec![])));
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        assert_eq!(agent.encrypt(&groups).err(), Some(EncryptError::Locked));
+        drop(agent);
+        served.finish();
+        // A random failure is `internal`: failed.
+        let account = vectors::pbkdf2();
+        let served = serve_with(
+            Some(&account),
+            Some(vectors::ScriptedRandom::failing_at(vec![], 0)),
+        );
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        assert_eq!(agent.encrypt(&groups).err(), Some(EncryptError::Failed));
+        drop(agent);
+        served.finish();
+        // The agent goes away: unavailable.
+        let served = serve_with(Some(&account), Some(vectors::ScriptedRandom::new(vec![])));
+        let mut agent = BlockingAgent::connect(&served.sock).unwrap();
+        served.finish();
+        assert_eq!(
+            agent.encrypt(&groups).err(),
+            Some(EncryptError::Unavailable)
         );
     }
 }
