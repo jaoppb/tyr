@@ -19,6 +19,10 @@ and purging a personal login cipher, and creating, renaming and deleting a folde
 `1.37.5` only. It was observed on 2026-12-21 and read at the pins. It is the one place the write
 path of `tyr` is specified.
 
+Section 22 records a cipher that Vaultwarden `1.38.0` stores as one encrypted blob (#148): the
+shape, when it appears, what a write does to it, and what `tyr` does. It was observed on
+2026-12-21 on the `1.38.0` image and read at the sources; `VW` stays at `1.37.5`.
+
 The pins of section 2 were last moved on 2026-12-17 (#103). The document was re-verified against
 them on 2026-12-21 (#129): section 15.2 says how, and why `VW` did not move. The observations keep
 the dates they were made on.
@@ -699,12 +703,19 @@ item is for a follow-up issue the maintainer files:
    registration of the newer key format with its signature key pair; the PBKDF2 minimum is now
    the server's `CLIENT_KDF_ITER` setting (default 600000) instead of 100000. Sections 17.1 and
    17.2 need a new reading, and the seeder a change.
+   **Update (2026-12-21, #148, observed on the `1.38.0` image)**: the cause is that the request
+   carries no `keys` (a public key and a wrapped private key): the answer is `400` "PublicKey and
+   WrappedPrivateKey not found in RequestModel", and the same flat body with `keys` is `200`
+   (section 22.8). The same probe signed in with `Bitwarden-Client-Name` and
+   `Bitwarden-Client-Version` sent, which confirms item 1.
 3. **Optional `encryptedFor`.** A cipher create no longer requires it (it is rejected only when
    it names another user): section 17.5 says it is required.
 4. **A cipher the server stores as one encrypted blob.** `1.38.0` can return a cipher whose
    `data` holds the whole content and whose `name` is `null`. `tyr`'s reader expects the
    structured fields (not tried against such an item); the version 3 cache and the write path
    (#131, #134) should know about it before they keep "every cipher as the server sent it".
+   **Answered by #148 (2026-12-21)**: section 22 has the shape, the conditions and what `tyr`
+   does; reading such a cipher is #152.
 5. **`userDecryption` in `/sync`** is built by a shared function and its `masterPasswordUnlock` gains
    `containedKeyId`. Additive: `tyr` ignores unknown fields.
 
@@ -1942,3 +1953,232 @@ client (the history rule is read).
 - **#137 (folders)**: 21.12; a folder delete leaves cached items with a dangling `folderId`.
 - **#138 (password history)**: 21.11.
 - **#139 (trash, restore, purge)**: 21.13, 21.9.
+
+## 22. A cipher stored as one encrypted blob (Vaultwarden 1.38.0)
+
+What `vaultwarden/server:1.38.0` stores and returns when a client sends a cipher whose content is
+one sealed blob, and what `tyr` does with it (spike #148, found by #129, section 15.2 item 4).
+`VW` stays at `1.37.5`: nothing here moves the pin, and `1.37.5` was not tried with a blob.
+
+Three labels, on every statement that is not plain definition:
+
+- **Observed**: seen on `vaultwarden/server:1.38.0` on 2026-12-21, by the probe of section 22.8,
+  over plain HTTP, with no web vault and no official client.
+- **Read**: taken from the sources and not exercised. `VW1.38` is `VW` at tag `1.38.0`, commit
+  `d9c15a57f626348db121e48341e2a4c6b56b5547`; `SDK` is at its pin (section 2). `CL` was not read.
+- **Read, not verified**: the cryptography of section 22.6. No known answer was made for it
+  (section 22.6 says why), so a reader implementing it must not treat it as settled.
+
+### 22.1 What it is
+
+A cipher of the **blob format** keeps its sensitive content (name, notes, the per-type data, custom
+fields, password history) sealed in a single string, `data`, instead of in one cipherstring per
+field. Ciphers of the **legacy format** (every cipher of sections 9 and 21) keep per-field
+cipherstrings. Both formats coexist in one vault, one `/sync` returns both (read: `SDK`
+`cipher/README.md`, "Storage formats").
+
+### 22.2 When the server stores one (read, observed)
+
+- **Read**: the server stores a cipher as a blob when the request's `data` parses as a JSON object
+  with a top-level key `format_version`. It checks nothing else: the contents of `format_version`,
+  `wrapped_cek` and `envelope` are not looked at (`VW1.38:src/db/models/cipher.rs`
+  `is_data_blob_encrypted`, `VW1.38:src/api/core/ciphers.rs` `CipherData::is_blob`,
+  `set_cipher_content`).
+- **Observed**: it accepted a blob with a `format_version` of `1` on an account that was not a V2
+  account (registered with the flat body and `keys` of section 22.8), a `key` of `null`, and
+  made-up contents. There is no account, feature-flag or client check.
+- **Read**: which clients send one. The `SDK` writes a blob only for a cipher with no
+  `organizationId`, from an account whose security state version is 2 or more
+  (`SDK:crates/bitwarden-vault/src/cipher/cipher_client/mod.rs` `should_use_blob_encryption`,
+  `SDK:crates/bitwarden-core/src/key_management/security_state.rs` `BLOB_SECURITY_VERSION`); that
+  is the "V2" account of section 20.11. Organization ciphers are not written as blobs yet
+  (the source names a ticket). The `SDK` README says its encrypt entry points still use the legacy
+  path at the pin, so a blob is written by a client that has the blob path on.
+- **Read**: `tyr` writes none (sections 21 and 22.7).
+
+### 22.3 The wire shape
+
+**Observed.** One personal login created with `data` (and no `name`, no `login`), read back by
+`GET /api/ciphers/<id>` and in `/sync` (a cipher object, section 9):
+
+| Key | Legacy cipher | Blob cipher |
+| :-- | :-- | :-- |
+| `data` | absent | a JSON **string**, byte for byte what was sent |
+| `name` | a type 2 cipherstring | `null` |
+| `notes`, `fields`, `passwordHistory` | as sent | `null` |
+| the type object (`login`) | an object | `null` |
+| `key` | the item key or `null` | what was sent (`null` in the probe) |
+| `type`, `id`, `folderId`, `organizationId`, `deletedDate`, `revisionDate` and the others | as in section 9 | the same keys, the same meaning |
+
+A blob cipher has every key of a legacy one plus `data`; no key is missing. The placeholder
+objects for the other cipher types are `null` as before.
+
+**Read** (`VW1.38:src/db/models/cipher.rs` `to_json_scoped`): `data` is set and `name` forced to
+`null` when the stored `data` is a blob; for every other cipher the answer has no `data` key at
+all. The server's stored `name` column of a blob cipher is empty, which is never sent.
+
+The string in `data` is itself JSON, with these keys (read, `SDK` `cipher/blob/sealed.rs`;
+observed: the probe's own string came back unchanged, so the server does not interpret them):
+
+| Key | Content |
+| :-- | :-- |
+| `format_version` | the number `1`; any other value is an unsupported blob to the `SDK` |
+| `wrapped_cek` | a cipherstring: the content-encryption key, wrapped (section 22.6) |
+| `envelope` | standard base64 of a COSE_Encrypt0 message (section 22.6) |
+
+**Read**: a request is limited to a `data` of `MAX_CIPHER_DATA_LENGTH` characters
+(`VW1.38:src/api/core/ciphers.rs` `validate_content`).
+
+### 22.4 Detection
+
+A cipher is a blob cipher when its `data` is a JSON string whose top-level object has the key
+`format_version`. This is the rule of the server (`is_data_blob_encrypted`) and of the `SDK`
+(`try_parse_blob`, which also needs `wrapped_cek` and `envelope` to read). It replaces the
+provisional rule "`name` is `null` and `data` is not `null`" of #131: both agree on every cipher
+seen, but a damaged legacy cipher with a `null` name is not a blob.
+
+For `tyr` the check is made on the raw cipher object, after the skip rules of section 9.1
+(type 1, no organization, not trashed). A blob cipher is therefore **not** a damaged entry. A
+`data` that is not a string, or a string that is not JSON, or an object without `format_version`,
+is not a blob: the cipher is read by the legacy rules and, with its `name` missing, is dropped and
+counted (section 9.1).
+
+### 22.5 Writes on a blob cipher (observed)
+
+All on a personal login, with `lastKnownRevisionDate` as in section 21.6:
+
+| Request | Answer | Effect on the stored cipher |
+| :-- | :-- | :-- |
+| `POST /api/ciphers`, `data` a blob, no `name`, no `login` | `200` with the object of 22.3 | stored as a blob |
+| the same with a `name` and a `login` as well | `200`, the same | `name` and `login` ignored: the answer has `name` and `login` `null` |
+| `POST`, `data` without `format_version`, no `name` | `400` "The Name field is required." | nothing |
+| `POST`, `data` a blob, `type` 9 | `400` "Invalid type" | nothing |
+| `PUT /api/ciphers/<id>` with the blob again and a new `folderId` | `200`, blob object | the blob is kept, the folder moves |
+| `PUT /api/ciphers/<id>` with a `name` and a `login` and **no `data`** (the legacy body of section 21.2) | `200`, a legacy object | **the blob is gone**: the cipher is now a legacy cipher, its `data` key disappears, and what the blob held is lost |
+| `PUT /api/ciphers/<id>/partial` (folder, favorite) | `200`, blob object | the blob is kept |
+| `PUT /api/ciphers/<id>/delete`, then `/restore` | `200` (empty), then `200` blob object | the blob is kept, `deletedDate` set then cleared |
+| `DELETE /api/ciphers/<id>` | `200`, empty | deleted |
+
+So a legacy update is **not refused** by the server and destroys a blob. This is the one
+dangerous finding: the server does not guard it, so `tyr` must.
+
+**Read**: `VW1.38:src/api/core/ciphers.rs` `set_cipher_content` replaces the stored `data`, name,
+notes, fields and history with the legacy ones when the request has no blob, and with the blob and
+empty legacy columns when it has one.
+
+### 22.6 What is inside a blob (read, not verified)
+
+This section lets a later issue (#152) implement reading. It is taken from `SDK` at its pin
+(`crates/bitwarden-vault/src/cipher/blob/`, `crates/bitwarden-crypto/src/safe/data_envelope.rs`,
+`.../cose/mod.rs`, `.../keys/utils.rs`, `.../store/context.rs`). Nothing in it was verified by a
+known answer: the only vector the `SDK` has is a test constant, which is not copied here, and the
+probe's blob (section 22.8) was built from this reading by a script that also wrote the reading,
+so it proves nothing about the `SDK`. #152 makes vectors, and what it cannot confirm it reports.
+
+**Key layers.** The wrapping key is the item key (`key`, section 10.5) when the cipher has one,
+else the user key.
+
+1. `wrapped_cek` is a cipherstring that holds a fresh 32-byte AES-256-GCM key, the
+   content-encryption key (CEK), wrapped under the wrapping key. When the wrapping key is the
+   legacy 64-byte key of section 10.4 the string is type 2 (the `SDK` test constant is one) and
+   its plaintext is the `SDK`'s legacy-key serialization of the CEK. When the wrapping key is a
+   COSE key (a V2 account's user key), the string is type 7 and holds a COSE key.
+2. `envelope` is a COSE_Encrypt0 message (RFC 9052), untagged: `[protected, unprotected,
+   ciphertext]`.
+   - Protected header: algorithm 3 (AES-256-GCM, the `SDK` also accepts its private XAES-256-GCM
+     and a legacy XChaCha20-Poly1305 key); content type
+     `application/x.bitwarden.cbor-padded`; `kid` the CEK's key id, which must equal the `kid` of
+     the CEK's COSE key; private label `-80002` with the value 2 (object namespace "data
+     envelope"); private label `-80001` with the value 1 (content namespace "vault item"). A
+     reader must check both namespaces and reject any other.
+   - Unprotected header: label 5 (IV), the AES-GCM nonce.
+   - The associated data is the standard COSE `Enc_structure` for `"Encrypt0"`, the protected
+     bytes and an empty external AAD.
+3. The plaintext is CBOR, padded: the CBOR bytes, then padding to at least 64 bytes in total, each
+   padding byte holding the padding length (1 to 255, at least one byte). Reading removes the
+   number of bytes the last byte says.
+4. The CBOR is `{"version": "1", "content": {...}}`. Content of version 1, camel-case keys:
+   `name` (string), `notes` (string or null), `typeData` (an object whose `type` is `login`,
+   `card`, `identity`, `secureNote`, `sshKey`, `bankAccount`, `passport` or `driversLicense`, and
+   which holds that type's fields), `fields` and `passwordHistory` (absent when empty). For
+   `login`: `username`, `password`, `passwordRevisionDate`, `uris` (each `uri` and `match`),
+   `totp`, `autofillOnPageLoad`, `fido2Credentials`. **Every string in it is plain text**: no
+   cipherstring is nested in the blob, which is why a blob cipher has no per-field cipherstrings.
+
+**What it needs that `tyr` does not have.** AES-256-GCM, COSE and CBOR parsing, the COSE key
+encoding of the CEK, and, for a V2 account, a user key that is a COSE key: section 20.11 says what
+that key is for a V2 account was never determined, so **a V2 account's blob cannot be opened by
+anything in these contracts**. `tyr-crypto` has none of it, and the crate allow-lists of the
+threat model do not cover a CBOR or COSE dependency. The attachments and `localData` of a cipher
+are not in the blob (read).
+
+### 22.7 What `tyr` does
+
+Decided with the maintainer on 2026-12-21 (#148), for `v0.3.0`:
+
+- **Reader and version 3 cache (#131, #134)**: a blob cipher is kept exactly as the server sent it
+  like every cipher, left out of the read view (`item list`, `item get`, ...), counted on its own,
+  apart from damaged entries, and reported by `vault sync` with its own warning (the count only).
+  The detection rule is section 22.4. `v0.2.x` and earlier readers see such a cipher as a dropped
+  entry (a `null` name, section 9.1), counted as damaged; nothing else breaks (read, not run:
+  `tyr` cannot sign in to `1.38.0`, section 15.2 item 1).
+- **Writes (#132)**: a blob cipher is never rewritten by `tyr`. Update, move and anything else
+  that sends a body to `PUT /api/ciphers/<id>` are refused before any request, with a clear error,
+  because the server would turn it into a legacy cipher and lose its content (section 22.5). A
+  cipher that `tyr` cannot read is, for writes, the same as one in an unknown format. The
+  requests that carry no cipher body (trash, restore, purge, sections 21.13) leave the blob intact
+  and may be allowed for a blob cipher, but #132 owns whether they are offered for an item the user
+  cannot see in a list. Creates keep the legacy field shape (section 21.2): observed, a legacy
+  create (the body of section 17.5, `key` `null`) is `200` on `1.38.0` for the same account that
+  stored the blobs, and it is read that the server needs nothing else (`validate_content` asks a
+  `name` unless `data` is a blob).
+- **Reading blob ciphers** is not part of this spike: #152 (new cryptography, the user key of a V2
+  account) owns it, and it depends on this section and on #131.
+
+### 22.8 How this section was observed
+
+One Python probe, written for the spike, not committed and destroyed on 2026-12-21 with its
+container. It ran `vaultwarden/server:1.38.0` with signups open, no mail, the sign-in rate limit
+relaxed and the data on a memory file system, on `127.0.0.1`, and made everything through the API
+with made-up values: one account (PBKDF2), one folder, about ten ciphers.
+
+Two facts about reaching it, which explain the failures of section 15.2 items 1 and 2:
+
+- **Registration** (item 2, now isolated): the flat body of section 17.1 is refused with `400` "PublicKey
+  and WrappedPrivateKey not found in RequestModel". The same body with
+  `keys: {publicKey, encryptedPrivateKey}` is `200`: `publicKey` the standard base64 of an RSA
+  public key in SPKI DER, `encryptedPrivateKey` a type 2 cipherstring (under the user key) of the
+  PKCS#8 DER private key, which the server stored without checking. The old flat shape needs no
+  other change. So the seeder (#147) needs an RSA key pair; section 17.1's "keys are optional" holds on
+  `1.37.5` only.
+- **Sign-in** (item 1): a password grant with `Bitwarden-Client-Name: cli` and
+  `Bitwarden-Client-Version: 2026.11.0` is `200`, and `/sync` then answers as in section 9, with
+  the extra `accountKeys` in `profile`.
+
+The blob that the probe sent was built by a script from the reading of section 22.6 (an AES-GCM
+COSE_Encrypt0 over padded CBOR, a `wrapped_cek` of type 2 under a random key) so that its
+structure is realistic; the server does not open it, and no claim about the `SDK` rests on it.
+
+Not observed: a V2 account, a blob written by an official client, an organization blob, a blob in
+a collection, and any error other than the `400` rows of section 22.5.
+
+### 22.9 What the later issues need
+
+- **#131 and #134 (cache)**: 22.4 for the rule, 22.7 for what is kept and shown; the cipher
+  object has one more key (`data`) than section 9 lists, which the "kept exactly as sent" cache
+  preserves. A tolerated shape: `login: null` is the normal blob case, so the "damaged" count must
+  not include it.
+- **#132 (update)**: refuse a body-sending write to a blob cipher (22.5, 22.7); the table of
+  section 21.4 must not be run on a blob cipher object, whose `name` is `null`.
+- **#152 (reading)**: 22.6, plus a vector made from an independent writer, and an answer for the
+  V2 user key (section 20.11).
+- **#146 and #147**: the causes of 22.8.
+
+Sources: `VW1.38:src/api/core/ciphers.rs`, `VW1.38:src/db/models/cipher.rs`,
+`VW1.38:src/api/core/accounts.rs` (registration keys),
+`SDK:crates/bitwarden-vault/src/cipher/blob/{mod,sealed,encryption,v1}.rs`,
+`SDK:crates/bitwarden-vault/src/cipher/cipher_client/mod.rs`,
+`SDK:crates/bitwarden-core/src/key_management/security_state.rs`,
+`SDK:crates/bitwarden-crypto/src/safe/data_envelope.rs`,
+`SDK:crates/bitwarden-crypto/src/cose/mod.rs`, `SDK:crates/bitwarden-crypto/src/keys/utils.rs`,
+`SDK:crates/bitwarden-crypto/src/store/context.rs`.
