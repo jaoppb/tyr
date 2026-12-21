@@ -6,10 +6,11 @@ use hkdf::Hkdf;
 use pbkdf2::pbkdf2_hmac;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tyr_cipherstring::CipherString;
+use tyr_cipherstring::{CipherString, IV_LEN};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::decrypt::{DecryptError, KeyLengthError, decrypt};
+use crate::encrypt::encrypt;
 use crate::kdf::{Kdf, KdfError, Params};
 use crate::secret::{Plaintext, SecretString};
 
@@ -157,6 +158,17 @@ fn decrypt_field(key: &[u8; PAIR], cipherstring: &CipherString) -> Result<Plaint
     decrypt(encryption, mac, cipherstring)
 }
 
+/// Encrypt under a 64-byte key pair: encryption key then MAC key.
+fn encrypt_field(key: &[u8; PAIR], plaintext: &[u8], iv: &[u8; IV_LEN]) -> CipherString {
+    let (Ok(encryption), Ok(mac)) = (
+        <&[u8; HALF]>::try_from(&key[..HALF]),
+        <&[u8; HALF]>::try_from(&key[HALF..]),
+    ) else {
+        unreachable!("a 64-byte key splits into two 32-byte halves")
+    };
+    encrypt(encryption, mac, iv, plaintext)
+}
+
 impl StretchedMasterKey {
     /// Unwrap the protected user key (section 10.4).
     ///
@@ -176,6 +188,20 @@ impl UserKey {
         unwrap_pair(self.bytes(), wrapped).map(ItemKey)
     }
 
+    /// Wrap an item key under this key (section 21.14). The caller supplies the 16 IV bytes,
+    /// fresh for this wrap.
+    #[must_use]
+    pub fn wrap_item_key(&self, item_key: &ItemKey, iv: &[u8; IV_LEN]) -> CipherString {
+        encrypt_field(self.bytes(), item_key.bytes(), iv)
+    }
+
+    /// Encrypt a field directly under the user key, such as a folder name (section 21.14). The
+    /// caller supplies the 16 IV bytes, fresh for this field.
+    #[must_use]
+    pub fn encrypt_field(&self, plaintext: &[u8], iv: &[u8; IV_LEN]) -> CipherString {
+        encrypt_field(self.bytes(), plaintext, iv)
+    }
+
     /// Decrypt a field encrypted directly under the user key, such as a folder name.
     ///
     /// # Errors
@@ -186,6 +212,13 @@ impl UserKey {
 }
 
 impl ItemKey {
+    /// Encrypt a field of the cipher this item key belongs to (section 21.14). The caller
+    /// supplies the 16 IV bytes, fresh for this field.
+    #[must_use]
+    pub fn encrypt_field(&self, plaintext: &[u8], iv: &[u8; IV_LEN]) -> CipherString {
+        encrypt_field(self.bytes(), plaintext, iv)
+    }
+
     /// Decrypt a field of the cipher this item key belongs to.
     ///
     /// # Errors

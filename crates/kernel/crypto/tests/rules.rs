@@ -278,3 +278,25 @@ fn the_email_is_trimmed_and_lowercased_before_derivation() {
 fn the_hex_helper_decodes() {
     assert_eq!(hex("00ff10"), vec![0, 255, 16]);
 }
+
+/// The cipherstring of `BAD_PADDING_UNDER_PBKDF2_USER_KEY` in
+/// `crates/keyring/app/tests/support/mod.rs`, used there to make an item key fail with an invalid
+/// padding.
+const BAD_PADDING_UNDER_PBKDF2_USER_KEY: &str = "2.wMHCw8TFxsfIycrLzM3Ozw==|K8C8K+18bzFpmZKuM7Vtiw==|dKCC5bQ2IH8TII3TnSnOd6zybcZPtm5fgd52s8UWT4s=";
+
+#[test]
+fn a_valid_mac_with_an_invalid_pkcs7_block_under_the_vector_user_key() {
+    let folder = case("field_decrypt_user_key_folder_name_pbkdf2");
+    let user = UserKey::from_bytes(&pair(
+        input(&folder, "encryption_key_hex"),
+        input(&folder, "mac_key_hex"),
+    ))
+    .expect("key");
+    let cipherstring: CipherString = BAD_PADDING_UNDER_PBKDF2_USER_KEY
+        .parse()
+        .expect("well formed");
+    assert_eq!(
+        user.unwrap_item_key(&cipherstring).err(),
+        Some(DecryptError::InvalidPadding)
+    );
+}

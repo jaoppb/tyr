@@ -198,3 +198,47 @@ fn every_vector_case_passes() {
     }
     assert_eq!(all.len(), CASES, "update CASES and handle the new vectors");
 }
+
+/// The encrypt direction of the 22 `_encrypt_` cases (11 per KDF account: five under the user key,
+/// five under an item key and one item key wrap): the fixed IV and the
+/// key of the case reproduce the cipherstring byte for byte.
+#[test]
+fn every_encrypt_vector_reproduces_its_cipherstring() {
+    let mut ran = 0;
+    for case in cases() {
+        let name = case["name"].as_str().expect("name");
+        if !name.contains("_encrypt_") {
+            continue;
+        }
+        let key_bytes = pair(
+            input(&case, "encryption_key_hex"),
+            input(&case, "mac_key_hex"),
+        );
+        let iv: [u8; 16] = hex(input(&case, "iv_hex")).try_into().expect("16-byte IV");
+        let expected = input(&case, "cipherstring");
+        let produced = if name.starts_with("field_decrypt_user_key_") {
+            let key = UserKey::from_bytes(&key_bytes).expect("key");
+            let plaintext = case["expected"]["plaintext_utf8"].as_str().expect(name);
+            key.encrypt_field(plaintext.as_bytes(), &iv)
+        } else if name.starts_with("field_decrypt_item_key_") {
+            let key = ItemKey::from_bytes(&key_bytes).expect("key");
+            let plaintext = case["expected"]["plaintext_utf8"].as_str().expect(name);
+            key.encrypt_field(plaintext.as_bytes(), &iv)
+        } else if name.starts_with("item_key_unwrap_encrypt_fixed_") {
+            let key = UserKey::from_bytes(&key_bytes).expect("key");
+            let item = ItemKey::from_bytes(&pair(
+                case["expected"]["item_encryption_key_hex"]
+                    .as_str()
+                    .expect(name),
+                case["expected"]["item_mac_key_hex"].as_str().expect(name),
+            ))
+            .expect("key");
+            key.wrap_item_key(&item, &iv)
+        } else {
+            panic!("encrypt vector {name} is not handled by this test");
+        };
+        assert_eq!(produced.to_wire(), expected, "{name}");
+        ran += 1;
+    }
+    assert_eq!(ran, 22, "11 encrypt cases per KDF account");
+}
