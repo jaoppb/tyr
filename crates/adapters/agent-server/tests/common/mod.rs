@@ -65,6 +65,11 @@ pub fn keyring_at(secs: u64, unix: Option<u64>) -> Keyring {
     keyring_with(secs).with_wall_clock(FixedWall::at(unix))
 }
 
+/// A keyring that draws its random bytes from `random`.
+pub fn keyring_drawing(secs: u64, random: Arc<vectors::ScriptedRandom>) -> Keyring {
+    keyring_with(secs).with_random_source(random)
+}
+
 pub fn keyring() -> Keyring {
     keyring_with(15 * 60)
 }
@@ -197,6 +202,10 @@ pub fn hash_line(account: &Account) -> String {
 
 pub fn totp_line(item_key: Option<&str>, secret: &str) -> String {
     json!({"id": 7, "type": "totp", "item_key": item_key, "secret": secret}).to_string()
+}
+
+pub fn encrypt_line(groups: &Value) -> String {
+    json!({"id": 9, "type": "encrypt", "groups": groups}).to_string()
 }
 
 pub fn decrypt_line(groups: &Value) -> String {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::framing::{LineBuffer, LineTooLong};
-use crate::message::{Id, decode_secret};
+use crate::message::{Id, counted, decode_secret};
 use crate::secret::{SecretBytes, SecretText};
 
 /// Stable error codes (`ipc-contract.md` section 7).
@@ -123,6 +123,58 @@ pub struct MatchUriOk {
     pub groups: Vec<MatchAnswer>,
 }
 
+/// One result of an `encrypt` answer.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CipherAnswer {
+    /// The type 2 cipherstring of the value.
+    Cipher(String),
+    /// The value was not encrypted.
+    Error(ErrorBody),
+}
+
+impl fmt::Debug for CipherAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cipher(_) => f.write_str("Cipher"),
+            Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
+        }
+    }
+}
+
+/// The answer for one group of `encrypt`. `Debug` shows counts only: cipherstrings are SECRET
+/// (`TM-LEAK-1`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct EncryptGroupAnswer {
+    /// The new item key wrapped under the user key; present only when the agent made one.
+    pub item_key: Option<String>,
+    /// One result per value, in request order.
+    pub results: Vec<CipherAnswer>,
+}
+
+impl fmt::Debug for EncryptGroupAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptGroupAnswer")
+            .field("has_item_key", &self.item_key.is_some())
+            .field("results", &self.results.len())
+            .finish()
+    }
+}
+
+/// The `ok` payload of `encrypt`: one entry per request group, in order.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EncryptOk {
+    /// The groups.
+    pub groups: Vec<EncryptGroupAnswer>,
+}
+
+impl fmt::Debug for EncryptOk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptOk")
+            .field("groups", &self.groups.len())
+            .finish()
+    }
+}
+
 /// The `ok` payload of a response.
 pub enum Payload {
     /// `{}`: `unlock` and `lock`.
@@ -139,6 +191,8 @@ pub enum Payload {
     Totp(TotpOk),
     /// The `match-uri` answer.
     MatchUri(MatchUriOk),
+    /// The `encrypt` answer.
+    Encrypt(EncryptOk),
 }
 
 impl fmt::Debug for Payload {
@@ -151,6 +205,7 @@ impl fmt::Debug for Payload {
             Self::Decrypt(_) => "Decrypt",
             Self::Totp(_) => "Totp",
             Self::MatchUri(_) => "MatchUri",
+            Self::Encrypt(_) => "Encrypt",
         })
     }
 }
@@ -200,6 +255,44 @@ fn json<W: Write, T: Serialize + ?Sized>(writer: &mut W, value: &T) -> io::Resul
     serde_json::to_writer(writer, value).map_err(io::Error::from)
 }
 
+fn write_encrypt_result<W: Write>(writer: &mut W, result: &CipherAnswer) -> io::Result<()> {
+    match result {
+        CipherAnswer::Cipher(cipher) => {
+            writer.write_all(b"{\"cipher\":")?;
+            json(writer, cipher)?;
+        }
+        CipherAnswer::Error(body) => {
+            writer.write_all(b"{\"error\":")?;
+            json(writer, body)?;
+        }
+    }
+    writer.write_all(b"}")
+}
+
+fn write_encrypt_ok<W: Write>(writer: &mut W, answer: &EncryptOk) -> io::Result<()> {
+    writer.write_all(b"{\"groups\":[")?;
+    for (index, group) in answer.groups.iter().enumerate() {
+        if index > 0 {
+            writer.write_all(b",")?;
+        }
+        writer.write_all(b"{")?;
+        if let Some(key) = &group.item_key {
+            writer.write_all(b"\"item_key\":")?;
+            json(writer, key)?;
+            writer.write_all(b",")?;
+        }
+        writer.write_all(b"\"results\":[")?;
+        for (position, result) in group.results.iter().enumerate() {
+            if position > 0 {
+                writer.write_all(b",")?;
+            }
+            write_encrypt_result(writer, result)?;
+        }
+        writer.write_all(b"]}")?;
+    }
+    writer.write_all(b"]}")
+}
+
 fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
     match payload {
         Payload::Empty => line.write_all(b"{}"),
@@ -211,6 +304,7 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
             line.write_all(b"\"}")
         }
         Payload::MatchUri(answer) => json(line, answer),
+        Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
         Payload::Totp(totp) => {
             // The code is digits or characters of the Steam alphabet: no JSON escaping needed.
             line.write_all(b"{\"code\":\"")?;
@@ -281,6 +375,78 @@ pub fn encode_response(response: &Response) -> Result<LineBuffer, LineTooLong> {
     Ok(line)
 }
 
+/// The value of an `encrypt` group, as far as the size of its answer goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncryptItemShape {
+    /// The plaintext length in bytes.
+    pub plaintext_len: usize,
+    /// Whether the value is marked as a TOTP secret (it may be refused instead of encrypted).
+    pub totp: bool,
+}
+
+/// A group of an `encrypt` request, as far as the size of its answer goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptGroupShape {
+    /// Whether the group asks for a new item key, returned wrapped.
+    pub new_item_key: bool,
+    /// The values.
+    pub items: Vec<EncryptItemShape>,
+}
+
+/// The fixed message of a refused TOTP secret.
+const UNSUPPORTED_TOTP_MESSAGE: &str = "unsupported TOTP secret";
+
+/// Length of a type 2 cipherstring of a ciphertext of `ciphertext_len` bytes: `2.`, the 16-byte
+/// IV, the ciphertext and the 32-byte MAC, each in padded base64.
+const fn cipherstring_len(ciphertext_len: usize) -> usize {
+    2 + 24 + 1 + ciphertext_len.div_ceil(3) * 4 + 1 + 44
+}
+
+/// The exact length of the `ok` line the agent writes for an `encrypt` request of this shape.
+///
+/// Newline included, when every value is encrypted. A TOTP value counts as the larger of its
+/// cipherstring and its refusal. The length follows from the plaintext lengths alone: the
+/// ciphertext is `16 * (n / 16 + 1)` bytes and a wrapped item key has 80.
+#[must_use]
+pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
+    let placeholder = |len: usize| "x".repeat(len);
+    let refusal = CipherAnswer::Error(ErrorBody {
+        code: ErrorCode::Unsupported,
+        message: UNSUPPORTED_TOTP_MESSAGE.to_owned(),
+    });
+    let refusal_len = counted(|counter| write_encrypt_result(counter, &refusal));
+    let answer = EncryptOk {
+        groups: groups
+            .iter()
+            .map(|group| EncryptGroupAnswer {
+                item_key: group
+                    .new_item_key
+                    .then(|| placeholder(cipherstring_len(80))),
+                results: group
+                    .items
+                    .iter()
+                    .map(|item| {
+                        let len = cipherstring_len((item.plaintext_len / 16 + 1) * 16);
+                        // `{"cipher":"` and `"}` are 13 bytes around the cipherstring.
+                        if item.totp && refusal_len > len + 13 {
+                            refusal.clone()
+                        } else {
+                            CipherAnswer::Cipher(placeholder(len))
+                        }
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    counted(|counter| {
+        counter.write_all(b"{\"id\":")?;
+        json(counter, id)?;
+        counter.write_all(b",\"ok\":")?;
+        write_encrypt_ok(counter, &answer)?;
+        counter.write_all(b"}\n")
+    })
+}
+
 /// A response line that does not follow the contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the response is not a valid protocol response")]
@@ -303,6 +469,8 @@ pub enum Expect {
     Totp,
     /// The `match-uri` answer.
     MatchUri,
+    /// The `encrypt` answer.
+    Encrypt,
 }
 
 #[derive(Deserialize)]
@@ -353,6 +521,42 @@ struct DecryptWire<'a> {
     groups: Vec<GroupWire<'a>>,
 }
 
+#[derive(Deserialize)]
+struct CipherWire {
+    cipher: Option<String>,
+    error: Option<ErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct EncryptGroupWire {
+    item_key: Option<String>,
+    results: Vec<CipherWire>,
+}
+
+#[derive(Deserialize)]
+struct EncryptOkWire {
+    groups: Vec<EncryptGroupWire>,
+}
+
+fn decode_encrypt(wire: EncryptOkWire) -> Result<EncryptOk, MalformedResponse> {
+    let mut groups = Vec::with_capacity(wire.groups.len());
+    for group in wire.groups {
+        let mut results = Vec::with_capacity(group.results.len());
+        for result in group.results {
+            results.push(match (result.cipher, result.error) {
+                (Some(cipher), None) => CipherAnswer::Cipher(cipher),
+                (None, Some(error)) => CipherAnswer::Error(error),
+                _ => return Err(MalformedResponse),
+            });
+        }
+        groups.push(EncryptGroupAnswer {
+            item_key: group.item_key,
+            results,
+        });
+    }
+    Ok(EncryptOk { groups })
+}
+
 fn payload<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, MalformedResponse> {
     serde_json::from_slice::<Ok<T>>(line)
         .map(|wrapper| wrapper.ok)
@@ -400,6 +604,7 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
             Expect::MatchUri => Payload::MatchUri(payload(line)?),
+            Expect::Encrypt => Payload::Encrypt(decode_encrypt(payload(line)?)?),
             Expect::Totp => {
                 let wire: TotpWire<'_> = payload(line)?;
                 // A step is at least a second and the remainder runs from the step down to 1.

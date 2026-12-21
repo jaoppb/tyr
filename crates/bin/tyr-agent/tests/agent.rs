@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use tyr_ipc::{
-    Expect, Id, KdfSpec, LockState, Outcome, Payload, Request, RequestKind, SecretBytes,
-    decode_response, encode_request, encode_totp, encode_unlock,
+    CipherAnswer, DecryptGroup, EncryptGroupRef, EncryptItemRef, Expect, Id, ItemAnswer, KdfSpec,
+    LockState, Outcome, Payload, Request, RequestKind, SecretBytes, decode_response,
+    encode_decrypt, encode_encrypt, encode_request, encode_totp, encode_unlock,
 };
 
 #[path = "../../../keyring/app/tests/support/mod.rs"]
@@ -229,7 +230,7 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
     let Outcome::Ok(Payload::Hello(hello)) = session.answer(&hello, Expect::Hello) else {
         panic!("not a hello answer")
     };
-    assert_eq!(hello.capabilities, ["totp", "uri-match"]);
+    assert_eq!(hello.capabilities, ["totp", "uri-match", "encrypt"]);
 
     let password = SecretBytes::new(account.password.clone().into_bytes());
     let line = session.next(|id| {
@@ -289,6 +290,112 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
         account.wrapped_item_key.as_str(),
         account.password.as_str(),
     ] {
+        assert!(!log.contains(secret), "the log holds {secret}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn encrypt_over_the_real_agent_uses_the_os_source_and_the_logs_hold_no_plaintext_or_cipherstring() {
+    let account = vectors::pbkdf2();
+    let vectors::Kdf::Pbkdf2 { iterations } = account.kdf else {
+        panic!("not pbkdf2")
+    };
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let child = Command::new(env!("CARGO_BIN_EXE_tyr-agent"))
+        .env("TYR_AGENT_SOCK", &sock)
+        .env("TYR_LOG", "trace")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&sock);
+
+    let mut session = Session::open(&sock);
+    let password = SecretBytes::new(account.password.clone().into_bytes());
+    let line = session.next(|id| {
+        encode_unlock(
+            &id,
+            &password,
+            KdfSpec::Pbkdf2 { iterations },
+            &account.email,
+            &account.protected_key,
+        )
+        .unwrap()
+    });
+    assert!(matches!(
+        session.answer(&line, Expect::Empty),
+        Outcome::Ok(Payload::Empty)
+    ));
+
+    // The same plaintext twice, in one request and in another: four cipherstrings, all different.
+    let plain = "an example value for the log check";
+    let item = EncryptItemRef {
+        value: plain.as_bytes(),
+        totp: false,
+    };
+    let group = || EncryptGroupRef {
+        item_key: None,
+        new_item_key: false,
+        items: vec![item, item],
+    };
+    let mut ciphers: Vec<String> = Vec::new();
+    for _ in 0..2 {
+        let line = session.next(|id| encode_encrypt(&id, &[group()]).unwrap());
+        let Outcome::Ok(Payload::Encrypt(answer)) = session.answer(&line, Expect::Encrypt) else {
+            panic!("not an encrypt answer")
+        };
+        for result in &answer.groups[0].results {
+            let CipherAnswer::Cipher(text) = result else {
+                panic!("an error result")
+            };
+            ciphers.push(text.clone());
+        }
+    }
+    let mut distinct = ciphers.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 4, "a fresh IV for every value");
+
+    // Each one decrypts to the plaintext through `decrypt`.
+    let line = session.next(|id| {
+        encode_decrypt(
+            &id,
+            &[DecryptGroup {
+                item_key: None,
+                items: ciphers.clone(),
+            }],
+        )
+        .unwrap()
+    });
+    let Outcome::Ok(Payload::Decrypt(back)) = session.answer(&line, Expect::Decrypt) else {
+        panic!("not a decrypt answer")
+    };
+    for result in &back.groups[0].results {
+        let ItemAnswer::Value(value) = result else {
+            panic!("an error result")
+        };
+        assert_eq!(value.expose_bytes(), plain.as_bytes());
+    }
+
+    let kill = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        log.contains("listening"),
+        "the agent logged at trace: {log}"
+    );
+    for secret in ciphers
+        .iter()
+        .map(String::as_str)
+        .chain([plain, "YW4gZXhhbXBsZSB2YWx1ZQ"])
+    {
         assert!(!log.contains(secret), "the log holds {secret}: {log}");
     }
     fs::remove_dir_all(dir).unwrap();
