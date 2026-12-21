@@ -2148,9 +2148,9 @@ Two facts about reaching it, which explain the failures of section 15.2 items 1 
   and WrappedPrivateKey not found in RequestModel". The same body with
   `keys: {publicKey, encryptedPrivateKey}` is `200`: `publicKey` the standard base64 of an RSA
   public key in SPKI DER, `encryptedPrivateKey` a type 2 cipherstring (under the user key) of the
-  PKCS#8 DER private key, which the server stored without checking. The old flat shape needs no
-  other change. So the seeder (#147) needs an RSA key pair; section 17.1's "keys are optional" holds on
-  `1.37.5` only.
+  PKCS#8 DER private key (a real 2048-bit pair was sent; whether the server checks them was not
+  tried). The flat shape needs no other change. So the seeder (#147) needs a key pair, and
+  section 17.1's "keys are optional" holds on `1.37.5` only.
 - **Sign-in** (item 1): a password grant with `Bitwarden-Client-Name: cli` and
   `Bitwarden-Client-Version: 2026.11.0` is `200`, and `/sync` then answers as in section 9, with
   the extra `accountKeys` in `profile`.
