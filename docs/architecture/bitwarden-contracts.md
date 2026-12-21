@@ -14,8 +14,9 @@ two target servers:
   the pins and observed on both regions on 2026-12-19 (#110). Section 20 states what is observed
   and what is only read.
 
-The pins of section 2 were last moved on 2026-12-17 (#103), and the document was re-verified
-against them that day; section 15.1 says how. The observations keep the dates they were made on.
+The pins of section 2 were last moved on 2026-12-17 (#103). The document was re-verified against
+them on 2026-12-21 (#129): section 15.2 says how, and why `VW` did not move. The observations keep
+the dates they were made on.
 
 `v0.1.0` calls: prelogin, the identity token endpoint (password grant with a TOTP second factor,
 and refresh), and `/sync` for read and list. It decrypts the user key, the item keys and the
@@ -52,6 +53,10 @@ One pin per repository, fixed for the whole document:
 | `CL` | `bitwarden/clients` | `web-v2026.11.5` | `d1b0353cbc60759b0638baaf8b37241b436d3a7f` | GPL-3.0 parts |
 | `SDK` | `bitwarden/sdk-internal` | `rust-v4.0.0` | `b865d1db0025d9d12bea871a3a131c05aaeed205` | GPL-3.0 option |
 | `BW` | `bitwarden/server` | `v2026.11.4` | `36b47626c1d3924dc2f5a406aa2883f04359b94d` | AGPL-3.0 |
+
+On 2026-12-21 (#129) `CL`, `SDK` and `BW` were still the newest releases of their repositories.
+`VW` has a newer one, `1.38.0` (2026-12-20), which the pin did not take: it needs changes in `tyr`
+and in the test seeder first (section 15.2).
 
 The pinned `VW` tag matches the server image used for verification. The pinned `CL` tag is a
 newer web release than the web vault bundled in that image (`2026.10.1`); the document
@@ -520,7 +525,8 @@ How they were produced:
 Every secret in the vectors file belongs to a destroyed throwaway account.
 
 The vectors belong to the `VW` pin: they are regenerated when it moves (section 15). The pin bump
-of 2026-12-17 left `VW` at `1.37.5`, so the file is the one generated on 2026-12-12.
+of 2026-12-17 and the one of 2026-12-21 left `VW` at `1.37.5`, so the file is the one generated
+on 2026-12-12.
 
 Cases (per KDF unless noted): master key; master password hash; stretched master key; user-key
 unwrap; field decryption under the user key (a folder name); item-key unwrap; field decryption
@@ -547,28 +553,28 @@ Not contracts; constraints to respect when writes are specified:
 ## 15. Drift-sensitive values and the pin-bump rule
 
 Every value below was taken from a reference at its pin, or observed on `1.37.5`. The `Verified`
-column is the date of the last check against the pins of section 2 (section 15.1).
+column is the date of the last check against the pins of section 2 (sections 15.1 and 15.2).
 The rows of section 20 were read at the pins and observed on bitwarden.com on the date shown;
 "(read)" marks a row that was not observed. The live contract test does not exercise them.
 
 | Value | Where it matters | Citation | Verified |
 | :-- | :-- | :-- | :-- |
-| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-17 |
-| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-17 |
-| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-17 |
-| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-17 |
-| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-17 |
-| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-17 |
-| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-17 |
-| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-17 |
-| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-17 |
-| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-17 |
-| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-17 |
-| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-17 |
-| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-17 |
-| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-17 |
-| URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-17 |
-| `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-17 |
+| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-21 |
+| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-21 |
+| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-21 |
+| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-21 |
+| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-21 |
+| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-21 |
+| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-21 |
+| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-21 |
+| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-21 |
+| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-21 |
+| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-21 |
+| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-21 |
+| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-21 |
+| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-21 |
+| URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-21 |
+| `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-21 |
 | bitwarden.com hosts per region | section 20.1 | `CL:libs/common/src/platform/services/default-environment.service.ts` | 2026-12-19 |
 | `Bitwarden-Client-Version` required on the password grant; the floor `2026.10.1` (desktop `2026.10.2`) for the newer key format | section 20.2 | `BW:src/Identity/IdentityServer/RequestValidators/ClientVersionValidator.cs`, `BW:src/Core/KeyManagement/Constants.cs` | 2026-12-19 |
 | Order of the sign-in checks (password, version, second factor, device) | sections 20.2, 20.6 | `BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs` | 2026-12-19 |
@@ -619,6 +625,62 @@ and `SDK:` citation refers to the commit it was first read at.
   token) keep their dates. They were made on the same server image.
 
 No drift was found, and no contract changed.
+
+### 15.2 Verification at the current pins (2026-12-21, #129)
+
+No pin moved. `CL` (`web-v2026.11.5`), `SDK` (`rust-v4.0.0`) and `BW` (`v2026.11.4`) were still
+the newest releases of their repositories, so every `CL:`, `SDK:` and `BW:` citation refers to the
+commit it was first read at, and the paths cited from them are unchanged. Every row of the table
+of section 15 outside section 20 carries the new date; the rows of section 20 keep theirs and
+their "(read)" marks (#129 does not repeat the bitwarden.com observations).
+
+**`VW` stays at `1.37.5`.** The newest release is `1.38.0` (2026-12-20, commit
+`d9c15a57f626348db121e48341e2a4c6b56b5547`), 70 commits and 194 files after the pin. The bump was
+tried first and not taken, which the decision of #129 provides for when drift would change code.
+
+- **Changed cited paths, re-read.** Ten of the 14 cited `VW` paths changed: `accounts.rs`,
+  `ciphers.rs`, `authenticator.rs`, `identity.rs`, `api/mod.rs`, `auth.rs`, `config.rs`,
+  `cipher.rs`, `device.rs` and `two_factor.rs`. The four others (`folders.rs`, `folder.rs`,
+  `ratelimit.rs`, and the `auth/two_factor.rs` path) are not in the file list of the comparison.
+  The changes to `authenticator.rs`, `two_factor.rs` and `api/mod.rs` do not touch sections 7.1,
+  7.2 or 17.3 (a refactor, the validation of a protected action, and a KDF upgrade done while a
+  password is validated). The match number of a URI is still a number or `null` on the wire
+  (sections 9 and 19.1), now in a moved block of `cipher.rs`.
+- **Live run.** `just acceptance` against `vaultwarden/server:1.38.0` failed at the first step,
+  the seeder's `POST /identity/accounts/register/finish`, which answered `400`. The seeder
+  (`tests/live/seed.py`) sends what section 17.1 documents; the cause was not isolated, since the
+  scenario needs a code change in `tyr` anyway (next point).
+
+Drift found, that would change `tyr`'s code or the test seeder. None of it is fixed here; each
+item is for a follow-up issue the maintainer files:
+
+1. **Version header on the password grant.** `1.38.0` answers `400`, `version_header_missing`, to
+   a password grant without `Bitwarden-Client-Version`, after the password check, and applies the
+   floor `2026.10.1` (desktop `2026.10.2`) to an account in the newer key format, as the
+   bitwarden.com server does (section 20.2). `tyr` sends no such header, so sign-in fails.
+   Section 4 ("no client name or version header is needed") holds on `1.37.5` only.
+2. **Registration.** `register/finish` rejects the seeder's request (`400`, cause not isolated).
+   The diff adds checks on the shape and on the minimum length of key strings, and a
+   registration of the newer key format with its signature key pair; the PBKDF2 minimum is now
+   the server's `CLIENT_KDF_ITER` setting (default 600000) instead of 100000. Sections 17.1 and
+   17.2 need a new reading, and the seeder a change.
+3. **Optional `encryptedFor`.** A cipher create no longer requires it (it is rejected only when
+   it names another user): section 17.5 says it is required.
+4. **A cipher the server stores as one encrypted blob.** `1.38.0` can return a cipher whose
+   `data` holds the whole content and whose `name` is `null`. `tyr`'s reader expects the
+   structured fields (not tried against such an item); the version 3 cache and the write path
+   (#131, #134) should know about it before they keep "every cipher as the server sent it".
+5. **`userDecryption` in `/sync`** is built by a shared function and its `masterPasswordUnlock` gains
+   `containedKeyId`. Additive: `tyr` ignores unknown fields.
+
+- **Vectors.** `vectors.json` is unchanged, because `VW` did not move (the pin-bump rule above);
+  its tests were run again and pass.
+- **Not repeated.** As in section 15.1, the observations made by hand keep their dates.
+
+The pin of `VW` moves in the pull request that fixes items 1 and 2 (and 4, if the cache must
+read such an item first): then the vectors are regenerated on `1.38.0` and the image of
+`just acceptance` and of `Live Contract` follows `references.json`. The two-day box of #129 for
+regenerating the vectors was not started.
 
 ## 16. Document the protocol first
 
