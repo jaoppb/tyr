@@ -5,6 +5,7 @@ members = [
     "crates/kernel/crypto",
     "crates/kernel/otp",
     "crates/kernel/uri-match",
+    "crates/adapters/random",
     "crates/adapters/ipc",
     "crates/adapters/agent-server",
     "crates/adapters/agent-client",
@@ -46,6 +47,7 @@ hmac = { version = "=0.13.0", default-features = false }
 jsonschema = { version = "=0.66.1", default-features = false }
 libc = { version = "=0.2.191", default-features = false }
 psl = { version = "=2.1.280", default-features = false, features = ["helpers"] }
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
@@ -80,6 +82,7 @@ tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }
 tyr-otp = { path = "crates/kernel/otp" }
 tyr-prompt = { path = "crates/adapters/prompt" }
+tyr-random = { path = "crates/adapters/random" }
 tyr-store = { path = "crates/adapters/store" }
 tyr-uri-match = { path = "crates/kernel/uri-match" }
 tyr-vault = { path = "crates/vault/app" }

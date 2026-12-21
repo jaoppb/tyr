@@ -173,6 +173,15 @@ pub enum TotpError {
     Internal,
 }
 
+/// Why one value was not encrypted. The message is fixed and carries no data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum EncryptEntryError {
+    /// A value marked as a TOTP secret is not one of the forms of `bitwarden-contracts.md`
+    /// section 18.
+    #[error("unsupported TOTP secret")]
+    UnsupportedTotp,
+}
+
 /// The request needs the user key and the agent is locked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the agent is locked")]
@@ -398,6 +407,14 @@ mod tests {
         let mut custody = Custody::locked();
         custody.unlock(key(), None);
         assert_eq!(format!("{custody:?}"), "Custody { state: Unlocked, .. }");
+    }
+
+    #[test]
+    fn the_encrypt_entry_error_has_the_fixed_message_of_the_contract() {
+        assert_eq!(
+            EncryptEntryError::UnsupportedTotp.to_string(),
+            "unsupported TOTP secret"
+        );
     }
 
     #[test]

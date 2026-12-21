@@ -15,8 +15,8 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tyr_agent_client::{
-    Agent, ConnectError, DecryptGroup, ItemAnswer, KDF_TIMEOUT, Kdf, LockState, RequestError,
-    SecretBytes, TIMEOUT, Unavailable,
+    Agent, ConnectError, DecryptGroup, EncryptGroupRef, EncryptItemRef, ItemAnswer, KDF_TIMEOUT,
+    Kdf, LockState, RequestError, SecretBytes, TIMEOUT, Unavailable,
 };
 use tyr_ipc::{ErrorCode, MAX_LINE_BYTES};
 
@@ -60,10 +60,15 @@ impl Conn {
 
     /// Read the `hello` and answer it.
     async fn hello(&mut self, protocol: u32) {
+        self.hello_with(protocol, &[]).await;
+    }
+
+    /// Read the `hello` and answer it, announcing `capabilities`.
+    async fn hello_with(&mut self, protocol: u32, capabilities: &[&str]) {
         let request = self.request().await.expect("hello");
         assert_eq!(request["type"], "hello");
         self.send(&json!({"id": request["id"], "ok": {
-            "protocol": protocol, "build": "0.0.0", "capabilities": []}}))
+            "protocol": protocol, "build": "0.0.0", "capabilities": capabilities}}))
             .await;
     }
 }
@@ -604,4 +609,177 @@ async fn an_answer_with_the_wrong_shape_is_a_protocol_error() {
     assert!(matches!(error, RequestError::Protocol(_)), "{error}");
     agent.await.unwrap();
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn encrypt_group<'a>(
+    new_item_key: bool,
+    values: &'a [&'a [u8]],
+    totp: bool,
+) -> EncryptGroupRef<'a> {
+    EncryptGroupRef {
+        item_key: None,
+        new_item_key,
+        items: values
+            .iter()
+            .map(|value| EncryptItemRef { value, totp })
+            .collect(),
+    }
+}
+
+const CIPHER: &str = "2.EBESExQVFhcYGRobHB0eHw==|gBGT7DO0pbcs2JKuccNFYw==|a5b5AKuiDlouNZDYeBcFljErmcAzroWSIv/rL0kB9CA=";
+
+#[tokio::test]
+async fn encrypt_sends_the_values_as_base64_and_reads_the_answer() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello_with(1, &["encrypt"]).await;
+        let request = conn.request().await.unwrap();
+        assert_eq!(request["type"], "encrypt");
+        assert_eq!(
+            request["groups"],
+            json!([{"new_item_key": true, "items": [
+                {"value": "YQ=="}, {"value": "Yg==", "kind": "totp"}]}])
+        );
+        conn.send(&json!({"id": request["id"], "ok": {"groups": [{
+            "item_key": CIPHER,
+            "results": [{"cipher": CIPHER},
+                {"error": {"code": "unsupported", "message": "unsupported TOTP secret"}}]}]}}))
+            .await;
+    });
+    let mut agent_handle = connect(&dir).await;
+    assert!(agent_handle.supports_encrypt());
+    let group = EncryptGroupRef {
+        item_key: None,
+        new_item_key: true,
+        items: vec![
+            EncryptItemRef {
+                value: b"a",
+                totp: false,
+            },
+            EncryptItemRef {
+                value: b"b",
+                totp: true,
+            },
+        ],
+    };
+    let answer = agent_handle.encrypt(&[group]).await.unwrap();
+    assert_eq!(answer.groups[0].item_key.as_deref(), Some(CIPHER));
+    assert_eq!(answer.groups[0].results.len(), 2);
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_without_the_capability_is_not_sent_the_request() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(1).await;
+        assert!(
+            conn.request().await.is_none(),
+            "nothing was sent; the client hung up"
+        );
+    });
+    let mut handle = connect(&dir).await;
+    assert!(!handle.supports_encrypt());
+    let values: [&[u8]; 1] = [b"a"];
+    let error = handle
+        .encrypt(&[encrypt_group(false, &values, false)])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::Unsupported,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    drop(handle);
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_request_level_unsupported_answer_is_an_agent_error() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello_with(1, &["encrypt"]).await;
+        let request = conn.request().await.unwrap();
+        conn.send(&json!({"id": request["id"], "error": {
+            "code": "unsupported", "message": "this request is not implemented"}}))
+            .await;
+    });
+    let mut handle = connect(&dir).await;
+    let error = handle.encrypt(&[]).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::Unsupported,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_of_the_wrong_shape_is_a_protocol_error() {
+    for answer in [
+        // Too few groups.
+        json!({"groups": []}),
+        // Too few results.
+        json!({"groups": [{"results": []}]}),
+        // A key that was not asked for.
+        json!({"groups": [{"item_key": CIPHER, "results": [{"cipher": CIPHER}]}]}),
+        // A result that is both a cipher and an error.
+        json!({"groups": [{"results": [{"cipher": CIPHER, "error": {"code": "internal", "message": "m"}}]}]}),
+    ] {
+        let dir = scratch();
+        let agent = fake(&dir, move |mut conn| async move {
+            conn.hello_with(1, &["encrypt"]).await;
+            let request = conn.request().await.unwrap();
+            conn.send(&json!({"id": request["id"], "ok": answer})).await;
+        });
+        let mut handle = connect(&dir).await;
+        let values: [&[u8]; 1] = [b"a"];
+        let error = handle
+            .encrypt(&[encrypt_group(false, &values, false)])
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RequestError::Protocol(_)), "{error}");
+        agent.await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_batch_over_one_mib_by_request_or_by_answer_writes_nothing() {
+    let big = vec![b'x'; 800_000];
+    let small: Vec<&[u8]> = vec![b""; 20_000];
+    for (label, groups) in [
+        // 800,000 bytes are 1,066,668 base64 characters.
+        (
+            "request",
+            vec![encrypt_group(false, &[big.as_slice()], false)],
+        ),
+        // 20,000 empty values: a 260 KB request that answers with 2 MB.
+        ("answer", vec![encrypt_group(false, &small, false)]),
+    ] {
+        let dir = scratch();
+        let agent = fake(&dir, |mut conn| async move {
+            conn.hello_with(1, &["encrypt"]).await;
+            assert!(conn.request().await.is_none(), "nothing was written");
+        });
+        let mut handle = connect(&dir).await;
+        let error = handle.encrypt(&groups).await.unwrap_err();
+        assert!(matches!(error, RequestError::Oversized), "{label}: {error}");
+        drop(handle);
+        agent.await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -25,6 +25,7 @@ tyr-hardening.workspace = true
 tyr-ipc.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true
+tyr-random.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

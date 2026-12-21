@@ -6,6 +6,7 @@
 //! associated type. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
 mod decrypt;
+mod encrypt;
 mod get;
 mod list;
 mod select;
@@ -13,6 +14,10 @@ mod totp;
 mod uri;
 
 pub use decrypt::{DecryptError, DecryptGroup, Decryptor, FieldError};
+pub use encrypt::{
+    EncryptError, EncryptField, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup,
+    Encryptor, FieldKind,
+};
 pub use get::{Field, GetError, ItemDetail, Want, get_item};
 pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,

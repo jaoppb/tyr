@@ -68,6 +68,8 @@ pub enum RequestKind {
     Totp(Totp),
     /// Which items have a URI that matches a URL.
     MatchUri(MatchUri),
+    /// Encrypt a batch of plaintext values.
+    Encrypt(Encrypt),
     /// Any other `type` string: well formed, answered by the agent according to what it implements.
     Other(String),
 }
@@ -85,6 +87,7 @@ impl RequestKind {
             Self::Decrypt(_) => "decrypt",
             Self::Totp(_) => "totp",
             Self::MatchUri(_) => "match-uri",
+            Self::Encrypt(_) => "encrypt",
             Self::Other(name) => name,
         }
     }
@@ -103,6 +106,7 @@ impl fmt::Debug for RequestKind {
             Self::Decrypt(_) => f.write_str("Decrypt"),
             Self::Totp(_) => f.write_str("Totp"),
             Self::MatchUri(_) => f.write_str("MatchUri"),
+            Self::Encrypt(_) => f.write_str("Encrypt"),
             Self::Other(name) => f.debug_tuple("Other").field(name).finish(),
         }
     }
@@ -242,6 +246,50 @@ pub struct DecryptGroup {
     pub items: Vec<String>,
 }
 
+/// One value of an `encrypt` group: the plaintext bytes and whether they are a TOTP secret.
+pub struct EncryptItem {
+    /// The plaintext bytes.
+    pub value: SecretBytes,
+    /// `kind: "totp"`: parse the value as a TOTP secret before it is encrypted.
+    pub totp: bool,
+}
+
+/// One group of an `encrypt` request.
+pub struct EncryptGroup {
+    /// The wrapped item key; `None` means the user key (unless `new_item_key`).
+    pub item_key: Option<String>,
+    /// Make a fresh item key and return it wrapped.
+    pub new_item_key: bool,
+    /// The values.
+    pub items: Vec<EncryptItem>,
+}
+
+/// The `encrypt` request (`ipc-contract.md` section 6.9). It holds plaintext, so it has no
+/// `Clone`, `Debug` or `Display` (`TM-MEM-8`).
+pub struct Encrypt {
+    /// The batch.
+    pub groups: Vec<EncryptGroup>,
+}
+
+/// A value of an `encrypt` request, borrowed for encoding.
+#[derive(Clone, Copy)]
+pub struct EncryptItemRef<'a> {
+    /// The plaintext bytes.
+    pub value: &'a [u8],
+    /// Whether the value is a TOTP secret.
+    pub totp: bool,
+}
+
+/// A group of an `encrypt` request, borrowed for encoding.
+pub struct EncryptGroupRef<'a> {
+    /// The wrapped item key, when one is supplied.
+    pub item_key: Option<&'a str>,
+    /// Make a fresh item key.
+    pub new_item_key: bool,
+    /// The values.
+    pub items: Vec<EncryptItemRef<'a>>,
+}
+
 /// A line that is not a valid request. Answered with `invalid_request`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message}")]
@@ -361,6 +409,45 @@ struct DecryptWire {
     groups: Vec<GroupWire>,
 }
 
+/// `new_item_key`: absent or a JSON boolean; `null` and any other type are refused.
+fn strict_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    bool::deserialize(deserializer)
+}
+
+/// `kind`: absent or the string `"totp"`; `null` and any other value are refused.
+fn totp_kind<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let kind = <&str>::deserialize(deserializer)?;
+    if kind == "totp" {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("unknown kind"))
+    }
+}
+
+#[derive(Deserialize)]
+struct EncryptItemWire<'a> {
+    #[serde(borrow)]
+    value: &'a str,
+    #[serde(default, deserialize_with = "totp_kind")]
+    kind: bool,
+}
+
+#[derive(Deserialize)]
+struct EncryptGroupWire<'a> {
+    #[serde(default)]
+    item_key: Option<String>,
+    #[serde(default, deserialize_with = "strict_bool")]
+    new_item_key: bool,
+    #[serde(borrow)]
+    items: Vec<EncryptItemWire<'a>>,
+}
+
+#[derive(Deserialize)]
+struct EncryptWire<'a> {
+    #[serde(borrow)]
+    groups: Vec<EncryptGroupWire<'a>>,
+}
+
 const BAD_FIELDS: &str = "a field is missing, has the wrong type, or is not valid base64";
 
 /// Decode standard padded base64 into a zeroizing buffer of exact size. `None` when the text is
@@ -411,6 +498,34 @@ fn parse_match_uri(line: &[u8], id: &Id) -> Result<MatchUri, InvalidRequest> {
             })
             .collect(),
     })
+}
+
+/// Read an `encrypt` request. Every value is decoded straight into a zeroizing buffer.
+fn parse_encrypt(line: &[u8], id: &Id) -> Result<Encrypt, InvalidRequest> {
+    let bad = || InvalidRequest {
+        id: Some(id.clone()),
+        message: BAD_FIELDS,
+    };
+    let wire: EncryptWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
+    let mut groups = Vec::with_capacity(wire.groups.len());
+    for group in wire.groups {
+        if group.new_item_key && group.item_key.is_some() {
+            return Err(bad());
+        }
+        let mut items = Vec::with_capacity(group.items.len());
+        for item in group.items {
+            items.push(EncryptItem {
+                value: decode_secret(item.value).ok_or_else(bad)?,
+                totp: item.kind,
+            });
+        }
+        groups.push(EncryptGroup {
+            item_key: group.item_key,
+            new_item_key: group.new_item_key,
+            items,
+        });
+    }
+    Ok(Encrypt { groups })
 }
 
 /// Parse one request line (without its newline). Unknown fields are ignored.
@@ -492,6 +607,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
             })
         }
         "match-uri" => RequestKind::MatchUri(parse_match_uri(line, &id)?),
+        "encrypt" => RequestKind::Encrypt(parse_encrypt(line, &id)?),
         other => RequestKind::Other(other.to_owned()),
     };
     Ok(Request { id, kind })
@@ -552,6 +668,25 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
             request_body.default_match,
             &request_body.groups,
         ),
+        RequestKind::Encrypt(encrypt) => {
+            let groups: Vec<EncryptGroupRef<'_>> = encrypt
+                .groups
+                .iter()
+                .map(|group| EncryptGroupRef {
+                    item_key: group.item_key.as_deref(),
+                    new_item_key: group.new_item_key,
+                    items: group
+                        .items
+                        .iter()
+                        .map(|item| EncryptItemRef {
+                            value: item.value.expose_bytes(),
+                            totp: item.totp,
+                        })
+                        .collect(),
+                })
+                .collect();
+            encode_encrypt(&request.id, &groups)
+        }
         kind => {
             let mut line = LineBuffer::new();
             let result = (|| {
@@ -567,6 +702,95 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
             finish(result, line)
         }
     }
+}
+
+/// A place the `encrypt` request is written to: the real line, or a counter that only measures
+/// it. One code path writes both, so a measured length is the encoded length.
+trait Sink: Write {
+    /// Write the standard padded base64 of `data`.
+    fn base64(&mut self, data: &[u8]) -> io::Result<()>;
+}
+
+impl Sink for LineBuffer {
+    fn base64(&mut self, data: &[u8]) -> io::Result<()> {
+        self.push_base64(data)
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))
+    }
+}
+
+impl Sink for Counter {
+    fn base64(&mut self, data: &[u8]) -> io::Result<()> {
+        self.0 += data.len().div_ceil(3) * 4;
+        Ok(())
+    }
+}
+
+const ENCRYPT_TAIL: &[u8] = b"]}\n";
+
+fn write_encrypt_head<W: Write>(writer: &mut W, id: &Id) -> io::Result<()> {
+    writer.write_all(b"{\"id\":")?;
+    json(writer, id)?;
+    writer.write_all(b",\"type\":\"encrypt\",\"groups\":[")
+}
+
+fn write_encrypt_groups<W: Sink>(writer: &mut W, groups: &[EncryptGroupRef<'_>]) -> io::Result<()> {
+    for (index, group) in groups.iter().enumerate() {
+        if index > 0 {
+            writer.write_all(b",")?;
+        }
+        writer.write_all(b"{")?;
+        if let Some(key) = group.item_key {
+            writer.write_all(b"\"item_key\":")?;
+            json(writer, key)?;
+            writer.write_all(b",")?;
+        }
+        if group.new_item_key {
+            writer.write_all(b"\"new_item_key\":true,")?;
+        }
+        writer.write_all(b"\"items\":[")?;
+        for (position, item) in group.items.iter().enumerate() {
+            if position > 0 {
+                writer.write_all(b",")?;
+            }
+            writer.write_all(b"{\"value\":\"")?;
+            writer.base64(item.value)?;
+            writer.write_all(b"\"")?;
+            if item.totp {
+                writer.write_all(b",\"kind\":\"totp\"")?;
+            }
+            writer.write_all(b"}")?;
+        }
+        writer.write_all(GROUP_TAIL)?;
+    }
+    Ok(())
+}
+
+/// Encode an `encrypt` request straight from the plaintext bytes into a zeroizing line. An absent
+/// item key and a false `new_item_key` are omitted.
+///
+/// # Errors
+///
+/// [`LineTooLong`] when the line would pass the limit.
+pub fn encode_encrypt(id: &Id, groups: &[EncryptGroupRef<'_>]) -> Result<LineBuffer, LineTooLong> {
+    let mut line = LineBuffer::new();
+    let result = (|| {
+        write_encrypt_head(&mut line, id)?;
+        write_encrypt_groups(&mut line, groups)?;
+        line.write_all(&ENCRYPT_TAIL[..ENCRYPT_TAIL.len() - 1])
+    })();
+    finish(result, line)
+}
+
+/// The exact length in bytes of the line [`encode_encrypt`] writes, newline included, whether or
+/// not it passes the limit.
+#[must_use]
+pub fn encrypt_request_len(id: &Id, groups: &[EncryptGroupRef<'_>]) -> usize {
+    let mut counter = Counter(0);
+    // The counter never fails; serialising an id or a string cannot either.
+    // arch-lint: allow(no-silent-result-drop)
+    let _ = write_encrypt_head(&mut counter, id)
+        .and_then(|()| write_encrypt_groups(&mut counter, groups));
+    counter.0 + ENCRYPT_TAIL.len()
 }
 
 /// Encode a `totp` request. An absent item key is omitted from the line.
@@ -739,7 +963,7 @@ pub fn encode_decrypt(id: &Id, groups: &[DecryptGroup]) -> Result<LineBuffer, Li
     finish(result, line)
 }
 
-struct Counter(usize);
+pub struct Counter(pub usize);
 
 impl Write for Counter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -752,7 +976,7 @@ impl Write for Counter {
     }
 }
 
-fn counted(write: impl FnOnce(&mut Counter) -> io::Result<()>) -> usize {
+pub fn counted(write: impl FnOnce(&mut Counter) -> io::Result<()>) -> usize {
     let mut counter = Counter(0);
     // The counter never fails; serialising a string or an id cannot either.
     // arch-lint: allow(no-silent-result-drop)

@@ -8,8 +8,17 @@ use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tyr_agent_server::{SystemWallClock, TokioClock};
-use tyr_keyring::Keyring;
+use tyr_keyring::{Keyring, RandomFailure, RandomSource};
 use tyr_keyring_domain::IdleTimeout;
+
+/// The OS random source behind the port of `tyr-keyring`: IVs and new item keys of `encrypt`.
+struct OsRandom;
+
+impl RandomSource for OsRandom {
+    fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomFailure> {
+        tyr_random::fill(buffer).map_err(|_| RandomFailure)
+    }
+}
 
 /// The agent that holds the vault keys for `tyr`.
 #[derive(Debug, Parser)]
@@ -80,7 +89,8 @@ async fn run(args: Args) -> ExitCode {
     let server = match tyr_agent_server::bind(
         &socket,
         Keyring::new(args.idle_timeout, Arc::new(TokioClock))
-            .with_wall_clock(Arc::new(SystemWallClock)),
+            .with_wall_clock(Arc::new(SystemWallClock))
+            .with_random_source(Arc::new(OsRandom)),
     )
     .await
     {

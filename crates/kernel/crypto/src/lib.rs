@@ -1,11 +1,13 @@
-//! The cryptographic kernel: key derivation, key unwrapping and field decryption
-//! (`bitwarden-contracts.md` sections 10 to 12).
+//! The cryptographic kernel: key derivation, key wrapping and unwrapping, and field encryption
+//! and decryption (`bitwarden-contracts.md` sections 10 to 12 and 21.14).
 //!
-//! Pure: no I/O, no randomness and no encryption. This is the only crate that may call the
-//! cryptographic primitives (`TM-CRYPTO-3`). Every secret type zeroizes on drop and implements no
+//! Pure: no I/O and no randomness; the IV of an encryption and the bytes of a new key come from
+//! the caller. This is the only crate that may call the cryptographic primitives
+//! (`TM-CRYPTO-3`). Every secret type zeroizes on drop and implements no
 //! `Clone`, `Debug`, `Display` or serde trait (`TM-MEM-8`).
 
 mod decrypt;
+mod encrypt;
 mod hmac;
 mod kdf;
 mod keys;

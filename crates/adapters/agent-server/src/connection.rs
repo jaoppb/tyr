@@ -11,12 +11,15 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task::JoinError;
 use tyr_ipc::{
-    DecryptGroup, DecryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec,
-    LineReader, LockState, MatchAnswer, MatchUriOk, PROTOCOL_VERSION, Payload, Request,
-    RequestKind, Response, SecretBytes, SecretText, StatusOk, Step, TotpOk, encode_response,
-    parse_request,
+    CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer, EncryptOk, ErrorBody, ErrorCode,
+    GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec, LineReader, LockState, MatchAnswer, MatchUriOk,
+    PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SecretBytes, SecretText, StatusOk,
+    Step, TotpOk, encode_response, parse_request,
 };
-use tyr_keyring::{Group, GroupOutcome, Plaintext, UnlockPlan, password_hash};
+use tyr_keyring::{
+    EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Group, GroupOutcome, Plaintext,
+    RandomFailed, UnlockPlan, password_hash,
+};
 use tyr_keyring_domain::{
     ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked, TotpError, UnlockError,
 };
@@ -24,7 +27,7 @@ use tyr_keyring_domain::{
 use crate::state::Shared;
 
 /// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
-const CAPABILITIES: [&str; 2] = ["totp", "uri-match"];
+const CAPABILITIES: [&str; 3] = ["totp", "uri-match", "encrypt"];
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -134,6 +137,10 @@ async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
                 shared.with(tyr_keyring::Keyring::confirm_match_uri);
                 shared.rearm();
             }
+            Confirm::Encrypt => {
+                shared.with(tyr_keyring::Keyring::confirm_encrypt);
+                shared.rearm();
+            }
         }
         writer.write_all(line.as_bytes()).await?;
         if closes {
@@ -150,6 +157,7 @@ enum Confirm {
     Decrypt,
     Totp,
     MatchUri,
+    Encrypt,
 }
 
 /// What to do after one request: the response, whether the connection closes after it, and
@@ -468,6 +476,90 @@ fn do_match_uri(id: Option<Id>, request: &tyr_ipc::MatchUri, shared: &Shared) ->
     }
 }
 
+fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
+    match outcome {
+        EncryptOutcome::ItemKeyFailed(error) => EncryptGroupAnswer {
+            item_key: None,
+            results: (0..items)
+                .map(|_| CipherAnswer::Error(item_body(error, "item key: ")))
+                .collect(),
+        },
+        EncryptOutcome::Encrypted { item_key, results } => EncryptGroupAnswer {
+            item_key: item_key.map(|wrapped| wrapped.to_wire()),
+            results: results
+                .into_iter()
+                .map(|result| match result {
+                    Ok(cipher) => CipherAnswer::Cipher(cipher.to_wire()),
+                    Err(error) => CipherAnswer::Error(ErrorBody {
+                        code: ErrorCode::Unsupported,
+                        message: error.to_string(),
+                    }),
+                })
+                .collect(),
+        },
+    }
+}
+
+/// Nothing of the request or of the answer is logged (`TM-LEAK-1`); the decoded plaintext is
+/// wiped when `request` drops, after the answer was made (`TM-MEM-12`).
+fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> Answer {
+    let groups: Vec<EncryptGroup<'_>> = request
+        .groups
+        .iter()
+        .map(|group| EncryptGroup {
+            key: if group.new_item_key {
+                EncryptKey::New
+            } else {
+                group
+                    .item_key
+                    .as_deref()
+                    .map_or(EncryptKey::User, EncryptKey::Item)
+            },
+            entries: group
+                .items
+                .iter()
+                .map(|item| EncryptEntry {
+                    value: item.value.expose_bytes(),
+                    totp: item.totp,
+                })
+                .collect(),
+        })
+        .collect();
+    let encrypted = match shared.with(|keyring| keyring.encrypt(&groups)) {
+        Ok(Ok(encrypted)) => encrypted,
+        Ok(Err(RandomFailed)) => {
+            return Answer::reply(Response::error(
+                id,
+                ErrorCode::Internal,
+                "the random source failed",
+            ));
+        }
+        Err(Locked) => {
+            return Answer::reply(Response::error(
+                id,
+                ErrorCode::Locked,
+                "the agent is locked",
+            ));
+        }
+    };
+    let confirm = if encrypted.encrypted > 0 {
+        Confirm::Encrypt
+    } else {
+        Confirm::No
+    };
+    let answers = encrypted
+        .outcomes
+        .into_iter()
+        .zip(&request.groups)
+        .map(|(outcome, group)| encrypt_answer(outcome, group.items.len()))
+        .collect();
+    Answer {
+        response: Response::ok(id, Payload::Encrypt(EncryptOk { groups: answers })),
+        close: false,
+        confirm,
+    }
+}
+
 /// Answer one request.
 async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> Answer {
     let id = Some(request.id);
@@ -515,6 +607,7 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
         RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
+        RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
         RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,

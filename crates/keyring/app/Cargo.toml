@@ -16,6 +16,7 @@ tyr-crypto.workspace = true
 tyr-keyring-domain.workspace = true
 tyr-otp.workspace = true
 tyr-uri-match.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

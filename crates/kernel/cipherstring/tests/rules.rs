@@ -130,3 +130,22 @@ fn debug_shows_no_part_of_the_body() {
         assert!(!shown.contains(&part), "{shown}");
     }
 }
+
+#[test]
+fn from_parts_accepts_a_block_of_ciphertext_and_round_trips_the_wire_form() {
+    let built = CipherString::from_parts([1; 16], vec![2; 16], [3; 32]).expect("one block");
+    assert_eq!(built.iv(), &[1; 16]);
+    assert_eq!(built.ciphertext(), &[2; 16]);
+    assert_eq!(built.mac(), &[3; 32]);
+    assert_eq!(parse(&built.to_wire()), Ok(built));
+}
+
+#[test]
+fn from_parts_refuses_an_empty_or_ragged_ciphertext() {
+    for ciphertext in [vec![], vec![2; 17], vec![2; 15]] {
+        assert_eq!(
+            CipherString::from_parts([1; 16], ciphertext, [3; 32]).expect_err("refused"),
+            ParseError::Malformed
+        );
+    }
+}

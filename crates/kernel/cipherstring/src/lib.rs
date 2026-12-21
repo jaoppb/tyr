@@ -62,6 +62,27 @@ pub struct CipherString {
 }
 
 impl CipherString {
+    /// Build a cipherstring from its three parts, as the encryption of `tyr-crypto` produces
+    /// them. A ciphertext that is empty or not a multiple of 16 bytes is refused, as when
+    /// parsing.
+    ///
+    /// # Errors
+    /// [`ParseError::Malformed`] for such a ciphertext.
+    pub fn from_parts(
+        iv: [u8; IV_LEN],
+        ciphertext: Vec<u8>,
+        mac: [u8; MAC_LEN],
+    ) -> Result<Self, ParseError> {
+        if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(BLOCK_LEN) {
+            return Err(ParseError::Malformed);
+        }
+        Ok(Self {
+            iv,
+            ciphertext,
+            mac,
+        })
+    }
+
     /// The 16-byte initialisation vector.
     #[must_use]
     pub const fn iv(&self) -> &[u8; IV_LEN] {

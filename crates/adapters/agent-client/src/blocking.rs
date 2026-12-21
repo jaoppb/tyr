@@ -1,6 +1,6 @@
 //! A blocking handle on the agent for the CLI's blocking ports: it owns a current-thread runtime
 //! and an [`Agent`], and implements Identity's key-handover and password-hash ports and Vault's
-//! decrypt and TOTP code ports.
+//! decrypt, encrypt and TOTP code ports.
 
 use std::path::Path;
 
@@ -11,10 +11,12 @@ use tyr_identity_domain::{
     Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
 };
 use tyr_ipc::{
-    DecryptGroup as WireGroup, ErrorCode, ItemAnswer, KdfSpec, MatchEntry, MatchGroup, SecretBytes,
+    CipherAnswer, DecryptGroup as WireGroup, EncryptGroupRef, EncryptItemRef, ErrorCode,
+    ItemAnswer, KdfSpec, MatchEntry, MatchGroup, SecretBytes,
 };
 use tyr_vault::{
-    CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError,
+    CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch, EncryptError,
+    EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup, Encryptor, FieldError, FieldKind,
     MatchError, TotpCode as VaultCode, UriAnswer, UriGroup, UriMatcher,
 };
 use tyr_vault_domain::Plaintext;
@@ -54,6 +56,12 @@ impl BlockingAgent {
     #[must_use]
     pub fn supports_uri_match(&self) -> bool {
         self.agent.supports_uri_match()
+    }
+
+    /// Whether the agent announced the `encrypt` capability, as [`Agent::supports_encrypt`].
+    #[must_use]
+    pub fn supports_encrypt(&self) -> bool {
+        self.agent.supports_encrypt()
     }
 
     /// The current code of an item's TOTP secret, as [`Agent::totp`]. Restarts the agent's idle
@@ -290,5 +298,102 @@ const fn match_error(error: &RequestError) -> MatchError {
         RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
             MatchError::Failed
         }
+    }
+}
+
+const fn encrypt_error(error: &RequestError) -> EncryptError {
+    match error {
+        RequestError::Agent {
+            code: ErrorCode::Locked,
+            ..
+        } => EncryptError::Locked,
+        RequestError::Agent {
+            code: ErrorCode::Unsupported,
+            ..
+        } => EncryptError::Unsupported,
+        RequestError::Agent {
+            code: ErrorCode::TooLarge,
+            ..
+        }
+        | RequestError::Oversized => EncryptError::TooLarge,
+        RequestError::Timeout | RequestError::Closed => EncryptError::Unavailable,
+        RequestError::Agent { .. } | RequestError::Protocol(_) => EncryptError::Failed,
+    }
+}
+
+/// One result of the answer as the port's type. It reads the code only, never the message: the
+/// item key of the port is a parsed type 2 cipherstring, so `unsupported` on a TOTP-marked value
+/// can only come from its secret. A cipherstring that is not type 2 is a protocol error.
+fn encrypted_field(
+    answer: CipherAnswer,
+    kind: FieldKind,
+) -> Result<Result<CipherString, EncryptFieldError>, EncryptError> {
+    match answer {
+        CipherAnswer::Cipher(text) => text
+            .parse::<CipherString>()
+            .map(Ok)
+            .map_err(|_| EncryptError::Failed),
+        CipherAnswer::Error(body) => Ok(Err(
+            if body.code == ErrorCode::Unsupported && kind == FieldKind::TotpSecret {
+                EncryptFieldError::UnsupportedTotp
+            } else {
+                EncryptFieldError::Failed
+            },
+        )),
+    }
+}
+
+impl Encryptor for BlockingAgent {
+    fn encrypt(
+        &mut self,
+        groups: &[EncryptGroup<'_>],
+    ) -> Result<Vec<EncryptedGroup>, EncryptError> {
+        // The wrapped item keys the wire borrows; the plaintext itself is only borrowed.
+        let keys: Vec<Option<String>> = groups
+            .iter()
+            .map(|group| match group.key {
+                EncryptKey::Item(wrapped) => Some(wrapped.to_wire()),
+                EncryptKey::User | EncryptKey::New => None,
+            })
+            .collect();
+        let wire: Vec<EncryptGroupRef<'_>> = groups
+            .iter()
+            .zip(&keys)
+            .map(|(group, key)| EncryptGroupRef {
+                item_key: key.as_deref(),
+                new_item_key: matches!(group.key, EncryptKey::New),
+                items: group
+                    .fields
+                    .iter()
+                    .map(|field| EncryptItemRef {
+                        value: field.value.expose_bytes(),
+                        totp: field.kind == FieldKind::TotpSecret,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let answer = self
+            .runtime
+            .block_on(self.agent.encrypt(&wire))
+            .map_err(|error| encrypt_error(&error))?;
+        answer
+            .groups
+            .into_iter()
+            .zip(groups)
+            .map(|(answered, group)| {
+                let item_key = answered
+                    .item_key
+                    .map(|text| text.parse::<CipherString>())
+                    .transpose()
+                    .map_err(|_| EncryptError::Failed)?;
+                let results = answered
+                    .results
+                    .into_iter()
+                    .zip(&group.fields)
+                    .map(|(result, field)| encrypted_field(result, field.kind))
+                    .collect::<Result<_, _>>()?;
+                Ok(EncryptedGroup { item_key, results })
+            })
+            .collect()
     }
 }
