@@ -20,6 +20,7 @@
     { "$ref": "#/$defs/config_set" },
     { "$ref": "#/$defs/config_unset" },
     { "$ref": "#/$defs/config_path" },
+    { "$ref": "#/$defs/password_generate" },
     { "$ref": "#/$defs/error" }
   ],
   "$defs": {
@@ -233,6 +234,15 @@
       },
       "additionalProperties": false
     },
+    "password_generate": {
+      "description": "tyr password generate: the generated password or passphrase. The value is SECRET (threat-model.md section 7): stdout only, never logged.",
+      "type": "object",
+      "required": ["password"],
+      "properties": {
+        "password": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "error": {
       "description": "Error document, written to stderr; stdout stays empty. code and exit_code are bound to each other by the table in cli-surface.md section 8.",
       "type": "object",
@@ -249,11 +259,12 @@
                 "session_expired", "server_unreachable", "sync_failed", "no_match",
                 "ambiguous_match", "prompt_required", "agent_unavailable",
                 "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced",
-                "totp_unsupported", "config_unsafe", "config_invalid", "pinentry_unsafe", "pinentry_failed"
+                "totp_unsupported", "config_unsafe", "config_invalid", "pinentry_unsafe", "pinentry_failed",
+                "state_busy"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
-            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 130] },
+            "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 130] },
             "candidates": {
               "description": "Item IDs; only on ambiguous_match.",
               "type": "array",
@@ -280,6 +291,7 @@
             { "properties": { "code": { "const": "totp_unsupported" }, "exit_code": { "const": 15 } } },
             { "properties": { "code": { "enum": ["config_unsafe", "config_invalid"] }, "exit_code": { "const": 16 } } },
             { "properties": { "code": { "enum": ["pinentry_unsafe", "pinentry_failed"] }, "exit_code": { "const": 17 } } },
+            { "properties": { "code": { "const": "state_busy" }, "exit_code": { "const": 18 } } },
             { "properties": { "code": { "const": "cancelled" }, "exit_code": { "const": 130 } } }
           ]
         }

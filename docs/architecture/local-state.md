@@ -2,12 +2,17 @@
 
 ## 1. Purpose and scope
 
-This document defines what `tyr` keeps on disk for the account and the session in `v0.1.0`: the
-state directory, its files, their format, how they are read, written and deleted. It implements
-`TM-DISK-1` to `TM-DISK-7` and the file half of `TM-MEM-4` of `threat-model.md`. The crates that
-implement it are `tyr-identity-domain` and `tyr-vault-domain` (the models), `tyr-identity` (the
-`LocalState` port), `tyr-vault` (the `SnapshotStore` port) and `tyr-store` (the files). Examples
-use synthetic values only (`TM-LEAK-7`).
+This document defines what `tyr` keeps on disk for the account and the session: the state directory,
+its files, their format, how they are read, written and deleted, and the lock that serialises the
+commands that change them (section 6). It implements `TM-DISK-1` to `TM-DISK-7`, `TM-DISK-11` and
+the file half of `TM-MEM-4` of `threat-model.md`. The crates that implement it are
+`tyr-identity-domain` and `tyr-vault-domain` (the models), `tyr-identity` (the `LocalState` port),
+`tyr-vault` (the `SnapshotStore` port), `tyr-cipher-json` (the read of a raw cipher, section 3) and
+`tyr-store` (the files and the lock). Examples use synthetic values only (`TM-LEAK-7`).
+
+`v0.3.0` changed `vault.json` (version 3, below) and added the state lock. The cache is read and
+written behind one module of `tyr-store`, so that a later change of its store (spike #150) stays
+cheap.
 
 The configuration file (`config.toml`) is not state: it is user-authored, holds no secret and
 lives under `XDG_CONFIG_HOME`. `cli-surface.md` section 13 specifies it.
@@ -27,56 +32,106 @@ lives under `XDG_CONFIG_HOME`. `cli-surface.md` section 13 specifies it.
 
 ## 3. The files
 
-Every file has mode `0600` and is a JSON object with a `"version"` (`1`, except `vault.json`:
-`2`). Unknown fields are ignored; any other version is "unreadable" (`vault.json` version 1 is the
-one exception, below). The set of fields is closed by `TM-DISK-3`.
+Every file has mode `0600`. Each but `lock` is a JSON object with a `"version"` (`1`, except
+`vault.json`: `3`). Unknown fields are ignored; any other version is "unreadable" (`vault.json`
+versions 1 and 2 are the exception, below). The set of fields is closed by `TM-DISK-3`.
 
 | File | Content | Lifetime |
 | :-- | :-- | :-- |
 | `account.json` | `server` (string), `email` (string), `device_id` (lower-case UUID), `ca_file` (absolute path or `null`) | Kept across logout |
 | `session.json` | `refresh_token` (string), `kdf` (`{"kind": "pbkdf2", "iterations": N}` or `{"kind": "argon2id", "iterations": N, "memory_mib": N, "parallelism": N}`), `protected_key` (the protected user key, a type 2 cipherstring) | Deleted by logout |
 | `vault.json` | The vault cache, below | Replaced by each sync, deleted by logout |
+| `lock` | Nothing: an empty file whose `flock` is the state lock (section 6), mode `0600` | Created on first use, never deleted, kept across logout |
 
 `session.json` is "the refresh token file" of `TM-MEM-4`. The KDF and the protected key are stored
 because a refresh never re-delivers them and `tyr vault unlock` must work offline: it reads the
 email, `kdf` and `protected_key`. `tyr vault status` reads `synced_at` from `vault.json`, and
 `tyr item list`, `tyr item get`, `tyr item totp` and `tyr folder list` read the whole cache from it.
+A password is never a field of any of these files.
 
 The access token has no place in any file, and no function of `tyr-store` accepts one
 (`TM-DISK-4`).
 
 ### `vault.json`, the cache
 
-Written by `tyr vault sync` only. It is `tyr`'s own document, not the raw `/sync` body: it holds
-only the kept folders and login items (`bitwarden-contracts.md` section 9.1). Every encrypted
-field is the server's cipherstring, parsed and written back as the same text by
-`tyr-cipherstring`, never decrypted and never re-encrypted (`TM-DISK-1` read per field,
-`TM-DISK-2`). Nothing else of the payload is stored: no `profile`, `collections`, `policies`,
-`sends`, `domains`, no skipped cipher, and neither `favorite` nor `reprompt`.
+Written by `tyr vault sync` only. It is `tyr`'s own document around the server's cipher objects:
+the kept folders as `tyr` parses them, and **every cipher object of `/sync` exactly as the server
+sent it** (`bitwarden-contracts.md` sections 9 and 9.1). Every encrypted field is the server's
+cipherstring, never decrypted and never re-encrypted (`TM-DISK-1`, `TM-DISK-2`). Nothing else of the
+payload is stored: no `collections`, `policies`, `sends`, `domains`, and of the `profile` only
+`id`.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "synced_at": "2026-01-15T10:30:00Z",
+  "user_id": "<uuid>",
   "folders": [{"id": "<uuid>", "name": "<cipherstring>", "revision_date": "<text>"}],
-  "items": [{
-    "id": "<uuid>", "folder_id": null, "revision_date": "<text>",
-    "key": null, "name": "<cipherstring>", "notes": null,
-    "username": null, "password": null, "totp": null,
-    "uris": [{"uri": "<cipherstring>", "match": null}]
-  }]
+  "ciphers": [<the cipher object as the server sent it>, ...]
 }
 ```
 
-`folder_id`, `key`, `notes`, `username`, `password` and `totp` are `null` or a value. `match` is
-the URI's match rule (`bitwarden-contracts.md` section 19): `null`, or an integer from 0 to 255, as
-the server sent it. A file of `version` 1 (written by `v0.1.0`, with a bare cipherstring per URI)
-is read as no cache: the commands that need it answer `not_synced`, and `tyr vault sync`
-replaces it. Any other version is unreadable. The
-plaintext in the file is the format version, the time of the last sync (`synced_at`: the local
-clock in UTC, whole seconds, taken when the snapshot is built for writing), the item and folder
-UUIDs and the revision dates (`TM-DISK-3`). An entry of the file that does not parse makes the
-whole file "unreadable". The size limit of this file is 64 MiB.
+- **`ciphers`**: each element is the byte slice of the `/sync` body that holds one cipher object.
+  It is copied, not parsed and written again, so the key order, the spacing and the fields `tyr`
+  does not know are untouched, and the file stays valid JSON. Every cipher is kept: every type
+  (login, secure note, card, identity, SSH key), organization ciphers and trashed ones. There is
+  no `items` array. In the code a raw cipher is an opaque text value of `tyr-vault-domain`;
+  `tyr-api` only cuts it out of the body and `tyr-store` only writes and reads it, neither
+  reads a field of it. Every JSON operation on it lives in `tyr-cipher-json` (`crate-layout.md`
+  section 3).
+- **`folders`**: as in version 2: `id`, `name` (a cipherstring) and `revision_date`.
+- **`user_id`**: the user's UUID, from `profile.id` of every `/sync` (`bitwarden-contracts.md`
+  section 9), or `null` when it is missing or not a UUID. It is what a create sends as
+  `encryptedFor` (`bitwarden-contracts.md` section 17.5); the error of a create that finds `null`
+  is #132's. `session.json` and `account.json` stay at version 1.
+- **`synced_at`**: the local clock in UTC, whole seconds, taken when the snapshot is built for
+  writing.
+
+**The read view.** The personal, untrashed login items (with `--trash` of `tyr item list`, the
+trashed ones) that `tyr item list`, `tyr item get`, `tyr item totp` read are never stored. They are
+derived on every read from the raw objects with the skip and drop rules of
+`bitwarden-contracts.md` section 9.1, by `tyr-cipher-json`: the fields it reads are `id`, `type`,
+`organizationId`, `deletedDate`, `folderId`, `revisionDate`, `key`, `name`, `notes` and the
+`login` object (`username`, `password`, `totp`, `uris` with their `match`). The same derivation
+runs at sync, over the body just fetched, to produce the counts and to decide "not understood": a
+known field of the wrong JSON type in a cipher that would be kept makes the sync fail and keeps the
+previous cache, as in `v0.2.0`. `tyr vault sync` still counts as `items` the derived personal
+untrashed logins. The cost of a read grows with the size of the vault, which the limit below
+bounds.
+
+**Blob ciphers.** Vaultwarden `1.38.0` can return a cipher whose `data` holds the whole content and
+whose `name` is `null` (`bitwarden-contracts.md` section 15.2 item 4; the shape is spike #148's).
+Such a cipher is kept like any other, left out of the read view, and counted on its own: apart
+from the damaged entries, with its own warning of `tyr vault sync`, the count only (for example
+`N items are stored in a format tyr cannot read yet and were left out`). The detection rule is
+**provisional until #148 confirms the shape**: a cipher that passes the skip rules, whose `name` is
+`null` and whose `data` is not `null`. Reading such a cipher is #148's outcome, not this document's.
+The read commands stay silent about it, as they are about dropped entries.
+
+**Unreadable.** `vault.json` is unreadable when it is not valid JSON of the shape above, an element
+of `ciphers` is not a JSON object, or a folder entry does not parse. A cipher the read view cannot
+derive does not make the file unreadable.
+
+**Versions and the downgrade.** A file of `version` 1 (`v0.1.0`, a bare cipherstring per URI) or 2
+(`v0.2.0`, an `items` array of parsed items) is read as no cache: the commands that need it answer
+`not_synced`, and `tyr vault sync` replaces it with a version 3 file. Any other version is
+unreadable. `v0.2.x` does the reverse: it reads a version 3 file as unreadable
+(`state_unreadable`, exit 1), as it does any version it does not know. Checked with the released
+`v0.2.0` binary against a Vaultwarden `1.37.5`, with a synthetic version 3 `vault.json` under a
+valid session: `tyr vault status`, `tyr item list` and `tyr folder list` answered `tyr: the tyr
+state is unreadable. Remove the state directory and log in again.`, exit 1, and **`tyr vault sync`
+recovers**: it ignores the old cache, fetches and writes a version 2 file, exit 0 (a version 3
+file is then gone and the next `v0.3.x` sync writes version 3 again). `tyr auth logout` also works
+(it deletes the cache without reading it) and is the way back when the server is unreachable.
+
+**Size limit.** 64 MiB, on read and on write. A snapshot that would be written over the limit
+fails the sync and keeps the previous cache.
+
+The plaintext in the file is the format version, the time of the last sync, the user id, the item
+and folder UUIDs and the revision dates, and what the server's own cipher objects carry in clear:
+the cipher type, the `organizationId`, `folderId`, `deletedDate`, `reprompt`, `favorite` and the
+other plaintext fields of the object, the URIs' match rules (`TM-DISK-3`). Every cipher object is
+the server's own text; `TM-DISK-1` is read per cipher object now.
 
 Who writes each field, and when:
 
@@ -86,7 +141,7 @@ Who writes each field, and when:
 | `device_id` | `tyr auth login` | At the first successful login: 16 random bytes from the OS, formatted as a version 4 UUID (`TM-ASSET-2`). Every later login reuses it, so the server sees one device |
 | `ca_file` | `tyr auth login` | At a successful login: the absolute path of `--ca-file`. When the command names a server, exactly what it says (none if absent); otherwise the flag if given, else the stored one |
 | `refresh_token`, `kdf`, `protected_key` | `tyr auth login` | At a successful login, after the agent holds the key. A token refresh (`tyr vault sync`) replaces the token and keeps the other two |
-| the whole of `vault.json` | `tyr vault sync` | After a successful fetch whose `profile.key` matches the session's protected key |
+| the whole of `vault.json` (`user_id` included) | `tyr vault sync` | After a successful fetch whose `profile.key` matches the session's protected key, under the state lock |
 
 Login writes `account.json`, then `session.json`, and only once the agent holds the key: a login
 that fails earlier leaves both files as they were.
@@ -99,15 +154,17 @@ that fails earlier leaves both files as they were.
 - **Read** (`TM-DISK-7`): check the directory rule, open the file without following a symbolic
   link, then check on the open file: a regular file, owned by the user, with no group or other
   permission bit. Anything else is "unsafe". At most 64 KiB is read (`vault.json`: 64 MiB, with
-  the buffer sized from the file size). A missing directory or file is "absent", not an error.
+  the buffer sized from the file size). The `lock` file is opened and checked the same way and is
+  never read. A missing directory or file is "absent", not an error.
 - **Write** (`TM-DISK-6`): create `.<name>.tmp.<pid>` in the same directory with `create_new` and
   mode `0600` (so `TM-DISK-5` holds from creation), write, `fsync`, rename over the target, then
   `fsync` the directory (best effort). On failure the temporary file is removed and the old file
   is untouched.
 - **Delete**: `unlink` of `session.json` and of any leftover `.session.json.tmp.*`; the cache is
   deleted the same way (`vault.json` and `.vault.json.tmp.*`). A missing file is fine. `unlink` is
-  not a secure erase (`TM-MEM-4`). At logout the order is: lock, delete the cache, delete the
-  session last, so a logout that stopped halfway is still logged in and can be run again.
+  not a secure erase (`TM-MEM-4`). At logout the order is: take the state lock (section 6), lock
+  the agent, delete the cache, delete the session last, so a logout that stopped halfway is still
+  logged in and can be run again. `lock` itself is never deleted.
 
 A `tyr` killed between the creation and the rename leaves a `0600` temporary file with the token
 until the next logout.
@@ -120,10 +177,81 @@ until the next logout.
 | Unsafe | a directory or file fails the rules of section 2 or 4 | `internal`, exit 1, message `state_unsafe` |
 | Unreadable | corrupt JSON, another `version`, a session without an account, a file over its limit (64 KiB; `vault.json`: 64 MiB), no usable directory | `internal`, exit 1, message `state_unreadable` |
 
+The lock gives one more result, `state_busy` (section 6), which is not a state of a file.
+
 Every command that reads the state fails this way on an unsafe or unreadable state, `tyr vault
 status` (the cache), `tyr vault unlock`, `tyr item list`, `tyr item get`, `tyr item totp` and
 `tyr folder list` among them; `tyr vault lock` never reads it. For the last four an absent
-`vault.json` with a logged-in account is `not_synced`, exit 14, not "not an error": they have
-nothing to list.
+`vault.json` with a logged-in account, and a `vault.json` of version 1 or 2, is `not_synced`,
+exit 14, not "not an error": they have nothing to list.
 
 The errors carry no path and no file content (`TM-LEAK-1`, `TM-LEAK-2`).
+
+## 6. The state lock
+
+`TM-DISK-11`. One exclusive advisory lock serialises the commands that change what the state
+directory says about the account (`session.json`, `account.json`, `vault.json`) or hand a key to
+the agent. It is defined here once; `cli-surface.md` names it in the commands that take it.
+
+- **The file.** `lock` in the state directory, mode `0600`, created on first use (the directory is
+  created `0700` as for a first write). It is opened without following a symbolic link and checked
+  as section 4 checks a file. The lock is an exclusive `flock(2)`. The file is never deleted, is
+  kept across logout, and its content is empty and means nothing.
+- **A lock left by a killed process means nothing.** The kernel released the lock when the process
+  died; the file that remains is the same empty file.
+- **The wait bound.** 45 seconds (a request to the server times out at 30). A process that cannot
+  take the lock waits at most that long, and prints nothing while it waits. It is the longest any
+  command waits behind a hung write.
+- **Giving up.** The command fails with `code` `state_busy`, exit `18`, class "State busy"
+  (`cli-surface.md` section 8), message `tyr: another tyr command is changing the state. Run the
+  command again.` It changed nothing, on disk or in the agent, and can be run again unchanged. The
+  reason for a number of its own: it is the only failure that is safe to run again as it is and is
+  neither a server, a usage nor an internal fault, so a script must tell it apart.
+
+**Who takes it.** A command that changes the account's state on disk, or gives a key to the agent:
+`tyr vault sync`, the write commands, `tyr auth logout`, `tyr auth login`, and every unlock
+(`tyr vault unlock`, and the unlock that a read or a write command does on a locked vault). The
+pure readers (`tyr vault status`, `tyr item list`, `tyr item get`, `tyr item totp`,
+`tyr folder list`, `tyr auth status`) and `tyr vault lock` never take it. A command takes it
+**once**, never while a prompt is open, and never while it already holds it: a sync run inside a
+holder (the follow-up sync of a write, the first sync of `auth login`) runs under the holder's
+lock. What a command decided before it took the lock it **reads again under it**.
+
+| Command | Takes the lock | Holds it until |
+| :-- | :-- | :-- |
+| `tyr vault sync` | first, then reads the session and the cache | the rename of `vault.json` ends. A sync that waited behind a logout finds no session and stops (`not_logged_in`) |
+| a write | after its checks and prompts (below), once | the cache update, a follow-up sync included |
+| `tyr auth logout` | first; then it locks the agent (it may also lock it before: the lock under the state lock is the one that counts, so an unlock that was waiting cannot hand the key back after the logout), deletes the cache, deletes the session | the session is deleted |
+| `tyr auth login` | after the prompt and the server sign-in; checks under it that no session exists (`already_logged_in` otherwise) | from before the key reaches the agent until `session.json` is written and the first sync has ended |
+| an unlock | after its prompt; reads the account and the session again | the `unlock` request is answered; each attempt of the retry loop takes it anew |
+
+**The sequence of a write**, step by step (the commands are #132's; the order is fixed here):
+
+1. The checks that need no lock, and every prompt, with no lock held: first its unlock on a
+   locked vault (the unlock row above, which takes and releases the lock on its own), then its
+   secrets.
+2. The state lock, once.
+3. The account, the session and the cache are read again. The write goes on only if the email, the
+   KDF and the protected key equal what it read before the prompts; otherwise `not_logged_in` and
+   nothing was sent.
+4. The selector and the refusals of the item rules are resolved again against the cache just read.
+5. `encrypt`, the request to the server and the cache update, a follow-up sync included, under that
+   one hold.
+
+A write on a locked vault therefore never waits on its own lock, and a `vault sync` is not delayed
+by a write's open prompt.
+
+**Login.** A login is refused while a session exists, and any cache left from before a login is
+deleted first, so one account's cache is never under another's session. Two logins at once cannot
+overwrite each other: the second finds the session under the lock and answers `already_logged_in`.
+When the bound passes, or that check fails, nothing was given to the agent and nothing is written.
+
+**Unlock.** After the password was typed, an unlock may wait up to the bound behind a write, with no
+output, and then fail with `state_busy`. Under the lock it reads the account and the session again
+and sends `unlock` only if the email, the KDF and the protected key are what it read before the
+prompt; otherwise it is `not_logged_in`, with the message "the account changed while the prompt was
+open", and nothing reaches the agent.
+
+**Logout** that cannot take the lock within the bound fails with `state_busy`, leaves the disk as
+it was, and can be run again. A write in flight can never recreate a cache after a logout, and no
+key of the account stays in the agent.
