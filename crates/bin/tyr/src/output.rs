@@ -528,6 +528,26 @@ pub fn write_value(
     write_once(buffer, out)
 }
 
+/// The `password_generate` document. The value is SECRET.
+#[derive(Serialize)]
+struct PasswordDocument<'a> {
+    password: &'a str,
+}
+
+/// Write the `password_generate` document: one line. The buffer is sized for the worst case
+/// first, so it is never reallocated, and it is wiped on drop (`TM-MEM-12`).
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_password_json(value: &str, out: &mut impl Write) -> std::io::Result<()> {
+    let mut buffer = Vec::with_capacity(32 + escaped_max(value.len()));
+    serde_json::to_writer(&mut buffer, &PasswordDocument { password: value })
+        .map_err(std::io::Error::other)?;
+    buffer.push(b'\n');
+    write_once(buffer, out)
+}
+
 /// The most bytes serde's escaping can make of `len` bytes of a string.
 const fn escaped_max(len: usize) -> usize {
     len * 6 + 2

@@ -20,6 +20,7 @@ mod item_list;
 mod item_totp;
 mod item_uri;
 mod leak;
+mod password_generate;
 mod pinentry;
 mod preflight;
 mod state_errors;
