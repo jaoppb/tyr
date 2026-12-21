@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The agent serves `encrypt`: it encrypts a batch of values to type 2 cipherstrings with a fresh IV
+  each, makes a new item key when asked and returns it only wrapped under the user key, and
+  checks a value marked as a TOTP secret first. It announces the `encrypt` capability in `hello`;
+  the protocol version stays `1`. No command uses it yet.
+
 ## [0.2.0] - 2026-12-19
 
 ### Security status
