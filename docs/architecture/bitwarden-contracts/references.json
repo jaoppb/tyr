@@ -6,8 +6,8 @@
     {
       "short_name": "VW",
       "repo": "dani-garcia/vaultwarden",
-      "tag": "1.37.5",
-      "sha": "6ed6921cc2b0e03b4d74189574d2a5e71c512e97",
+      "tag": "1.38.0",
+      "sha": "d9c15a57f626348db121e48341e2a4c6b56b5547",
       "licence_used": "AGPL-3.0",
       "cited_paths": [
         {
@@ -29,6 +29,7 @@
             "211-the-wire-at-a-glance",
             "2110-the-account-id-for-encryptedfor",
             "2113-trash-restore-and-purge-d8",
+            "2117-where-1380-answers-differently-149",
             "212-the-cipher-body",
             "214-building-an-update-from-a-sync-cipher-object",
             "215-what-the-server-does-with-a-field-that-is-absent",

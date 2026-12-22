@@ -5,10 +5,12 @@
 This document states the Bitwarden wire and cryptography contracts that `tyr` relies on. It has
 two target servers:
 
-- **Vaultwarden**, the server of `v0.1.0`: sections 3 to 19. Everything there was verified against
-  a local Vaultwarden `1.37.5` (Docker image `vaultwarden/server:1.37.5`, bundled web vault
-  `2026.10.1`) on 2026-12-12, and against the reference sources pinned in section 2. Other server
-  versions are unverified.
+- **Vaultwarden**, the server of `v0.1.0`: sections 3 to 19. Everything there was first verified
+  against a local Vaultwarden `1.37.5` (Docker image `vaultwarden/server:1.37.5`, bundled web vault
+  `2026.10.1`) on 2026-12-12, and against the reference sources pinned in section 2. Since #149
+  (2026-12-21) the pin is `1.38.0` (`vaultwarden/server:1.38.0`, bundled web vault `2026.11.5`):
+  section 15.3 says how it was re-verified. An observation keeps the version and date it was made
+  on. Other server versions are unverified.
 - **bitwarden.com**, in its US and EU regions, the server of `v0.2.0` (#42): section 20, which
   records what the official cloud demands beyond sections 4 to 9. It was read in `BW` and `CL` at
   the pins and observed on both regions on 2026-12-19 (#110). Section 20 states what is observed
@@ -16,15 +18,17 @@ two target servers:
 
 Section 21 is the write contract of `v0.3.0` (#43, #130): creating, updating, trashing, restoring
 and purging a personal login cipher, and creating, renaming and deleting a folder, on Vaultwarden
-`1.37.5` only. It was observed on 2026-12-21 and read at the pins. It is the one place the write
-path of `tyr` is specified.
+Vaultwarden. It was observed on `1.37.5` on 2026-12-21, read at the pins, and re-checked on
+`1.38.0` by #149 (section 21.17 lists where `1.38.0` answers differently). It is the one place the
+write path of `tyr` is specified.
 
 Section 22 records a cipher that Vaultwarden `1.38.0` stores as one encrypted blob (#148): the
 shape, when it appears, what a write does to it, and what `tyr` does. It was observed on
-2026-12-21 on the `1.38.0` image and read at the sources; `VW` stays at `1.37.5`.
+2026-12-21 on the `1.38.0` image and read at the sources; `VW` moved to `1.38.0` in #149.
 
-The pins of section 2 were last moved on 2026-12-17 (#103). The document was re-verified against
-them on 2026-12-21 (#129): section 15.2 says how, and why `VW` did not move. The observations keep
+The pins of section 2 were last moved on 2026-12-21 (#149: `VW` to `1.38.0`; the others on
+2026-12-17, #103). The document was re-verified against them on 2026-12-21 (#129, then #149):
+sections 15.2 and 15.3 say how, and why `VW` did not move the first time. The observations keep
 the dates they were made on.
 
 `v0.1.0` calls: prelogin, the identity token endpoint (password grant with a TOTP second factor,
@@ -61,16 +65,18 @@ One pin per repository, fixed for the whole document:
 
 | Short name | Repository | Tag | Commit SHA | Licence used |
 | :-- | :-- | :-- | :-- | :-- |
-| `VW` | `dani-garcia/vaultwarden` | `1.37.5` | `6ed6921cc2b0e03b4d74189574d2a5e71c512e97` | AGPL-3.0 |
+| `VW` | `dani-garcia/vaultwarden` | `1.38.0` | `d9c15a57f626348db121e48341e2a4c6b56b5547` | AGPL-3.0 |
 | `CL` | `bitwarden/clients` | `web-v2026.11.5` | `d1b0353cbc60759b0638baaf8b37241b436d3a7f` | GPL-3.0 parts |
 | `SDK` | `bitwarden/sdk-internal` | `rust-v4.0.0` | `b865d1db0025d9d12bea871a3a131c05aaeed205` | GPL-3.0 option |
 | `BW` | `bitwarden/server` | `v2026.11.4` | `36b47626c1d3924dc2f5a406aa2883f04359b94d` | AGPL-3.0 |
 
-On 2026-12-21 (#129) `CL`, `SDK` and `BW` were still the newest releases of their repositories.
-`VW` has a newer one, `1.38.0` (2026-12-20), which the pin did not take: it needs changes in `tyr`
-and in the test seeder first (section 15.2).
+On 2026-12-21 (#129, again at #149) `CL`, `SDK` and `BW` were still the newest releases of their
+repositories. `VW` moved from `1.37.5` to `1.38.0` (2026-12-20) in #149, once `tyr` (#146) and the
+test seeder (#147) worked on it (sections 15.2 and 15.3). Every `VW:` citation now refers to the
+`1.38.0` commit; a statement that names `1.37.5` was observed there and says so.
 
-The pinned `VW` tag matches the server image used for verification. The pinned `CL` tag is a
+The pinned `VW` tag matches the server image used for verification (`just acceptance` and the
+`Live Contract` workflow take their image from `references.json`). The pinned `CL` tag is a
 newer web release than the web vault bundled in that image (`2026.10.1`); the document
 cites `CL` only for client-side behaviour, which is read at the pin.
 
@@ -562,9 +568,45 @@ How they were produced:
 
 Every secret in the vectors file belongs to a destroyed throwaway account.
 
-The vectors belong to the `VW` pin: they are regenerated when it moves (section 15). The pin bump
-of 2026-12-17 and the one of 2026-12-21 left `VW` at `1.37.5`, so the file is the one generated
-on 2026-12-12.
+The vectors belong to the `VW` pin: they are regenerated when it moves (section 15). The pin bumps
+of 2026-12-17 and of #129 left `VW` at `1.37.5`, so until #149 the file was the one generated on
+2026-12-12. It was regenerated on `1.38.0` on 2026-12-21 (#149), as follows, and the steps above
+describe the first generation only.
+
+Regeneration on `1.38.0` (#149):
+
+1. `vaultwarden/server:1.38.0` (bundled web vault `2026.11.5`) ran in a throwaway container with a
+   memory file system for `/data`, signups open and no mail, on `127.0.0.1`.
+2. A new Python script, not committed and destroyed on the day, registered the same two accounts
+   (the same emails and master passwords, the PBKDF2 one at 650,000 iterations, the Argon2id one at
+   4 iterations, 32 MiB, 2 lanes) over HTTP, with a fresh random user key each and the key pair
+   that `1.38.0` requires (sections 17.1 and 22.8). It enabled the authenticator second factor,
+   created a folder and one login item with an item key per account, signed in with a TOTP code
+   and read `/sync`. It was written from sections 5 to 13 and 17 of this document alone, without
+   reading `tyr-crypto`, the other crates or any reference code. Its HTTP, key-derivation and
+   cipherstring steps follow the test seeder `tests/live/seed.py`, which is itself written
+   independently of the Rust crypto.
+3. It decrypted everything it had sent from the `/sync` answer (the protected user key under the
+   stretched master key, the folder name, the item key and the six item fields) and compared each
+   with the plaintext entered. That agreement is the proof of correctness, as in the first
+   generation.
+4. It wrote the same 88 cases, with the same names, the same order and the same plaintexts, and
+   the fixed IVs and plaintexts of the encryption cases of #130 (re-encrypted under the new keys,
+   each decrypted again and its MAC checked). The negative cases are built from the new strings by
+   the same mutations (the first byte of the part, XORed with 1, for the flipped bytes).
+
+What changed in kind: the web vault was not used, so the item keys and the item ciphers are now
+made by the script and not by an official client; the 2026-12-12 vectors, made through the web
+vault, were the only official-client ones. The decrypt direction is unchanged, and the "item key
+cipherstring is accepted" evidence is now the script's own, checked by the server (it stored and
+returned them) and by the independent decryption above.
+
+Constants outside `vectors.json` that were made under the old keys (the TOTP secrets of #92, the
+padding case of the keyring tests, and the copy of it in `tyr-crypto`'s `rules.rs`) were re-made
+under the new keys with the same IVs and plaintexts, and each was decrypted again (#149). That is
+the only change under `crates/` of #149 (two test files). The wrong-length protected key under the
+stretched master key did not change, because that key depends on the password, the email and the
+KDF only.
 
 Cases (per KDF unless noted): master key; master password hash; stretched master key; user-key
 unwrap; field decryption under the user key (a folder name); item-key unwrap; field decryption
@@ -606,8 +648,9 @@ of these constraints into a contract, observed on Vaultwarden `1.37.5`:
 
 ## 15. Drift-sensitive values and the pin-bump rule
 
-Every value below was taken from a reference at its pin, or observed on `1.37.5`. The `Verified`
-column is the date of the last check against the pins of section 2 (sections 15.1 and 15.2).
+Every value below was taken from a reference at its pin, or observed on `1.37.5` or `1.38.0`. The
+`Verified` column is the date of the last check against the pins of section 2 (sections 15.1 to
+15.3).
 The rows of section 20 were read at the pins and observed on bitwarden.com on the date shown;
 "(read)" marks a row that was not observed. The live contract test does not exercise them.
 
@@ -646,7 +689,7 @@ The rows of section 20 were read at the pins and observed on bitwarden.com on th
 | `lastKnownRevisionDate`: refused when the stored date is 2 s or more later; unparseable dates skip the check; only an update checks | section 21.6 | `VW:src/api/core/ciphers.rs`, `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-21 |
 | A write answer is the same object as `/sync` (cipher and folder); trash, purge and folder delete answer empty | section 21.7 | `VW:src/db/models/cipher.rs`, `VW:src/db/models/folder.rs` | 2026-12-21 |
 | The error body and its statuses (`400` JSON for refusals, `422` and `401` HTML); no write route is rate limited (read) | section 21.8 | `VW:src/error.rs`, `VW:src/ratelimit.rs` | 2026-12-21 |
-| `encryptedFor` required on update, compared on create only; the id is `profile.id` | section 21.10 | `VW:src/api/core/ciphers.rs`, `VW:src/auth.rs` | 2026-12-21 |
+| `encryptedFor` required on update, compared on create only (`1.37.5`); optional and compared on both on `1.38.0` (21.17); the id is `profile.id` | section 21.10 | `VW:src/api/core/ciphers.rs`, `VW:src/auth.rs` | 2026-12-21 |
 | Password history: new entry on a password change, newest first, cap 5, entry under the item's key (read), no server cap and date rewriting (observed) | section 21.11 | `SDK:crates/bitwarden-vault/src/cipher/cipher.rs`, `SDK:crates/bitwarden-vault/src/cipher/login.rs`, `SDK:crates/bitwarden-vault/src/password_history.rs`, `VW:src/util.rs` | 2026-12-21 (read for the client rule) |
 | Folder delete unlinks its items, no name uniqueness, no revision check | section 21.12 | `VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs` | 2026-12-21 |
 | Trash, restore and purge: shape in `/sync`, already-in-state answers; retention `TRASH_AUTO_DELETE_DAYS` (read) | section 21.13 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs`, `VW:src/config.rs` | 2026-12-21 (read for retention) |
@@ -762,6 +805,52 @@ The pin of `VW` moves in the pull request that fixes items 1 and 2 (and 4, if th
 read such an item first): then the vectors are regenerated on `1.38.0` and the image of
 `just acceptance` and of `Live Contract` follows `references.json`. The two-day box of #129 for
 regenerating the vectors was not started.
+
+### 15.3 Verification at the new `VW` pin (2026-12-21, #149)
+
+`VW` moved from `1.37.5` to `1.38.0` (2026-12-20, commit `d9c15a57f626348db121e48341e2a4c6b56b5547`),
+now that `tyr` sends the version header (#146), the seeder registers on both versions (#147) and
+the blob cipher is specified (#148). `CL` (`web-v2026.11.5`), `SDK` (`rust-v4.0.0`) and `BW`
+(`v2026.11.4`) were still the newest releases of their repositories, so they did not move and
+every `CL:`, `SDK:` and `BW:` citation is as it was.
+
+- **Changed cited paths, re-read.** The comparison of the two `VW` commits has 194 files, 70
+  commits. Of the 14 cited `VW` paths, 12 changed (`accounts.rs`, `ciphers.rs`, `authenticator.rs`,
+  `identity.rs`, `api/mod.rs`, `auth.rs`, `config.rs`, `cipher.rs`, `device.rs`, `two_factor.rs`,
+  `error.rs` and `util.rs`, the last with no line change) and `folders.rs`, `folder.rs`,
+  `ratelimit.rs` and `auth/two_factor.rs` did not. Read again, against the rows of section 15:
+  the second-factor provider numbers (`two_factor.rs`) are unchanged (a refactor of the WebAuthn
+  migration); the authenticator flow only gains the shared password validation with the KDF
+  upgrade; `identity.rs` adds the version check of section 4 on every sign-in path, and checks
+  that `client_id`, `scope` and `device_type` are present, which `tyr` already sends; the error
+  body of `error.rs` keeps its shape (only the cryptography error variants changed); `config.rs`
+  adds `CLIENT_KDF_ITER`, whose default 600,000 is the PBKDF2 floor at registration (section
+  17.2) and no new setting the fixture needs, and the rate-limit settings of section 17.7 are
+  unchanged. The `/sync` field names and the URI match number of `ciphers.rs` and `cipher.rs`
+  are unchanged, with one more key on a blob cipher (section 22) and `userDecryption`
+  (section 9, #147).
+- **Registration, sign-in and `/sync`.** Section 15.2 items 1 to 5 are answered (#146, #147,
+  #148). `just acceptance` passed on `vaultwarden/server:1.38.0` for both KDF accounts: the
+  seeder's registration with the key pair, the authenticator second factor, the folder and cipher
+  creates, sign-in with a TOTP code and `Bitwarden-Client-Version`, `/sync`, and the CLI
+  acceptance scenario by the real `tyr` and `tyr-agent`.
+- **Writes.** A probe of the write rows of section 21 (the one section 21.17 describes) found
+  that most rows hold and four answers differ on `1.38.0`: a missing `name` (`400`, was `422`),
+  a missing `encryptedFor` on a create or an update (accepted, was `422`), and another account's
+  `encryptedFor` (`400` on a create and on an update, was `422` on a create and accepted on an
+  update). Section 21.17 has the table, and sections 21.2, 21.8 and 21.10 point to it. No
+  decision of the write path changes, because it classifies by status and structure and always
+  sends the real id.
+- **Vectors.** `vectors.json` was regenerated on `1.38.0` (section 13): 88 cases, the same names
+  and order, every one reproduced by an independent decryption; two test files under `crates/`
+  held a copy of a cipherstring made under the old keys and were updated (section 13).
+- **Not repeated.** The observations made by hand on `1.37.5` in sections 4 to 9, 17 and 21 keep
+  their dates, except the rows of 21 that section 21.17 lists, and the bitwarden.com rows of
+  section 20.
+
+The rows of section 15 outside section 20 carry the date 2026-12-21, as after #129; their
+citations now refer to the `1.38.0` commit. The upstream watcher issues (#143 and #144) report
+this drift; a person closes them.
 
 ## 16. Document the protocol first
 
@@ -1583,8 +1672,8 @@ unknown top-level key). Required means that omitting it, or sending `null`, fail
 | Key | Create | Update | Notes |
 | :-- | :-- | :-- | :-- |
 | `type` | required, `1` | required, `1` | Omitted or `null`: `422`. An update whose `type` is not the stored one reads the type data of the other type and fails with `400` "Data missing" (observed with `2` on a login) |
-| `name` | required | required | A cipherstring; the server does not check that it is one. Omitted or `null`: `422` |
-| `encryptedFor` | required | required | The account's user id (21.10). Omitted or `null`: `422` |
+| `name` | required | required | A cipherstring; the server does not check that it is one. Omitted or `null`: `422` on `1.37.5`, `400` "The Name field is required." on `1.38.0` (21.17) |
+| `encryptedFor` | required on `1.37.5`, optional on `1.38.0` | required on `1.37.5`, optional on `1.38.0` | The account's user id (21.10). Omitted or `null`: `422` on `1.37.5`; accepted on `1.38.0`, which refuses another account's id with `400` (21.17) |
 | `login` | required | required | The login object (21.4). Omitted or `null`: `400` "Data missing" |
 | `key` | optional | optional | The wrapped item key, or `null` (21.5) |
 | `folderId` | optional | optional | A folder id, `null`, or the empty string (the last two mean no folder). An unknown id, or another account's: `400` "Invalid folder" |
@@ -1795,7 +1884,7 @@ the key `""` holding the message), `errorModel` (`message`, `object: "error"`), 
 | `400`, JSON error, on a cipher update | rejected: not applied. The stale revision, "Cipher doesn't exist" (an item that is gone), "Cipher is not write accessible", "Invalid folder", "Data missing" and the notes limit all look the same; **only the message text tells them apart** |
 | `400`, JSON error, on a trash, restore or purge | not found ("Cipher doesn't exist"), or the item is another account's ("Cipher can't be deleted by user", "can't be restored by user") |
 | `400`, JSON error, on a folder write | "Invalid folder": gone, never existed, or another account's |
-| `422`, JSON error, on a create | `encryptedFor` is not the signed-in account ("Invalid user cipher") |
+| `422`, JSON error, on a create | `1.37.5`: `encryptedFor` is not the signed-in account ("Invalid user cipher"). On `1.38.0` that is a `400` and a missing `name` is a `400` too (21.17) |
 | `422`, HTML | the body is not what the server reads: a required key missing or null, a key of the wrong type, an id in the path that is not a UUID |
 | `400`, HTML | the body is not JSON |
 | `429` | rate limited. Read: no write route of the cipher and folder files calls the limiter (it guards sign-in, administration and unauthenticated routes), so none was seen; a proxy can send it |
@@ -1844,8 +1933,9 @@ connection, or a `2xx` whose body does not parse. Reasoned from the observations
 
 ### 21.10 The account id for `encryptedFor`
 
-`encryptedFor` is the signed-in account's user id, a UUID, and it is required in the body of a
-create and of an update (`422` without it). Observed: its value is compared only on create
+`encryptedFor` is the signed-in account's user id, a UUID. On `1.37.5` it is required in the body
+of a create and of an update (`422` without it); `1.38.0` makes it optional on both and compares
+it whenever it is sent (21.17). Observed: its value is compared only on create
 (another account's id is `422` "Invalid user cipher"); an update accepts any string, another
 account's id and non-UUID text included. The client sends the real id on both.
 
@@ -2002,6 +2092,8 @@ client (the history rule is read).
 
 ### 21.16 What the later issues need
 
+- **#132 and #133 (create and update)**: the differences of 21.17 (a `400` for a missing `name`
+  and for another account's `encryptedFor`, on `1.38.0`).
 - **#132 (update)**: the table of 21.4 and the rule of 21.6; D13 for the stale answer (21.8); a
   trash makes the cached date stale and answers nothing (21.6, 21.13): sync before the next
   update; an edit within 2 s of another write is not refused (21.6).
@@ -2011,11 +2103,47 @@ client (the history rule is read).
 - **#138 (password history)**: 21.11.
 - **#139 (trash, restore, purge)**: 21.13, 21.9.
 
+### 21.17 Where `1.38.0` answers differently (#149)
+
+Observed on `vaultwarden/server:1.38.0` on 2026-12-21 by a second probe of #149 (a throwaway
+container, one PBKDF2 account, made-up values, over plain HTTP), which repeated the rows of
+sections 21.1 to 21.13 that a client depends on. Everything not listed below answered as
+written above:
+
+- Folder create, rename and delete, with the same four keys, the empty delete answer, "Invalid
+  folder" (`400`) for a deleted folder, `422` for a missing `name`, and two folders of one name.
+- A cipher create (`200`, the answer equal to the `/sync` object), an update with
+  `lastKnownRevisionDate` (`200`; a date 2.2 s older than the stored one `400` JSON; an
+  unparseable date skipped, `200`; an integer `422`), trash, restore and purge (`200`, empty or
+  the object, a second trash `200`, a purge of a gone item `400`), an unknown folder `400`, a
+  body that is not JSON `400`, an id in a path that is not a UUID `422`, an update that changes
+  `type` `400`.
+
+What differs, and what it means for the code:
+
+| Request | `1.37.5` (sections above) | `1.38.0` |
+| :-- | :-- | :-- |
+| create or update with no `name`, or `null` | `422` | `400`, JSON error, "The Name field is required." |
+| create or update with no `type` | `422` | `422`, JSON error (unchanged) |
+| create or update with no `login` | `400` "Data missing" | `400` "Data missing" (unchanged) |
+| create with no `encryptedFor` | `422` | `200` (#147) |
+| update with no `encryptedFor` | `422` | `200` |
+| create with another account's `encryptedFor` | `422` "Invalid user cipher" | `400` "Cipher was not encrypted for the current user. Please try again." |
+| update with another account's `encryptedFor` | `200` (any string accepted) | `400`, the same message |
+
+So the classification of 21.8 is by status and structure on both: a `400` JSON error on a create
+or an update is "rejected", never text-read, and `tyr` always sends the real id, so none of the
+`422` rows is reached by a client that follows 21.2. A client must not rely on the `422` of a
+create for "another account's `encryptedFor`" (it is `400` on `1.38.0`). Not observed on
+`1.38.0`: `429` on any write, attachments, and an organization item (as before).
+
+Sources: `VW:src/api/core/ciphers.rs`. Observed for every row.
+
 ## 22. A cipher stored as one encrypted blob (Vaultwarden 1.38.0)
 
 What `vaultwarden/server:1.38.0` stores and returns when a client sends a cipher whose content is
 one sealed blob, and what `tyr` does with it (spike #148, found by #129, section 15.2 item 4).
-`VW` stays at `1.37.5`: nothing here moves the pin, and `1.37.5` was not tried with a blob.
+`VW` moved to `1.38.0` in #149 (section 15.3); `1.37.5` was not tried with a blob.
 
 Three labels, on every statement that is not plain definition:
 
