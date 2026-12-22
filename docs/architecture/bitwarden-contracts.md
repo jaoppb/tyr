@@ -148,6 +148,9 @@ request that re-verifies the floor (section 15.2).
   browser), so `2026.10.1` is its floor. A refresh does not run the check (read:
   `VW:src/api/identity.rs`, `check_client_version` and `client_version_error`;
   `VW:src/auth.rs`, `ClientHeaders`). bitwarden.com applies the same rule (section 20.2).
+  Observed on the `1.38.0` image (2026-12-21, #146): with only this header on the password grant
+  (no name, no `Device-Type`), both fixture accounts sign in, and the live driver and the
+  acceptance scenario pass.
 - `tyr` sends the header on the password grant, including the repeat with the second-factor
   code, and on no other request. It sends no `Bitwarden-Client-Name` header: neither server reads
   it for the grant, and `tyr` never presents itself as another product's client (the exception
