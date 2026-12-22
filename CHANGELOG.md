@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Security status
 
 `tyr` is pre-1.0 and has had no security audit. The threat model is
@@ -267,6 +269,7 @@ states the outcome of `TM-MEM-9` and `TM-MEM-10` on the running system.
 
 - Usage errors no longer repeat what was typed, and an unexpected failure exits 1 instead of 101.
 
-[Unreleased]: https://github.com/jaoppb/tyr/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jaoppb/tyr/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jaoppb/tyr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jaoppb/tyr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jaoppb/tyr/releases/tag/v0.1.0
