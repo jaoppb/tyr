@@ -184,10 +184,16 @@ for label in $(jq -r '.accounts | keys[]' "$SCRATCH/fixture.json"); do
     TYR_ACC_DUP_NAME=$(fx '.items["dup-a"].name')
     TYR_ACC_DUP_USER_A=$(fx '.items["dup-a"].username')
     TYR_ACC_DUP_USER_B=$(fx '.items["dup-b"].username')
+    TYR_ACC_RICH_NAME=$(fx .items.rich.name)
+    TYR_ACC_RICH_PASSWORD=$(fx .items.rich.password)
+    TYR_ACC_RICH_HISTORY_PASSWORD=$(fx .items.rich.history_password)
+    TYR_ACC_RICH_FIELDS=$(fx '.items.rich.fields | tojson')
     export TYR_ACC_EMAIL TYR_ACC_PASSWORD TYR_ACC_ACCOUNT_TOTP_SEED TYR_ACC_TOTP_LAST_STEP \
       TYR_ACC_FOLDER TYR_ACC_UNIQUE_NAME TYR_ACC_UNIQUE_PASSWORD TYR_ACC_UNIQUE_TOTP_SEED \
       TYR_ACC_UNIQUE_URI \
-      TYR_ACC_DUP_NAME TYR_ACC_DUP_USER_A TYR_ACC_DUP_USER_B
+      TYR_ACC_DUP_NAME TYR_ACC_DUP_USER_A TYR_ACC_DUP_USER_B \
+      TYR_ACC_RICH_NAME TYR_ACC_RICH_PASSWORD TYR_ACC_RICH_HISTORY_PASSWORD TYR_ACC_RICH_FIELDS
+    export TYR_ACC_OTHER_CLIENT="$HERE/other_client.py"
     export TYR_BIN="$TYR" TYR_AGENT_BIN="$TYR_AGENT"
     exec sh "$ROOT/docs/architecture/cli-acceptance.sh"
   ) || rc=$?

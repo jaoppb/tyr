@@ -77,7 +77,7 @@ rust-lint:
 # Lint the live contract test (#87): shellcheck and a syntax check that leaves no bytecode behind
 live-lint:
     shellcheck tests/live/run.sh
-    python3 -B -c 'import ast, sys; [ast.parse(open(path).read(), path) for path in sys.argv[1:]]' tests/live/seed.py tests/live/contract.py
+    python3 -B -c 'import ast, sys; [ast.parse(open(path).read(), path) for path in sys.argv[1:]]' tests/live/seed.py tests/live/contract.py tests/live/other_client.py
 
 # Run the real tyr and tyr-agent against a throwaway Vaultwarden (#87). Needs docker or podman and
 # the network, so it is not part of check, check-offline, test or the hooks. The default image is

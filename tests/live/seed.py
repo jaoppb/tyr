@@ -3,8 +3,8 @@
 
 Usage: seed.py <server-url> <output-json>
 
-Registers two accounts (PBKDF2 and Argon2id), turns on TOTP for both, creates a folder and three
-login items per account, signs in again and checks that /sync returns what was created. The
+Registers two accounts (PBKDF2 and Argon2id), turns on TOTP for both, creates a folder and four
+login items per account (one with custom fields, a password history, `favorite` and `reprompt`), signs in again and checks that /sync returns what was created. The
 output file (mode 0600) holds everything the driver needs, secrets included, so it lives only in
 the scratch directory of run.sh.
 
@@ -37,6 +37,9 @@ DEVICE_NAME = "tyr-live-contract"
 
 # Sent on the password grant only. 1.37.5 ignores them; 1.38.0 answers 400 without a client
 # version (bitwarden-contracts.md section 15.2 item 1).
+# The date of the rich item's history entry and password revision.
+OLD_DATE = "2026-01-02T03:04:05.000000Z"
+
 CLIENT_HEADERS = {"Bitwarden-Client-Name": "cli", "Bitwarden-Client-Version": "2026.11.0"}
 
 # One entry per account. KDF numbers are above the floor of section 12 and inside the ceiling.
@@ -56,6 +59,7 @@ ACCOUNTS = [
 FOLDER_NAME = "tyr-fixture-folder"
 ITEM_UNIQUE = "tyr-fixture-unique"
 ITEM_DUP = "tyr-fixture-duplicate"
+ITEM_RICH = "tyr-fixture-rich"
 
 
 class StepFailed(Exception):
@@ -336,8 +340,32 @@ def create_login(base, account, access_token, folder_id, item):
         "favorite": False,
         "reprompt": 0,
     }
+    if item.get("rich"):
+        body.update(rich_parts(plain, field_key))
+        login["passwordRevisionDate"] = OLD_DATE
     answer = request(base, "POST", "/api/ciphers", json_body=body, token=access_token)
     return answer["id"]
+
+
+def rich_parts(plain, key):
+    """What `tyr item edit` must keep or extend: custom fields of the four kinds, one password
+    history entry, `favorite` and `reprompt` (section 21.4)."""
+    return {
+        "fields": [
+            {
+                "type": field["type"],
+                "name": enc_string(field["name"], key),
+                "value": None if field["value"] is None else enc_string(field["value"], key),
+                "linkedId": field["linkedId"],
+            }
+            for field in plain["fields"]
+        ],
+        "passwordHistory": [
+            {"password": enc_string(plain["history_password"], key), "lastUsedDate": OLD_DATE}
+        ],
+        "favorite": True,
+        "reprompt": 1,
+    }
 
 
 def verify_sync(base, account, access_token, user_id, folder_id, cipher_ids):
@@ -438,6 +466,27 @@ def build_items(label):
                 "uri": None,
                 "notes": None,
                 "totp": None,
+            },
+        },
+        {
+            "ref": "rich",
+            "with_key": True,
+            "in_folder": False,
+            "rich": True,
+            "plain": {
+                "name": ITEM_RICH,
+                "username": f"{label}-rich-user",
+                "password": random_secret(),
+                "uri": "https://rich.example.test/",
+                "notes": f"notes {random_secret(9)}",
+                "totp": None,
+                "history_password": random_secret(),
+                "fields": [
+                    {"type": 0, "name": "text", "value": "plain value", "linkedId": None},
+                    {"type": 1, "name": "hidden", "value": random_secret(), "linkedId": None},
+                    {"type": 2, "name": "boolean", "value": "true", "linkedId": None},
+                    {"type": 3, "name": "linked", "value": None, "linkedId": 100},
+                ],
             },
         },
     ]

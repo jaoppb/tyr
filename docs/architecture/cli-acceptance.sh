@@ -1,18 +1,21 @@
 #!/bin/sh
-# tyr v0.1.0 acceptance scenario: login -> unlock -> sync -> list -> get -> totp.
+# tyr acceptance scenario: login -> unlock -> sync -> list -> get -> totp (v0.1.0), then the write
+# pass (v0.3.0, #140): folders and login items written by tyr and read back by another client.
 # Specified in docs/architecture/cli-surface.md section 10. CI runs it through tests/live/run.sh
 # (`just acceptance`, #39) against a throwaway Vaultwarden, once per account.
 #
 # Run it once per account: once against a PBKDF2 account, once against an Argon2id account.
 # The no-terminal case of step 3 uses `setsid -w` and is skipped where setsid is absent.
 #
-# Tools: tyr, tyr-agent, jq, oathtool, check-jsonschema.
+# Tools: tyr, tyr-agent, jq, oathtool, check-jsonschema, and python3 with the modules of
+# tests/live/seed.py for the other client.
 #
 # Fixture (synthetic values only, TM-LEAK-7). One vaultwarden account with TOTP as its second
-# factor, one folder, and three login items:
+# factor, one folder, and four login items:
 #   unique  one item with a unique name, the fixture password, a TOTP seed, in the folder
 #   dup-a   one item named TYR_ACC_DUP_NAME with username TYR_ACC_DUP_USER_A, no TOTP seed
 #   dup-b   one item named TYR_ACC_DUP_NAME with username TYR_ACC_DUP_USER_B, no TOTP seed
+#   rich    one item with custom fields, a password history entry, favorite and reprompt
 #
 # Environment (all required unless a default is shown):
 #   TYR_ACC_SERVER            vaultwarden base URL
@@ -27,6 +30,11 @@
 #   TYR_ACC_DUP_NAME          the shared name of dup-a and dup-b
 #   TYR_ACC_DUP_USER_A        username of dup-a
 #   TYR_ACC_DUP_USER_B        username of dup-b
+#   TYR_ACC_RICH_NAME         name of the rich item
+#   TYR_ACC_RICH_PASSWORD     its password
+#   TYR_ACC_RICH_HISTORY_PASSWORD  the password of its history entry
+#   TYR_ACC_RICH_FIELDS       its custom fields: a JSON array of type, name, value, linkedId
+#   TYR_ACC_OTHER_CLIENT      path of the other client (tests/live/other_client.py)
 #   TYR_ACC_TOTP_LAST_STEP    30-second step of the last account code already used at the server
 #                             (default: 0); a login code is never reused, so the script waits for a
 #                             newer step
@@ -34,6 +42,8 @@
 #   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent)
 #
 # Exit 0 when every assertion held; otherwise 1 with the failed step on stderr.
+# The jq programs are single-quoted on purpose.
+# shellcheck disable=SC2016
 set -eu
 
 TYR=${TYR_BIN:-tyr}
@@ -43,7 +53,8 @@ SCHEMA=$HERE/cli-output.schema.json
 MISSING_NAME="tyr-acc-no-such-item"
 
 for v in SERVER EMAIL PASSWORD ACCOUNT_TOTP_SEED FOLDER UNIQUE_NAME UNIQUE_PASSWORD \
-    UNIQUE_TOTP_SEED UNIQUE_URI DUP_NAME DUP_USER_A DUP_USER_B; do
+    UNIQUE_TOTP_SEED UNIQUE_URI DUP_NAME DUP_USER_A DUP_USER_B RICH_NAME RICH_PASSWORD \
+    RICH_HISTORY_PASSWORD RICH_FIELDS OTHER_CLIENT; do
   eval "[ -n \"\${TYR_ACC_$v:-}\" ]" || { echo "missing TYR_ACC_$v" >&2; exit 1; }
 done
 
@@ -64,6 +75,16 @@ export TYR_AGENT_SOCK XDG_STATE_HOME
 echo "${TYR_ACC_TOTP_LAST_STEP:-0}" > "$TMP/last_step"
 STEP=
 IN=/dev/null
+export TYR_ACC_WORK="$TMP"
+
+# Every item secret the script knows; none may reach stderr. `secret` adds one.
+secret() { printf '%s\n' "$1" >> "$TMP/secrets"; }
+secret "$TYR_ACC_PASSWORD"
+secret "$TYR_ACC_UNIQUE_PASSWORD"
+secret "$TYR_ACC_UNIQUE_TOTP_SEED"
+secret "$TYR_ACC_RICH_PASSWORD"
+secret "$TYR_ACC_RICH_HISTORY_PASSWORD"
+secret "$(printf '%s' "$TYR_ACC_RICH_FIELDS" | jq -r '.[] | select(.type == 1).value')"
 
 step() { STEP=$1; echo "== $1"; }
 fail() { echo "FAIL [$STEP]: $*" >&2; exit 1; }
@@ -76,15 +97,19 @@ feed() {
 }
 
 # expect CODE CMD...: run CMD with the fed stdin, assert its exit code, keep stdout in $TMP/out and
-# stderr in $TMP/err. No step may leak the master password to stderr (TM-LEAK-6).
+# stderr in $TMP/err. No step may leak a secret to stderr (TM-LEAK-6); the whole stderr is checked
+# again at the end, against the secrets learned later.
 expect() {
   want=$1; shift
   rc=0
   "$@" < "$IN" > "$TMP/out" 2> "$TMP/err" || rc=$?
   IN=/dev/null
   [ "$rc" -eq "$want" ] || fail "$* exited $rc, wanted $want: $(cat "$TMP/err")"
-  if grep -qF -- "$TYR_ACC_PASSWORD" "$TMP/err"; then fail "master password on stderr"; fi
+  cat "$TMP/err" >> "$TMP/all_err"
+  if grep -qF -f "$TMP/secrets" "$TMP/err"; then fail "a secret on stderr"; fi
 }
+
+other() { python3 -B "$TYR_ACC_OTHER_CLIENT" "$@" || fail "other client: $1"; }
 
 # valid DEF FILE: validate FILE against the $defs entry DEF of the schema.
 valid() {
@@ -115,6 +140,36 @@ feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
 expect 11 "$TYR" auth login $login_args
 grep -q 'tyr-agent' "$TMP/err" || fail "message does not name tyr-agent"
+
+step "1b password generate, with no account and no agent"
+# generated LENGTH CLASS...: $TMP/out holds LENGTH characters of the enabled classes only, each
+# class at least min(3, floor(LENGTH / classes)) times (cli-surface.md 3.17).
+generated() {
+  length=$1; shift
+  value=$(cat "$TMP/out")
+  [ "${#value}" -eq "$length" ] || fail "generated length"
+  min=$(( length / $# )); [ "$min" -le 3 ] || min=3
+  rest=$value
+  for class in "$@"; do
+    count=$(printf '%s' "$value" | LC_ALL=C tr -cd "$class" | wc -c)
+    [ "$count" -ge "$min" ] || fail "generated value has too few of $class"
+    rest=$(printf '%s' "$rest" | LC_ALL=C tr -d "$class")
+  done
+  [ -z "$rest" ] || fail "generated value has a character of a disabled class"
+}
+expect 0 "$TYR" password generate
+generated 20 'a-z' 'A-Z' '0-9' '!@#$%^&*'
+expect 0 "$TYR" password generate --length 32 --no-uppercase --no-symbols
+generated 32 'a-z' '0-9'
+expect 0 "$TYR" password generate --length 12 --no-lowercase --no-digits
+generated 12 'A-Z' '!@#$%^&*'
+expect 0 "$TYR" password generate --json
+valid password_generate "$TMP/out"
+# Some words hold a hyphen, so the count needs another separator.
+expect 0 "$TYR" password generate --passphrase --separator ' '
+[ "$(wc -w < "$TMP/out")" -eq 6 ] || fail "default word count"
+expect 0 "$TYR" password generate --passphrase --words 4 --separator ' '
+[ "$(wc -w < "$TMP/out")" -eq 4 ] || fail "--words count"
 
 step "2 start the agent, log in"
 "$AGENT" > "$TMP/agent.log" 2>&1 &
@@ -159,14 +214,14 @@ expect 0 "$TYR" vault unlock --password-stdin
 
 step "4 sync"
 expect 0 "$TYR" vault sync --json
-jq -e '.items == 3 and .folders == 1' "$TMP/out" > /dev/null || fail "sync counts"
+jq -e '.items == 4 and .folders == 1' "$TMP/out" > /dev/null || fail "sync counts"
 valid vault_sync "$TMP/out"
 
 step "5 list"
 expect 0 "$TYR" item list --json
 valid item_list "$TMP/out"
-jq -e --arg u "$TYR_ACC_UNIQUE_NAME" --arg d "$TYR_ACC_DUP_NAME" \
-  'length == 3 and ([.[].name] | sort) == ([$u, $d, $d] | sort)' "$TMP/out" > /dev/null \
+jq -e --arg u "$TYR_ACC_UNIQUE_NAME" --arg d "$TYR_ACC_DUP_NAME" --arg r "$TYR_ACC_RICH_NAME" \
+  'length == 4 and ([.[].name] | sort) == ([$u, $d, $d, $r] | sort)' "$TMP/out" > /dev/null \
   || fail "item list does not hold the fixture"
 expect 0 "$TYR" folder list --json
 valid folder_list "$TMP/out"
@@ -234,9 +289,198 @@ jq -e --arg u "$TYR_ACC_UNIQUE_NAME" 'length == 1 and .[0].name == $u' "$TMP/out
 expect 0 "$TYR" item totp "$TYR_ACC_UNIQUE_URI" --json
 valid item_totp "$TMP/out"
 
-step "9 logout"
+# --- Write pass (#140) ---------------------------------------------------------------------------
+# $TMP/expected.json is what the other client must find: folders (id -> name), items (id -> every
+# value) and the ids that must be gone.
+WRITE_START=$(date +%s)
+echo '{"folders": {}, "items": {}, "absent": []}' > "$TMP/expected.json"
+
+# want FILTER [JQ OPTIONS...]: change the expectations.
+want() {
+  filter=$1; shift
+  jq "$@" "$filter" "$TMP/expected.json" > "$TMP/expected.new"
+  mv "$TMP/expected.new" "$TMP/expected.json"
+}
+id_of() { jq -r .id "$TMP/out"; }
+
+TYPED_PASSWORD='typed pw !"\ tyr-acc-1'
+TYPED_SEED=JBSWY3DPEHPK3PXP
+TYPED_NOTES='tyr-acc-notes first line'
+EDIT_PASSWORD='edited-pw tyr-acc-2'
+EDIT_SEED=KRSXG5CTMVRXEZLU
+EDIT_NOTES='tyr-acc-notes edited'
+JSON_PASSWORD='json-pw tyr-acc-3'
+RICH_NEW_PASSWORD='rich-new-pw tyr-acc-4'
+for s in "$TYPED_PASSWORD" "$TYPED_SEED" "$TYPED_NOTES" "$EDIT_PASSWORD" "$EDIT_SEED" \
+    "$EDIT_NOTES" "$JSON_PASSWORD" "$RICH_NEW_PASSWORD"; do
+  secret "$s"
+done
+
+step "9 folder create and rename"
+expect 0 "$TYR" folder create tyr-acc-folder --json
+valid folder_create "$TMP/out"
+FOLDER_ID=$(id_of)
+expect 0 "$TYR" folder rename tyr-acc-folder tyr-acc-folder-renamed --json
+valid folder_rename "$TMP/out"
+want '.folders[$id] = "tyr-acc-folder-renamed"' --arg id "$FOLDER_ID"
+
+step "10 item create"
+feed "$TYPED_PASSWORD" "$TYPED_SEED" "$TYPED_NOTES"
+expect 0 "$TYR" item create --name tyr-acc-typed --username typed-user \
+  --uri https://typed.example.invalid/ --folder tyr-acc-folder-renamed \
+  --password-stdin --totp-stdin --notes-stdin --json
+valid item_create "$TMP/out"
+TYPED_ID=$(id_of)
+expect 0 "$TYR" item create --name tyr-acc-generated --generate --json
+valid item_create "$TMP/out"
+GENERATED_ID=$(id_of)
+printf '{"name":"tyr-acc-json","username":"json-user","password":"%s","uris":[{"uri":"https://json.example.invalid/start","match":"starts_with"}]}' \
+  "$JSON_PASSWORD" > "$TMP/create.json"
+IN=$TMP/create.json
+expect 0 "$TYR" item create --stdin-json --json
+valid item_create "$TMP/out"
+JSON_ID=$(id_of)
+
+expect 0 "$TYR" item get "$TYPED_ID" --json
+valid item_get "$TMP/out"
+jq -e --arg p "$TYPED_PASSWORD" --arg n "$TYPED_NOTES" \
+  '.name == "tyr-acc-typed" and .username == "typed-user" and .password == $p and .notes == $n
+    and .folder == "tyr-acc-folder-renamed" and .has_totp' "$TMP/out" > /dev/null \
+  || fail "item get of the typed item"
+expect 0 "$TYR" item get "$GENERATED_ID" --json
+valid item_get "$TMP/out"
+GENERATED_PASSWORD=$(jq -r .password "$TMP/out")
+[ "${#GENERATED_PASSWORD}" -eq 20 ] || fail "generated password length"
+secret "$GENERATED_PASSWORD"
+
+step "11 the other client reads what was created"
+want '.items[$id] = {name: "tyr-acc-typed", username: "typed-user", password: $p, totp: $t,
+    notes: $n, uris: [["https://typed.example.invalid/", null]], folder: $f, trashed: false}' \
+  --arg id "$TYPED_ID" --arg p "$TYPED_PASSWORD" --arg t "$TYPED_SEED" --arg n "$TYPED_NOTES" \
+  --arg f "$FOLDER_ID"
+want '.items[$id] = {name: "tyr-acc-generated", username: null, password: $p, totp: null,
+    notes: null, uris: [], folder: null, trashed: false}' \
+  --arg id "$GENERATED_ID" --arg p "$GENERATED_PASSWORD"
+want '.items[$id] = {name: "tyr-acc-json", username: "json-user", password: $p, totp: null,
+    notes: null, uris: [["https://json.example.invalid/start", 2]], folder: null,
+    trashed: false}' \
+  --arg id "$JSON_ID" --arg p "$JSON_PASSWORD"
+other verify "$TMP/expected.json"
+
+step "12 item edit"
+# edited ARGS...: one `item edit` that changed the item.
+edited() {
+  expect 0 "$TYR" item edit "$@" --json
+  valid item_edit "$TMP/out"
+  jq -e '.changed' "$TMP/out" > /dev/null || fail "item edit changed nothing"
+}
+# Every field set once. The generated item gets a folder, a username and the rest.
+feed "$EDIT_PASSWORD" "$EDIT_SEED" "$EDIT_NOTES"
+edited "$GENERATED_ID" --set-name tyr-acc-edited --set-username edited-user \
+  --set-folder "$FOLDER_ID" --add-uri https://edited.example.invalid/ \
+  --password-stdin --totp-stdin --notes-stdin
+want '.items[$id] = {name: "tyr-acc-edited", username: "edited-user", password: $p, totp: $t,
+    notes: $n, uris: [["https://edited.example.invalid/", null]], folder: $f, trashed: false}' \
+  --arg id "$GENERATED_ID" --arg p "$EDIT_PASSWORD" --arg t "$EDIT_SEED" --arg n "$EDIT_NOTES" \
+  --arg f "$FOLDER_ID"
+other verify "$TMP/expected.json"
+edited "$GENERATED_ID" --generate
+expect 0 "$TYR" item get "$GENERATED_ID" --json
+REGENERATED=$(jq -r .password "$TMP/out")
+[ "${#REGENERATED}" -eq 20 ] && [ "$REGENERATED" != "$EDIT_PASSWORD" ] || fail "item edit --generate"
+secret "$REGENERATED"
+want '.items[$id].password = $p' --arg id "$GENERATED_ID" --arg p "$REGENERATED"
+other verify "$TMP/expected.json"
+edited "$GENERATED_ID" --clear-username --clear-password --clear-totp --clear-notes \
+  --clear-folder --clear-uris
+want '.items[$id] += {username: null, password: null, totp: null, notes: null, uris: [],
+    folder: null}' --arg id "$GENERATED_ID"
+other verify "$TMP/expected.json"
+printf '{"username":"json-edited","add_uris":[{"uri":"https://added.example.invalid/","match":"host"}]}' \
+  > "$TMP/edit.json"
+IN=$TMP/edit.json
+edited "$JSON_ID" --stdin-json
+want '.items[$id].username = "json-edited"
+    | .items[$id].uris += [["https://added.example.invalid/", 1]]' --arg id "$JSON_ID"
+other verify "$TMP/expected.json"
+
+step "13 round trip of the rich item"
+expect 0 "$TYR" item get "$TYR_ACC_RICH_NAME" --json
+RICH_ID=$(id_of)
+other snapshot "$RICH_ID" "$TMP/rich.json"
+feed "$RICH_NEW_PASSWORD"
+edited "$TYR_ACC_RICH_NAME" --password-stdin
+(
+  export TYR_ACC_RICH_NEW_PASSWORD="$RICH_NEW_PASSWORD"
+  other roundtrip "$RICH_ID" "$TMP/rich.json"
+)
+
+step "14 conflict"
+other change "$TYPED_ID" tyr-acc-changed-elsewhere
+other snapshot "$TYPED_ID" "$TMP/changed.json"
+want '.items[$id].name = "tyr-acc-changed-elsewhere"' --arg id "$TYPED_ID"
+expect 20 "$TYR" item edit "$TYPED_ID" --set-username after-conflict --json
+valid error "$TMP/err"
+jq -e '.error.code == "write_rejected"' "$TMP/err" > /dev/null || fail "conflict error code"
+[ ! -s "$TMP/out" ] || fail "stdout not empty on error"
+other same "$TYPED_ID" "$TMP/changed.json"
+expect 0 "$TYR" vault sync
+edited "$TYPED_ID" --set-username after-conflict
+want '.items[$id].username = "after-conflict"' --arg id "$TYPED_ID"
+other verify "$TMP/expected.json"
+
+step "15 delete, trash and restore"
+# listed FILE_FLAG ID COUNT: how often ID is in `item list`, with `--trash` or without.
+listed() {
+  # shellcheck disable=SC2086
+  expect 0 "$TYR" item list $1 --json
+  valid item_list "$TMP/out"
+  jq -e --arg id "$2" --argjson n "$3" '[.[] | select(.id == $id)] | length == $n' "$TMP/out" \
+    > /dev/null || fail "item list $1"
+}
+# deleted PERMANENT ARGS...: one `item delete`.
+deleted() {
+  permanent=$1; shift
+  expect 0 "$TYR" item delete "$@" --json
+  valid item_delete "$TMP/out"
+  jq -e --argjson p "$permanent" '.permanent == $p' "$TMP/out" > /dev/null || fail "item delete"
+}
+deleted false tyr-acc-changed-elsewhere
+listed --trash "$TYPED_ID" 1
+listed "" "$TYPED_ID" 0
+want '.items[$id].trashed = true' --arg id "$TYPED_ID"
+other verify "$TMP/expected.json"
+expect 0 "$TYR" item restore "$TYPED_ID" --json
+valid item_restore "$TMP/out"
+listed --trash "$TYPED_ID" 0
+listed "" "$TYPED_ID" 1
+want '.items[$id].trashed = false' --arg id "$TYPED_ID"
+other verify "$TMP/expected.json"
+# For good, from the vault (by name) and from the trash (by ID, the only way).
+deleted true tyr-acc-json --permanent
+deleted false "$GENERATED_ID"
+deleted true "$GENERATED_ID" --permanent
+listed --trash "$GENERATED_ID" 0
+listed "" "$JSON_ID" 0
+want 'del(.items[$a], .items[$b]) | .absent += [$a, $b]' --arg a "$JSON_ID" --arg b "$GENERATED_ID"
+other verify "$TMP/expected.json"
+
+step "16 folder delete"
+expect 0 "$TYR" folder delete tyr-acc-folder-renamed --json
+valid folder_delete "$TMP/out"
+want 'del(.folders[$f]) | .absent += [$f] | .items[$id].folder = null' \
+  --arg f "$FOLDER_ID" --arg id "$TYPED_ID"
+other verify "$TMP/expected.json"
+expect 0 "$TYR" folder list --json
+jq -e --arg id "$FOLDER_ID" 'all(.id != $id)' "$TMP/out" > /dev/null || fail "folder still listed"
+echo "write pass: $(( $(date +%s) - WRITE_START )) s"
+
+step "17 logout"
 expect 0 "$TYR" auth logout --json
 valid auth_logout "$TMP/out"
 expect 3 "$TYR" item list
+
+step "18 no secret in anything written to stderr"
+if grep -qF -f "$TMP/secrets" "$TMP/all_err" "$TMP/agent.log"; then fail "a secret on stderr"; fi
 
 echo "PASS"
