@@ -53,6 +53,7 @@ fn defaults() -> Vec<CliError> {
         CliError::organization_item(),
         CliError::not_a_login(),
         CliError::unreadable_format(),
+        CliError::read_only_format(),
         CliError::item_trashed(),
         CliError::item_not_trashed(),
         CliError::unsupported_encryption(),
@@ -78,7 +79,7 @@ fn document(error: &CliError) -> serde_json::Value {
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
         1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15, 16, 16, 17, 17,
-        18, 19, 19, 19, 19, 19, 19, 19, 20, 21, 1, 22, 22,
+        18, 19, 19, 19, 19, 19, 19, 19, 19, 20, 21, 1, 22, 22,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -104,7 +105,7 @@ fn the_default_documents_equal_their_examples() {
         .map(|n| n.trim_end_matches(".json").to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 31);
+    assert_eq!(names.len(), 32);
     let all = defaults();
     for name in names {
         let expected = example(&name);

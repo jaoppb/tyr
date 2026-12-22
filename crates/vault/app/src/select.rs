@@ -41,6 +41,10 @@ pub struct Selection<'a> {
     pub item: &'a LoginItem,
     /// Its decrypted name, username and folder name.
     pub summary: ItemSummary,
+    /// Whether the item stores a password.
+    pub has_password: bool,
+    /// Whether the item stores a TOTP secret.
+    pub has_totp: bool,
     /// Items left out because a field could not be decrypted.
     pub skipped_items: usize,
     /// Folders whose name could not be decrypted.
@@ -116,10 +120,18 @@ impl From<ListError> for SelectError {
     }
 }
 
+/// One item that can be chosen, with what was learnt of it while decrypting.
+struct Offer<'a> {
+    item: &'a LoginItem,
+    summary: ItemSummary,
+    has_password: bool,
+    has_totp: bool,
+}
+
 /// The items `selector` leads to, before anyone chooses among them.
 pub struct Candidates<'a> {
     /// The items: in the order of `item list` when exact, best match first when fuzzy.
-    offers: Vec<(&'a LoginItem, ItemSummary)>,
+    offers: Vec<Offer<'a>>,
     /// Nothing matched exactly and these are fuzzy name matches: none is used unconfirmed.
     pub fuzzy: bool,
     /// Items left out because a field could not be decrypted.
@@ -142,16 +154,18 @@ impl fmt::Debug for Candidates<'_> {
 impl<'a> Candidates<'a> {
     /// The summaries of the candidates, in the order to offer them.
     pub fn summaries(&self) -> impl ExactSizeIterator<Item = &ItemSummary> {
-        self.offers.iter().map(|(_, summary)| summary)
+        self.offers.iter().map(|offer| &offer.summary)
     }
 
     /// The selection of candidate `index`, as confirmed by whoever chose it.
     #[must_use]
     pub fn choose(&self, index: usize) -> Option<Selection<'a>> {
-        let (item, summary) = self.offers.get(index)?;
+        let offer = self.offers.get(index)?;
         Some(Selection {
-            item,
-            summary: summary.clone(),
+            item: offer.item,
+            summary: offer.summary.clone(),
+            has_password: offer.has_password,
+            has_totp: offer.has_totp,
             skipped_items: self.skipped_items,
             skipped_folders: self.skipped_folders,
             unchecked_uris: self.unchecked_uris,
@@ -304,9 +318,9 @@ pub fn find_candidates<'a>(
         is_fuzzy = !matched.is_empty();
         candidates = matched;
     }
-    let items: BTreeMap<&str, &LoginItem> = candidates
+    let rows: BTreeMap<&str, &Row<'_>> = candidates
         .iter()
-        .map(|row| (row.item.id.as_str(), row.item))
+        .map(|row| (row.item.id.as_str(), *row))
         .collect();
     let mut summaries: Vec<ItemSummary> = candidates.iter().map(|row| row.summary()).collect();
     sort_summaries(&mut summaries);
@@ -317,7 +331,15 @@ pub fn find_candidates<'a>(
     }
     let offers = summaries
         .into_iter()
-        .filter_map(|summary| Some((*items.get(summary.id.as_str())?, summary)))
+        .filter_map(|summary| {
+            let row = rows.get(summary.id.as_str())?;
+            Some(Offer {
+                item: row.item,
+                has_password: row.has_password,
+                has_totp: row.has_totp,
+                summary,
+            })
+        })
         .collect();
     Ok(Candidates {
         offers,

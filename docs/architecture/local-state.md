@@ -103,19 +103,21 @@ bounds.
 
 **Blob ciphers.** Vaultwarden `1.38.0` can return a cipher whose `data` holds the whole content and
 whose `name` is `null` (`bitwarden-contracts.md` section 15.2 item 4; the shape is spike #148's).
-Such a cipher is kept like any other, left out of the read view, and counted on its own: apart
-from the damaged entries, with its own warning of `tyr vault sync`, the count only (for example
-`N items are stored in a format tyr cannot read yet and were left out`). The detection rule is
-that of `bitwarden-contracts.md` section 22.4 (spike #148): a cipher is a blob cipher when its
-`data` is a JSON string whose top-level object has the key `format_version`, checked on the raw
-object after the skip rules of section 9.1 (type 1, no organization, not trashed). It replaces the
-provisional rule "`name` is `null` and `data` is not `null`" of #131: a damaged legacy cipher with
-a `null` name is not a blob and is counted as damaged. A `data` that is not a string, is not JSON or
-has no `format_version` is not a blob. Reading such a cipher is #152's, not this document's. The
-read commands stay silent about it, as they are about dropped entries. **No write touches a blob
-cipher**: every write on one is refused before any request (`unreadable_format`, exit 19,
+Such a cipher is kept like any other, exactly as sent. The detection rule is that of
+`bitwarden-contracts.md` section 22.4: a cipher is a blob cipher when its `data` is a JSON string
+whose top-level object has the key `format_version`, checked on the raw object after the skip
+rules of section 9.1 (type 1, no organization). A damaged legacy cipher with a `null` name is not
+a blob and is counted as damaged. A `data` that is not a string, is not JSON or has no
+`format_version` is not a blob. A **readable** blob (section 22.7, a check of the container that
+needs no key, #152) is in the read view, trashed or not, like any login; its content is opened by
+the agent when a command reads it (`ipc-contract.md` section 6.10), and nothing opened is stored.
+Any other blob is left out of the read view and counted on its own: apart from the damaged
+entries, with its own warning of `tyr vault sync`, the count only (for example
+`N items are stored in a format tyr cannot read yet and were left out`). The read commands stay
+silent about it, as they are about dropped entries. **No write sends a body to a blob cipher**:
+`item edit` is refused before any request (`read_only_format` or `unreadable_format`, exit 19,
 `cli-surface.md` section 8), because a legacy update destroys the blob (`bitwarden-contracts.md`
-section 22.5); `tyr` never writes a blob.
+section 22.5); `tyr` never writes a blob. Trash, restore and purge send no body and are allowed.
 
 **Unreadable.** `vault.json` is unreadable when it is not valid JSON of the shape above, an element
 of `ciphers` is not a JSON object, or a folder entry does not parse. A cipher the read view cannot

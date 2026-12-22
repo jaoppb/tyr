@@ -43,6 +43,7 @@ The agent decrypts. The user key never crosses the socket and never exists in th
 | Prompting, rendering                       | CLI            | CLI           |
 | Login and token handling                   | CLI            | agent         |
 | Sync                                       | CLI            | agent         |
+| Opening a blob cipher                      | agent          | agent         |
 | Reading and writing the encrypted cache    | CLI            | agent         |
 | Computing the TOTP code from its secret    | agent          | agent         |
 | Every KDF run                              | agent          | agent         |
@@ -121,10 +122,10 @@ is answered with `unsupported` and the connection stays open.
   changes are new capabilities and ignored unknown fields, with no version bump. The version is
   bumped only for a change that would break an existing receiver. - Capabilities in `v0.1.0`: none
   are required. `totp` (section 6.7), `uri-match` (section 6.8), `encrypt` and `encrypt-compare`
-  (section 6.9) are announced by an agent that serves them; an agent built before one answers it
-  with `unsupported` and announces no such capability, so a client reads the list to tell the two
-  apart before sending. Later capabilities (for example `sync`, `events`, `account`) are announced
-  here.
+  (section 6.9) and `blob` (section 6.10) are announced by an agent that serves them; an agent built
+  before one answers it with `unsupported` and announces no such capability, so a client reads the
+  list to tell the two apart before sending. Later capabilities (for example `sync`, `events`,
+  `account`) are announced here.
 
 ## 6. Requests and responses
 
@@ -138,7 +139,7 @@ capabilities.
 
 ```json
 {"id": 1, "type": "hello", "protocol": 1}
-{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare"]}}
+{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"]}}
 ```
 
 Errors: `invalid_request`.
@@ -288,8 +289,12 @@ time, so a peer can only ever get the current code.
 {"id": 7, "ok": {"code": "123456", "period": 30, "remaining_secs": 17}}
 ```
 
-- `secret` is the item's TOTP cipherstring, a plain JSON string; a missing or non-string `secret`
-  is `invalid_request`.
+- `secret` is the item's TOTP cipherstring, a plain JSON string. A blob cipher (capability `blob`,
+  6.10) has no such string: the request then has `blob` (the object of 6.10) instead. Exactly one
+  of the two is present; both, neither, or a non-string `secret` is `invalid_request`. A blob that
+  stores no secret is `invalid_request` with the fixed message `the item has no TOTP secret`; a
+  blob that cannot be opened is the errors of 6.10. An agent without the capability ignores `blob`
+  and so answers a missing `secret`, so the client reads the capability first.
 - `code` is a string (leading zeros kept; five Steam characters for `steam://`). `period` is in
   seconds. `remaining_secs` is `period - (unix_seconds mod period)`, from `period` down to 1.
 - Errors: `locked`; `invalid_request` with the fixed messages of the per-item table of 6.6
@@ -326,7 +331,11 @@ leaves the agent.
   19.1, never 4); any other value, and a missing or non-integer one, is `invalid_request`.
 - `groups` is an array, possibly empty, one entry per item. `item_key` is a cipherstring or `null`
   (or absent); `uris` is an array, possibly empty, of objects with a string `uri` and a `match` that
-  is `null` (or absent) or an integer. Any other type is `invalid_request`. An integer `match`
+  is `null` (or absent) or an integer. A blob cipher (capability `blob`, 6.10) has no URI
+  cipherstrings: its group has `blob` (the object of 6.10) instead of `uris`; exactly one of the
+  two is present. The agent opens the blob and applies the rule to its URIs; a blob that cannot be
+  opened is `matched: false` with `unchecked: 1`, and the idle timer restarts for an opened blob.
+  Any other type is `invalid_request`. An integer `match`
   outside 0 to 5 is valid; its URI never matches.
 - The answer has one entry per group, in request order. `matched` is true when at least one URI of
   the group matches. `unchecked` counts the URIs of the group that could not be decrypted or are
@@ -444,7 +453,62 @@ announces `encrypt-compare` also announces `encrypt`.
 Errors (request level): `locked`, `invalid_request`, `unsupported`, `too_large`, `internal`.
 Per-item errors: `invalid_request`, `unsupported` (a TOTP secret, an item key).
 
-### 6.10 Reserved account field
+### 6.10 `open-blob`
+
+Opens blob ciphers (`bitwarden-contracts.md` section 22): the CLI never holds a key, so the agent
+unwraps, decrypts and parses, and returns only what was asked. Capability `blob`, no version bump
+(section 5); an agent built before it answers `open-blob` with `unsupported` and announces no
+`blob`, so the client reads the list first (and says the agent speaks another version, exit 12).
+
+```json
+{"id": 10, "type": "open-blob", "items": [
+  {"item_key": "2.example-iv|example-key|example-mac",
+   "blob": {"wrapped_cek": "2.example-iv|example-ciphertext|example-mac", "envelope": "ZXhhbXBsZQ=="},
+   "password": true, "uris": true, "notes": true}]}
+{"id": 10, "ok": {"items": [
+  {"name": "ZXhhbXBsZQ==", "username": "dXNlcg==", "has_password": true, "has_totp": true,
+   "password": "cHc=", "uris": [{"uri": "aHR0cHM6Ly9leGFtcGxlLmNvbQ==", "match": null}],
+   "notes": "bm90ZQ=="}]}}
+```
+
+(Lines are shown wrapped; on the wire each is one line.)
+
+**Request.**
+
+- `items` is an array, possibly empty, one entry per blob cipher.
+- `item_key` is `null` (or absent, the user key) or a type 2 cipherstring, as in 6.6.
+- `blob` is an object with the strings `wrapped_cek` and `envelope`, the two of the cipher's
+  `data` (the CLI parses that JSON; the agent parses none of it).
+- `password`, `uris` and `notes` are optional booleans (absent is `false`): which optional parts
+  are wanted. Any other type, `null` included, is `invalid_request`.
+
+**Answer.** One entry per item, in order: either `error` (an object as in 6.6) or an object with
+`name` (base64), `username` (base64, absent when the blob has none), `has_password` and `has_totp`
+(booleans), and only the parts asked for: `password` and `notes` (base64, absent when the blob has
+none) and `uris` (an array, possibly empty, of `uri` in base64 and `match`, a number or `null`).
+**The TOTP secret is never returned**, by any request.
+
+**Errors.** A blob that cannot be opened fails alone, with these fixed messages:
+
+| Failure | Code | Message |
+| :-- | :-- | :-- |
+| The item key or the `wrapped_cek` cannot be decrypted | as the table of 6.6 | that message, prefixed `item key:` or `wrapped key:` and a space |
+| Not the structure of contracts 22.6 | `invalid_request` | `malformed blob` |
+| An algorithm other than AES-256-GCM, a content version other than `"1"`, another item type | `unsupported` | `unsupported blob` |
+| A header that does not fit the key, or a tag or padding that fails | `invalid_request` | `the blob could not be authenticated` |
+
+Request-level errors: `locked`, `invalid_request`, `too_large`, `internal`.
+
+**Limits and timer.** The 1 MiB limit binds the request line and the answer, as in 6.6; the client
+packs items into requests of at most half a line, so that an answer fits, and a blob too large for
+a line at all fails alone without being sent. The idle timer restarts only when at least one blob
+was opened and the answer was sent as `ok`. The timeout is the ordinary 2 seconds.
+
+**Zeroization.** The agent zeroizes the content-encryption key and every decrypted buffer after
+use; the CLI zeroizes what it received (`TM-MEM-12`). Nothing of a request or an answer is logged
+(`TM-LEAK-1`).
+
+### 6.11 Reserved account field
 
 No request has an account field in `v0.1.0`. An optional `account` field is reserved on every
 request so multi-account can arrive as a capability (see section 9). Agents ignore it until that

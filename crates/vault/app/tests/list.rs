@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    CipherRead, CipherReader, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError,
-    ItemFilter, ListError, LoadError, MatchError, NotUnderstood, SnapshotStore, StoreError,
-    UriAnswer, UriGroup, UriMatcher, derive_lenient, derive_strict, list_folders, list_items,
-    load_view,
+    BlobRequest, CipherRead, CipherReader, DecryptError, DecryptGroup, Decryptor, DefaultMatch,
+    FieldError, ItemFilter, ListError, LoadError, MatchError, NotUnderstood, OpenedBlob,
+    SnapshotStore, StoreError, UriAnswer, UriGroup, UriMatcher, derive_lenient, derive_strict,
+    list_folders, list_items, load_view,
 };
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RawCipher, RevisionDate, Snapshot,
-    SyncTime, VaultView,
+    Content, Fields, Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RawCipher,
+    RevisionDate, Snapshot, SyncTime, VaultView,
 };
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -30,6 +30,28 @@ fn date() -> RevisionDate {
 
 fn uuid(prefix: char, n: usize) -> String {
     format!("{prefix}{n:07x}-4f50-4a61-8b72-93a4b5c6d7e8")
+}
+
+/// The fields of an item of the field format, for the tests that damage or remove one.
+trait Held {
+    fn held(&self) -> &Fields;
+    fn held_mut(&mut self) -> &mut Fields;
+}
+
+impl Held for LoginItem {
+    fn held(&self) -> &Fields {
+        match &self.content {
+            Content::Fields(fields) => fields,
+            Content::Blob(_) => panic!("a blob item has no fields"),
+        }
+    }
+
+    fn held_mut(&mut self) -> &mut Fields {
+        match &mut self.content {
+            Content::Fields(fields) => fields,
+            Content::Blob(_) => panic!("a blob item has no fields"),
+        }
+    }
 }
 
 /// What the fake knows: the plaintext of each cipherstring, by number.
@@ -76,15 +98,17 @@ impl World {
             folder_id: folder.map(|f| f.id.clone()),
             revision_date: date(),
             item_key: Some(self.text(b"key")),
-            name: self.text(name.as_bytes()),
-            notes: Some(self.text(b"notes")),
-            username: username.map(|u| self.text(u.as_bytes())),
-            password: Some(self.text(b"password")),
-            totp: Some(self.text(b"totp")),
-            uris: vec![LoginUri {
-                uri: self.text(b"uri"),
-                match_rule: None,
-            }],
+            content: Content::Fields(Fields {
+                name: self.text(name.as_bytes()),
+                notes: Some(self.text(b"notes")),
+                username: username.map(|u| self.text(u.as_bytes())),
+                password: Some(self.text(b"password")),
+                totp: Some(self.text(b"totp")),
+                uris: vec![LoginUri {
+                    uri: self.text(b"uri"),
+                    match_rule: None,
+                }],
+            }),
         }
     }
 }
@@ -167,6 +191,14 @@ impl Decryptor for Fake<'_> {
             })
             .collect())
     }
+
+    /// These tests hold no blob item.
+    fn open_blobs(
+        &mut self,
+        _: &[BlobRequest<'_>],
+    ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
+        Err(DecryptError::Failed)
+    }
 }
 
 fn names(list: &tyr_vault::ItemList) -> Vec<&str> {
@@ -190,21 +222,24 @@ fn it_sends_the_folder_names_and_the_name_and_username_of_each_item_and_nothing_
         sent[1],
         (
             a.item_key.as_ref().map(CipherString::to_wire),
-            vec![a.name.to_wire(), a.username.as_ref().unwrap().to_wire()]
+            vec![
+                a.held().name.to_wire(),
+                a.held().username.as_ref().unwrap().to_wire()
+            ]
         )
     );
     assert_eq!(
         sent[2],
         (
             b.item_key.as_ref().map(CipherString::to_wire),
-            vec![b.name.to_wire()]
+            vec![b.held().name.to_wire()]
         )
     );
     let all: Vec<&String> = sent.iter().flat_map(|(_, f)| f).collect();
-    for secret in [&a.password, &a.totp, &a.notes] {
+    for secret in [&a.held().password, &a.held().totp, &a.held().notes] {
         assert!(!all.contains(&&secret.as_ref().unwrap().to_wire()));
     }
-    assert!(!all.contains(&&a.uris[0].uri.to_wire()));
+    assert!(!all.contains(&&a.held().uris[0].uri.to_wire()));
 }
 
 #[test]
@@ -387,9 +422,9 @@ fn an_item_with_a_failed_key_name_or_username_is_left_out_and_counted() {
     w.bad_keys
         .insert(bad_key.item_key.as_ref().unwrap().to_wire());
     let mut bad_name = w.item(3, "name", None, None);
-    bad_name.name = w.broken();
+    bad_name.held_mut().name = w.broken();
     let mut bad_user = w.item(4, "user", Some("u"), None);
-    bad_user.username = Some(w.broken());
+    bad_user.held_mut().username = Some(w.broken());
     let snap = snapshot(vec![], vec![ok, bad_key, bad_name, bad_user]);
     let mut fake = Fake::new(&w);
     let list = list_items(&snap, &mut fake, &ItemFilter::default()).unwrap();
@@ -403,7 +438,7 @@ fn non_utf8_bytes_count_as_a_failure() {
     let mut w = World::default();
     let ok = w.item(1, "ok", None, None);
     let mut odd = w.item(2, "odd", None, None);
-    odd.name = w.text(&[0xff, 0xfe]);
+    odd.held_mut().name = w.text(&[0xff, 0xfe]);
     let snap = snapshot(vec![], vec![ok, odd]);
     let mut fake = Fake::new(&w);
     let list = list_items(&snap, &mut fake, &ItemFilter::default()).unwrap();
@@ -459,7 +494,7 @@ fn a_dangling_folder_id_shows_no_folder_and_still_selects_by_id() {
 fn nothing_usable_is_undecryptable() {
     let mut w = World::default();
     let mut item = w.item(1, "x", None, None);
-    item.name = w.broken();
+    item.held_mut().name = w.broken();
     let snap = snapshot(vec![], vec![item]);
     let mut fake = Fake::new(&w);
     assert_eq!(
@@ -524,6 +559,12 @@ fn a_misshapen_answer_is_a_failure() {
             &mut self,
             _: &[DecryptGroup<'_>],
         ) -> Result<Vec<Vec<Result<Plaintext, FieldError>>>, DecryptError> {
+            Ok(vec![])
+        }
+        fn open_blobs(
+            &mut self,
+            _: &[BlobRequest<'_>],
+        ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
             Ok(vec![])
         }
     }

@@ -1,5 +1,5 @@
 //! Client side of the agent protocol: connect, `hello`, and the requests `status`, `unlock`,
-//! `lock`, `password-hash`, `decrypt`, `totp`, `match-uri` and `encrypt`.
+//! `lock`, `password-hash`, `decrypt`, `totp`, `match-uri`, `open-blob` and `encrypt`.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
@@ -18,19 +18,21 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
-    EncryptGroupShape, EncryptItemShape, ErrorCode, Expect, Id, KdfSpec, LineBuffer, LineReader,
-    LineTooLong, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind,
-    Response, SafetyError, Step, check_socket_dir, check_socket_file, decode_response,
-    encode_decrypt, encode_encrypt, encode_match_uri, encode_password_hash, encode_request,
-    encode_totp, encode_unlock, encrypt_answer_len, encrypt_request_len, match_group_len,
-    match_overhead_len, socket_dir,
+    BlobItem, EncryptGroupShape, EncryptItemShape, ErrorCode, Expect, Id, KdfSpec, LineBuffer,
+    LineReader, LineTooLong, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request,
+    RequestKind, Response, SafetyError, Step, TotpSource, blob_item_len, check_socket_dir,
+    check_socket_file, decode_response, encode_decrypt, encode_encrypt, encode_match_uri,
+    encode_open_blob, encode_password_hash, encode_request, encode_totp, encode_unlock,
+    encrypt_answer_len, encrypt_request_len, match_group_len, match_overhead_len,
+    open_blob_overhead_len, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
 pub use tyr_ipc::{
-    CipherAnswer, DecryptGroup, EncryptGroupAnswer, EncryptGroupRef, EncryptItemRef, EncryptOk,
-    ErrorBody, ItemAnswer, LockState, MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup,
-    SecretBytes, SecretText, TotpOk as TotpCode,
+    BlobAnswer, BlobContent, BlobItem as OpenBlobItem, BlobUri, CipherAnswer, DecryptGroup,
+    EncryptGroupAnswer, EncryptGroupRef, EncryptItemRef, EncryptOk, ErrorBody, ItemAnswer,
+    LockState, MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup, SealedBlob, SecretBytes,
+    SecretText, TotpOk as TotpCode,
 };
 
 /// The capability that announces the `totp` request (`ipc-contract.md` sections 5 and 6.7).
@@ -38,6 +40,10 @@ pub const TOTP_CAPABILITY: &str = "totp";
 
 /// The capability that announces the `match-uri` request.
 pub const URI_MATCH_CAPABILITY: &str = "uri-match";
+
+/// The capability that announces `open-blob`, and `blob` in `totp` and `match-uri`
+/// (`ipc-contract.md` sections 5 and 6.10).
+pub const BLOB_CAPABILITY: &str = "blob";
 
 /// The capability that announces the `encrypt` request (`ipc-contract.md` sections 5 and 6.9).
 pub const ENCRYPT_CAPABILITY: &str = "encrypt";
@@ -244,6 +250,15 @@ impl Agent {
             .any(|capability| capability == URI_MATCH_CAPABILITY)
     }
 
+    /// Whether the agent announced `blob`. An agent built before it answers `open-blob` with
+    /// `unsupported`; a caller checks this first to tell that agent from a failing one.
+    #[must_use]
+    pub fn supports_blob(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == BLOB_CAPABILITY)
+    }
+
     /// Whether the agent announced `encrypt`. An agent built before the request answers it with
     /// `unsupported`; [`Agent::encrypt`] does not send it to such an agent.
     #[must_use]
@@ -426,8 +441,31 @@ impl Agent {
         item_key: Option<&str>,
         secret: &str,
     ) -> Result<TotpCode, RequestError> {
+        self.totp_of(item_key, &TotpSource::Secret(secret.to_owned()))
+            .await
+    }
+
+    /// As [`Agent::totp`], with the secret inside a blob cipher. A caller checks
+    /// [`Agent::supports_blob`] first.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn totp_blob(
+        &mut self,
+        item_key: Option<&str>,
+        blob: SealedBlob,
+    ) -> Result<TotpCode, RequestError> {
+        self.totp_of(item_key, &TotpSource::Blob(blob)).await
+    }
+
+    async fn totp_of(
+        &mut self,
+        item_key: Option<&str>,
+        source: &TotpSource,
+    ) -> Result<TotpCode, RequestError> {
         let id = self.take_id();
-        let line = encode_totp(&id, item_key, secret).map_err(|_| RequestError::Oversized)?;
+        let line = encode_totp(&id, item_key, source).map_err(|_| RequestError::Oversized)?;
         match self.exchange((id, line), Expect::Totp, TIMEOUT).await? {
             Payload::Totp(code) => Ok(code),
             _ => Err(RequestError::Protocol("unexpected `totp` payload")),
@@ -480,6 +518,57 @@ impl Agent {
                 return Err(RequestError::Protocol("the answer has the wrong shape"));
             }
             answers.extend(answer.groups);
+        }
+        Ok(answers)
+    }
+
+    /// Open any number of blobs. They are packed into requests of at most half a line, so that
+    /// an answer, which is at most a little longer than its request, fits one too; a blob larger
+    /// than that goes alone. The answers come back one per item, in order; a blob that cannot fit
+    /// a line even alone fails alone, without being sent.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`]; a request-level failure of any request fails the whole call.
+    pub async fn open_blobs(
+        &mut self,
+        items: &[BlobItem],
+    ) -> Result<Vec<BlobAnswer>, RequestError> {
+        let overhead = open_blob_overhead_len(&Id::Int(i64::MAX));
+        let mut answers: Vec<BlobAnswer> = Vec::with_capacity(items.len());
+        let mut start = 0;
+        while start < items.len() {
+            let mut size = overhead;
+            let mut end = start;
+            while let Some(item) = items.get(end) {
+                let next = size + usize::from(end > start) + blob_item_len(item);
+                if next > MAX_LINE_BYTES / 2 && (end > start || next > MAX_LINE_BYTES) {
+                    break;
+                }
+                size = next;
+                end += 1;
+            }
+            if end == start {
+                answers.push(BlobAnswer::Error(ErrorBody {
+                    code: ErrorCode::TooLarge,
+                    message: "the blob is too large to send to the agent".to_owned(),
+                }));
+                start += 1;
+                continue;
+            }
+            let id = self.take_id();
+            let line =
+                encode_open_blob(&id, &items[start..end]).map_err(|_| RequestError::Oversized)?;
+            let Payload::OpenBlob(answer) =
+                self.exchange((id, line), Expect::OpenBlob, TIMEOUT).await?
+            else {
+                return Err(RequestError::Protocol("unexpected `open-blob` payload"));
+            };
+            if answer.items.len() != end - start {
+                return Err(RequestError::Protocol("the answer has the wrong shape"));
+            }
+            answers.extend(answer.items);
+            start = end;
         }
         Ok(answers)
     }

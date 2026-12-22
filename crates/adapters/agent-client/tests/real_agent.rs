@@ -187,7 +187,7 @@ async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
         let mut agent = Agent::connect(&running.sock).await.unwrap();
         assert_eq!(
             agent.capabilities(),
-            ["totp", "uri-match", "encrypt", "encrypt-compare"]
+            ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"]
         );
         assert!(agent.supports_uri_match());
         assert!(agent.supports_totp());
@@ -700,26 +700,34 @@ mod blocking {
                 .find(|field| field.0 == "totp_secret")
                 .unwrap()
                 .1);
-            let code = CodeSource::totp(&mut agent, Some(&key), &totp).unwrap();
+            let code =
+                CodeSource::totp(&mut agent, Some(&key), tyr_vault::TotpSecret::Field(&totp))
+                    .unwrap();
             assert_eq!(code.code.as_utf8(), Some(expected));
             assert_eq!((code.period, code.remaining_secs), (30, 10));
 
             // A secret that is not TOTP text: unsupported. A damaged one: undecryptable.
             let not_totp = cs(&account.item_fields[2].1);
             assert_eq!(
-                CodeSource::totp(&mut agent, Some(&key), &not_totp).err(),
+                CodeSource::totp(
+                    &mut agent,
+                    Some(&key),
+                    tyr_vault::TotpSecret::Field(&not_totp)
+                )
+                .err(),
                 Some(CodeError::Unsupported)
             );
             let hotp = cs(vectors::totp::PBKDF2_HOTP);
             if account.suffix == "pbkdf2" {
                 assert_eq!(
-                    CodeSource::totp(&mut agent, Some(&key), &hotp).err(),
+                    CodeSource::totp(&mut agent, Some(&key), tyr_vault::TotpSecret::Field(&hotp))
+                        .err(),
                     Some(CodeError::Unsupported)
                 );
             }
             let wrong_key = cs(&account.under_user_key_rejected);
             assert_eq!(
-                CodeSource::totp(&mut agent, None, &wrong_key).err(),
+                CodeSource::totp(&mut agent, None, tyr_vault::TotpSecret::Field(&wrong_key)).err(),
                 Some(CodeError::Undecryptable)
             );
             drop(agent);
@@ -736,7 +744,7 @@ mod blocking {
         let served = serve(None);
         let mut agent = BlockingAgent::connect(&served.sock).unwrap();
         assert_eq!(
-            CodeSource::totp(&mut agent, None, &secret).err(),
+            CodeSource::totp(&mut agent, None, tyr_vault::TotpSecret::Field(&secret)).err(),
             Some(CodeError::Locked)
         );
         drop(agent);
@@ -746,7 +754,7 @@ mod blocking {
         let mut agent = BlockingAgent::connect(&served.sock).unwrap();
         served.finish();
         assert_eq!(
-            CodeSource::totp(&mut agent, None, &secret).err(),
+            CodeSource::totp(&mut agent, None, tyr_vault::TotpSecret::Field(&secret)).err(),
             Some(CodeError::Unavailable)
         );
     }
@@ -962,6 +970,7 @@ async fn a_match_uri_batch_over_one_mib_is_split_and_answered_in_order() {
                 },
                 rule: Some(3),
             }],
+            blob: None,
         })
         .collect();
     let size: usize = groups.iter().map(|g| g.uris[0].uri.len() + 30).sum();
@@ -979,11 +988,77 @@ async fn a_match_uri_batch_over_one_mib_is_split_and_answered_in_order() {
             uri: "x".repeat(tyr_ipc::MAX_LINE_BYTES),
             rule: None,
         }],
+        blob: None,
     }];
     assert!(matches!(
         agent.match_uri("x", 0, &huge).await,
         Err(tyr_agent_client::RequestError::Oversized)
     ));
+    drop(agent);
+    running.finish().await;
+}
+
+#[tokio::test]
+async fn many_blobs_are_split_over_requests_and_answered_one_each_in_order() {
+    let account = vectors::pbkdf2();
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/architecture/bitwarden-contracts/vectors.json"
+    ))
+    .unwrap();
+    let case = |name: &str| {
+        file["blob_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap()["inputs"]
+            .clone()
+    };
+    let item = |name: &str| {
+        let inputs = case(name);
+        tyr_agent_client::OpenBlobItem {
+            item_key: inputs["item_key"].as_str().map(str::to_owned),
+            blob: tyr_agent_client::SealedBlob {
+                wrapped_cek: inputs["wrapped_cek"].as_str().unwrap().to_owned(),
+                envelope: inputs["envelope"].as_str().unwrap().to_owned(),
+            },
+            password: true,
+            uris: true,
+            notes: true,
+        }
+    };
+    let running = start().await;
+    let mut agent = Agent::connect(&running.sock).await.unwrap();
+    assert!(agent.supports_blob());
+    let password = SecretBytes::new(account.password.clone().into_bytes());
+    agent
+        .unlock(
+            &password,
+            kdf(&account),
+            &account.email,
+            &account.protected_key,
+        )
+        .await
+        .unwrap();
+    let count = 2_000;
+    let items: Vec<_> = (0..count)
+        .map(|n| {
+            item(if n % 7 == 0 {
+                "negative_blob_flipped_tag"
+            } else {
+                "blob_login_item_key_pbkdf2"
+            })
+        })
+        .collect();
+    // Well over one line of 1 MiB.
+    let size: usize = items.iter().map(|item| item.blob.envelope.len()).sum();
+    assert!(size > tyr_ipc::MAX_LINE_BYTES, "{size}");
+    let answers = agent.open_blobs(&items).await.unwrap();
+    assert_eq!(answers.len(), count);
+    for (n, answer) in answers.iter().enumerate() {
+        let failed = matches!(answer, tyr_agent_client::BlobAnswer::Error(_));
+        assert_eq!(failed, n % 7 == 0, "{n}");
+    }
     drop(agent);
     running.finish().await;
 }

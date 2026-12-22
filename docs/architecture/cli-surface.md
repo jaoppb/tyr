@@ -290,7 +290,8 @@ logged in as user@example.test, 3 items, 1 folder
 - When entries could not be held (`bitwarden-contracts.md` section 9.1) the command still exits
   0 and writes one warning with the count only: `1 entry could not be read and was left out` or
   `N entries could not be read and were left out`. A cipher the cache keeps but the read view
-  cannot show yet (a blob cipher, `local-state.md` section 3) is a second warning with its own
+  cannot show (a blob cipher `tyr` cannot read, `local-state.md` section 3; a readable one is an
+  ordinary item and is not warned about) is a second warning with its own
   count: `1 item is stored in a format tyr cannot read yet and was left out` or `N items are stored
   in a format tyr cannot read yet and were left out`. `items` counts the personal untrashed login
   items of the read view.
@@ -630,14 +631,16 @@ rules below. Each is specified in its own section (3.20 to 3.26); the input of `
   `vault sync` does. The exit lists below say which codes this removes. A `locked` answer to an
   `encrypt` or `decrypt` request (the idle timer fired between the key probe and the request) is
   exit 4 with no second prompt.
-- **Item candidate set** (D10, D11). By **name** or **URL**: personal, untrashed, legacy-format
-  login items only, by the exact rules of [section 6](#6-item-selection-and-ambiguity), never the
-  picker of #49 and never fuzzy matching, even when that is enabled. By **ID**: any stored cipher
-  object, then the refusals of section 8 (an organization item, a non-login, a trashed one and a
-  blob cipher get their own `code`, never "no match"). More than one match is exit 9 and none is
-  exit 8, with nothing sent. An ID that is not in the cache is `no_match`, exit 8, with the hint
-  `Run: tyr vault sync` added (the item may be new on the server). A name or a URL never selects a
-  trashed, organization, non-login or blob item.
+- **Item candidate set** (D10, D11). By **name** or **URL**: personal, untrashed login items only, a
+  blob cipher `tyr` reads included (`bitwarden-contracts.md` section 22.7), by the exact rules of
+  [section 6](#6-item-selection-and-ambiguity), never the picker of #49 and never fuzzy matching,
+  even when that is enabled. By **ID**: any stored cipher object, then the refusals of section 8 (an
+  organization item, a non-login, a trashed one and, for `item edit`, a blob cipher get their own
+  `code`, never "no match"). More than one match is exit 9 and none is exit 8, with nothing sent. An
+  ID that is not in the cache is `no_match`, exit 8, with the hint `Run: tyr vault sync` added (the
+  item may be new on the server). A name or a URL never selects a trashed, organization or non-login
+  item, nor a blob cipher `tyr` cannot read. A blob cipher it reads is selected like any login;
+  `item edit` then refuses it (`read_only_format`).
 - **Folder selector.** `<folder>` (an argument, or the value of `--folder` and `--set-folder`) is an
   ID or an exact name, by the rule of 3.8: equal after `str::to_lowercase()`, no trimming, no
   substring. When it has the shape of a UUID and a folder has that ID, that folder is the match, and
@@ -869,13 +872,15 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 - **Selectors.** Without `--permanent`: ID, URL or name, with the narrowing flags, as `item get`.
   With `--permanent`: an **ID or a name only**, with `--username` and `--folder`; a URL as `<item>`
   or `--uri` is exit 2. A name is compared by the name rule of section 6 and, as for every write,
-  selects personal, untrashed legacy-format logins only, so a **trashed item is purged by ID only**
+  selects personal, untrashed logins only, so a **trashed item is purged by ID only**
   (a name never selects one). Several matches are exit 9 and none is exit 8, with nothing sent.
-- **Refusals** (exit 19): an organization item, a non-login and a blob cipher by ID; and `item
+- **Refusals** (exit 19): an organization item and a non-login by ID; and `item
   delete` without `--permanent` on an item already in the trash (`item_trashed`), because a second
   trash moves the server's retention clock (`bitwarden-contracts.md` section 21.13); the hint
   names `--permanent` and `item restore`. A purge of a trashed item by ID is allowed. The type
-  guard on cipherstrings does not apply: nothing is encrypted.
+  guard on cipherstrings does not apply: nothing is encrypted. A blob cipher is trashed and
+  purged like any login, by name when `tyr` reads it and by ID also when it cannot: no cipher body
+  is sent (`bitwarden-contracts.md` section 22.5).
 - **Narrowing an ID.** The flags narrow an item named by ID too, a trashed one included: a
   mismatch is exit 8 and nothing is sent. The refusals of an ID come before the flags and before
   any unlock. An ID that no cached object has is still tried as a name (section 6); when nothing
@@ -897,7 +902,8 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
   exit 2, and no narrowing flag exists. It never needs the agent, a key or a prompt: it works with
   a locked vault and with no agent running, as `vault sync` does.
 - An ID that is not in the cache is exit 8. **Refusals** (exit 19): an organization item, a
-  non-login and a blob cipher, and an item that is not in the trash (`item_not_trashed`).
+  non-login, and an item that is not in the trash (`item_not_trashed`). A blob cipher, readable or
+  not, is restored like any login: no cipher body is sent.
 - **Cache.** The server answers with the full cipher object (`bitwarden-contracts.md` section
   21.7) and the entry of that ID is replaced by its bytes.
 - **Output.** `item_restore`: `{"id": "<uuid>"}`. Human: `restored <id>`.
@@ -1257,7 +1263,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite |
 | 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list`, and the write commands that unlock or ask an item secret ([`pinentry-protocol.md`](pinentry-protocol.md)) |
 | 18 | State busy | `state_busy` | Any command that takes the state lock (`auth login`, `auth logout`, `vault sync`, every unlock, the write commands) and could not within 45 seconds: another `tyr` command is changing the state. It changed nothing and is safe to run again unchanged (`local-state.md` section 6) |
-| 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | A write that `tyr` refuses before any request (below). Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
+| 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | A write that `tyr` refuses before any request (below). Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
 | 20 | Write rejected | `write_rejected` | The server answered a write with a JSON `400` or `422`: not applied; the command synced and failed. Reason: the one failure where "run it again" is right after a sync, unlike 19 and 21 |
 | 21 | Outcome unknown | `outcome_unknown` | A write whose request was sent and got no usable answer, or a `3xx`, a `5xx` or an answer over 1 MiB: the change may have been applied. Reason: the only failure that must not be repeated blindly, a create would duplicate |
 | 22 | State unusable | `state_unsafe`, `state_unreadable` | Any command that reads or writes the state directory, when it or a file in it fails the ownership and mode rules (`state_unsafe`) or cannot be read (`state_unreadable`, `local-state.md` section 5). Reason for a number of its own (#43 D13): the user has to act on the state directory; it is neither a `tyr` bug, as `internal` suggests, nor something to run again |
@@ -1334,17 +1340,18 @@ Three messages are exit 16 (no path, no value; the path is `tyr config path`):
 | Invalid configuration | `config_invalid` | `tyr: the configuration file is not valid. Fix it. Its path: tyr config path` |
 | Not rewritable | `config_unsafe` | `tyr: the configuration file is managed outside tyr and was not changed. Edit it where it is managed.` |
 
-The seven refusals of exit 19 (`v0.3.0`, #132). Each is decided from the cache alone, before any
-prompt and any request, and checked again under the state lock. Each message is one line, says what
-to do, and names no item, no folder and no ID beyond the one the user typed. When several apply the
-order is: organization, not a login, unreadable format, trashed or not trashed, unsupported
-encryption.
+The eight refusals of exit 19 (`v0.3.0`, #132; `read_only_format` of #152). Each is decided from the
+cache alone, before any prompt and any request, and checked again under the state lock. Each message
+is one line, says what to do, and names no item, no folder and no ID beyond the one the user typed.
+When several apply the order is: organization, not a login, unreadable or read-only format, trashed
+or not trashed, unsupported encryption.
 
 | `code` | When | Message (human mode) |
 | :-- | :-- | :-- |
 | `organization_item` | any item write on a cipher with an `organizationId` | `tyr: the item belongs to an organization and tyr does not change those. Use another client.` |
 | `not_a_login` | any item write on a cipher whose `type` is not 1 | `tyr: the item is not a login and tyr changes logins only. Use another client.` |
-| `unreadable_format` | any write (edit, delete, `--permanent`, restore) on a blob cipher (`bitwarden-contracts.md` section 22.4): `tyr` changes only what it can read; revisited by #152 | `tyr: the item is stored in a format tyr cannot read yet and tyr changes only what it can read. Use another client.` |
+| `unreadable_format` | `item edit` on a blob cipher `tyr` cannot read (`bitwarden-contracts.md` section 22.7); any write on a stored object that cannot be read at all | `tyr: the item is stored in a format tyr cannot read yet and tyr changes only what it can read. Use another client.` |
+| `read_only_format` | `item edit`, `--set-folder` included, on a blob cipher `tyr` reads: it never writes a blob (22.5) | `tyr: the item is stored in a format tyr reads but does not write yet. Use another client to change it.` |
 | `item_trashed` | `item edit` on a trashed item; `item delete` without `--permanent` on a trashed item (a second trash moves the server's retention clock, 21.13) | `tyr: the item is in the trash. Run: tyr item restore <ID>, or delete it for good with: tyr item delete <ID> --permanent` |
 | `item_not_trashed` | `item restore` on an item that is not in the trash | `tyr: the item is not in the trash. Run: tyr item delete <ID>` |
 | `unsupported_encryption` | `item edit` only: any string value of the stored object, at any depth, unmodelled ones included, that has the shape of a cipherstring and is not type 2. `item delete` and `item restore` are exempt: they encrypt nothing | `tyr: the item holds a value in an encryption format tyr does not support. Use another client.` |
@@ -1525,7 +1532,7 @@ Not in `v0.1.0`. Each is a follow-up for #16:
   (#157, Backlog); removing or changing one stored URI; a per-URI match-rule flag and `regex` on
   write; options of `--generate`; a repeat-password prompt; an automatic retry after a rejected
   write; a sync after an unknown outcome; `--allow-duplicate` and `--force`; a confirmation prompt;
-  any write on a blob cipher (#152).
+  an edit of a blob cipher, and writing new ciphers as blobs.
 - Generating the JSON schema from Rust types.
 
 Risks:

@@ -6,7 +6,7 @@
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::Plaintext;
+use tyr_vault_domain::{Blob, Content, Plaintext};
 
 use crate::select::Selection;
 
@@ -40,6 +40,15 @@ pub enum CodeError {
     Failed,
 }
 
+/// Where the encrypted TOTP secret of an item is.
+#[derive(Debug, Clone, Copy)]
+pub enum TotpSecret<'a> {
+    /// The secret's cipherstring.
+    Field(&'a CipherString),
+    /// Inside a blob cipher.
+    Blob(&'a Blob),
+}
+
 /// What computes the code of an encrypted TOTP secret: the agent, behind an adapter.
 pub trait CodeSource {
     /// The current code of `secret`, decrypted with `item_key` (`None`: the user key).
@@ -50,7 +59,7 @@ pub trait CodeSource {
     fn totp(
         &mut self,
         item_key: Option<&CipherString>,
-        secret: &CipherString,
+        secret: TotpSecret<'_>,
     ) -> Result<TotpCode, CodeError>;
 }
 
@@ -99,6 +108,10 @@ pub fn item_totp(
     selection: &Selection<'_>,
     source: &mut impl CodeSource,
 ) -> Result<TotpCode, TotpError> {
-    let secret = selection.item.totp.as_ref().ok_or(TotpError::FieldAbsent)?;
+    let secret = match &selection.item.content {
+        Content::Fields(held) => held.totp.as_ref().map(TotpSecret::Field),
+        Content::Blob(blob) => selection.has_totp.then_some(TotpSecret::Blob(blob)),
+    }
+    .ok_or(TotpError::FieldAbsent)?;
     Ok(source.totp(selection.item.item_key.as_ref(), secret)?)
 }

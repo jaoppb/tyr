@@ -8,12 +8,14 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use base64ct::{Base64, Encoding};
+use tyr_blob::{BlobError, Login, parse_cek, parse_envelope, parse_login};
 use tyr_cipherstring::{CipherString, ParseError};
 use tyr_crypto::ItemKey;
-use tyr_crypto::{DecryptError, HmacAlgorithm, Kdf, MasterKey, UserKey, hmac};
+use tyr_crypto::{DecryptError, HmacAlgorithm, Kdf, MasterKey, UserKey, hmac, open_aes256_gcm};
 use tyr_keyring_domain::{
-    Custody, EncryptEntryError, IdleTimeout, ItemError, KdfFailure, KdfParams, Locked, TotpError,
-    UnlockError,
+    BlobItemError, Custody, EncryptEntryError, IdleTimeout, ItemError, KdfFailure, KdfParams,
+    Locked, TotpError, UnlockError,
 };
 use zeroize::Zeroizing;
 
@@ -159,6 +161,64 @@ pub struct Group<'a> {
     pub items: Vec<&'a str>,
 }
 
+/// The two strings of a blob cipher's `data` (section 22.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlobParts<'a> {
+    /// The wrapped content-encryption key, a cipherstring.
+    pub wrapped_cek: &'a str,
+    /// The envelope, standard base64.
+    pub envelope: &'a str,
+}
+
+/// One blob to open, and which optional parts are wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlobRequest<'a> {
+    /// The wrapped item key; `None` means the user key.
+    pub item_key: Option<&'a str>,
+    /// The blob.
+    pub parts: BlobParts<'a>,
+    /// Return the password.
+    pub password: bool,
+    /// Return the URIs.
+    pub uris: bool,
+    /// Return the notes.
+    pub notes: bool,
+}
+
+/// What a blob answers. The values are wiped on drop. The TOTP secret is never here.
+pub struct OpenedBlob {
+    /// The name.
+    pub name: Zeroizing<Vec<u8>>,
+    /// The username.
+    pub username: Option<Zeroizing<Vec<u8>>>,
+    /// Whether it stores a password.
+    pub has_password: bool,
+    /// Whether it stores a TOTP secret.
+    pub has_totp: bool,
+    /// The password, when wanted and stored.
+    pub password: Option<Zeroizing<Vec<u8>>>,
+    /// The URIs with their rules, when wanted.
+    pub uris: Option<Vec<OpenedUri>>,
+    /// The notes, when wanted and stored.
+    pub notes: Option<Zeroizing<Vec<u8>>>,
+}
+
+/// One URI of an opened blob.
+pub struct OpenedUri {
+    /// The URI.
+    pub uri: Zeroizing<Vec<u8>>,
+    /// The match rule as stored.
+    pub rule: Option<i64>,
+}
+
+/// The outcomes of a batch of blobs, in order, and how many were opened.
+pub struct OpenedBlobs {
+    /// One per blob.
+    pub outcomes: Vec<Result<OpenedBlob, BlobItemError>>,
+    /// Blobs opened; the idle timer restarts only when this is above zero.
+    pub opened: usize,
+}
+
 /// One URI of a `match-uri` group: its cipherstring and the rule number the server sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UriEntry<'a> {
@@ -175,6 +235,8 @@ pub struct UriGroup<'a> {
     pub item_key: Option<&'a str>,
     /// The item's URIs.
     pub uris: Vec<UriEntry<'a>>,
+    /// A blob cipher instead: the URIs are inside it and `uris` is empty.
+    pub blob: Option<BlobParts<'a>>,
 }
 
 /// What `match-uri` found for one item.
@@ -455,12 +517,115 @@ fn uri_rule(rule: Option<i64>, default_match: u8) -> tyr_uri_match::Rule {
     )
 }
 
+const fn blob_error(error: BlobError) -> BlobItemError {
+    match error {
+        BlobError::Malformed => BlobItemError::Malformed,
+        BlobError::Algorithm | BlobError::ContentVersion | BlobError::NotALogin => {
+            BlobItemError::Unsupported
+        }
+        BlobError::KeyId | BlobError::Namespace | BlobError::ContentType | BlobError::Padding => {
+            BlobItemError::Rejected
+        }
+    }
+}
+
+/// Open one blob and hand its content to `read`: unwrap the item key, then the content-encryption
+/// key, check the envelope, decrypt and parse. Every key and the plaintext are dropped, and so
+/// zeroized, before this returns (`TM-MEM-3`).
+fn with_blob<T>(
+    key: &UserKey,
+    item_key: Option<&str>,
+    parts: BlobParts<'_>,
+    read: impl FnOnce(&Login<'_>) -> T,
+) -> Result<T, BlobItemError> {
+    let group = Group {
+        item_key,
+        items: vec![parts.wrapped_cek],
+    };
+    let cek_plaintext = match decrypt_group(key, &group) {
+        GroupOutcome::ItemKeyFailed(error) => return Err(BlobItemError::ItemKey(error)),
+        GroupOutcome::Items(mut results) => match results.pop() {
+            Some(Ok(plaintext)) => plaintext,
+            Some(Err(error)) => return Err(BlobItemError::WrappedKey(error)),
+            None => return Err(BlobItemError::Malformed),
+        },
+    };
+    let cek = parse_cek(cek_plaintext.expose_bytes()).map_err(blob_error)?;
+    let Ok(envelope_bytes) = Base64::decode_vec(parts.envelope) else {
+        return Err(BlobItemError::Malformed);
+    };
+    let envelope = parse_envelope(&envelope_bytes).map_err(blob_error)?;
+    envelope.check(&cek).map_err(blob_error)?;
+    let plaintext = open_aes256_gcm(
+        cek.bytes(),
+        envelope.nonce(),
+        &envelope.associated_data(),
+        envelope.ciphertext(),
+    )
+    .map_err(|_| BlobItemError::Rejected)?;
+    let login = parse_login(plaintext.expose_bytes()).map_err(blob_error)?;
+    Ok(read(&login))
+}
+
+fn secret(text: &str) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(text.as_bytes().to_vec())
+}
+
+fn opened_blob(login: &Login<'_>, wanted: &BlobRequest<'_>) -> OpenedBlob {
+    OpenedBlob {
+        name: secret(login.name),
+        username: login.username.map(secret),
+        has_password: login.password.is_some(),
+        has_totp: login.totp.is_some(),
+        password: login.password.filter(|_| wanted.password).map(secret),
+        uris: wanted.uris.then(|| {
+            login
+                .uris
+                .iter()
+                .map(|uri| OpenedUri {
+                    uri: secret(uri.uri),
+                    rule: uri.rule,
+                })
+                .collect()
+        }),
+        notes: login.notes.filter(|_| wanted.notes).map(secret),
+    }
+}
+
+/// The URIs of a blob against `target`; a blob that cannot be opened counts as one unchecked URI.
+fn match_blob(
+    key: &UserKey,
+    target: &str,
+    default_match: u8,
+    item_key: Option<&str>,
+    parts: BlobParts<'_>,
+) -> (UriOutcome, usize) {
+    let matched = with_blob(key, item_key, parts, |login| {
+        login
+            .uris
+            .iter()
+            .any(|uri| tyr_uri_match::matches(uri_rule(uri.rule, default_match), uri.uri, target))
+    });
+    // Why a blob did not open is not told apart here: it is one URI that was not checked.
+    // arch-lint: allow(no-silent-result-drop)
+    let matched = matched.ok();
+    let opened = usize::from(matched.is_some());
+    let outcome = UriOutcome {
+        matched: matched == Some(true),
+        unchecked: 1 - opened,
+    };
+    (outcome, opened)
+}
+
 fn match_group(
     key: &UserKey,
     target: &str,
     default_match: u8,
     group: &UriGroup<'_>,
 ) -> (UriOutcome, usize) {
+    if let Some(parts) = group.blob {
+        return match_blob(key, target, default_match, group.item_key, parts);
+    }
     let decrypt_group_input = Group {
         item_key: group.item_key,
         items: group.uris.iter().map(|entry| entry.uri).collect(),
@@ -497,10 +662,10 @@ fn match_group(
 }
 
 fn compute_code(
-    plaintext: &Plaintext,
+    plaintext: &[u8],
     wall_clock: Option<&dyn WallClock>,
 ) -> Result<TotpCode, TotpError> {
-    let secret = tyr_otp::parse(plaintext.expose_bytes()).map_err(|_| TotpError::Unsupported)?;
+    let secret = tyr_otp::parse(plaintext).map_err(|_| TotpError::Unsupported)?;
     let now = wall_clock
         .and_then(WallClock::unix_secs)
         .ok_or(TotpError::Internal)?;
@@ -685,7 +850,7 @@ impl Keyring {
             },
         };
         let wall_clock = self.wall_clock.as_deref();
-        Ok(compute_code(&plaintext, wall_clock))
+        Ok(compute_code(plaintext.expose_bytes(), wall_clock))
     }
 
     /// Use case "match a URL": decrypt the URIs of each group as `decrypt` does and report whether
@@ -716,6 +881,56 @@ impl Keyring {
             outcomes,
             decrypted,
         })
+    }
+
+    /// Use case "open blob ciphers": one outcome per blob; a failed blob fails alone. The TOTP
+    /// secret is never returned. Does not move the deadline; call
+    /// [`Keyring::confirm_open_blobs`] when `opened` is above zero and the answer was sent.
+    ///
+    /// # Errors
+    ///
+    /// [`Locked`] when the agent holds no key.
+    pub fn open_blobs(&mut self, requests: &[BlobRequest<'_>]) -> Result<OpenedBlobs, Locked> {
+        self.expire_if_due();
+        let key = self.custody.user_key().ok_or(Locked)?;
+        let outcomes: Vec<_> = requests
+            .iter()
+            .map(|wanted| {
+                with_blob(key, wanted.item_key, wanted.parts, |login| {
+                    opened_blob(login, wanted)
+                })
+            })
+            .collect();
+        let opened = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+        Ok(OpenedBlobs { outcomes, opened })
+    }
+
+    /// Restart the idle timer after an `open-blob` that opened something and was answered `ok`.
+    pub fn confirm_open_blobs(&mut self) {
+        self.confirm_decrypt();
+    }
+
+    /// As [`Keyring::totp`], with the secret inside a blob cipher.
+    ///
+    /// # Errors
+    ///
+    /// [`Locked`] when the agent holds no key. The inner [`TotpError`] when the blob cannot be
+    /// opened, stores no secret, or the code cannot be computed.
+    pub fn totp_blob(
+        &mut self,
+        item_key: Option<&str>,
+        parts: BlobParts<'_>,
+    ) -> Result<Result<TotpCode, TotpError>, Locked> {
+        self.expire_if_due();
+        let key = self.custody.user_key().ok_or(Locked)?;
+        let wall_clock = self.wall_clock.as_deref();
+        let computed = with_blob(key, item_key, parts, |login| {
+            login
+                .totp
+                .ok_or(TotpError::Absent)
+                .and_then(|totp| compute_code(totp.as_bytes(), wall_clock))
+        });
+        Ok(computed.map_err(TotpError::Blob).and_then(|code| code))
     }
 
     /// Restart the idle timer after a `match-uri` that decrypted something and was answered `ok`.

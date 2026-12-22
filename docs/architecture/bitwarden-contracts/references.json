@@ -315,6 +315,24 @@
       "licence_used": "GPL-3.0 option",
       "cited_paths": [
         {
+          "path": "crates/bitwarden-core/src/key_management/security_state.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/cose/mod.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/cose/symmetric.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
           "path": "crates/bitwarden-crypto/src/enc_string/symmetric.rs",
           "sections": [
             "11-cipherstring-format",
@@ -336,6 +354,12 @@
           ]
         },
         {
+          "path": "crates/bitwarden-crypto/src/keys/symmetric_crypto_key.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
           "path": "crates/bitwarden-crypto/src/keys/user_key.rs",
           "sections": [
             "104-stretched-master-key-and-user-key"
@@ -344,7 +368,50 @@
         {
           "path": "crates/bitwarden-crypto/src/keys/utils.rs",
           "sections": [
-            "104-stretched-master-key-and-user-key"
+            "104-stretched-master-key-and-user-key",
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/safe/data_envelope.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/safe/helpers.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-crypto/src/store/context.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-vault/src/cipher/blob/encryption.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-vault/src/cipher/blob/mod.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-vault/src/cipher/blob/sealed.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-vault/src/cipher/blob/v1.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
           ]
         },
         {
@@ -379,6 +446,12 @@
             "211-the-wire-at-a-glance",
             "2111-password-history-d14",
             "213-what-the-official-client-sends"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-vault/src/cipher/cipher_client/mod.rs",
+          "sections": [
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
           ]
         },
         {

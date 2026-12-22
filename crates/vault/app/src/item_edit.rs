@@ -8,7 +8,9 @@
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::{FolderId, ItemId, LoginItem, Plaintext, RawCipher, UserId};
+use tyr_vault_domain::{
+    Content, Fields, FolderId, ItemId, LoginItem, Plaintext, RawCipher, UserId,
+};
 
 use crate::cache::put_cipher;
 use crate::folder::{FolderError, FolderSelectError, select_folder};
@@ -173,6 +175,7 @@ fn sealed_as(
 fn seal(
     edit: &ItemEdit,
     item: &LoginItem,
+    held: &Fields,
     encryptor: &mut impl Encryptor,
 ) -> Result<Sealed, EditError> {
     let field = |value, kind, same_as| EncryptField {
@@ -192,7 +195,7 @@ fn seal(
             .map(|value| field(value, FieldKind::Plain, None)),
     );
     let password_at = edit.password.value().map(|value| {
-        fields.push(field(value, FieldKind::Plain, item.password.as_ref()));
+        fields.push(field(value, FieldKind::Plain, held.password.as_ref()));
         fields.len() - 1
     });
     fields.extend(
@@ -283,12 +286,16 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
     let CipherRead::Login(item) = adapter.read(cipher) else {
         return Err(FolderError::Failed.into());
     };
+    // A blob cipher is never written: a body would replace it (`bitwarden-contracts.md` 22.5).
+    let Content::Fields(held) = &item.content else {
+        return Err(FolderError::Failed.into());
+    };
     let folder = match &edit.folder {
         Change::Keep => Change::Keep,
         Change::Clear => Change::Clear,
         Change::Set(selector) => Change::Set(select_folder(&snapshot.folders, selector, agent)?),
     };
-    let sealed = seal(&edit, &item, agent)?;
+    let sealed = seal(&edit, &item, held, agent)?;
     if sealed.same_password && edit.only_password() {
         return Ok(EditedItem {
             changed: false,

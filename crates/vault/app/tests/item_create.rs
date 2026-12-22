@@ -6,11 +6,11 @@ use std::cell::{Cell, RefCell};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    AccessTokenSource, Applied, CipherAnswers, CipherIds, CreateError, DecryptError, DecryptGroup,
-    Decryptor, DefaultMatch, EncryptError, EncryptFieldError, EncryptGroup, EncryptKey,
-    EncryptedGroup, Encryptor, FieldError, FieldKind, FolderError, FolderSelectError, Method,
-    NewItem, NewUri, SnapshotStore, StoreError, TokenError, WriteFailure, WriteRequest,
-    WriteServer, create_item,
+    AccessTokenSource, Applied, BlobRequest, CipherAnswers, CipherIds, CreateError, DecryptError,
+    DecryptGroup, Decryptor, DefaultMatch, EncryptError, EncryptFieldError, EncryptGroup,
+    EncryptKey, EncryptedGroup, Encryptor, FieldError, FieldKind, FolderError, FolderSelectError,
+    Method, NewItem, NewUri, OpenedBlob, SnapshotStore, StoreError, TokenError, WriteFailure,
+    WriteRequest, WriteServer, create_item,
 };
 use tyr_vault_domain::{
     Folder, FolderId, ItemId, Plaintext, RawCipher, RevisionDate, Snapshot, SyncTime, UserId,
@@ -106,6 +106,13 @@ impl Decryptor for Agent {
                     .collect()
             })
             .collect())
+    }
+
+    fn open_blobs(
+        &mut self,
+        _: &[BlobRequest<'_>],
+    ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
+        Err(DecryptError::Failed)
     }
 }
 

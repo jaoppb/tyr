@@ -9,7 +9,8 @@ use tyr_vault::{
     last_sync, sync,
 };
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, RawCipher, RevisionDate, Snapshot, SyncTime,
+    Content, Fields, Folder, FolderId, ItemId, LoginItem, RawCipher, RevisionDate, Snapshot,
+    SyncTime,
 };
 
 // A synthetic cipherstring (`TM-LEAK-7`).
@@ -37,12 +38,14 @@ fn item() -> LoginItem {
         folder_id: None,
         revision_date: date(),
         item_key: None,
-        name: cipher(),
-        notes: None,
-        username: None,
-        password: None,
-        totp: None,
-        uris: Vec::new(),
+        content: Content::Fields(Fields {
+            name: cipher(),
+            notes: None,
+            username: None,
+            password: None,
+            totp: None,
+            uris: Vec::new(),
+        }),
     }
 }
 

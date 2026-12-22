@@ -63,12 +63,12 @@ rust-fmt:
     cargo fmt --all --check
 
 # Clippy (levels from [workspace.lints]), the architecture boundaries (arch-lint.toml) and the
-# dependency tree of the CLI: `tyr-cli` must never pull in the crypto, the OTP and URI-match crates, `psl`, `regex`, `url`, the keyring or the
-# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13) nor `tyr-prompt` (the only child process is the pinentry, TM-LEAK-5); `tyr-keyring`, and so the pure crates below it (`tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match`), must never pull in `getrandom` nor `tyr-random` (random bytes reach `encrypt` through a port the agent wires)
+# dependency tree of the CLI: `tyr-cli` must never pull in the crypto, the OTP, blob and URI-match crates, `psl`, `regex`, `url`, the keyring or the
+# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13) nor `tyr-prompt` (the only child process is the pinentry, TM-LEAK-5); `tyr-keyring`, and so the pure crates below it (`tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-blob`, `tyr-uri-match`), must never pull in `getrandom` nor `tyr-random` (random bytes reach `encrypt` through a port the agent wires)
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
-    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(crypto|otp|uri-match|keyring|keyring-domain|agent-server) '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
     ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|toml_edit|tyr-prompt) '

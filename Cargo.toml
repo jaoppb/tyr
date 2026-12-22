@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/kernel/blob",
     "crates/kernel/cipherstring",
     "crates/kernel/crypto",
     "crates/kernel/generator",
@@ -38,6 +39,7 @@ publish = false
 # `workspace = true` and enable only the features they use.
 [workspace.dependencies]
 aes = { version = "=0.9.4", default-features = false }
+aes-gcm = { version = "=0.11.0", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 anstyle = { version = "=1.0.15", default-features = false, features = ["std"] }
 base64ct = { version = "=1.8.3", default-features = false, features = ["alloc"] }
@@ -73,6 +75,7 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 tyr-agent-client = { path = "crates/adapters/agent-client" }
 tyr-agent-server = { path = "crates/adapters/agent-server" }
 tyr-api = { path = "crates/adapters/api" }
+tyr-blob = { path = "crates/kernel/blob" }
 tyr-cipher-json = { path = "crates/adapters/cipher-json" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
 tyr-config = { path = "crates/adapters/config" }
@@ -120,4 +123,6 @@ opt-level = 3
 [profile.dev.package.aes]
 opt-level = 3
 [profile.dev.package.cbc]
+opt-level = 3
+[profile.dev.package.aes-gcm]
 opt-level = 3

@@ -14,8 +14,8 @@ use tyr_api::{HttpWriter, JsonFolderReader};
 use tyr_identity::{LocalState, StateLock, identity};
 use tyr_store::StateDir;
 use tyr_vault::{
-    After, DecryptError, DecryptGroup, Decryptor, FieldError, FolderError, create_folder,
-    delete_folder, folder_by_id, name_is_taken, rename_folder, select_folder,
+    After, BlobRequest, DecryptError, DecryptGroup, Decryptor, FieldError, FolderError, OpenedBlob,
+    create_folder, delete_folder, folder_by_id, name_is_taken, rename_folder, select_folder,
 };
 use tyr_vault_domain::Plaintext;
 
@@ -170,6 +170,13 @@ impl Decryptor for NoAgent {
         &mut self,
         _groups: &[DecryptGroup<'_>],
     ) -> Result<Vec<Vec<Result<Plaintext, FieldError>>>, DecryptError> {
+        Err(DecryptError::Unavailable)
+    }
+
+    fn open_blobs(
+        &mut self,
+        _requests: &[BlobRequest<'_>],
+    ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
         Err(DecryptError::Unavailable)
     }
 }

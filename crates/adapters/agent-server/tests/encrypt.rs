@@ -56,7 +56,7 @@ async fn hello_lists_encrypt_and_the_protocol_stays_1() {
     assert_eq!(hello["ok"]["protocol"], 1);
     assert_eq!(
         hello["ok"]["capabilities"],
-        json!(["totp", "uri-match", "encrypt", "encrypt-compare"])
+        json!(["totp", "uri-match", "encrypt", "encrypt-compare", "blob"])
     );
     drop(client);
     running.finish().await;

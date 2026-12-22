@@ -193,17 +193,25 @@ impl fmt::Debug for LoginUri {
     }
 }
 
-/// A login item. Every encrypted field is the server's cipherstring, never decrypted here.
+/// The content of a cipher stored as one encrypted blob (`bitwarden-contracts.md` section 22.6),
+/// still sealed. Only the agent opens it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct LoginItem {
-    /// The identifier.
-    pub id: ItemId,
-    /// The folder it is in, when any.
-    pub folder_id: Option<FolderId>,
-    /// The revision date.
-    pub revision_date: RevisionDate,
-    /// The wrapped item key, when the item has one.
-    pub item_key: Option<CipherString>,
+pub struct Blob {
+    /// The wrapped content-encryption key.
+    pub wrapped_cek: CipherString,
+    /// The envelope, standard base64 as the server sent it.
+    pub envelope: String,
+}
+
+impl fmt::Debug for Blob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Blob(..)")
+    }
+}
+
+/// The encrypted fields of a cipher of the field format: each is the server's cipherstring.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fields {
     /// The encrypted name.
     pub name: CipherString,
     /// The encrypted notes.
@@ -216,6 +224,40 @@ pub struct LoginItem {
     pub totp: Option<CipherString>,
     /// The URIs, with their match rules.
     pub uris: Vec<LoginUri>,
+}
+
+impl fmt::Debug for Fields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Fields(..)")
+    }
+}
+
+/// Where the content of a login item is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "nearly every item is of the field format, so boxing it would cost the common case"
+)]
+pub enum Content {
+    /// One cipherstring per field.
+    Fields(Fields),
+    /// One sealed blob.
+    Blob(Blob),
+}
+
+/// A login item. Its content is encrypted, never decrypted here.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginItem {
+    /// The identifier.
+    pub id: ItemId,
+    /// The folder it is in, when any.
+    pub folder_id: Option<FolderId>,
+    /// The revision date.
+    pub revision_date: RevisionDate,
+    /// The wrapped item key, when the item has one.
+    pub item_key: Option<CipherString>,
+    /// The encrypted content.
+    pub content: Content,
 }
 
 impl fmt::Debug for LoginItem {

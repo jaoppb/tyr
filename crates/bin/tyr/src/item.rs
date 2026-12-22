@@ -19,7 +19,7 @@ use crate::error::{
     CliError, from_get_error, from_prompt_error, from_select_error, from_totp_error,
 };
 use crate::globals::{Globals, Picker};
-use crate::list::{Read, prepare_read};
+use crate::list::{Read, prepare_read, require_blob_support};
 use crate::output::{
     NewlineFlag, printable, skipped_folders_message, skipped_items_message, unchecked_uris_message,
     warn, write_item_human, write_item_json, write_totp, write_value,
@@ -81,13 +81,19 @@ fn warn_skipped(
     }
 }
 
-/// The selector of `target`, once the agent is known to match URIs when it has to.
-fn selector(agent: &BlockingAgent, target: ItemTarget) -> Result<Selector, CliError> {
+/// The selector of `target`, once the agent is known to match URIs when it has to, and to open
+/// blobs when the vault holds any.
+fn selector(
+    snapshot: &VaultView,
+    agent: &BlockingAgent,
+    target: ItemTarget,
+) -> Result<Selector, CliError> {
     // A URL is an `<item>` with `://` or `--uri`: the agent must be able to match it, which is
     // checked before any `decrypt` request.
     if (target.item.contains("://") || target.uri.is_some()) && !agent.supports_uri_match() {
         return Err(CliError::agent_version_mismatch());
     }
+    require_blob_support(snapshot, agent)?;
     Ok(Selector {
         item: target.item,
         username: target.username,
@@ -146,7 +152,7 @@ pub(crate) fn select<'a>(
     globals: Globals,
     stderr: &mut impl Write,
 ) -> Result<Selection<'a>, CliError> {
-    let selector = selector(agent, target)?;
+    let selector = selector(snapshot, agent, target)?;
     match select_item(snapshot, agent, &selector) {
         Ok(selection) => {
             warn_selection(&selection, globals, stderr);
@@ -184,7 +190,7 @@ fn select_or_pick<'a>(
     if globals.picker == Picker::Off || globals.json || globals.no_prompt || !terminal.can_open() {
         return select(snapshot, agent, target, globals, stderr);
     }
-    let selector = selector(agent, target)?;
+    let selector = selector(snapshot, agent, target)?;
     let candidates = find_candidates(snapshot, agent, &selector, globals.picker == Picker::Fuzzy)
         .map_err(|error| failed(error, globals, stderr))?;
     let offered = candidates.summaries().len();

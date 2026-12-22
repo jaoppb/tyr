@@ -630,6 +630,18 @@ file as well. Like the first script it is not committed, and it was destroyed on
 account and no KDF run was involved, so nothing here depends on the Vaultwarden image. The tests
 run the new cases in the decrypt direction; #133 adds the encrypt direction.
 
+Blob vectors (#152). The `blob_cases` list of the file holds the known answers of section 22.6:
+a login and a minimal item sealed under a `vectors.json` account's item key, a login under its
+user key, one under the Argon2id account's item key, and negative cases, each with its rejection
+class (`blob_rejection_classes`). They were made on 2026-12-22 by a Python script written from
+section 22.6 alone, with general AES and CBOR libraries and without reading `tyr-crypto`,
+`tyr-blob` or reference code. Before writing a case it opened the constants the `SDK` tests record
+at the pin (section 22.6), read from a scratch copy of the source and never copied here. The
+content-encryption keys, key ids and nonces are synthetic (hashes of the case name), the wrapping
+keys are those of the destroyed throwaway accounts. The authenticated negatives are sealed again
+with the one thing wrong, so each is refused for that reason. The script, the scratch copy and the
+probe output were destroyed. No server was involved.
+
 Gap, stated plainly: the web vault always attaches an item key, so no official-client cipher
 without an item key exists, and no password-under-the-user-key vector exists. The user-key field
 case therefore uses a folder name. The "no item key" path in section 10.5 follows the reference
@@ -684,6 +696,7 @@ The rows of section 20 were read at the pins and observed on bitwarden.com on th
 | No captcha | section 20.8 | absence in `BW` and `CL` | 2026-12-19 |
 | Refresh token not replaced on use; `expires_in` 3600; item types filtered by client version | section 20.9 | `BW:src/Identity/IdentityServer/StaticClientStore.cs`, `BW:src/Api/Vault/Controllers/SyncController.cs` | 2026-12-19 |
 | Type 7 private key and signature keys of a new account | section 20.11 | `BW:src/Core/Entities/User.cs` | 2026-12-19 |
+| Blob layers: the CEK as a padded `COSE_Key` in a type 2 `wrapped_cek`, the COSE_Encrypt0 headers, padding, and the version 1 content | section 22.6 | `SDK:crates/bitwarden-vault/src/cipher/blob/v1.rs`, `SDK:crates/bitwarden-crypto/src/safe/data_envelope.rs`, `SDK:crates/bitwarden-crypto/src/cose/mod.rs` | 2026-12-22 |
 | Write routes the `CL` pin sends: `POST /ciphers`, `PUT /ciphers/<id>`, `PUT /ciphers/<id>/delete`, `PUT /ciphers/<id>/restore`, `DELETE /ciphers/<id>`, `POST`, `PUT` and `DELETE` on `/folders` | section 21.1 | `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/create.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/edit.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/delete.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/restore.rs`, `CL:libs/common/src/vault/services/folder/folder-api.service.ts`, `CL:libs/common/src/vault/models/request/folder.request.ts`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs` | 2026-12-21 |
 | The cipher body: required keys, ignored keys, the answer statuses | section 21.2 | `VW:src/api/core/ciphers.rs` | 2026-12-21 |
 | The update replaces the whole cipher: what an absent field does, and the keys a `/sync` object maps to | sections 21.4, 21.5 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs` | 2026-12-21 |
@@ -2152,8 +2165,8 @@ Three labels, on every statement that is not plain definition:
   over plain HTTP, with no web vault and no official client.
 - **Read**: taken from the sources and not exercised. `VW1.38` is `VW` at tag `1.38.0`, commit
   `d9c15a57f626348db121e48341e2a4c6b56b5547`; `SDK` is at its pin (section 2). `CL` was not read.
-- **Read, not verified**: the cryptography of section 22.6. No known answer was made for it
-  (section 22.6 says why), so a reader implementing it must not treat it as settled.
+- **Verified**: the cryptography of section 22.6, against the constants the `SDK` tests record
+  (#152).
 
 ### 22.1 What it is
 
@@ -2252,62 +2265,83 @@ dangerous finding: the server does not guard it, so `tyr` must.
 notes, fields and history with the legacy ones when the request has no blob, and with the blob and
 empty legacy columns when it has one.
 
-### 22.6 What is inside a blob (read, not verified)
+### 22.6 What is inside a blob (verified against the SDK's recorded constants)
 
-This section lets a later issue (#152) implement reading. It is taken from `SDK` at its pin
-(`crates/bitwarden-vault/src/cipher/blob/`, `crates/bitwarden-crypto/src/safe/data_envelope.rs`,
-`.../cose/mod.rs`, `.../keys/utils.rs`, `.../store/context.rs`). Nothing in it was verified by a
-known answer: the only vector the `SDK` has is a test constant, which is not copied here, and the
-probe's blob (section 22.8) was built from this reading by a script that also wrote the reading,
-so it proves nothing about the `SDK`. #152 makes vectors, and what it cannot confirm it reports.
+Taken from `SDK` at its pin (`crates/bitwarden-vault/src/cipher/blob/`,
+`crates/bitwarden-crypto/src/safe/`, `.../cose/`, `.../keys/`, `.../store/context.rs`) and written
+here in our own words. Verified on 2026-12-22 (#152): a script written from this section alone
+opened the constants the `SDK` tests record at the pin `b865d1d` (the AES-256-GCM key and
+envelope, the sealed blob with its wrapping key, and a login envelope with its key). The last two
+use the `SDK`'s older XChaCha20-Poly1305 content-encryption key, so they prove every layer but
+the AES-256-GCM one, which the first proves. No constant is copied into this repository. Not
+observed: a blob written by an official client.
 
-**Key layers.** The wrapping key is the item key (`key`, section 10.5) when the cipher has one,
-else the user key.
+**Who can reach this.** The `SDK` writes blobs only for an account whose security state version is
+2 or more, which is a V2 account (section 20.11), and `tyr` cannot unlock a V2 account. So **no
+official client writes a blob on an account `tyr` can unlock today**; the reader becomes
+reachable for real users with #121. The server stores one on any account (section 22.2).
 
-1. `wrapped_cek` is a cipherstring that holds a fresh 32-byte AES-256-GCM key, the
-   content-encryption key (CEK), wrapped under the wrapping key. When the wrapping key is the
-   legacy 64-byte key of section 10.4 the string is type 2 (the `SDK` test constant is one) and
-   its plaintext is the `SDK`'s legacy-key serialization of the CEK. When the wrapping key is a
-   COSE key (a V2 account's user key), the string is type 7 and holds a COSE key.
-2. `envelope` is a COSE_Encrypt0 message (RFC 9052), untagged: `[protected, unprotected,
-   ciphertext]`.
-   - Protected header: algorithm 3 (AES-256-GCM, the `SDK` also accepts its private XAES-256-GCM
-     and a legacy XChaCha20-Poly1305 key); content type
-     `application/x.bitwarden.cbor-padded`; `kid` the CEK's key id, which must equal the `kid` of
-     the CEK's COSE key; private label `-80002` with the value 2 (object namespace "data
-     envelope"); private label `-80001` with the value 1 (content namespace "vault item"). A
-     reader must check both namespaces and reject any other.
-   - Unprotected header: label 5 (IV), the AES-GCM nonce.
-   - The associated data is the standard COSE `Enc_structure` for `"Encrypt0"`, the protected
-     bytes and an empty external AAD.
-3. The plaintext is CBOR, padded: the CBOR bytes, then padding to at least 64 bytes in total, each
-   padding byte holding the padding length (1 to 255, at least one byte). Reading removes the
-   number of bytes the last byte says.
-4. The CBOR is `{"version": "1", "content": {...}}`. Content of version 1, camel-case keys:
-   `name` (string), `notes` (string or null), `typeData` (an object whose `type` is `login`,
-   `card`, `identity`, `secureNote`, `sshKey`, `bankAccount`, `passport` or `driversLicense`, and
-   which holds that type's fields), `fields` and `passwordHistory` (absent when empty). For
-   `login`: `username`, `password`, `passwordRevisionDate`, `uris` (each `uri` and `match`),
-   `totp`, `autofillOnPageLoad`, `fido2Credentials`. **Every string in it is plain text**: no
-   cipherstring is nested in the blob, which is why a blob cipher has no per-field cipherstrings.
+**Key layers.**
 
-**What it needs that `tyr` does not have.** AES-256-GCM, COSE and CBOR parsing, the COSE key
-encoding of the CEK, and, for a V2 account, a user key that is a COSE key: section 20.11 says what
-that key is for a V2 account was never determined, so **a V2 account's blob cannot be opened by
-anything in these contracts**. `tyr-crypto` has none of it, and the crate allow-lists of the
-threat model do not cover a CBOR or COSE dependency. The attachments and `localData` of a cipher
-are not in the blob (read).
+1. The **wrapping key** is the item key (`key`, section 10.5) when the cipher has one, else the
+   user key. A blob the `SDK` writes always has an item key (it generates one when missing), a
+   64-byte AES-256-CBC-HMAC key, so on every account the item key's own wrap under the user key is
+   the only layer that differs: type 2 on an account in the older format, type 7 on a V2 account
+   (not read by `tyr`, #121).
+2. `wrapped_cek` is a type 2 cipherstring under the wrapping key. Its plaintext is the
+   content-encryption key (CEK) as a CBOR COSE_Key (RFC 9052 section 7), padded to at least 65
+   bytes (the padding rule below), so it is longer than the 64 bytes of a legacy key.
+3. The COSE_Key is a map: `1` (key type) `4` (symmetric), `2` (key id, 16 bytes), `3` (algorithm)
+   `3` (A256GCM), `4` (key operations, an array of 3 to 6: encrypt, decrypt, wrap, unwrap; a
+   sealed blob keeps decrypt only), `-1` (the 32 key bytes).
+4. `envelope` is a COSE_Encrypt0 message (RFC 9052 section 5.2), untagged, a three-element array
+   `[protected, unprotected, ciphertext]`:
+   - `protected` is a byte string holding a map: `1` (algorithm) `3`; `3` (content type) the text
+     `application/x.bitwarden.cbor-padded`; `4` (key id) equal to the CEK's; `-80002` (object
+     namespace) `2`, "data envelope"; `-80001` (content namespace) `1`, "vault item".
+   - `unprotected` is a map with `5` (IV), the 12-byte AES-GCM nonce.
+   - `ciphertext` is a byte string, the AES-256-GCM ciphertext with its 16-byte tag appended.
+   - The associated data is the CBOR encoding of the `Enc_structure` `["Encrypt0", protected, h'']`
+     with `protected` the byte string exactly as received (RFC 9052 section 5.3).
+5. **Checks before decrypting** (the `SDK` reader): the protected key id equals the CEK's; a
+   namespace that is present must have the value above (a missing one is accepted, which the `SDK`
+   does for both namespaces); the content type is the one above; the protected algorithm equals
+   the CEK's. The `SDK` also opens XAES-256-GCM and XChaCha20-Poly1305 CEKs; `tyr` opens
+   AES-256-GCM only and treats any other as "could not be decrypted".
+
+**Padding.** The plaintext of the CEK and of the envelope is padded as follows: the bytes, then at
+least one padding byte, each holding the number of padding bytes (at most 255), so that the total
+is at least the minimum (65 for the CEK, 64 for the content). Reading removes as many bytes as the
+last byte says; zero, or more than the length, is invalid. The minimum is the writer's rule; the
+`SDK` reader does not check it, and neither does `tyr`.
+
+**Content.** The unpadded envelope plaintext is CBOR: `{"version": "1", "content": {...}}`. The
+content of version 1 has camel-case text keys: `name` (text), `notes` (text or null), `typeData` (a
+map whose `type` is `login`, `card`, `identity`, `secureNote`, `sshKey`, `bankAccount`,
+`passport` or `driversLicense` and which holds that type's fields), and `fields` and
+`passwordHistory` (absent when empty). For `login`: `username`, `password`,
+`passwordRevisionDate`, `uris` (absent when empty; each `uri` text or null, `match` null or the
+number of section 19.1), `totp`, `autofillOnPageLoad`, `fido2Credentials`. **Every string is plain
+text**: no cipherstring is nested in a blob. The `SDK` writes definite lengths, no tags and no
+floats (dates are text).
+
+The attachments and `localData` of a cipher are not in the blob (read).
 
 ### 22.7 What `tyr` does
 
 Decided with the maintainer on 2026-12-21 (#148), for `v0.3.0`:
 
-- **Reader and version 3 cache (#131, #134)**: a blob cipher is kept exactly as the server sent it
-  like every cipher, left out of the read view (`item list`, `item get`, ...), counted on its own,
-  apart from damaged entries, and reported by `vault sync` with its own warning (the count only).
-  The detection rule is section 22.4. `v0.2.x` and earlier readers see such a cipher as a dropped
-  entry (a `null` name, section 9.1), counted as damaged; nothing else breaks (read, not run:
-  `tyr` cannot sign in to `1.38.0`, section 15.2 item 1).
+- **Reader and version 3 cache (#131, #134, #152)**: a blob cipher is kept exactly as the server
+  sent it like every cipher. A **readable** one (#152) is in the read view like any login
+  (untrashed or trashed) and counts as an item: `format_version` is the number `1`, `wrapped_cek`
+  parses as a type 2 cipherstring, `envelope` is a non-empty standard base64 string, and `key` is
+  `null` or a type 2 cipherstring. Any other blob (another format version, a `key` of another type,
+  a broken container) is left out, counted apart from damaged entries, and reported by
+  `vault sync` with its own warning (the count only). A readable blob that then fails to open
+  (wrong key, bad tag, bad header, bad CBOR, content `version` other than `"1"`, a `typeData.type`
+  other than `login`) is left out at read time as a legacy item whose name cannot be decrypted is.
+  The detection rule is section 22.4. `v0.2.x` and earlier readers see a blob cipher as a dropped
+  entry (a `null` name, section 9.1), counted as damaged (read, not run).
 - **Writes (#132)**: a blob cipher is never rewritten by `tyr`. Update, move and anything else
   that sends a body to `PUT /api/ciphers/<id>` are refused before any request, with a clear error,
   because the server would turn it into a legacy cipher and lose its content (section 22.5). A
@@ -2318,8 +2352,9 @@ Decided with the maintainer on 2026-12-21 (#148), for `v0.3.0`:
   create (the body of section 17.5, `key` `null`) is `200` on `1.38.0` for the same account that
   stored the blobs, and it is read that the server needs nothing else (`validate_content` asks a
   `name` unless `data` is a blob).
-- **Reading blob ciphers** is not part of this spike: #152 (new cryptography, the user key of a V2
-  account) owns it, and it depends on this section and on #131.
+- **Reading blob ciphers** (#152): the agent opens the layers of section 22.6 and returns the
+  content the client asked for (`ipc-contract.md` section 6.10). The user key of a V2 account and
+  type 7 cipherstrings are #121.
 
 ### 22.8 How this section was observed
 
@@ -2356,8 +2391,8 @@ a collection, and any error other than the `400` rows of section 22.5.
   not include it.
 - **#132 (update)**: refuse a body-sending write to a blob cipher (22.5, 22.7); the table of
   section 21.4 must not be run on a blob cipher object, whose `name` is `null`.
-- **#152 (reading)**: 22.6, plus a vector made from an independent writer, and an answer for the
-  V2 user key (section 20.11).
+- **#121 (V2 accounts)**: the item key's wrap under a V2 user key (type 7); the layers of 22.6
+  below it are the same.
 - **#146 and #147**: the causes of 22.8.
 
 Sources: `VW1.38:src/api/core/ciphers.rs`, `VW1.38:src/db/models/cipher.rs`,
@@ -2366,5 +2401,9 @@ Sources: `VW1.38:src/api/core/ciphers.rs`, `VW1.38:src/db/models/cipher.rs`,
 `SDK:crates/bitwarden-vault/src/cipher/cipher_client/mod.rs`,
 `SDK:crates/bitwarden-core/src/key_management/security_state.rs`,
 `SDK:crates/bitwarden-crypto/src/safe/data_envelope.rs`,
-`SDK:crates/bitwarden-crypto/src/cose/mod.rs`, `SDK:crates/bitwarden-crypto/src/keys/utils.rs`,
+`SDK:crates/bitwarden-crypto/src/cose/mod.rs`,
+`SDK:crates/bitwarden-crypto/src/cose/symmetric.rs`,
+`SDK:crates/bitwarden-crypto/src/safe/helpers.rs`,
+`SDK:crates/bitwarden-crypto/src/keys/symmetric_crypto_key.rs`,
+`SDK:crates/bitwarden-crypto/src/keys/utils.rs`,
 `SDK:crates/bitwarden-crypto/src/store/context.rs`.

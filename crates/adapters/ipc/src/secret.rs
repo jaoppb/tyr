@@ -13,7 +13,9 @@ impl SecretBytes {
         Self(Zeroizing::new(bytes))
     }
 
-    pub(crate) const fn from_zeroizing(bytes: Zeroizing<Vec<u8>>) -> Self {
+    /// Take ownership of bytes that already zeroize, with no copy.
+    #[must_use]
+    pub const fn from_zeroizing(bytes: Zeroizing<Vec<u8>>) -> Self {
         Self(bytes)
     }
 

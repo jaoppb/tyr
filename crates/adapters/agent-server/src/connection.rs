@@ -11,23 +11,25 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task::JoinError;
 use tyr_ipc::{
-    CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer, EncryptOk, ErrorBody, ErrorCode,
-    GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec, LineReader, LockState, MatchAnswer, MatchUriOk,
-    PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SecretBytes, SecretText, StatusOk,
-    Step, TotpOk, encode_response, parse_request,
+    BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
+    EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec, LineReader,
+    LockState, MatchAnswer, MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request,
+    RequestKind, Response, SealedBlob, SecretBytes, SecretText, StatusOk, Step, TotpOk, TotpSource,
+    encode_response, parse_request,
 };
 use tyr_keyring::{
-    Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Group, GroupOutcome,
-    Plaintext, RandomFailed, UnlockPlan, password_hash,
+    BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
+    Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed, UnlockPlan, password_hash,
 };
 use tyr_keyring_domain::{
-    ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked, TotpError, UnlockError,
+    BlobItemError, ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked,
+    TotpError, UnlockError,
 };
 
 use crate::state::Shared;
 
 /// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
-const CAPABILITIES: [&str; 4] = ["totp", "uri-match", "encrypt", "encrypt-compare"];
+const CAPABILITIES: [&str; 5] = ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"];
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -133,6 +135,10 @@ async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
                 shared.with(tyr_keyring::Keyring::confirm_totp);
                 shared.rearm();
             }
+            Confirm::OpenBlob => {
+                shared.with(tyr_keyring::Keyring::confirm_open_blobs);
+                shared.rearm();
+            }
             Confirm::MatchUri => {
                 shared.with(tyr_keyring::Keyring::confirm_match_uri);
                 shared.rearm();
@@ -157,6 +163,7 @@ enum Confirm {
     Decrypt,
     Totp,
     MatchUri,
+    OpenBlob,
     Encrypt,
 }
 
@@ -390,16 +397,101 @@ fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared) -> Answe
     }
 }
 
+const fn blob_code(error: BlobItemError) -> ErrorCode {
+    match error {
+        BlobItemError::ItemKey(error) | BlobItemError::WrappedKey(error) => item_code(error),
+        BlobItemError::Unsupported => ErrorCode::Unsupported,
+        BlobItemError::Malformed | BlobItemError::Rejected => ErrorCode::InvalidRequest,
+    }
+}
+
+const fn blob_parts(blob: &SealedBlob) -> BlobParts<'_> {
+    BlobParts {
+        wrapped_cek: blob.wrapped_cek.as_str(),
+        envelope: blob.envelope.as_str(),
+    }
+}
+
+/// The bytes move into the wire type; nothing is copied.
+fn blob_content(opened: OpenedBlob) -> BlobContent {
+    let bytes = SecretBytes::from_zeroizing;
+    BlobContent {
+        name: bytes(opened.name),
+        username: opened.username.map(bytes),
+        has_password: opened.has_password,
+        has_totp: opened.has_totp,
+        password: opened.password.map(bytes),
+        uris: opened.uris.map(|uris| {
+            uris.into_iter()
+                .map(|uri| BlobUri {
+                    uri: bytes(uri.uri),
+                    rule: uri.rule,
+                })
+                .collect()
+        }),
+        notes: opened.notes.map(bytes),
+    }
+}
+
+/// Nothing of the request or of the answer is logged (`TM-LEAK-1`).
+fn do_open_blob(id: Option<Id>, request: &tyr_ipc::OpenBlob, shared: &Shared) -> Answer {
+    let wanted: Vec<BlobRequest<'_>> = request
+        .items
+        .iter()
+        .map(|item| BlobRequest {
+            item_key: item.item_key.as_deref(),
+            parts: blob_parts(&item.blob),
+            password: item.password,
+            uris: item.uris,
+            notes: item.notes,
+        })
+        .collect();
+    let Ok(opened) = shared.with(|keyring| keyring.open_blobs(&wanted)) else {
+        return Answer::reply(Response::error(
+            id,
+            ErrorCode::Locked,
+            "the agent is locked",
+        ));
+    };
+    let confirm = if opened.opened > 0 {
+        Confirm::OpenBlob
+    } else {
+        Confirm::No
+    };
+    let items = opened
+        .outcomes
+        .into_iter()
+        .map(|outcome| match outcome {
+            Ok(opened) => BlobAnswer::Content(Box::new(blob_content(opened))),
+            Err(error) => BlobAnswer::Error(ErrorBody {
+                code: blob_code(error),
+                message: error.to_string(),
+            }),
+        })
+        .collect();
+    Answer {
+        response: Response::ok(id, Payload::OpenBlob(OpenBlobOk { items })),
+        close: false,
+        confirm,
+    }
+}
+
 const fn totp_code(error: TotpError) -> ErrorCode {
     match error {
         TotpError::Secret(error) | TotpError::ItemKey(error) => item_code(error),
+        TotpError::Blob(error) => blob_code(error),
+        TotpError::Absent => ErrorCode::InvalidRequest,
         TotpError::Unsupported => ErrorCode::Unsupported,
         TotpError::Internal => ErrorCode::Internal,
     }
 }
 
 fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared) -> Answer {
-    let computed = shared.with(|keyring| keyring.totp(totp.item_key.as_deref(), &totp.secret));
+    let item_key = totp.item_key.as_deref();
+    let computed = shared.with(|keyring| match &totp.source {
+        TotpSource::Secret(secret) => keyring.totp(item_key, secret),
+        TotpSource::Blob(blob) => keyring.totp_blob(item_key, blob_parts(blob)),
+    });
     match computed {
         Err(Locked) => Answer::reply(Response::error(
             id,
@@ -436,6 +528,7 @@ fn do_match_uri(id: Option<Id>, request: &tyr_ipc::MatchUri, shared: &Shared) ->
                     rule: entry.rule,
                 })
                 .collect(),
+            blob: group.blob.as_ref().map(blob_parts),
         })
         .collect();
     let outcome =
@@ -638,6 +731,7 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
         RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
+        RequestKind::OpenBlob(request) => do_open_blob(id, &request, shared),
         RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
         RequestKind::Other(_) => Answer::reply(Response::error(
             id,

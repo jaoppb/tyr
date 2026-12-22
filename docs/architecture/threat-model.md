@@ -35,6 +35,7 @@ or a crate layout; section 12 lists who owns those.
 | Master key, stretched master key, master password hash | Memory only | Zeroized as soon as the user key is unwrapped (the hash: as soon as the login request is sent) |
 | User key (64 bytes) | Agent memory only | Until lock, logout, agent exit, or idle timeout |
 | Decrypted field values | Agent or CLI memory only | Zeroized after use; never written to disk |
+| Content-encryption key of a blob cipher, and its decrypted content (#152) | Agent memory only; the fields a command asked for then go to the CLI as any decrypted value | Zeroized when the request is answered; never written to disk, and the cache keeps the blob sealed. A blob's TOTP secret never leaves the agent |
 | Item secrets typed for a write (password, TOTP secret, notes) and generated values | CLI memory on their way to the agent (`encrypt`) or to stdout | Zeroized after sending or printing; never written to disk; never in argv or the environment |
 | TOTP seeds | Agent memory; a seed typed for a write is also in the CLI's memory on its way to `encrypt` | Zeroized after use (the typed one: after sending); never written to disk; a stored seed is never decrypted for, or sent to, the CLI |
 | TOTP codes | Agent or CLI memory only | Zeroized after use; never written to disk |
@@ -365,6 +366,7 @@ informational notices are named separately.
 | `argon2` | Argon2id KDF | 0.6 | MIT OR Apache-2.0 | None found; same repository ([rc-ph][rc-ph]) | None |
 | `hkdf` | Key expansion for the stretched master key | 0.13 | MIT OR Apache-2.0 | None found ([repository][rc-kdf]) | None |
 | `aes` | AES block cipher | 0.9 | MIT OR Apache-2.0 | [NCC Group review, 2020][ncc], linked from the [`aes` README][rc-bc], which says `aes` has had a third-party audit; the review's title names AES-GCM and ChaCha20Poly1305 implementations | None |
+| `aes-gcm` | AES-256-GCM, for blob ciphers (#152); called from `tyr-crypto` only | 0.11 | MIT OR Apache-2.0 | The [NCC Group review, 2020][ncc] covers the AES-GCM implementation, on an older version ([repository][rc-aead]) | None at 0.11.0 (`cargo deny`, 2026-12-22). Brings `aead`, `ctr`, `ghash`, `polyval` and `universal-hash`, all RustCrypto |
 | `cbc` | CBC mode | 0.2 | MIT OR Apache-2.0 | None found ([repository][rc-bm]) | None |
 | `hmac` | HMAC | 0.13 | MIT OR Apache-2.0 | None found ([repository][rc-macs]) | None |
 | `sha2` | SHA-256 and SHA-512 | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. [RUSTSEC-2021-0100][ra-sha2] is patched in 0.9.8 |
@@ -387,6 +389,19 @@ Notes:
 - The advisory status is a snapshot. Nothing re-checks it until `cargo-deny` runs in CI (#3).
 - A "none found" audit entry means a search of the repository, crates.io and the web found
   none. It does not mean the code is unsound.
+
+### Parsing a blob cipher (#152)
+
+A blob cipher is server-supplied input parsed in the process that holds the user key. The CLI reads
+only its JSON container (`tyr-cipher-json`) and the agent parses no JSON: it receives the three
+strings and reads the CBOR and COSE with `tyr-blob`, a strict decode-only reader of the project's
+own, so no CBOR or COSE dependency is on the allowlist. It is safe Rust (`unsafe_code` is
+forbidden), has no panicking path, reads definite lengths only, refuses tags, floats and other
+simple values, bounds the depth and the input size and pre-allocates nothing from a declared length
+(property tests). The envelope's outer structure and the protected header are parsed before
+authentication; the content only after it. The worst case is a refused blob. No official client
+writes a blob on an account `tyr` can unlock today, so this is reachable for real users only
+once #121 lands.
 
 ### rustls provider
 
@@ -526,7 +541,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-NET-6` | Bundled `webpki-roots` trust roots | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-1` | Closed allowlist of crypto crates | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-2` | Primitives from RustCrypto, plus `subtle` and `getrandom` | mandatory | all | `v0.1.0` |
-| `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` | mandatory | all | `v0.1.0` |
+| `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` (AES-256-GCM of blob ciphers included from `v0.3.0`) | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-4` | RSA, organisation and SSH signature crates unvetted, not used | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-5` | Pins on the current major or minor | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-6` | `rustls` with the `aws-lc-rs` provider, no `ring` | mandatory | all | `v0.1.0` |
@@ -647,6 +662,7 @@ All links were read on 2026-12-12, except where a version is given.
 [subtle]: https://github.com/dalek-cryptography/subtle
 [getrandom]: https://github.com/rust-random/getrandom
 [ncc]: https://web.archive.org/web/20240108154854/https://research.nccgroup.com/wp-content/uploads/2020/02/NCC_Group_MobileCoin_RustCrypto_AESGCM_ChaCha20Poly1305_Implementation_Review_2020-02-12_v1.0.pdf
+[rc-aead]: https://github.com/RustCrypto/AEADs
 [cure53]: https://github.com/rustls/rustls/blob/main/audit/TLS-01-report.pdf
 [rustls-audit]: https://github.com/rustls/rustls/tree/main/audit
 [ra-sha2]: https://rustsec.org/advisories/RUSTSEC-2021-0100.html

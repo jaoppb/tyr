@@ -1,5 +1,6 @@
 //! The cryptographic kernel: key derivation, key wrapping and unwrapping, and field encryption
-//! and decryption (`bitwarden-contracts.md` sections 10 to 12 and 21.14).
+//! and decryption (`bitwarden-contracts.md` sections 10 to 12 and 21.14), and the AES-256-GCM of
+//! a blob cipher (section 22.6).
 //!
 //! Pure: no I/O and no randomness; the IV of an encryption and the bytes of a new key come from
 //! the caller. This is the only crate that may call the cryptographic primitives
@@ -13,7 +14,7 @@ mod kdf;
 mod keys;
 mod secret;
 
-pub use decrypt::{DecryptError, KeyLengthError};
+pub use decrypt::{DecryptError, KeyLengthError, open_aes256_gcm};
 pub use hmac::{HmacAlgorithm, HmacDigest, hmac};
 pub use kdf::{
     ARGON2ID_MAX_ITERATIONS, ARGON2ID_MAX_MEMORY_MIB, ARGON2ID_MAX_PARALLELISM,

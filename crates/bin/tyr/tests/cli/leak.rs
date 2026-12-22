@@ -116,6 +116,7 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::organization_item(),
         CliError::not_a_login(),
         CliError::unreadable_format(),
+        CliError::read_only_format(),
         CliError::item_trashed(),
         CliError::item_not_trashed(),
         CliError::unsupported_encryption(),
