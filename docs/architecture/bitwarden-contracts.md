@@ -309,7 +309,9 @@ token the server returns `401`.
 
 Top-level keys (observed, `camelCase`): `object`, `profile`, `folders`, `ciphers`, `collections`,
 `policies`, `policiesNew`, `sends`, `domains`, `userDecryption`. `v0.1.0` reads only `profile`,
-`folders` and `ciphers`.
+`folders` and `ciphers`. `userDecryption.masterPasswordUnlock` carries `kdf`,
+`masterKeyEncryptedUserKey`, `salt` and, on `1.38.0` (read) and on bitwarden.com (section 20.9,
+observed), `containedKeyId`; the key is additive and `tyr` ignores it.
 
 Needed from `profile`: `key` (the protected user key, identical to the token response `Key`) and,
 from `v0.3.0`, `id` (the user's UUID, kept as `user_id` in the cache, `local-state.md` section 3,
@@ -705,6 +707,9 @@ item is for a follow-up issue the maintainer files:
    registration of the newer key format with its signature key pair; the PBKDF2 minimum is now
    the server's `CLIENT_KDF_ITER` setting (default 600000) instead of 100000. Sections 17.1 and
    17.2 need a new reading, and the seeder a change.
+   **Answered by #147 (2026-12-21)**: sections 17.1, 17.2 and 17.5 now state each version, and
+   the seeder registers both accounts on `1.37.5` and on `1.38.0`. The seeder's own password grant
+   also needed the item 1 headers on `1.38.0`.
    **Update (2026-12-21, #148, observed on the `1.38.0` image)**: the cause is that the request
    carries no `keys` (a public key and a wrapped private key): the answer is `400` "PublicKey and
    WrappedPrivateKey not found in RequestModel", and the same flat body with `keys` is `200`
@@ -712,6 +717,8 @@ item is for a follow-up issue the maintainer files:
    `Bitwarden-Client-Version` sent, which confirms item 1.
 3. **Optional `encryptedFor`.** A cipher create no longer requires it (it is rejected only when
    it names another user): section 17.5 says it is required.
+   **Answered by #147 (2026-12-21)**: section 17.5 says required on `1.37.5`, optional on
+   `1.38.0`; the seeder keeps sending it (dropping it is #161).
 4. **A cipher the server stores as one encrypted blob.** `1.38.0` can return a cipher whose
    `data` holds the whole content and whose `name` is `null`. `tyr`'s reader expects the
    structured fields (not tried against such an item); the version 3 cache and the write path
@@ -720,6 +727,8 @@ item is for a follow-up issue the maintainer files:
    does; reading such a cipher is #152.
 5. **`userDecryption` in `/sync`** is built by a shared function and its `masterPasswordUnlock` gains
    `containedKeyId`. Additive: `tyr` ignores unknown fields.
+   **Noted by #147**: section 9 lists the key (read, `VW1.38`; the object was already observed on
+   bitwarden.com, section 20.9).
 
 - **Vectors.** `vectors.json` is unchanged, because `VW` did not move (the pin-bump rule above);
   its tests were run again and pass.
@@ -743,7 +752,10 @@ factor, a folder and login items. Section 21 governs any write path of `tyr`; no
 relaxes it, and nothing here is a write contract: sections 17.4 and 17.5 record what a fixture
 needs, section 21 what an edit must preserve. "Observed" in this section means observed on
 Vaultwarden `1.37.5` (`vaultwarden/server:1.37.5`) on 2026-12-15, by omitting each field in turn
-and reading the status; the fixture itself is the proof that the whole sequence works. Every
+and reading the status; the fixture itself is the proof that the whole sequence works. Statements
+marked `1.38.0` were observed (the seeder's run, 2026-12-21, #147) or read on
+`vaultwarden/server:1.38.0` (`VW1.38`, as in section 22; "read" means taken from its sources and
+not exercised). The seeder runs unchanged on both versions: the pin stays `1.37.5`. Every
 call is JSON unless stated, and the authenticated calls carry `Authorization: Bearer
 <access_token>` from a section 6 sign-in. Sources are `VW:` paths at the pin of section 2.
 
@@ -771,10 +783,19 @@ Two requests, no mail involved when the server has none configured:
    The answer is `200` with `{"object": "registerFinish"}`. A second registration of the same
    email is `400` ("Registration not allowed or user already exists").
 
-   The asymmetric key pair (`keys`, with `encryptedPrivateKey` and `publicKey`) is optional: an
-   account registered without it signs in, syncs (`profile.privateKey` is `null`) and decrypts
-   exactly as in sections 6 to 10. The seeder therefore generates no RSA key. This differs from
-   the official web client, which always sends one.
+   The asymmetric key pair is `keys`, an object with `publicKey` (the standard base64 of an RSA
+   public key in SPKI DER) and `encryptedPrivateKey` (a type 2 cipherstring, under the user key,
+   of the PKCS#8 DER private key). It is optional on `1.37.5`: an account registered without it
+   signs in, syncs (`profile.privateKey` is `null`) and decrypts exactly as in sections 6 to 10.
+   On `1.38.0` it is required: without it the answer is `400` "PublicKey and WrappedPrivateKey
+   not found in RequestModel" (observed by #148, section 22.8), and with it the flat body is `200`
+   (observed, #147). The seeder therefore always sends a fresh 2048-bit RSA pair, on both
+   versions, so one request body works on both. Whether `1.38.0` checks anything about the pair
+   beyond its presence was not tried. The official web client always sends one.
+
+   The seeder's own password grant (section 6) carries `Bitwarden-Client-Name: cli` and
+   `Bitwarden-Client-Version: 2026.11.0`, which `1.37.5` ignores and `1.38.0` requires (section
+   15.2 item 1; observed, #147). These are the seeder's headers, not `tyr`'s (section 4).
 
    Read at the pin, not exercised: the server also accepts a newer body shape that nests the hash
    in a `masterPasswordAuthentication` object and the key in a `masterPasswordUnlock` object. The
@@ -788,12 +809,17 @@ token claims).
 
 Registration carries the KDF parameters, so a separate request to change them is not needed. The
 server enforces its own bounds, which differ from the client floor of section 12: PBKDF2 needs at
-least 100,000 iterations (`400` below, observed with 99,999); Argon2id needs `kdfIterations` of at
+least 100,000 iterations on `1.37.5` (`400` below, observed with 99,999), and on `1.38.0` at least
+the server setting `CLIENT_KDF_ITER`, default 600,000 (read; 600,000 was observed accepted, #147);
+Argon2id needs `kdfIterations` of at
 least 1, `kdfMemory` from 15 to 1024 (MiB) and `kdfParallelism` from 1 to 16, and both of the
 last two are required (`400` when omitted, observed for memory, or outside, observed with 8 MiB).
-The seeder picks values inside both the server bounds and the floor and ceiling of section 12.
+The seeder picks values inside both the server bounds and the floor and ceiling of section 12:
+600,000 PBKDF2 iterations (the `1.38.0` default, still inside the ceiling) and Argon2id with 3
+iterations, 16 MiB and 2 lanes, which `1.38.0` accepted (observed, #147).
 
-Source: `VW:src/api/core/accounts.rs` (`set_kdf_data`).
+Source: `VW:src/api/core/accounts.rs` (`set_kdf_data`); on `1.38.0` the same function and the
+`CLIENT_KDF_ITER` setting of `VW1.38:src/config.rs`.
 
 ### 17.3 Enabling the authenticator second factor
 
@@ -835,12 +861,15 @@ This is the fixture's view. The folder write contract (rename, delete, the answe
 | :-- | :-- | :-- |
 | `type` | `1` (login) | Required (`422`) |
 | `name` | cipherstring | Required (`422`) |
-| `encryptedFor` | the user id (`profile.id` of `/sync`, section 9) | Required (`422`); another user's id is `422` |
+| `encryptedFor` | the user id (`profile.id` of `/sync`, section 9) | Required on `1.37.5` (`422`); another user's id is `422`. On `1.38.0` optional: only another user's id is refused (read; a create that carries it was observed accepted, #147) |
 | `login` | object with `username`, `password`, `totp` (cipherstrings or `null`) and `uris` (array of `{"uri": cipherstring, "match": <number or null>}`; the seeder sends a number for one URI, section 19) | Required for a login (`400` without it) |
 | `key` | the wrapped item key (section 10.5) or `null` | Optional: the field may be absent, `null`, or a cipherstring |
 | `folderId` | a folder id, or `null` | Optional |
 | `notes` | cipherstring or `null` | Optional |
 | `fields`, `favorite`, `reprompt` | `[]`, `false`, `0` | Optional; sent for parity with the web client |
+
+The seeder always sends `encryptedFor`, because `1.37.5` needs it. Dropping it is tracked in #161,
+for after the pin moves to `1.38.0` (#149).
 
 The answer is `200` with the cipher, including its `id`. Observed: the server accepts a cipher
 with `key: null`, whose fields are then under the user key (section 10.5), and does not check
@@ -848,7 +877,8 @@ that any field is a cipherstring. Section 13 notes that no official client creat
 `key: null` form today, so a later server may refuse it; the seeder reports that as a seeding
 failure.
 
-Source: `VW:src/api/core/ciphers.rs` (`post_ciphers`, `CipherData`).
+Source: `VW:src/api/core/ciphers.rs` (`post_ciphers`, `CipherData`); for `1.38.0` the same
+function in `VW1.38`.
 
 This is the fixture's view, and what the seeder needs, not what an edit must preserve: the full
 body of a create and of an update, and what each absent field does, are sections 21.2 to 21.5.
