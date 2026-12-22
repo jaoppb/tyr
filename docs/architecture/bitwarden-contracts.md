@@ -785,7 +785,7 @@ item is for a follow-up issue the maintainer files:
 3. **Optional `encryptedFor`.** A cipher create no longer requires it (it is rejected only when
    it names another user): section 17.5 says it is required.
    **Answered by #147 (2026-12-21)**: section 17.5 says required on `1.37.5`, optional on
-   `1.38.0`; the seeder keeps sending it (dropping it is #161).
+   `1.38.0`; the seeder stopped sending it once the pin moved to `1.38.0` (#161).
 4. **A cipher the server stores as one encrypted blob.** `1.38.0` can return a cipher whose
    `data` holds the whole content and whose `name` is `null`. `tyr`'s reader expects the
    structured fields (not tried against such an item); the version 3 cache and the write path
@@ -974,15 +974,15 @@ This is the fixture's view. The folder write contract (rename, delete, the answe
 | :-- | :-- | :-- |
 | `type` | `1` (login) | Required (`422`) |
 | `name` | cipherstring | Required (`422`) |
-| `encryptedFor` | the user id (`profile.id` of `/sync`, section 9) | Required on `1.37.5` (`422`); another user's id is `422`. On `1.38.0` optional: only another user's id is refused (read; a create that carries it was observed accepted, #147) |
+| `encryptedFor` | the user id (`profile.id` of `/sync`, section 9) | Required on `1.37.5` (`422`); another user's id is `422` (section 21.10). Optional from `1.38.0` on: a create without it is accepted, only another user's id is refused (`400`), observed on the `1.38.0` image (#147, section 21.17). The seeder omits it |
 | `login` | object with `username`, `password`, `totp` (cipherstrings or `null`) and `uris` (array of `{"uri": cipherstring, "match": <number or null>}`; the seeder sends a number for one URI, section 19) | Required for a login (`400` without it) |
 | `key` | the wrapped item key (section 10.5) or `null` | Optional: the field may be absent, `null`, or a cipherstring |
 | `folderId` | a folder id, or `null` | Optional |
 | `notes` | cipherstring or `null` | Optional |
 | `fields`, `favorite`, `reprompt` | `[]`, `false`, `0` | Optional; sent for parity with the web client |
 
-The seeder always sends `encryptedFor`, because `1.37.5` needs it. Dropping it is tracked in #161,
-for after the pin moves to `1.38.0` (#149).
+The seeder omits `encryptedFor` since the `VW` pin moved to `1.38.0` (#149, #161); `1.37.5` needs
+it, so a seeder run against that image fails with `422`.
 
 The answer is `200` with the cipher, including its `id`. Observed: the server accepts a cipher
 with `key: null`, whose fields are then under the user key (section 10.5), and does not check
