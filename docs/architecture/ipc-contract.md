@@ -13,8 +13,8 @@ In scope for `v0.1.0`:
 
 - Transport, framing, encoding, and versioning.
 - The seven requests `hello`, `status`, `unlock`, `lock`, `password-hash`, `decrypt`, and `totp`
-  (the last one a capability, section 5). `match-uri` (6.8, `v0.2.0`) and `encrypt` (6.9, `v0.3.0`)
-  were added later as capabilities.
+  (the last one a capability, section 5). `match-uri` (6.8, `v0.2.0`), `encrypt` (6.9, `v0.3.0`) and
+  `encrypt-compare` (6.9, `v0.3.0`) were added later as capabilities.
 - Error codes, agent lifecycle, and the split of work between CLI and agent.
 - The extension path for `v0.4.0` and `v0.5.0`.
 
@@ -114,18 +114,17 @@ before it is answered with `invalid_request`. `hello` needs an integer `protocol
 After `hello`, a well-formed request whose `type` the agent does not implement (any unknown name)
 is answered with `unsupported` and the connection stays open.
 
-- The protocol version is one integer. This document defines version `1`.
-- The `hello` response carries the agent's protocol version, its build version string, and a
-  capability list (strings).
-- If the protocol versions differ, the CLI stops with an error telling the user to restart the
-  agent. The agent also closes the connection after answering `hello` with a mismatch.
-- Additive changes are new capabilities and ignored unknown fields, with no version bump. The
-  version is bumped only for a change that would break an existing receiver.
-- Capabilities in `v0.1.0`: none are required. `totp` (section 6.7), `uri-match` (section 6.8) and
-  `encrypt` (section 6.9) are announced by an agent that serves them; an agent built before one
-  answers it with `unsupported` and announces no such capability, so a client reads the list to tell
-  the two apart before sending. Later capabilities (for example `sync`, `events`, `account`) are
-  announced here.
+- The protocol version is one integer. This document defines version `1`. - The `hello` response
+  carries the agent's protocol version, its build version string, and a capability list (strings). -
+  If the protocol versions differ, the CLI stops with an error telling the user to restart the
+  agent. The agent also closes the connection after answering `hello` with a mismatch. - Additive
+  changes are new capabilities and ignored unknown fields, with no version bump. The version is
+  bumped only for a change that would break an existing receiver. - Capabilities in `v0.1.0`: none
+  are required. `totp` (section 6.7), `uri-match` (section 6.8), `encrypt` and `encrypt-compare`
+  (section 6.9) are announced by an agent that serves them; an agent built before one answers it
+  with `unsupported` and announces no such capability, so a client reads the list to tell the two
+  apart before sending. Later capabilities (for example `sync`, `events`, `account`) are announced
+  here.
 
 ## 6. Requests and responses
 
@@ -139,7 +138,7 @@ capabilities.
 
 ```json
 {"id": 1, "type": "hello", "protocol": 1}
-{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match", "encrypt"]}}
+{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare"]}}
 ```
 
 Errors: `invalid_request`.
@@ -352,11 +351,14 @@ split).
 ```json
 {"id": 9, "type": "encrypt", "groups": [
   {"item_key": null, "new_item_key": true,
-   "items": [{"value": "ZXhhbXBsZQ=="}, {"value": "ZXhhbXBsZS1zZWVk", "kind": "totp"}]}]}
+   "items": [{"value": "ZXhhbXBsZQ=="}, {"value": "ZXhhbXBsZS1zZWVk", "kind": "totp"}]},
+  {"item_key": "2.example-iv|example-key|example-mac",
+   "items": [{"value": "ZXhhbXBsZS1uZXc=", "same_as": "2.example-iv|example-old|example-mac"}]}]}
 {"id": 9, "ok": {"groups": [
   {"item_key": "2.example-iv|example-ciphertext|example-mac",
    "results": [{"cipher": "2.example-iv|example-ciphertext|example-mac"},
-               {"error": {"code": "unsupported", "message": "unsupported TOTP secret"}}]}]}}
+               {"error": {"code": "unsupported", "message": "unsupported TOTP secret"}}]},
+  {"results": [{"cipher": "2.example-iv|example-ciphertext|example-mac", "same": false}]}]}}
 ```
 
 (Request lines are shown wrapped; on the wire each is one line. The cipherstrings are placeholders.)
@@ -374,6 +376,8 @@ split).
   (never a plain JSON string, as for `password` in 6.3: `TM-MEM-12`; an empty value is valid), and
   an optional `kind`: absent, or `"totp"`. Any other `kind` is `invalid_request`. A missing field or
   a wrong JSON type is `invalid_request`.
+- An entry may also carry `same_as`, a type 2 cipherstring (the **comparison**, below), under the
+  capability `encrypt-compare`.
 
 **Answer.**
 
@@ -390,6 +394,26 @@ split).
   unaffected.
 - While locked, the whole request fails with `locked`.
 - A failure of the random source is `internal` (the request level).
+
+**The comparison** (`same_as`, `same`; `v0.3.0`, #132, implemented by #138). `item edit` that sets a
+password over a stored one needs to know whether they are equal without the CLI ever holding the
+old one (password history, `cli-surface.md` section 3.19).
+
+- An entry of a group may carry `"same_as": "<type 2 cipherstring>"`. The agent decrypts it under
+  the group's key (the item key of the group, else the user key), compares the plaintext with the
+  entry's own value in constant time, and adds `"same": true` or `"same": false` to that entry's
+  result, beside `cipher`. The decrypted old value is zeroized at once, and `same_as` is never
+  logged (`TM-LEAK-1`).
+- A `same_as` that cannot be decrypted (a wrong MAC, bad padding, a wrong key) is `same: false`,
+  not an error: the old value is then treated as different. One that is not a type 2 cipherstring
+  (any other string, another type, not a string) is a request-level `invalid_request`.
+  `same_as` together with `new_item_key: true` is `invalid_request`: a fresh key cannot have
+  encrypted the old value.
+- An entry without `same_as` has no `same` field. `same_as` on a `totp` entry is allowed and
+  compares the secret as typed with the stored one; `item edit` does not use it for a TOTP secret.
+- The comparison is the capability `encrypt-compare` (below). An agent without it ignores `same_as`
+  (unknown fields are ignored, section 4) and would answer no `same`; the CLI therefore reads the
+  capability first.
 
 **Limits and timer.**
 
@@ -408,7 +432,14 @@ logged (`TM-LEAK-1`): a value is SECRET.
 
 **Capability** `encrypt`, no version bump (section 5): the protocol stays `1`, `hello` announces
 `"capabilities": ["totp", "uri-match", "encrypt"]`. An agent built before it answers `encrypt` with
-`unsupported`; the CLI treats that as exit 12 (the wording of that row is #132's if it needs more).
+`unsupported`; the CLI treats that as exit 12 with the usual message of `cli-surface.md` section 8
+("the agent speaks another protocol version. Stop it and start it again").
+
+**Capability** `encrypt-compare`, no version bump: the protocol stays `1`, `hello` announces
+`"capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare"]`. An agent built with `encrypt`
+but not this one is exit 12 on an `item edit` that sets a password over a stored one, and nowhere
+else: a create, a rename and every edit that sets no password need `encrypt` only. An agent that
+announces `encrypt-compare` also announces `encrypt`.
 
 Errors (request level): `locked`, `invalid_request`, `unsupported`, `too_large`, `internal`.
 Per-item errors: `invalid_request`, `unsupported` (a TOTP secret, an item key).
@@ -502,6 +533,9 @@ Risks:
   while the agent is unlocked can encrypt under the unlocked user key (and ask for a wrapped item
   key). This is no wider than what that process can already do with `decrypt` (`TM-ACTOR-5`); it
   lets it produce ciphertext, not read any.
+- `same_as` (`encrypt-compare`) tells a same-user process whether a value equals the plaintext of a
+  cipherstring it holds. It can already read that plaintext with `decrypt`, so this is no wider
+  (`TM-ACTOR-5`).
 - `totp` hands the current code of any TOTP cipherstring to any process allowed on the socket while
   unlocked. This is no wider than `decrypt`, which already returns the seed.
 - A new `tyr` against an agent started before `totp` existed finds no `totp` capability and must

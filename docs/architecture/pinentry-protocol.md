@@ -137,6 +137,16 @@ The text is fixed and carries no account data (no email, no server, no item name
 | :-- | :-- | :-- |
 | Master password | `Enter the master password of your Bitwarden vault.` | `Master password:` |
 | TOTP code | `Enter the code from your authenticator app.` | `Two-factor code:` |
+| Item password (`v0.3.0`) | `Enter the new password of the item.` | `Password:` |
+| Item TOTP secret (`v0.3.0`) | `Enter the TOTP secret of the item.` | `TOTP secret:` |
+| Item notes (`v0.3.0`) | `Enter the notes of the item (one line).` | `Notes:` |
+
+The three item rows are asked by the write commands (`cli-surface.md` section 5), once each and in
+that order after the unlock, with no `SETERROR` and no repeat dialog (a new password is asked once).
+They carry no item name, so a dialog never shows a name or an ID. The terminal prompts use the same
+`SETPROMPT` texts. The values follow section 5.2 and section 6: at most 1024 bytes, a TOTP secret
+trimmed of ASCII white space by the CLI (not by the dialog), a password never trimmed, an empty value
+refused by the command (exit 2) and not stored.
 
 On a retry of the master password `SETERROR` is `Wrong master password (attempt N of 3)`, with `N`
 the number of the attempt that is about to be asked (2 or 3).

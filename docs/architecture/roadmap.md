@@ -121,9 +121,13 @@ API-key login, self-hosted official servers, any write, and organizations.
 ## 5. `v0.3.0`: write and edit
 
 Epic: #43, refined on 2026-12-19 (decisions D1 to D16 are in its body). Scope: `item create`,
-`item edit`, `item delete` and `item restore` for login items, with `item list --trash`; folder
-create, rename, and delete; a generator of passwords and passphrases (`tyr password generate`);
-encryption behind the agent; the version 3 cache, which keeps every cipher as the server sent it.
+`item edit`, `item delete` (to the trash, or `--permanent`) and `item restore` for login items, with
+`item list --trash` (the trash is listed, never selected by a name); folder create, rename, and
+delete; a generator of passwords and passphrases (`tyr password generate`, also `--generate` of a
+new item password); encryption behind the agent, with the password comparison (`encrypt-compare`);
+the version 3 cache, which keeps every cipher as the server sent it. The design of the write
+commands is `cli-surface.md` sections 3.18 to 3.26 (#132). A guided dialogue (a wizard) for `item
+create` and `item edit` is the follow-up #157, in `Backlog`.
 Writes are specified and tested on the pinned Vaultwarden only.
 
 Non-goals: other item types, organization items, custom fields (preserved, never edited),
@@ -150,7 +154,7 @@ of `cli-surface.md` section 7, which grows only by amending the schema first.
 | #137 | story | Create login items | #136, #135 |
 | #138 | story | Edit login items | #137 |
 | #139 | story | Delete and restore login items | #136 |
-| #49 | story | Opt-in interactive picker and fuzzy matching | #48, #138, #139 |
+| #49 | story | Opt-in interactive picker and fuzzy matching | #48 (shipped), #138, #139 |
 | #140 | task | Write acceptance scenario | #138, #139 |
 | #141 | task | Close out the milestone | #140, #49 |
 
@@ -173,7 +177,11 @@ If #130 finds that the pinned server cannot be made to refuse a stale write, #13
 to #141 are not started and the epic is re-planned; #131, #134 and #135 proceed.
 
 The picker and fuzzy matching of #49 reach `item get` and `item totp` only: a write command
-selects by the exact rules of `cli-surface.md` section 6.
+selects by the exact rules of `cli-surface.md` section 6. #49 waits for #138 and #139 as well as
+for the `config` noun of #48 (shipped in `v0.2.0`): it is not blocked by #48 only.
+
+The story #138 also carries the agent side of the password comparison (`same_as`, `same`, the capability
+`encrypt-compare`, `ipc-contract.md` section 6.9) that #132 designs.
 
 ## 6. `v0.4.0`: background sync and server notifications
 
@@ -206,6 +214,7 @@ constraints: `TM-SSH-1` to `TM-SSH-5` and `TM-CRYPTO-4` (`threat-model.md` secti
 Unscheduled items belong to the `Backlog` milestone and have no parent and no blockers. Nothing
 waits on them. They are listed by title; their issues are created once the milestone exists.
 
+- A guided field-by-field dialogue (wizard) for `item create` and `item edit` (#157)
 - Support secure notes, cards, identities, and custom fields
 - Support organizations and collections
 - Support attachments

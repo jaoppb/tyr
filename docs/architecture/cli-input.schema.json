@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jaoppb/tyr/docs/architecture/cli-input.schema.json",
+  "title": "tyr --stdin-json input",
+  "description": "Normative schema for the one JSON document that `tyr item create --stdin-json` and `tyr item edit --stdin-json` read from stdin (docs/architecture/cli-surface.md section 3.19). Hand-written, like cli-output.schema.json. Validate one document type with a $ref to a $defs entry; the root accepts either. Limits the schema cannot state: the document is at most 64 KiB, a duplicate key is an error (the parser, not the schema, sees it), `password` and `totp` hold at most 1024 bytes and `notes` at most 7439 bytes (a length in bytes, where maxLength counts characters).",
+  "anyOf": [
+    { "$ref": "#/$defs/item_create_input" },
+    { "$ref": "#/$defs/item_edit_input" }
+  ],
+  "$defs": {
+    "text": {
+      "description": "A value that is stored: never empty. An empty value is a usage error.",
+      "type": "string",
+      "minLength": 1
+    },
+    "uri_rule": {
+      "description": "The match rule of one URI, by name (cli-surface.md section 3.19). null or absent is the default rule (cli.default_uri_match). regex is not accepted on write.",
+      "enum": ["domain", "host", "starts_with", "exact", "never", null]
+    },
+    "uri_entry": {
+      "type": "object",
+      "required": ["uri"],
+      "properties": {
+        "uri": { "$ref": "#/$defs/text" },
+        "match": { "$ref": "#/$defs/uri_rule" }
+      },
+      "additionalProperties": false
+    },
+    "uri_entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/uri_entry" }
+    },
+    "item_create_input": {
+      "description": "tyr item create --stdin-json. name is required and no value is null. generate (true) and password are exclusive.",
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "username": { "$ref": "#/$defs/text" },
+        "folder": { "$ref": "#/$defs/text" },
+        "password": { "$ref": "#/$defs/text" },
+        "generate": { "const": true },
+        "totp": { "$ref": "#/$defs/text" },
+        "notes": { "$ref": "#/$defs/text" },
+        "uris": { "$ref": "#/$defs/uri_entries" }
+      },
+      "not": { "required": ["password", "generate"] },
+      "additionalProperties": false
+    },
+    "item_edit_input": {
+      "description": "tyr item edit --stdin-json. An absent key leaves the field alone, null clears it (name cannot be cleared), uris: null empties the list and, with add_uris, replaces it. At least one key. generate (true) is exclusive with password, also with password: null.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "username": { "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
+        "folder": { "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
+        "password": { "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
+        "generate": { "const": true },
+        "totp": { "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
+        "notes": { "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
+        "uris": { "type": "null" },
+        "add_uris": { "$ref": "#/$defs/uri_entries" }
+      },
+      "not": { "required": ["password", "generate"] },
+      "additionalProperties": false
+    }
+  }
+}

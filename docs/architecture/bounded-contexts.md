@@ -61,6 +61,7 @@ Examples of ports wired from outside:
 | Password hash (Identity)           | `tyr-agent-client`   | Over IPC, `password-hash` request            |
 | Device identifiers (Identity)      | `tyr-store`          | Random UUID from the OS random source (`TM-ASSET-2`) |
 | Credential prompt (Identity)       | `tyr-prompt`         | Terminal, `--password-stdin` or none (`cli-surface.md` section 5) |
+| Item-secret input (Vault)          | `tyr-prompt`         | The password, TOTP secret and notes of a write: terminal, line flags or pinentry (`cli-surface.md` section 5, `pinentry-protocol.md` section 5.3); `v0.3.0`, #132 |
 | Server access (Identity, Vault)    | `tyr-api`            | HTTP towards the Vaultwarden server          |
 | Local state (Identity)             | `tyr-store`          | What may be stored is owned by #6            |
 | Snapshot store (Vault)             | `tyr-store`          | `vault.json`, the cache of raw ciphers (`local-state.md` section 3) |

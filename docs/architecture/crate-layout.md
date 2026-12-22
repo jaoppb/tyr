@@ -9,7 +9,8 @@ and no `arch-lint.toml`; the rule set below is copied into `arch-lint.toml` by #
 copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
 
 Status: proposed. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
-`tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; the sections
+`tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
+edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; the sections
 below carry the result. The contexts and the glossary are in
 [bounded-contexts.md](bounded-contexts.md).
 
@@ -63,10 +64,10 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports, among them the random-source port that serves `encrypt` (`ipc-contract.md` section 6.9) |
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`) and the state lock (`local-state.md` section 6); also Identity's device-identifier port and Vault's snapshot store. It writes and reads the raw ciphers of `vault.json` as opaque text and reads no field of one (`serde_json` with its `raw_value` feature) |
-| `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3) now; replacing fields and scanning strings for the write commands (#132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
+| `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3) now; replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
 | `crates/adapters/random` | `tyr-random` | adapter | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys of `encrypt`), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
 | `crates/adapters/config` | `tyr-config` | adapter | CLI | the user-edited configuration file (`cli-surface.md` section 13): path, the `TM-DISK-10` read rule, the known keys, format-preserving writes; no `tyr-*` dependency |
-| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port: terminal, stdin, none and the configured pinentry (`pinentry-protocol.md`); the only crate that starts a child process, in its `pinentry` module |
+| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port and, from `v0.3.0`, Vault's item-secret input port (the password, the TOTP secret and the notes of a write, `cli-surface.md` section 5): terminal, stdin, none and the configured pinentry (`pinentry-protocol.md`), the code shared between the two ports; the only crate that starts a child process, in its `pinentry` module |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC |
@@ -74,9 +75,10 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
 
-That is 23 crates (20 at `v0.2.0`, plus three). `tyr-agent` is the minimal agent that `v0.1.0`
-ships; its split of work with the CLI is `ipc-contract.md` section 2. `tyr-ipc` holds only the
-protocol types and framing; the message set, framing, socket path, and lifecycle are owned by #5.
+That is 23 crates (20 at `v0.2.0`, plus three); #132 adds none. `tyr-agent` is the minimal agent
+that `v0.1.0` ships; its split of work with the CLI is `ipc-contract.md` section 2. `tyr-ipc` holds
+only the protocol types and framing; the message set, framing, socket path, and lifecycle are owned
+by #5.
 
 ## 4. Dependency table
 
@@ -103,7 +105,7 @@ the domain and the application crate of that context.
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-config` | nothing |
-| `tyr-prompt` | Identity |
+| `tyr-prompt` | Identity, Vault |
 | `tyr-ipc` | nothing |
 | `tyr-hardening` | nothing |
 | `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
@@ -111,8 +113,9 @@ the domain and the application crate of that context.
 | `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` |
 | `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
-The table has 62 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
-the table itself. `v0.3.0` (#131) adds seven: `tyr-cli` to `tyr-generator`, to `tyr-random` and to
+The table has 64 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
+the table itself. `v0.3.0` adds nine: `tyr-prompt` to the two Vault crates (#132, "The
+item-secret prompts" below) and seven of #131: `tyr-cli` to `tyr-generator`, to `tyr-random` and to
 `tyr-cipher-json`; `tyr-agent` to `tyr-random`; and `tyr-cipher-json` to the two Vault crates and to
 `tyr-cipherstring`. The 55 edges before it are what the table said at `v0.2.0`; the figure of 53
 below was written for #92 (which moved `tyr-otp` to the agent side: it removed `tyr-vault` to
@@ -121,6 +124,28 @@ by the later edges to `tyr-uri-match` and `tyr-config`. The stub workspace of se
 the edges of the earlier table, and `arch-lint graph` reported 52 edges for it before
 `tyr-hardening` (#33) added two; the stub was not re-run for the 53 edges of #92, whose rule set
 `just lint` checks on the repository.
+
+### The item-secret prompts and the `--stdin-json` parser (#132)
+
+- **The port.** `tyr-vault` declares an item-secret input port: it asks for the password, the TOTP
+  secret or the notes of an item and answers with a zeroizing value, cancelled, not possible, or
+  too long. `tyr-prompt` implements it beside Identity's credential-prompt port and reuses its
+  terminal, line-stdin and pinentry code (the dialog texts are `pinentry-protocol.md` section 5.3).
+  This is the new allowed edge `tyr-prompt` to Vault (`tyr-vault-domain`, `tyr-vault`), the rule
+  text of the `[[allow-dep]]` block of `tyr-prompt` in section 7. A context-free API of `tyr-prompt`
+  was rejected: the port keeps the Vault use cases testable with a fake and the wire between the
+  contexts a port, as for every other adapter. `tyr-prompt` stays the only crate that starts a
+  child process, and the `no-child-process` and `http-in-api-only` rules are unchanged.
+- **Where `--stdin-json` is parsed.** In `tyr-cli`, the binary that owns the command line: the
+  document is `tyr`'s own input shape (`cli-input.schema.json`), not a Bitwarden object, so no wire
+  name of a cipher leaks, and `tyr-cipher-json` stays the crate for raw ciphers only. `tyr-prompt`
+  is not chosen: reading a document is not asking a person, and it would pull a JSON parser into
+  the crate that starts the child process. The parser is `serde_json`, already a dependency of the
+  binary, and each secret string is copied out into a zeroizing value (`threat-model.md`
+  `TM-MEM-12`).
+- `arch-lint.toml` is not edited by #132 (the story that writes the code, #137, applies the block
+  of section 7 with the `[[allow-dep]]` change above) and the counts in section 8 stay those of the
+  stub, which was not re-run.
 
 ### Test-only edges
 
@@ -457,7 +482,7 @@ name = "allow-dep:tyr-config"
 
 [[allow-dep]]
 from = "tyr-prompt"
-to = ["tyr-identity-domain", "tyr-identity"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault"]
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]
