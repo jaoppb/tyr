@@ -13,6 +13,7 @@ mod config;
 mod errors;
 mod folder_create;
 mod folder_list;
+mod folder_rename_delete;
 mod globals;
 mod hardening;
 mod harness;

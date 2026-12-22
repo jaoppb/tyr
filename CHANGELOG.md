@@ -39,6 +39,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ordinary sync; a request that may have been applied but got no usable answer is
   `outcome_unknown`, exit `21`, and is never repeated or synced. A write the server accepted
   whose cache update failed exits `0` with one warning. `--json` prints `{"id": "<uuid>"}`.
+- `tyr folder rename <FOLDER> <NEW-NAME>` and `tyr folder delete <FOLDER>`. `<FOLDER>` is an ID or
+  an exact name (equal after lower-casing; no trimming, no substring): a cached folder with that ID
+  is the match, and only if none has is it tried as a name; none is exit `8`, several are exit `9`
+  with the folder IDs. A rename also refuses its own current name (`folder_exists`, exit `19`). A
+  delete removes the folder whatever it holds: its items stay, without a folder, and the cache
+  comes from an ordinary sync run inside the command. A delete by the ID of a cached folder needs
+  no agent and no key and works with a locked vault. Both print `{"id": "<uuid>"}` under `--json`
+  and follow the failure codes of `folder create`.
 
 ### Changed
 

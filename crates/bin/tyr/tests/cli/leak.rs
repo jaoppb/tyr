@@ -118,12 +118,13 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::outcome_unknown(),
         CliError::write_rejected(),
         CliError::write_rate_limited(),
+        CliError::no_folder_match(),
         CliError::write_unreachable(),
         CliError::account_changed(),
         CliError::config_unmanaged(),
         CliError::item_undecryptable(),
     ];
-    assert_eq!(errors.len(), ErrorCode::ALL.len() + 6);
+    assert_eq!(errors.len(), ErrorCode::ALL.len() + 7);
     for error in &errors {
         for json in [false, true] {
             let mut stderr = Vec::new();

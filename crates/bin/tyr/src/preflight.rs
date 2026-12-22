@@ -233,6 +233,24 @@ impl<'a, E: Write> ReadProbes<'a, E> {
         self
     }
 
+    /// The cache the account probe read, when it has run.
+    #[must_use]
+    pub const fn cache(&self) -> Option<&VaultView> {
+        self.snapshot.as_ref()
+    }
+
+    /// The identity the account probe read, when it has run.
+    #[must_use]
+    pub const fn identity(&self) -> Option<&Identity> {
+        self.before.as_ref()
+    }
+
+    /// The connected agent, when the agent probe has run.
+    #[must_use]
+    pub fn into_agent(self) -> Option<BlockingAgent> {
+        self.agent
+    }
+
     /// The cache, the connected agent and the identity read before any prompt, when every probe
     /// passed (`local-state.md` section 6, step 1).
     #[must_use]
