@@ -29,17 +29,22 @@ import urllib.parse
 import urllib.request
 
 from argon2.low_level import Type, hash_secret_raw
-from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives import padding, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 DEVICE_NAME = "tyr-live-contract"
+
+# Sent on the password grant only. 1.37.5 ignores them; 1.38.0 answers 400 without a client
+# version (bitwarden-contracts.md section 15.2 item 1).
+CLIENT_HEADERS = {"Bitwarden-Client-Name": "cli", "Bitwarden-Client-Version": "2026.11.0"}
 
 # One entry per account. KDF numbers are above the floor of section 12 and inside the ceiling.
 ACCOUNTS = [
     {
         "label": "pbkdf2",
         "email": "pbkdf2@example.invalid",
-        "kdf": {"kind": "pbkdf2", "iterations": 150_000},
+        "kdf": {"kind": "pbkdf2", "iterations": 600_000},
     },
     {
         "label": "argon2id",
@@ -64,11 +69,13 @@ def step(name):
 # --- HTTP ------------------------------------------------------------------------------------
 
 
-def request(base, method, path, *, json_body=None, form=None, token=None, accept_json=False):
+def request(
+    base, method, path, *, json_body=None, form=None, token=None, accept_json=False, headers=None
+):
     """Send one request. Returns the decoded JSON body, or the text for a non-JSON answer.
 
     Any HTTP error raises StepFailed carrying method, path and status only."""
-    headers = {"User-Agent": "tyr-live-contract-seeder"}
+    headers = {"User-Agent": "tyr-live-contract-seeder", **(headers or {})}
     data = None
     if json_body is not None:
         data = json.dumps(json_body).encode()
@@ -197,6 +204,21 @@ def kdf_fields(kdf):
     }
 
 
+def rsa_keys(user_key):
+    """The asymmetric key pair of section 17.1: a public key (SPKI DER, base64) and the private
+    key (PKCS#8 DER) wrapped as a type 2 cipherstring under the user key."""
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_der = private.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    private_der = private.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return {"publicKey": b64(public_der), "encryptedPrivateKey": enc_string(private_der, user_key)}
+
+
 def register(base, account):
     """Registration without mail (section 17.1)."""
     token = request(
@@ -212,6 +234,7 @@ def register(base, account):
         "emailVerificationToken": token,
         "masterPasswordHash": password_hash(account["password"], mkey),
         "key": enc_string(account["_user_key"], stretch(mkey)),
+        "keys": rsa_keys(account["_user_key"]),
     }
     body.update(kdf_fields(account["kdf"]))
     request(base, "POST", "/identity/accounts/register/finish", json_body=body)
@@ -241,7 +264,7 @@ def sign_in(base, account, totp_step=None):
     if totp_step is not None:
         form["twoFactorProvider"] = "0"
         form["twoFactorToken"] = totp_code(account["totp_seed"], totp_step)
-    return request(base, "POST", "/identity/connect/token", form=form)
+    return request(base, "POST", "/identity/connect/token", form=form, headers=CLIENT_HEADERS)
 
 
 def enable_totp(base, account, access_token):
