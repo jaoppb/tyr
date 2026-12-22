@@ -304,7 +304,7 @@ def create_folder(base, account, access_token):
     return answer["id"]
 
 
-def create_login(base, account, access_token, user_id, folder_id, item):
+def create_login(base, account, access_token, folder_id, item):
     """A login cipher (section 17.5). item["with_key"] chooses an item key or key: null."""
     user_key = account["_user_key"]
     if item["with_key"]:
@@ -331,7 +331,6 @@ def create_login(base, account, access_token, user_id, folder_id, item):
         "notes": enc_string(plain["notes"], field_key) if plain["notes"] else None,
         "folderId": folder_id if item["in_folder"] else None,
         "key": wrapped,
-        "encryptedFor": user_id,
         "login": login,
         "fields": [],
         "favorite": False,
@@ -468,7 +467,7 @@ def seed_account(base, spec):
     account["_folder_id"] = folder_id
     account["items"] = build_items(spec["label"])
     for item in account["items"]:
-        item["id"] = create_login(base, account, token, user_id, folder_id, item)
+        item["id"] = create_login(base, account, token, folder_id, item)
     return account
 
 
