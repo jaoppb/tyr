@@ -25,7 +25,7 @@ pub use encrypt::{
     Encryptor, FieldKind,
 };
 pub use folder::{
-    Changed, Created, FolderError, FolderReader, FolderSelectError, SelectedWriteError,
+    After, Changed, Created, FolderError, FolderReader, FolderSelectError, SelectedWriteError,
     create_folder, create_request, delete_folder, delete_request, folder_body, folder_by_id,
     name_is_taken, rename_folder, rename_request, select_folder,
 };

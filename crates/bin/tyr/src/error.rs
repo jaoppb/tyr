@@ -555,8 +555,8 @@ pub fn from_folder_error(error: FolderError) -> CliError {
 #[must_use]
 pub fn from_selected_write_error(error: SelectedWriteError) -> CliError {
     match error {
-        SelectedWriteError::Write(error) => from_folder_error(error),
-        SelectedWriteError::Select(FolderSelectError::Agent(error)) => from_folder_error(error),
+        SelectedWriteError::Write(error)
+        | SelectedWriteError::Select(FolderSelectError::Agent(error)) => from_folder_error(error),
         SelectedWriteError::Select(FolderSelectError::NoMatch) => CliError::no_folder_match(),
         SelectedWriteError::Select(FolderSelectError::Ambiguous(candidates)) => {
             let mut ids = Vec::with_capacity(candidates.len());

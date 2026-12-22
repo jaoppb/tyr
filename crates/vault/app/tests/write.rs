@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    AccessTokenSource, Applied, CipherIds, DecryptError, DecryptGroup, Decryptor, EncryptError,
-    EncryptGroup, EncryptedGroup, Encryptor, FieldError, FolderError, FolderReader,
+    AccessTokenSource, After, Applied, CipherIds, DecryptError, DecryptGroup, Decryptor,
+    EncryptError, EncryptGroup, EncryptedGroup, Encryptor, FieldError, FolderError, FolderReader,
     FolderSelectError, Method, SelectedWriteError, SnapshotStore, StoreError, TokenError,
     WriteError, WriteFailure, WriteRequest, WriteServer, create_folder, delete_folder,
     folder_by_id, put_cipher, put_folder, remove_cipher, remove_folder, rename_folder,
@@ -552,9 +552,9 @@ fn a_folder_entry_is_replaced_by_id_or_added_or_removed() {
 fn selecting(
     selector: &str,
     names: Vec<(&str, Option<&'static str>)>,
-    folders: Vec<Folder>,
+    folders: &[Folder],
 ) -> Result<FolderId, FolderSelectError> {
-    select_folder(&folders, selector, &mut Agent::new(names))
+    select_folder(folders, selector, &mut Agent::new(names))
 }
 
 #[test]
@@ -562,45 +562,39 @@ fn a_folder_is_selected_by_a_cached_id_first_then_by_exact_name() {
     let folders = vec![folder(ID_1, A), folder(ID_2, B)];
     let names = vec![(A, Some("Work")), (B, Some("Home"))];
     assert_eq!(
-        selecting(ID_2, names.clone(), folders.clone())
-            .unwrap()
-            .as_str(),
+        selecting(ID_2, names.clone(), &folders).unwrap().as_str(),
         ID_2
     );
     // An ID is not a name, and the shape alone selects nothing that is not cached.
     assert_eq!(folder_by_id(&folders, ID_NEW), None);
     assert_eq!(
-        selecting(ID_NEW, names.clone(), folders.clone()),
+        selecting(ID_NEW, names.clone(), &folders),
         Err(FolderSelectError::NoMatch)
     );
     assert_eq!(
-        selecting("hOmE", names.clone(), folders.clone())
-            .unwrap()
-            .as_str(),
+        selecting("hOmE", names.clone(), &folders).unwrap().as_str(),
         ID_2
     );
     // No trimming, no substring.
     for bad in ["Home ", "Hom", ""] {
         assert_eq!(
-            selecting(bad, names.clone(), folders.clone()),
+            selecting(bad, names.clone(), &folders),
             Err(FolderSelectError::NoMatch)
         );
     }
     // An undecryptable name is selectable by ID only.
     let hidden = vec![(A, Some("Work")), (B, None)];
     assert_eq!(
-        selecting(ID_2, hidden.clone(), folders.clone())
-            .unwrap()
-            .as_str(),
+        selecting(ID_2, hidden.clone(), &folders).unwrap().as_str(),
         ID_2
     );
     assert_eq!(
-        selecting("Home", hidden, folders.clone()),
+        selecting("Home", hidden, &folders),
         Err(FolderSelectError::NoMatch)
     );
     // Two folders with one name.
     let same = vec![(A, Some("Work")), (B, Some("work"))];
-    match selecting("WORK", same, folders) {
+    match selecting("WORK", same, &folders) {
         Err(FolderSelectError::Ambiguous(ids)) => assert_eq!(ids.len(), 2),
         other => panic!("{other:?}"),
     }
@@ -619,8 +613,10 @@ fn a_rename_replaces_the_one_entry_and_refuses_a_taken_name_also_its_own() {
         &mut agent,
         &mut tokens,
         &mut server,
-        &Reader2,
-        || false,
+        After {
+            reader: &Reader2,
+            resync: || false,
+        },
     )
     .unwrap();
     assert_eq!(changed.id.as_str(), ID_2);
@@ -645,8 +641,10 @@ fn a_rename_replaces_the_one_entry_and_refuses_a_taken_name_also_its_own() {
         &mut agent,
         &mut Tokens::default(),
         &mut server,
-        &Reader2,
-        || false,
+        After {
+            reader: &Reader2,
+            resync: || false,
+        },
     )
     .unwrap_err();
     assert_eq!(error, SelectedWriteError::Write(FolderError::Exists));

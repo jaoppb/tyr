@@ -161,13 +161,17 @@ pub enum FolderSelectError {
 /// that ID. Needs no agent (`cli-surface.md` section 3.18).
 #[must_use]
 pub fn folder_by_id(folders: &[Folder], selector: &str) -> Option<FolderId> {
-    let id = FolderId::parse(selector).ok()?;
+    // Text that is not a UUID is a name, not an ID: no error to report.
+    let Ok(id) = FolderId::parse(selector) else {
+        return None;
+    };
     folders.iter().any(|folder| folder.id == id).then_some(id)
 }
 
-/// Select a folder by ID or exact name (`cli-surface.md` section 3.18): a UUID that a folder has
-/// is that folder, and only if none has is it tried as a name, equal after
-/// `str::to_lowercase()`. A folder whose name cannot be decrypted is selectable by ID only.
+/// Select a folder by ID or exact name (`cli-surface.md` section 3.18).
+///
+/// A UUID that a folder has is that folder, and only if none has is it tried as a name, equal
+/// after `str::to_lowercase()`. A folder whose name cannot be decrypted is selectable by ID only.
 ///
 /// # Errors
 ///
@@ -366,10 +370,21 @@ pub fn delete_request(id: &FolderId) -> WriteRequest {
     }
 }
 
-/// Rename the folder `selector` to `name`, under the state lock the caller holds. The cache is
-/// read again here: the selector is resolved again, the new name checked against it (also when it
-/// is the folder's own name), then `encrypt`, the request and the cache update (the folder entry
-/// of that ID is replaced by the answer's object, or `resync` runs when the answer is not one).
+/// How the cache catches up after an accepted write: the reader of the answer and the ordinary
+/// sync.
+pub struct After<'a, R, F> {
+    /// Reads the folder object of the answer.
+    pub reader: &'a R,
+    /// Runs the ordinary sync and says whether it succeeded.
+    pub resync: F,
+}
+
+/// Rename the folder `selector` to `name`, under the state lock the caller holds.
+///
+/// The cache is read again here: the selector is resolved again, the new name checked against it
+/// (also when it is the folder's own name), then `encrypt`, the request and the cache update (the
+/// folder entry of that ID is replaced by the answer's object, or `after.resync` runs when the
+/// answer is not one).
 ///
 /// # Errors
 ///
@@ -381,9 +396,9 @@ pub fn rename_folder<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encr
     agent: &mut A,
     tokens: &mut T,
     server: &mut impl WriteServer<T::Token>,
-    reader: &impl FolderReader,
-    resync: impl FnOnce() -> bool,
+    after: After<'_, impl FolderReader, impl FnOnce() -> bool>,
 ) -> Result<Changed, SelectedWriteError> {
+    let After { reader, resync } = after;
     let snapshot = store
         .load()
         .map_err(FolderError::State)?
@@ -407,10 +422,12 @@ pub fn rename_folder<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encr
     })
 }
 
-/// Delete the folder `selector`, under the state lock the caller holds. A selector that is a
-/// cached folder's ID never asks `decryptor`. The cache comes from the ordinary sync `resync`
-/// runs after the server accepted (the items of the folder stay, without it; no cached object is
-/// rewritten locally); a rejection runs it too and fails with [`FolderError::Rejected`].
+/// Delete the folder `selector`, under the state lock the caller holds.
+///
+/// A selector that is a cached folder's ID never asks `decryptor`. The cache comes from the
+/// ordinary sync `resync` runs after the server accepted (the items of the folder stay, without
+/// it; no cached object is rewritten locally); a rejection runs it too and fails with
+/// [`FolderError::Rejected`].
 ///
 /// # Errors
 ///

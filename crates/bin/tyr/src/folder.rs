@@ -14,8 +14,8 @@ use tyr_api::{HttpWriter, JsonFolderReader};
 use tyr_identity::{LocalState, StateLock, identity};
 use tyr_store::StateDir;
 use tyr_vault::{
-    DecryptError, DecryptGroup, Decryptor, FieldError, FolderError, create_folder, delete_folder,
-    folder_by_id, name_is_taken, rename_folder, select_folder,
+    After, DecryptError, DecryptGroup, Decryptor, FieldError, FolderError, create_folder,
+    delete_folder, folder_by_id, name_is_taken, rename_folder, select_folder,
 };
 use tyr_vault_domain::Plaintext;
 
@@ -150,14 +150,16 @@ pub fn folder_rename(
         &mut agent,
         &mut tokens,
         &mut server,
-        &JsonFolderReader,
-        || run_sync(&mut sync_state, &mut Tokens::new(state.clone())).is_ok(),
+        After {
+            reader: &JsonFolderReader,
+            resync: || run_sync(&mut sync_state, &mut Tokens::new(state.clone())).is_ok(),
+        },
     )
     .map_err(|error| {
         tracing::debug!(%error, "folder rename failed");
         from_selected_write_error(error)
     })?;
-    finish("renamed", changed, globals, stdout, stderr)
+    finish("renamed", &changed, globals, stdout, stderr)
 }
 
 /// What stands in for the agent when the selector is a cached folder's ID: it is never asked.
@@ -254,7 +256,7 @@ fn delete_with(
         tracing::debug!(%error, "folder delete failed");
         from_selected_write_error(error)
     })?;
-    finish("deleted", changed, globals, stdout, stderr)
+    finish("deleted", &changed, globals, stdout, stderr)
 }
 
 /// Under the lock: the identity read again and compared with what was read before any prompt,
@@ -278,7 +280,7 @@ fn under_lock(
 
 fn finish(
     verb: &'static str,
-    changed: tyr_vault::Changed,
+    changed: &tyr_vault::Changed,
     globals: Globals,
     stdout: &mut impl Write,
     stderr: &mut impl Write,

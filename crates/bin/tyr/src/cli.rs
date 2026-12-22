@@ -584,6 +584,23 @@ pub fn run(
     run_with(args, json, Colors::detect(), stdout, stderr)
 }
 
+/// Run one of the `folder` commands.
+fn run_folder(
+    command: FolderCommand,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        FolderCommand::List => folder_list(globals, stdout, stderr),
+        FolderCommand::Create(args) => folder_create(globals, &args.name, stdout, stderr),
+        FolderCommand::Rename(args) => {
+            folder_rename(globals, &args.folder, &args.new_name, stdout, stderr)
+        }
+        FolderCommand::Delete(args) => folder_delete(globals, &args.folder, stdout, stderr),
+    }
+}
+
 /// [`run`] with the colour decision of each stream given: what the tests drive without a
 /// terminal. `--json` turns both off whatever `colors` says.
 pub fn run_with(
@@ -680,18 +697,7 @@ pub fn run_with(
         Command::Item(ItemArgs {
             command: ItemCommand::Totp(args),
         }) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
-        Command::Folder(FolderArgs {
-            command: FolderCommand::List,
-        }) => folder_list(globals, stdout, stderr),
-        Command::Folder(FolderArgs {
-            command: FolderCommand::Create(args),
-        }) => folder_create(globals, &args.name, stdout, stderr),
-        Command::Folder(FolderArgs {
-            command: FolderCommand::Rename(args),
-        }) => folder_rename(globals, &args.folder, &args.new_name, stdout, stderr),
-        Command::Folder(FolderArgs {
-            command: FolderCommand::Delete(args),
-        }) => folder_delete(globals, &args.folder, stdout, stderr),
+        Command::Folder(FolderArgs { command }) => run_folder(command, globals, stdout, stderr),
         Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };
     match result {

@@ -299,7 +299,7 @@ fn a_delete_by_id_needs_no_agent_and_no_key_and_the_cache_comes_from_the_sync() 
         assert_eq!(deletes.len(), 1);
         assert_eq!(deletes[0].method, "DELETE");
         assert_eq!(deletes[0].path, format!("/api/folders/{FOLDER_ID}"));
-        assert!(deletes[0].body.is_empty());
+        assert_eq!(deletes[0].body.len(), 0);
         // The ordinary sync ran once, inside the command: the folder is gone and the item is as
         // the server left it, with no cached object rewritten locally.
         assert_eq!(world.requests("/api/sync").len(), 1);
