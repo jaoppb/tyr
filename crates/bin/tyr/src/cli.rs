@@ -193,6 +193,9 @@ struct ItemListArgs {
     /// Keep the items with a URI that matches this URL.
     #[arg(long, value_name = "URL")]
     uri: Option<String>,
+    /// List the trashed items instead of the others.
+    #[arg(long)]
+    trash: bool,
 }
 
 // The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
@@ -613,6 +616,7 @@ pub fn run_with(
                 folder: args.folder,
                 name: args.name,
                 uri: args.uri,
+                trash: args.trash,
                 default_match: globals.default_match,
             },
             stdout,

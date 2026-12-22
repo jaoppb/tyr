@@ -130,7 +130,8 @@ fn plant_cache(home: &StateHome) -> Vec<u8> {
             name: fixture::folder_name().parse().unwrap(),
             revision_date: RevisionDate::parse("2025-12-31T00:00:00Z").unwrap(),
         }],
-        items: Vec::new(),
+        user_id: None,
+        ciphers: Vec::new(),
     };
     StateDir::at(home.state_dir()).save(&snapshot).unwrap();
     cache(home).unwrap()
@@ -226,38 +227,27 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
     };
     assert_eq!(
         keys(&document),
-        ["folders", "items", "synced_at", "version"]
+        ["ciphers", "folders", "synced_at", "user_id", "version"]
     );
-    assert_eq!(document["version"], 2);
+    assert_eq!(document["version"], 3);
+    assert_eq!(document["user_id"], fixture::USER_ID);
     assert_eq!(
         keys(&document["folders"][0]),
         ["id", "name", "revision_date"]
     );
-    let items = document["items"].as_array().unwrap();
-    assert_eq!(items.len(), fixture::KEPT_ITEMS);
-    for item in items {
-        assert_eq!(
-            keys(item),
-            [
-                "folder_id",
-                "id",
-                "key",
-                "name",
-                "notes",
-                "password",
-                "revision_date",
-                "totp",
-                "uris",
-                "username",
-            ]
-        );
+    // Every cipher of the body is kept as the exact text the server sent, the skipped types, the
+    // organization and the trashed ones included (`TM-DISK-1`, `TM-DISK-3`).
+    let ciphers = document["ciphers"].as_array().unwrap();
+    assert_eq!(ciphers.len(), fixture::CIPHERS);
+    for sent in fixture::document()["ciphers"].as_array().unwrap() {
+        assert!(text.contains(&sent.to_string()), "{sent}");
     }
     // The server's ciphertext, as the same text.
     for cipher in fixture::kept_cipherstrings() {
         assert!(text.contains(&cipher), "{cipher}");
     }
-    // Nothing decrypted (`TM-DISK-2`), no token (`TM-DISK-4`), nothing of what was skipped or
-    // never kept.
+    // Nothing decrypted (`TM-DISK-2`), no token (`TM-DISK-4`), nothing of the payload outside the
+    // folders, the user id and the ciphers.
     let mut forbidden = fixture::plaintexts();
     forbidden.extend(
         [
@@ -267,16 +257,12 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
             "access_token",
             "profile",
             "email",
-            "reprompt",
-            "favorite",
-            "uriChecksum",
-            "organizationId",
-            "deletedDate",
             "collections",
+            "policies",
+            "privateKey",
         ]
         .map(str::to_owned),
     );
-    forbidden.extend(fixture::SKIPPED_IDS.map(str::to_owned));
     for text_part in forbidden {
         assert!(!text.contains(&text_part), "{text_part}");
     }
@@ -586,4 +572,97 @@ fn it_takes_no_flag_of_its_own() {
     let out = sync(&home, &["--nope"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(mock.requests().is_empty());
+}
+
+fn blob_cipher(id: &str) -> Value {
+    let mut cipher = fixture::login_item(id);
+    cipher["name"] = json!(null);
+    cipher["notes"] = json!(null);
+    cipher["login"] = json!(null);
+    cipher["data"] = json!(r#"{"format_version":1,"wrapped_cek":"2.x","envelope":"AA=="}"#);
+    cipher
+}
+
+#[test]
+fn blob_ciphers_are_kept_counted_on_their_own_and_warned_about_with_the_count_only() {
+    for (blobs, message) in [
+        (
+            1,
+            "1 item is stored in a format tyr cannot read yet and was left out",
+        ),
+        (
+            2,
+            "2 items are stored in a format tyr cannot read yet and were left out",
+        ),
+    ] {
+        let mut body = fixture::document();
+        for index in 0..blobs {
+            let id = format!("50000000-0000-4000-8000-00000000000{index}");
+            body["ciphers"]
+                .as_array_mut()
+                .unwrap()
+                .push(blob_cipher(&id));
+        }
+        let mock = Behaviour::serving(body.to_string()).start();
+        let home = logged_in(&mock);
+        let out = sync(&home, &["--json"]);
+        assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+        let document = json_of(&out.stdout);
+        assert_valid("vault_sync", &document);
+        // Not a read item, and not a damaged entry.
+        assert_eq!(document["items"], fixture::KEPT_ITEMS);
+        let warnings = stderr_lines(&out);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warning: Value = serde_json::from_str(&warnings[0]).unwrap();
+        assert_eq!(warning["warning"]["message"], message);
+        // The cache holds every one of them, as sent.
+        let kept = fs::read_to_string(home.state_dir().join("vault.json")).unwrap();
+        assert!(kept.contains(&blob_cipher("50000000-0000-4000-8000-000000000000").to_string()));
+        // The human form says the same, with the usual prefix.
+        let human = sync(&home, &[]);
+        let lines = stderr_lines(&human);
+        assert_eq!(lines, [format!("tyr: warning: {message}")]);
+    }
+}
+
+#[test]
+fn a_damaged_entry_and_a_blob_are_two_separate_warnings() {
+    let mut body = fixture::document();
+    let mut damaged = fixture::login_item("50000000-0000-4000-8000-0000000000d0");
+    damaged["name"] = json!("not a cipherstring");
+    body["ciphers"].as_array_mut().unwrap().push(damaged);
+    body["ciphers"]
+        .as_array_mut()
+        .unwrap()
+        .push(blob_cipher("50000000-0000-4000-8000-0000000000b0"));
+    let mock = Behaviour::serving(body.to_string()).start();
+    let home = logged_in(&mock);
+    let out = sync(&home, &[]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+    assert_eq!(
+        stderr_lines(&out),
+        [
+            "tyr: warning: 1 entry could not be read and was left out",
+            "tyr: warning: 1 item is stored in a format tyr cannot read yet and was left out",
+        ]
+    );
+}
+
+#[test]
+fn a_trashed_cipher_is_kept_and_neither_counted_nor_warned_about() {
+    let mut body = fixture::document();
+    let mut trashed = fixture::login_item("50000000-0000-4000-8000-0000000000c0");
+    trashed["deletedDate"] = json!("2026-01-14T00:00:00Z");
+    // Even one the view could not read does not fail the sync.
+    let mut odd = trashed.clone();
+    odd["id"] = json!("50000000-0000-4000-8000-0000000000c1");
+    odd["name"] = json!(5);
+    body["ciphers"].as_array_mut().unwrap().push(trashed);
+    body["ciphers"].as_array_mut().unwrap().push(odd);
+    let mock = Behaviour::serving(body.to_string()).start();
+    let home = logged_in(&mock);
+    let out = sync(&home, &["--json"]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+    assert_eq!(json_of(&out.stdout)["items"], fixture::KEPT_ITEMS);
+    assert_eq!(out.stderr, [] as [u8; 0]);
 }

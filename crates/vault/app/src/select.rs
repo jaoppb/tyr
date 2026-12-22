@@ -7,7 +7,7 @@
 use core::fmt;
 
 use thiserror::Error;
-use tyr_vault_domain::{ItemId, LoginItem, Snapshot};
+use tyr_vault_domain::{ItemId, LoginItem, VaultView};
 
 use crate::list::{ItemSummary, ListError, Row, decode, in_folder, sort_summaries};
 use crate::uri::retain_matching;
@@ -129,11 +129,11 @@ impl From<ListError> for SelectError {
 ///
 /// [`SelectError`].
 pub fn select_item<'a>(
-    snapshot: &'a Snapshot,
+    snapshot: &'a VaultView,
     agent: &mut (impl Decryptor + UriMatcher),
     selector: &Selector,
 ) -> Result<Selection<'a>, SelectError> {
-    let decoded = decode(snapshot, agent)?;
+    let decoded = decode(snapshot, &snapshot.items, agent)?;
     let skipped_items = decoded.skipped_ids.len();
     let skipped_folders = decoded.skipped_folders;
     let mut unchecked_uris = 0;

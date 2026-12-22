@@ -10,7 +10,7 @@ use tyr_vault::{
     UriGroup, UriMatcher,
 };
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RevisionDate, Snapshot, SyncTime,
+    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RevisionDate, SyncTime, VaultView,
 };
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -106,11 +106,12 @@ impl World {
     }
 }
 
-pub fn snapshot(folders: Vec<Folder>, items: Vec<LoginItem>) -> Snapshot {
-    Snapshot {
+pub fn snapshot(folders: Vec<Folder>, items: Vec<LoginItem>) -> VaultView {
+    VaultView {
         synced_at: SyncTime::from_unix_secs(1_700_000_000).unwrap(),
         folders,
         items,
+        trashed: Vec::new(),
     }
 }
 

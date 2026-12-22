@@ -5,6 +5,7 @@
 //! composition root implement them. Vault names no Identity type: the access token is an opaque
 //! associated type. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
+mod cipher;
 mod decrypt;
 mod encrypt;
 mod get;
@@ -13,6 +14,7 @@ mod select;
 mod totp;
 mod uri;
 
+pub use cipher::{CipherRead, CipherReader, Derived, NotUnderstood, derive_lenient, derive_strict};
 pub use decrypt::{DecryptError, DecryptGroup, Decryptor, FieldError};
 pub use encrypt::{
     EncryptError, EncryptField, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup,
@@ -21,7 +23,7 @@ pub use encrypt::{
 pub use get::{Field, GetError, ItemDetail, Want, get_item};
 pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
-    list_folders, list_items, load_snapshot,
+    list_folders, list_items, load_view,
 };
 pub use select::{SelectError, Selection, Selector, select_item};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
@@ -29,7 +31,7 @@ pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarg
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::{Folder, LoginItem, Snapshot, SyncTime};
+use tyr_vault_domain::{Folder, RawCipher, Snapshot, SyncTime, UserId};
 
 /// Why a server call failed, classified by status and structure, never by message text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -111,17 +113,19 @@ pub enum FetchError {
     Failure(ServerFailure),
 }
 
-/// What a fetch brought: the entries `tyr` keeps, the account key and the count of entries that
-/// could not be held.
+/// What a fetch brought: the folders `tyr` keeps, every cipher object as the server sent it, the
+/// user, the account key and the count of folders that could not be held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetched {
     /// The folders.
     pub folders: Vec<Folder>,
-    /// The login items.
-    pub items: Vec<LoginItem>,
+    /// Every cipher object, exactly as the server sent it.
+    pub ciphers: Vec<RawCipher>,
+    /// The user's identifier (`profile.id`), when usable.
+    pub user_id: Option<UserId>,
     /// The protected user key of the account as the server reports it, when usable.
     pub account_key: Option<CipherString>,
-    /// Entries left out because a field could not be held.
+    /// Folders left out because a field could not be held.
     pub dropped: u32,
 }
 
@@ -187,7 +191,7 @@ pub trait Clock {
 /// What a sync did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncReport {
-    /// Login items written.
+    /// Login items in the read view (personal, untrashed).
     pub items: usize,
     /// Folders written.
     pub folders: usize,
@@ -195,6 +199,8 @@ pub struct SyncReport {
     pub synced_at: SyncTime,
     /// Entries left out because a field could not be held.
     pub dropped: u32,
+    /// Ciphers stored as one encrypted blob, kept and left out of the read view.
+    pub blobs: u32,
 }
 
 /// Why a sync failed. Whatever the error, the previous snapshot is as it was.
@@ -245,7 +251,8 @@ impl From<TokenError> for SyncError {
     }
 }
 
-/// Sync: fetch the vault, check the account key, then replace the snapshot.
+/// Sync: fetch the vault, check the account key, derive the read view's counts, then replace the
+/// snapshot.
 ///
 /// A `401` renews the token once and fetches once more; a second `401` is
 /// [`SyncError::Failed`], and there is never a third request (`bitwarden-contracts.md` section
@@ -258,6 +265,7 @@ pub fn sync<T: AccessTokenSource>(
     tokens: &mut T,
     server: &mut impl VaultServer<T::Token>,
     key_check: &impl AccountKeyCheck,
+    reader: &impl CipherReader,
     store: &mut impl SnapshotStore,
     clock: &impl Clock,
 ) -> Result<SyncReport, SyncError> {
@@ -281,19 +289,23 @@ pub fn sync<T: AccessTokenSource>(
     {
         return Err(SyncError::SessionExpired);
     }
+    // A kept cipher with a field of the wrong type makes the sync fail (section 9.1).
+    let derived = derive_strict(&fetched.ciphers, reader).map_err(|_| SyncError::Failed)?;
     let snapshot = Snapshot {
         synced_at: clock.now(),
+        user_id: fetched.user_id,
         folders: fetched.folders,
-        items: fetched.items,
+        ciphers: fetched.ciphers,
     };
     store.save(&snapshot).map_err(|error| match error {
         StoreError::Io => SyncError::Failed,
         other => SyncError::State(other),
     })?;
     Ok(SyncReport {
-        items: snapshot.item_count(),
+        items: derived.items.len(),
         folders: snapshot.folder_count(),
         synced_at: snapshot.synced_at,
-        dropped: fetched.dropped,
+        dropped: fetched.dropped.saturating_add(derived.dropped),
+        blobs: derived.blobs,
     })
 }

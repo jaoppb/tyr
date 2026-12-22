@@ -315,6 +315,17 @@ pub fn dropped_message(dropped: u32) -> String {
     }
 }
 
+/// The warning for ciphers the cache keeps and the read view cannot show yet (blob ciphers,
+/// `local-state.md` section 3): the count only.
+#[must_use]
+pub fn blob_message(blobs: u32) -> String {
+    if blobs == 1 {
+        "1 item is stored in a format tyr cannot read yet and was left out".to_owned()
+    } else {
+        format!("{blobs} items are stored in a format tyr cannot read yet and were left out")
+    }
+}
+
 /// A warning on stderr: `{"warning":{"message":...}}` under `--json`, `tyr: warning: ...`
 /// otherwise (`tyr:` and `warning:` painted when `color`). Written by `tyr` itself, independent
 /// of `TYR_LOG`.

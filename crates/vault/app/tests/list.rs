@@ -4,12 +4,14 @@ use std::collections::{HashMap, HashSet};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, ItemFilter, ListError,
-    LoadError, MatchError, SnapshotStore, StoreError, UriAnswer, UriGroup, UriMatcher,
-    list_folders, list_items, load_snapshot,
+    CipherRead, CipherReader, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError,
+    ItemFilter, ListError, LoadError, MatchError, NotUnderstood, SnapshotStore, StoreError,
+    UriAnswer, UriGroup, UriMatcher, derive_lenient, derive_strict, list_folders, list_items,
+    load_view,
 };
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RevisionDate, Snapshot, SyncTime,
+    Folder, FolderId, ItemId, LoginItem, LoginUri, Plaintext, RawCipher, RevisionDate, Snapshot,
+    SyncTime, VaultView,
 };
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -87,11 +89,12 @@ impl World {
     }
 }
 
-fn snapshot(folders: Vec<Folder>, items: Vec<LoginItem>) -> Snapshot {
-    Snapshot {
+fn snapshot(folders: Vec<Folder>, items: Vec<LoginItem>) -> VaultView {
+    VaultView {
         synced_at: SyncTime::from_unix_secs(1_700_000_000).unwrap(),
         folders,
         items,
+        trashed: Vec::new(),
     }
 }
 
@@ -288,7 +291,7 @@ fn folders_are_ordered_likewise_and_listed_even_when_empty() {
     assert_eq!(fake.calls[0][0].0, None);
 }
 
-fn fixture(w: &mut World) -> Snapshot {
+fn fixture(w: &mut World) -> VaultView {
     let work = w.folder(1, "Work");
     let home = w.folder(2, "work"); // same name, another case
     let accent = w.folder(3, "Éte");
@@ -315,6 +318,7 @@ fn filter(name: Option<&str>, folder: Option<&str>) -> ItemFilter {
         folder: folder.map(str::to_owned),
         uri: None,
         default_match: DefaultMatch::Domain,
+        trash: false,
     }
 }
 
@@ -565,18 +569,113 @@ impl SnapshotStore for Store {
     }
 }
 
+/// Reads a raw cipher whose text is the tag of what it is.
+struct Tagged;
+
+impl CipherReader for Tagged {
+    fn read(&self, cipher: &RawCipher) -> CipherRead {
+        let mut world = World::default();
+        let item = world.item(1, "Kept", None, None);
+        match cipher.as_str() {
+            "login" => CipherRead::Login(item),
+            "trashed" => CipherRead::Trashed(item),
+            "blob" => CipherRead::Blob,
+            "dropped" => CipherRead::Dropped,
+            "odd" => CipherRead::NotUnderstood,
+            _ => CipherRead::Skipped,
+        }
+    }
+}
+
+fn stored(ciphers: &[&str]) -> Snapshot {
+    Snapshot {
+        synced_at: SyncTime::from_unix_secs(1_700_000_000).unwrap(),
+        user_id: None,
+        folders: Vec::new(),
+        ciphers: ciphers
+            .iter()
+            .map(|text| RawCipher::new((*text).to_owned()))
+            .collect(),
+    }
+}
+
 #[test]
-fn load_snapshot_reports_no_cache_and_the_stores_errors() {
+fn load_view_reports_no_cache_and_the_stores_errors() {
     assert_eq!(
-        load_snapshot(&Store(Ok(None))).unwrap_err(),
+        load_view(&Store(Ok(None)), &Tagged).unwrap_err(),
         LoadError::NotSynced
     );
     for error in [StoreError::Unsafe, StoreError::Unreadable, StoreError::Io] {
         assert_eq!(
-            load_snapshot(&Store(Err(error))).unwrap_err(),
+            load_view(&Store(Err(error)), &Tagged).unwrap_err(),
             LoadError::Store(error)
         );
     }
-    let snap = snapshot(vec![], vec![]);
-    assert_eq!(load_snapshot(&Store(Ok(Some(snap.clone())))).unwrap(), snap);
+}
+
+#[test]
+fn load_view_derives_the_read_view_and_keeps_trashed_apart() {
+    let snap = stored(&[
+        "login", "skip", "trashed", "blob", "dropped", "odd", "login",
+    ]);
+    let view = load_view(&Store(Ok(Some(snap.clone()))), &Tagged).unwrap();
+    assert_eq!(view.synced_at, snap.synced_at);
+    // A cipher the view cannot derive is left out, not an error, and not shown.
+    assert_eq!((view.items.len(), view.trashed.len()), (2, 1));
+}
+
+#[test]
+fn the_strict_derivation_counts_blobs_apart_and_fails_on_a_wrong_type() {
+    let snap = stored(&["login", "blob", "blob", "dropped", "skip", "trashed"]);
+    let derived = derive_strict(&snap.ciphers, &Tagged).unwrap();
+    assert_eq!(
+        (
+            derived.items.len(),
+            derived.trashed.len(),
+            derived.dropped,
+            derived.blobs
+        ),
+        (1, 1, 1, 2)
+    );
+    let odd = stored(&["login", "odd"]);
+    assert_eq!(derive_strict(&odd.ciphers, &Tagged), Err(NotUnderstood));
+    assert_eq!(derive_lenient(&odd.ciphers, &Tagged).dropped, 1);
+}
+
+fn trashed_world() -> (World, VaultView) {
+    let mut w = World::default();
+    let live = w.item(1, "Live", None, None);
+    let gone = w.item(2, "Gone", None, None);
+    let mut view = snapshot(vec![], vec![live]);
+    view.trashed.push(gone);
+    (w, view)
+}
+
+#[test]
+fn trash_lists_only_the_trashed_items_and_the_default_never_does() {
+    let (w, view) = trashed_world();
+    let mut fake = Fake::new(&w);
+    let mut f = filter(None, None);
+    let normal = list_items(&view, &mut fake, &f).unwrap();
+    assert_eq!(
+        normal
+            .items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Live"]
+    );
+    f.trash = true;
+    let trash = list_items(&view, &mut fake, &f).unwrap();
+    assert_eq!(
+        trash
+            .items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Gone"]
+    );
+    // The filters combine with it.
+    f.name = Some("live".to_owned());
+    assert_eq!(list_items(&view, &mut fake, &f).unwrap().items.len(), 0);
 }

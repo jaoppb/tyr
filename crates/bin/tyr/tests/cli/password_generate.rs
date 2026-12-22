@@ -169,7 +169,8 @@ fn it_ignores_the_configuration_file_the_state_and_the_agent() {
     // An unsafe, invalid configuration file would stop every other command with exit 16.
     let base = crate::harness::scratch();
     let dir = base.join("tyr");
-    fs::create_dir(&dir).unwrap();
+    // The umask is process-wide and a real agent in another test lowers it for a moment.
+    crate::harness::make_dir(&dir);
     fs::write(dir.join("config.toml"), "cli = [not toml").unwrap();
     let out = tyr_env(
         no_socket(),

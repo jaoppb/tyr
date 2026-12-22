@@ -8,7 +8,7 @@ use std::fs;
 use std::process::Output;
 
 use serde_json::json;
-use tyr_vault_domain::Snapshot;
+use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
@@ -33,7 +33,7 @@ fn accounts() -> [(Account, &'static str); 2] {
 
 /// Item A and B, plus: C with a Steam secret, D with an `hotp` secret (not supported) and E
 /// without a TOTP.
-fn snapshot_with(account: &Account) -> Snapshot {
+fn snapshot_with(account: &Account) -> VaultView {
     let mut snapshot = vector_snapshot(account);
     let name = account
         .item_fields

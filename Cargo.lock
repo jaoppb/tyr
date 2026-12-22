@@ -1773,6 +1773,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-cipher-json"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tyr-cipherstring",
+ "tyr-vault",
+ "tyr-vault-domain",
+]
+
+[[package]]
 name = "tyr-cipherstring"
 version = "0.2.0"
 dependencies = [
@@ -1798,6 +1809,7 @@ dependencies = [
  "tyr-agent-client",
  "tyr-agent-server",
  "tyr-api",
+ "tyr-cipher-json",
  "tyr-cipherstring",
  "tyr-config",
  "tyr-generator",

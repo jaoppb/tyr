@@ -7,7 +7,7 @@ use std::fs;
 use std::process::Output;
 
 use serde_json::{Value, json};
-use tyr_vault_domain::{LoginItem, Snapshot};
+use tyr_vault_domain::{LoginItem, VaultView};
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
@@ -42,7 +42,7 @@ fn field_of(account: &Account, wanted: &str) -> String {
 
 /// Item A and B, plus: C (a twin of A without username and folder), D (a damaged password), E
 /// (nothing but a name) and F (a damaged name).
-fn big_snapshot(account: &Account) -> Snapshot {
+fn big_snapshot(account: &Account) -> VaultView {
     let mut snapshot = vector_snapshot(account);
     let name = field_of(account, "name");
     snapshot

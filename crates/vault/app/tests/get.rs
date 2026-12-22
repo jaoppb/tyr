@@ -4,11 +4,11 @@ mod support;
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{DecryptError, Field, GetError, Selection, Selector, Want, get_item, select_item};
-use tyr_vault_domain::Snapshot;
+use tyr_vault_domain::VaultView;
 
 use support::{Fake, World, snapshot, uuid};
 
-fn select<'a>(snap: &'a Snapshot, w: &World, n: usize) -> Selection<'a> {
+fn select<'a>(snap: &'a VaultView, w: &World, n: usize) -> Selection<'a> {
     let mut fake = Fake::new(w);
     select_item(
         snap,
@@ -34,7 +34,7 @@ fn wire(c: &CipherString) -> String {
     c.to_wire()
 }
 
-fn world() -> (World, Snapshot) {
+fn world() -> (World, VaultView) {
     let mut w = World::default();
     let f = w.folder(1, "Work");
     let mut item = w.item(1, "alpha", Some("alice"), Some(&f));

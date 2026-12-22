@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 
 use serde_json::{Value, json};
-use tyr_vault_domain::Snapshot;
+use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
@@ -30,7 +30,7 @@ impl World {
         Self::with_snapshot(account, &snapshot, unlocked)
     }
 
-    pub fn with_snapshot(account: Account, snapshot: &Snapshot, unlocked: bool) -> Self {
+    pub fn with_snapshot(account: Account, snapshot: &VaultView, unlocked: bool) -> Self {
         let home = StateHome::new();
         home.seed_vector_account(&account);
         home.seed_snapshot(snapshot);
@@ -356,7 +356,7 @@ fn agent_failures_are_exit_11_and_12_and_an_unsafe_socket_warns() {
 }
 
 /// Damaged entries: a field of another account is "not decrypted" for the agent too.
-fn damaged_snapshot(account: &Account) -> Snapshot {
+fn damaged_snapshot(account: &Account) -> VaultView {
     let mut snapshot = vector_snapshot(account);
     let broken_item_field = &account.item_negatives[0].cipherstring;
     let broken_folder = &account.user_negatives[0].cipherstring;
@@ -501,4 +501,125 @@ fn the_state_files_are_byte_identical_after_a_list() {
     assert_eq!(out.status.code(), Some(0));
     let after = ["account.json", "session.json", "vault.json"].map(read);
     assert_eq!(before, after);
+}
+
+/// A copy of item A, in the trash: another ID, no folder and no username.
+const ITEM_T_ID: &str = "10000009-4f50-4a61-8b72-93a4b5c6d7e8";
+
+fn trash_snapshot(account: &Account) -> VaultView {
+    let mut snapshot = vector_snapshot(account);
+    snapshot.trashed.push(item(
+        ITEM_T_ID,
+        account,
+        &plain_cipher(account, "name"),
+        None,
+        None,
+        true,
+    ));
+    snapshot
+}
+
+fn plain_cipher(account: &Account, wanted: &str) -> String {
+    account
+        .item_fields
+        .iter()
+        .find(|f| f.0 == wanted)
+        .unwrap()
+        .1
+        .clone()
+}
+
+fn trashed_item(account: &Account) -> Value {
+    json!({"id": ITEM_T_ID, "name": plain(account, "name"), "username": null, "folder": null})
+}
+
+#[test]
+fn trash_lists_only_the_trashed_items_and_the_default_never_shows_them() {
+    for account in accounts() {
+        let snapshot = trash_snapshot(&account);
+        let world = World::with_snapshot(account, &snapshot, true);
+        let suffix = world.account.suffix;
+
+        let out = world.run(&["item", "list", "--trash", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{suffix}");
+        assert_eq!(out.stderr, [] as [u8; 0]);
+        let document = json_of(&out.stdout);
+        assert_valid("item_list", &document);
+        assert_eq!(document, json!([trashed_item(&world.account)]), "{suffix}");
+
+        // The read commands of before see what they saw: no trashed item in any of them.
+        let out = world.run(&["item", "list", "--json"]);
+        assert_eq!(
+            json_of(&out.stdout),
+            json!([item_a(&world.account), item_b(&world.account)]),
+            "{suffix}"
+        );
+        // The filters combine with it.
+        let name = plain(&world.account, "name");
+        let out = world.run(&["item", "list", "--trash", "--name", &name, "--json"]);
+        assert_eq!(json_of(&out.stdout), json!([trashed_item(&world.account)]));
+        let out = world.run(&["item", "list", "--trash", "--folder", FOLDER_ID, "--json"]);
+        assert_eq!(json_of(&out.stdout), json!([]));
+        // The human columns are the same ones.
+        let out = world.run(&["item", "list", "--trash"]);
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("{ITEM_T_ID}  {}    \n", plain(&world.account, "name"))
+        );
+    }
+}
+
+#[test]
+fn a_trashed_item_is_never_selected_by_a_read_command() {
+    for account in accounts() {
+        let snapshot = trash_snapshot(&account);
+        let world = World::with_snapshot(account, &snapshot, true);
+        // By ID: nothing is found, as for an ID that does not exist.
+        for args in [
+            vec!["item", "get", ITEM_T_ID, "--json"],
+            vec!["item", "totp", ITEM_T_ID, "--json"],
+        ] {
+            let out = world.run(&args);
+            assert_eq!(out.status.code(), Some(8), "{args:?}");
+            assert_error(&out, "no_match");
+        }
+        // By name: the trashed twin does not make the name ambiguous.
+        let name = plain(&world.account, "name");
+        let out = world.run(&["item", "get", &name, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+        assert_eq!(json_of(&out.stdout)["id"], ITEM_A_ID);
+    }
+}
+
+#[test]
+fn trash_with_nothing_in_the_trash_is_an_empty_list() {
+    let world = World::new(vectors::pbkdf2(), true);
+    let out = world.run(&["item", "list", "--trash", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_of(&out.stdout), json!([]));
+}
+
+#[test]
+fn a_cache_of_version_1_or_2_is_not_synced_exit_14_and_another_version_is_unreadable() {
+    let old = [
+        include_str!("../../../../adapters/store/tests/fixtures/vault-v1.json"),
+        include_str!("../../../../adapters/store/tests/fixtures/vault-v2.json"),
+    ];
+    for (text, code, exit) in [
+        (old[0], "not_synced", 14),
+        (old[1], "not_synced", 14),
+        (r#"{"version":4}"#, "internal", 1),
+    ] {
+        let world = World::new(vectors::pbkdf2(), true);
+        let file = world.home.state_dir().join("vault.json");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        for args in [["item", "list", "--json"], ["item", "list", "--trash"]] {
+            let out = world.run(&args);
+            assert_eq!(out.status.code(), Some(exit), "{text}");
+            if args[2] == "--json" {
+                assert_error(&out, code);
+            }
+        }
+    }
 }

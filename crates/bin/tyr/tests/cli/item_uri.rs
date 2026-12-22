@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 
 use serde_json::{Value, json};
-use tyr_vault_domain::Snapshot;
+use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
@@ -37,7 +37,7 @@ fn sibling_url(account: &Account) -> String {
     format!("{scheme}://elsewhere.{domain}/other/page")
 }
 
-fn with_twin(account: &Account) -> Snapshot {
+fn with_twin(account: &Account) -> VaultView {
     let mut snapshot = vector_snapshot(account);
     let name = account
         .item_fields

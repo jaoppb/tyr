@@ -78,6 +78,40 @@ uuid_type! {
     FolderId
 }
 
+uuid_type! {
+    /// The identifier of the account's user, `profile.id` of `/sync`. PUBLIC.
+    UserId
+}
+
+/// One cipher object of `/sync`, exactly as the server sent it.
+///
+/// The text of that JSON object, byte for byte (`local-state.md` section 3). Opaque here: nothing
+/// in this crate reads it, and every JSON operation on it lives in an adapter
+/// (`tyr-cipher-json`). It holds cipherstring bodies, so it is SECRET for logs, errors and
+/// `Debug` (`threat-model.md` section 7).
+#[derive(Clone, PartialEq, Eq)]
+pub struct RawCipher(String);
+
+impl RawCipher {
+    /// Wrap the text of a cipher object. The caller has checked that it is a JSON object.
+    #[must_use]
+    pub const fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The object's text, as the server sent it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RawCipher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RawCipher(..)")
+    }
+}
+
 /// The longest revision date accepted, in bytes.
 pub const REVISION_DATE_MAX_LEN: usize = 64;
 
@@ -192,22 +226,25 @@ impl fmt::Debug for LoginItem {
     }
 }
 
-/// What one sync kept: the time it was taken, the folders and the login items.
+/// What one sync kept, as it is stored: the time it was taken, the user, the folders and every
+/// cipher object of `/sync` as the server sent it (`local-state.md` section 3).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// When the snapshot was built.
     pub synced_at: SyncTime,
+    /// The user's identifier, when the server sent a usable one.
+    pub user_id: Option<UserId>,
     /// The folders.
     pub folders: Vec<Folder>,
-    /// The login items.
-    pub items: Vec<LoginItem>,
+    /// Every cipher object: every type, organization and trashed ones included.
+    pub ciphers: Vec<RawCipher>,
 }
 
 impl Snapshot {
-    /// The number of login items.
+    /// The number of cipher objects kept.
     #[must_use]
-    pub const fn item_count(&self) -> usize {
-        self.items.len()
+    pub const fn cipher_count(&self) -> usize {
+        self.ciphers.len()
     }
 
     /// The number of folders.
@@ -222,7 +259,46 @@ impl fmt::Debug for Snapshot {
         f.debug_struct("Snapshot")
             .field("synced_at", &self.synced_at.to_rfc3339())
             .field("folders", &self.folder_count())
+            .field("ciphers", &self.cipher_count())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the read commands work on: the personal login items derived from a [`Snapshot`], never
+/// stored. `items` are the untrashed ones, `trashed` the others (`item list --trash`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct VaultView {
+    /// When the snapshot was built.
+    pub synced_at: SyncTime,
+    /// The folders.
+    pub folders: Vec<Folder>,
+    /// The personal, untrashed login items.
+    pub items: Vec<LoginItem>,
+    /// The personal, trashed login items.
+    pub trashed: Vec<LoginItem>,
+}
+
+impl VaultView {
+    /// The number of login items.
+    #[must_use]
+    pub const fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The number of folders.
+    #[must_use]
+    pub const fn folder_count(&self) -> usize {
+        self.folders.len()
+    }
+}
+
+impl fmt::Debug for VaultView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultView")
+            .field("synced_at", &self.synced_at.to_rfc3339())
+            .field("folders", &self.folder_count())
             .field("items", &self.item_count())
+            .field("trashed", &self.trashed.len())
             .finish()
     }
 }

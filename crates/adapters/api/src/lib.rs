@@ -235,7 +235,7 @@ impl VaultServer<AccessToken> for HttpVault {
                 let fetched = sync_wire::fetched(&answer.body).map_err(FetchError::Failure)?;
                 tracing::debug!(
                     folders = fetched.folders.len(),
-                    items = fetched.items.len(),
+                    ciphers = fetched.ciphers.len(),
                     dropped = fetched.dropped,
                     "sync answer read"
                 );

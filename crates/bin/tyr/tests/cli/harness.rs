@@ -42,7 +42,8 @@ use tyr_keyring_domain::IdleTimeout;
 use tyr_store::StateDir;
 use tyr_vault::SnapshotStore;
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
+    Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate, Snapshot, SyncTime,
+    VaultView,
 };
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
@@ -569,7 +570,7 @@ pub fn item(
 /// The cache of a vector account: one folder (the folder-name vector) and two items. Item A has
 /// the item key, the name and username vectors and is in the folder; item B has no item key, no
 /// folder and no username, and its name is the folder-name vector (a user-key cipherstring).
-pub fn vector_snapshot(vector: &VectorAccount) -> Snapshot {
+pub fn vector_snapshot(vector: &VectorAccount) -> VaultView {
     let field = |wanted: &str| {
         vector
             .item_fields
@@ -579,9 +580,10 @@ pub fn vector_snapshot(vector: &VectorAccount) -> Snapshot {
             .1
             .clone()
     };
-    Snapshot {
+    VaultView {
         synced_at: SyncTime::from_unix_secs(1_700_000_000).unwrap(),
         folders: vec![folder(FOLDER_ID, &vector.folder_cipher)],
+        trashed: Vec::new(),
         items: vec![
             item(
                 ITEM_A_ID,
@@ -596,6 +598,39 @@ pub fn vector_snapshot(vector: &VectorAccount) -> Snapshot {
     }
 }
 
+/// The cipher object of a login item as a server sends it.
+pub fn raw_login(item: &LoginItem, trashed: bool) -> RawCipher {
+    let wire = |cipher: &Option<tyr_cipherstring::CipherString>| {
+        cipher.as_ref().map(tyr_cipherstring::CipherString::to_wire)
+    };
+    let uris: Vec<serde_json::Value> = item
+        .uris
+        .iter()
+        .map(|uri| serde_json::json!({"uri": uri.uri.to_wire(), "match": uri.match_rule}))
+        .collect();
+    RawCipher::new(
+        serde_json::json!({
+            "object": "cipherDetails",
+            "id": item.id.as_str(),
+            "type": 1,
+            "organizationId": null,
+            "folderId": item.folder_id.as_ref().map(tyr_vault_domain::FolderId::as_str),
+            "deletedDate": trashed.then_some("2026-01-14T00:00:00Z"),
+            "revisionDate": item.revision_date.as_str(),
+            "key": wire(&item.item_key),
+            "name": item.name.to_wire(),
+            "notes": wire(&item.notes),
+            "login": {
+                "username": wire(&item.username),
+                "password": wire(&item.password),
+                "totp": wire(&item.totp),
+                "uris": uris,
+            },
+        })
+        .to_string(),
+    )
+}
+
 /// The plaintext of the vector's item field `wanted`.
 pub fn plain(vector: &VectorAccount, wanted: &str) -> String {
     vector
@@ -608,10 +643,24 @@ pub fn plain(vector: &VectorAccount, wanted: &str) -> String {
 }
 
 impl StateHome {
-    /// Save `snapshot` as `vault.json`, through the store.
-    pub fn seed_snapshot(&self, snapshot: &Snapshot) {
+    /// Save `view` as `vault.json`, through the store: each login as the cipher object a server
+    /// would send for it (the trashed ones with a `deletedDate`).
+    pub fn seed_snapshot(&self, view: &VaultView) {
         self.ensure_dir();
-        self.store().save(snapshot).unwrap();
+        let ciphers = view
+            .items
+            .iter()
+            .map(|item| raw_login(item, false))
+            .chain(view.trashed.iter().map(|item| raw_login(item, true)))
+            .collect();
+        self.store()
+            .save(&Snapshot {
+                synced_at: view.synced_at,
+                user_id: None,
+                folders: view.folders.clone(),
+                ciphers,
+            })
+            .unwrap();
     }
 }
 
