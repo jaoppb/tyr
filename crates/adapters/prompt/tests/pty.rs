@@ -12,6 +12,7 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, SpecialCodeIndex, Termios, tcgetattr};
 use tyr_identity::{CredentialPrompt, PromptError};
 use tyr_prompt::{MAX_LINE, Terminal};
+use tyr_vault::{ItemSecretError, ItemSecretInput};
 
 struct Pty {
     master: File,
@@ -228,4 +229,66 @@ fn a_terminal_that_cannot_be_opened_is_unavailable() {
     }
     assert!(!Terminal::at("/nonexistent/tyr-tty").can_open());
     assert!(Terminal::at("/dev/null").can_open());
+}
+
+type Secret = fn(&mut Terminal) -> Result<tyr_vault_domain::Plaintext, ItemSecretError>;
+
+#[test]
+fn each_item_secret_is_prompted_by_name_with_echo_off_and_comes_back_as_given() {
+    let secrets: [(&str, Secret); 3] = [
+        ("Password: ", |t| t.password()),
+        ("TOTP secret: ", |t| t.totp_secret()),
+        ("Notes: ", |t| t.notes()),
+    ];
+    for (text, ask_secret) in secrets {
+        let mut pty = Pty::new();
+        let before = pty.settings();
+        let handle = ask(&pty, move |mut terminal| ask_secret(&mut terminal));
+        pty.wait_for(silent);
+        pty.send(b" sentinel value \n");
+        let value = handle.join().unwrap().unwrap();
+        // As given: neither trimmed nor checked here.
+        assert_eq!(value.expose_bytes(), b" sentinel value ");
+        assert_restored(&before, &pty.settings());
+        let shown = String::from_utf8(pty.output()).unwrap();
+        assert!(shown.starts_with(text), "{shown:?}");
+        assert!(
+            !shown.contains("sentinel"),
+            "the value was echoed: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn ctrl_c_at_an_item_secret_cancels_and_an_over_long_value_is_too_long() {
+    let mut pty = Pty::new();
+    let before = pty.settings();
+    let handle = ask(&pty, |mut terminal| terminal.password());
+    pty.wait_for(silent);
+    pty.send(&[b'a', 0x03]);
+    assert_eq!(
+        handle.join().unwrap().err().unwrap(),
+        ItemSecretError::Cancelled
+    );
+    assert_restored(&before, &pty.settings());
+
+    let mut pty = Pty::new();
+    let handle = ask(&pty, |mut terminal| terminal.notes());
+    pty.wait_for(silent);
+    let mut line = vec![b'x'; MAX_LINE + 1];
+    line.push(b'\n');
+    pty.send(&line);
+    assert_eq!(
+        handle.join().unwrap().err().unwrap(),
+        ItemSecretError::TooLong
+    );
+}
+
+#[test]
+fn a_terminal_that_cannot_be_opened_has_no_item_secret() {
+    let mut terminal = Terminal::at("/nonexistent/tty");
+    assert_eq!(
+        terminal.password().err().unwrap(),
+        ItemSecretError::Unavailable
+    );
 }

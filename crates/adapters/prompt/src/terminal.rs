@@ -11,8 +11,10 @@ use rustix::termios::{
 };
 use tyr_identity::{CredentialPrompt, PromptError};
 use tyr_identity_domain::{MasterPassword, TotpCode};
+use tyr_vault::{ItemSecretError, ItemSecretInput};
+use tyr_vault_domain::Plaintext;
 
-use crate::line::Line;
+use crate::line::{Line, item_secret_error};
 
 /// The controlling terminal, opened afresh for each prompt.
 #[derive(Debug, Clone)]
@@ -151,5 +153,25 @@ impl CredentialPrompt for Terminal {
 
     fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
         self.ask("Two-factor code: ", false)?.into_code()
+    }
+}
+
+impl ItemSecretInput for Terminal {
+    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+        self.ask("Password: ", false)
+            .map(Line::into_plaintext)
+            .map_err(item_secret_error)
+    }
+
+    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+        self.ask("TOTP secret: ", false)
+            .map(Line::into_plaintext)
+            .map_err(item_secret_error)
+    }
+
+    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+        self.ask("Notes: ", false)
+            .map(Line::into_plaintext)
+            .map_err(item_secret_error)
     }
 }
