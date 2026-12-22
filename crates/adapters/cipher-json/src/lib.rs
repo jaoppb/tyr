@@ -14,7 +14,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use tyr_cipherstring::CipherString;
-use tyr_vault::{CipherIds, CipherRead, CipherReader};
+use tyr_vault::{CipherAnswers, CipherIds, CipherRead, CipherReader};
 use tyr_vault_domain::{FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate};
 
 /// A string field: absent or `null`, a string, or something else.
@@ -654,6 +654,20 @@ impl CipherReader for JsonCipherReader {
 struct IdWire<'a> {
     #[serde(borrow, default)]
     id: Text<'a>,
+}
+
+impl CipherAnswers for JsonCipherReader {
+    /// The answer of a cipher write is the cipher object as `/sync` has it (`bitwarden-contracts.md`
+    /// section 21.7): kept byte for byte when it is a JSON object with an `id` of the UUID form.
+    fn cipher(&self, body: &[u8]) -> Option<(ItemId, RawCipher)> {
+        // Not text is not a cipher object: no error to report.
+        let Ok(text) = std::str::from_utf8(body) else {
+            return None;
+        };
+        let cipher = RawCipher::new(text.to_owned());
+        let id = self.id(&cipher)?;
+        Some((id, cipher))
+    }
 }
 
 impl CipherIds for JsonCipherReader {

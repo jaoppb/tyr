@@ -361,3 +361,26 @@ fn nothing_of_a_cipher_is_in_the_debug_of_what_is_read() {
         }
     }
 }
+
+#[test]
+fn the_answer_of_a_cipher_write_is_kept_byte_for_byte_when_it_is_an_object_with_an_id() {
+    use tyr_vault::CipherAnswers;
+    let id = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e1";
+    let body = format!(r#" {{ "zzz":1 ,"id":"{id}" , "name": "x" }} "#);
+    let (found, raw) = JsonCipherReader.cipher(body.as_bytes()).expect("a cipher");
+    assert_eq!(found.as_str(), id);
+    assert_eq!(raw.as_str(), body, "the text is the server's, unchanged");
+    for bad in [
+        "",
+        "{}",
+        "[]",
+        "null",
+        "not json",
+        r#"{"id": null}"#,
+        r#"{"id": 5}"#,
+        r#"{"id": "not-a-uuid"}"#,
+    ] {
+        assert!(JsonCipherReader.cipher(bad.as_bytes()).is_none(), "{bad}");
+    }
+    assert!(JsonCipherReader.cipher(&[0xff, 0xfe]).is_none());
+}

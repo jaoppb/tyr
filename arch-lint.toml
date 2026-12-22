@@ -184,7 +184,7 @@ name = "allow-dep:tyr-config"
 
 [[allow-dep]]
 from = "tyr-prompt"
-to = ["tyr-identity-domain", "tyr-identity"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault"]
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]

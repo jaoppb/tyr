@@ -679,7 +679,9 @@ carried it.
 - **Secrets are asked only on request**, on create and edit alike. The password: exactly one of
   `--password` (a prompt), `--password-stdin` or `--generate`. The TOTP secret: `--totp` (a prompt)
   or `--totp-stdin`. The notes: `--notes` (a prompt of one line) or `--notes-stdin`. Two sources
-  for one field is exit 2. `item create --name x` makes an item with no password and asks nothing.
+  for one field is exit 2. Each field takes its source from its own flag, so `--password-stdin --notes`
+  reads the password from stdin and asks the notes on the prompt. `item create --name x` makes an item
+  with no password and asks nothing.
   A prompt flag with `--no-prompt`, or with no terminal and no pinentry, is exit 10
   (`prompt_required`), before any prompt and before any request. Cancel at any prompt is exit 130,
   nothing sent, the cache untouched.
@@ -768,19 +770,37 @@ tyr item create --stdin-json
 
 - Creates one login item. Input is 3.19; the common rules and the check order are 3.18.
   Duplicate item names are allowed: nothing is compared with the cache.
+
 - **Request.** One `encrypt` group with `new_item_key: true` (the item gets its own key, so the
   item is created in the format the server's own clients write): the name, the username, the
   password, the TOTP secret (entry kind `totp`), the notes and each URI are the entries. The body
   is that of `bitwarden-contracts.md` section 21.2 with `type` 1, `key` the wrapped item key,
   `encryptedFor` the cache's `user_id`, `login` (`username`, `password`, `totp`, `uris`), `notes`,
   `folderId`, `organizationId` `null`, `favorite` `false`, `reprompt` 0, and no
-  `lastKnownRevisionDate`. The exact body is for #137 to write against 21.2.
+  `lastKnownRevisionDate`. The exact body (#137), against 21.2:
+
+  ```json
+  {"type": 1, "key": "<wrapped item key>", "encryptedFor": "<user_id>", "name": "<2.>",
+   "notes": "<2.>" or null, "folderId": "<uuid>" or null, "organizationId": null,
+   "favorite": false, "reprompt": 0,
+   "login": {"username": "<2.>" or null, "password": "<2.>" or null, "totp": "<2.>" or null,
+             "uris": [{"uri": "<2.>", "match": <rule number> or null}]}}
+  ```
+
+  Every `<2.>` is a type 2 cipherstring under the item key. An absent secret, username or note is
+  `null` and is not an entry of the `encrypt` group; `uris` is `[]` when there is none, and a URI
+  has no `uriChecksum`. The entries of the one group are, in order, the name, the username, the
+  password, the TOTP secret, the notes and each URI. The plaintext buffers are wiped as soon as
+  `encrypt` has answered. The answer's cipher object (21.7) is added to the cache byte for byte.
+
 - **Checks.** A cache with no `user_id` is `not_synced` (14). A `--folder` that matches no folder
   is 8 and several is 9. A TOTP secret the agent refuses (`unsupported`) is `totp_unsupported`
   (15) with the message of section 8 and nothing is sent to the server.
+
 - **Output.** The `item_create` document `{"id": "<uuid>"}`, where `id` is `null` only when the
   server accepted the create with an answer `tyr` could not read (section 8; the follow-up sync
   runs). Human: `created <id>`.
+
 - Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21, 130, 1. JSON:
   `item_create`.
 

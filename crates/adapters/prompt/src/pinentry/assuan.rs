@@ -24,6 +24,12 @@ pub enum Question {
     MasterPassword,
     /// The TOTP code.
     TotpCode,
+    /// The password of an item being written.
+    ItemPassword,
+    /// The TOTP secret of an item being written.
+    ItemTotp,
+    /// The notes of an item being written, one line.
+    ItemNotes,
 }
 
 impl Question {
@@ -31,6 +37,9 @@ impl Question {
         match self {
             Self::MasterPassword => "Enter the master password of your Bitwarden vault.",
             Self::TotpCode => "Enter the code from your authenticator app.",
+            Self::ItemPassword => "Enter the new password of the item.",
+            Self::ItemTotp => "Enter the TOTP secret of the item.",
+            Self::ItemNotes => "Enter the notes of the item (one line).",
         }
     }
 
@@ -38,6 +47,9 @@ impl Question {
         match self {
             Self::MasterPassword => "Master password:",
             Self::TotpCode => "Two-factor code:",
+            Self::ItemPassword => "Password:",
+            Self::ItemTotp => "TOTP secret:",
+            Self::ItemNotes => "Notes:",
         }
     }
 }
@@ -311,6 +323,39 @@ mod tests {
              SETPROMPT Master password:\nGETPIN\nBYE\n"
         );
         assert!(!sent.contains("SETKEYINFO"));
+    }
+
+    #[test]
+    fn the_item_secret_dialogs_have_the_documented_fixed_text() {
+        for (question, desc, prompt) in [
+            (
+                Question::ItemPassword,
+                "Enter the new password of the item.",
+                "Password:",
+            ),
+            (
+                Question::ItemTotp,
+                "Enter the TOTP secret of the item.",
+                "TOTP secret:",
+            ),
+            (
+                Question::ItemNotes,
+                "Enter the notes of the item (one line).",
+                "Notes:",
+            ),
+        ] {
+            let (result, sent) = run(
+                b"OK\nOK\nOK\nOK\nD v\nOK\n",
+                question,
+                &Options::default(),
+                None,
+            );
+            result.unwrap();
+            assert_eq!(
+                sent,
+                format!("SETTITLE tyr\nSETDESC {desc}\nSETPROMPT {prompt}\nGETPIN\nBYE\n")
+            );
+        }
     }
 
     #[test]

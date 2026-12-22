@@ -295,6 +295,10 @@ impl FolderCreate {
     }
 }
 
+/// The `item_create` document has the shape of `folder_create`: `{"id": <uuid or null>}`, and
+/// the human line `created <id>` (`cli-surface.md` section 3.20).
+pub type ItemCreate = FolderCreate;
+
 /// The `folder_rename` and `folder_delete` documents: the folder's identifier.
 #[derive(Debug, Serialize)]
 pub struct FolderChanged {

@@ -143,9 +143,9 @@ the edges of the earlier table, and `arch-lint graph` reported 52 edges for it b
   the crate that starts the child process. The parser is `serde_json`, already a dependency of the
   binary, and each secret string is copied out into a zeroizing value (`threat-model.md`
   `TM-MEM-12`).
-- `arch-lint.toml` is not edited by #132 (the story that writes the code, #137, applies the block
-  of section 7 with the `[[allow-dep]]` change above) and the counts in section 8 stay those of the
-  stub, which was not re-run.
+- `arch-lint.toml` was not edited by #132; #137, the story that writes the code, applied the
+  `[[allow-dep]]` change above (`tyr-prompt` to `tyr-vault-domain` and `tyr-vault`). The counts in
+  section 8 stay those of the stub, which was not re-run.
 
 ### Test-only edges
 

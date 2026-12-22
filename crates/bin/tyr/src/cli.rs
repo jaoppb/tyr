@@ -13,6 +13,8 @@ use crate::error::{CliError, report_color};
 use crate::folder::{folder_create, folder_delete, folder_rename};
 use crate::globals::{Colors, Globals};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
+use crate::item_create::item_create;
+use crate::item_input::{Flags, from_document, from_flags, read_document};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
 use crate::output::NewlineFlag;
@@ -181,6 +183,63 @@ enum ItemCommand {
     Get(ItemGetArgs),
     /// Print the item's current TOTP code.
     Totp(ItemTotpArgs),
+    /// Create a login item.
+    Create(ItemCreateArgs),
+}
+
+/// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none. No flag takes a secret's value: the
+/// secrets come from a prompt, from stdin or from the `--stdin-json` document.
+#[derive(Args)]
+#[allow(clippy::struct_excessive_bools)] // one switch per flag
+struct ItemCreateArgs {
+    /// The item's name (required unless --stdin-json).
+    #[arg(long, value_name = "NAME", required_unless_present = "stdin_json")]
+    name: Option<String>,
+    /// The item's username.
+    #[arg(long, value_name = "NAME")]
+    username: Option<String>,
+    /// A URI of the item; repeat the flag for several.
+    #[arg(long = "uri", value_name = "URL")]
+    uris: Vec<String>,
+    /// Put the item in the folder with this ID or name (case-insensitive).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// Ask for the password.
+    #[arg(long, group = "password_source")]
+    password: bool,
+    /// Read the password from a line of stdin (password, TOTP secret, notes, in that order).
+    #[arg(long, group = "password_source")]
+    password_stdin: bool,
+    /// Make a password with the defaults of `tyr password generate`; it is not printed.
+    #[arg(long, group = "password_source")]
+    generate: bool,
+    /// Ask for the TOTP secret.
+    #[arg(long, group = "totp_source")]
+    totp: bool,
+    /// Read the TOTP secret from a line of stdin.
+    #[arg(long, group = "totp_source")]
+    totp_stdin: bool,
+    /// Ask for the notes (one line).
+    #[arg(long, group = "notes_source")]
+    notes: bool,
+    /// Read the notes from stdin: everything after the other lines, up to end of input.
+    #[arg(long, group = "notes_source")]
+    notes_stdin: bool,
+    /// Read the whole item as one JSON document from stdin (see cli-input.schema.json).
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "name", "username", "uris", "folder", "password", "password_stdin", "generate",
+            "totp", "totp_stdin", "notes", "notes_stdin"
+        ]
+    )]
+    stdin_json: bool,
+}
+
+impl std::fmt::Debug for ItemCreateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemCreateArgs(..)")
+    }
 }
 
 #[derive(Args)]
@@ -584,6 +643,34 @@ pub fn run(
     run_with(args, json, Colors::detect(), stdout, stderr)
 }
 
+/// Run `item create`: the input first (usage), then the command.
+fn run_item_create(
+    args: ItemCreateArgs,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    let input = if args.stdin_json {
+        let document = read_document(tyr_prompt::Fd0)?;
+        from_document(&document)?
+    } else {
+        from_flags(Flags {
+            name: args.name,
+            username: args.username,
+            uris: args.uris,
+            folder: args.folder,
+            password: args.password,
+            password_stdin: args.password_stdin,
+            generate: args.generate,
+            totp: args.totp,
+            totp_stdin: args.totp_stdin,
+            notes: args.notes,
+            notes_stdin: args.notes_stdin,
+        })?
+    };
+    item_create(globals, input, stdout, stderr)
+}
+
 /// Run one of the `folder` commands.
 fn run_folder(
     command: FolderCommand,
@@ -697,6 +784,9 @@ pub fn run_with(
         Command::Item(ItemArgs {
             command: ItemCommand::Totp(args),
         }) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
+        Command::Item(ItemArgs {
+            command: ItemCommand::Create(args),
+        }) => run_item_create(args, globals, stdout, stderr),
         Command::Folder(FolderArgs { command }) => run_folder(command, globals, stdout, stderr),
         Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };

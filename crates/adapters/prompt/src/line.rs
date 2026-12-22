@@ -2,6 +2,8 @@
 
 use tyr_identity::PromptError;
 use tyr_identity_domain::{MasterPassword, TotpCode};
+use tyr_vault::ItemSecretError;
+use tyr_vault_domain::Plaintext;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::MAX_LINE;
@@ -42,6 +44,11 @@ impl Line {
         MasterPassword::new(std::mem::take(&mut *self.0))
     }
 
+    /// The value as given: an item's password, TOTP secret or notes. The CLI trims and checks.
+    pub fn into_plaintext(mut self) -> Plaintext {
+        Plaintext::new(std::mem::take(&mut *self.0))
+    }
+
     /// The code, trimmed of ASCII white space.
     pub fn into_code(mut self) -> Result<TotpCode, PromptError> {
         let bytes = std::mem::take(&mut *self.0);
@@ -68,6 +75,18 @@ impl Line {
     /// The email, as text. PRIVATE, not secret, but the buffer is wiped all the same.
     pub fn into_email(self) -> Result<String, PromptError> {
         String::from_utf8(self.0.to_vec()).map_err(|_| PromptError::Failed)
+    }
+}
+
+/// The error of the credential port as the error of the item-secret port.
+pub const fn item_secret_error(error: PromptError) -> ItemSecretError {
+    match error {
+        PromptError::Unavailable => ItemSecretError::Unavailable,
+        PromptError::Cancelled => ItemSecretError::Cancelled,
+        PromptError::TooLong => ItemSecretError::TooLong,
+        PromptError::Failed => ItemSecretError::Failed,
+        PromptError::PinentryUnsafe => ItemSecretError::PinentryUnsafe,
+        PromptError::PinentryFailed => ItemSecretError::PinentryFailed,
     }
 }
 

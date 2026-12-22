@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 
 use tyr_identity::{CredentialPrompt, PromptError};
 use tyr_identity_domain::{MasterPassword, TotpCode};
+use tyr_vault::{ItemSecretError, ItemSecretInput};
+use tyr_vault_domain::Plaintext;
 
-use crate::line::Line;
+use crate::line::{Line, item_secret_error};
 use assuan::Dialogue;
 pub use assuan::{Options, Question};
 
@@ -99,7 +101,10 @@ impl Pinentry {
         // Only the master password carries a retry note, and only once.
         let error = match question {
             Question::MasterPassword => self.error.take(),
-            Question::TotpCode => None,
+            Question::TotpCode
+            | Question::ItemPassword
+            | Question::ItemTotp
+            | Question::ItemNotes => None,
         };
         let program = check::resolve(&self.program)?;
         let mut child = Command::new(&program)
@@ -141,5 +146,25 @@ impl CredentialPrompt for Pinentry {
 
     fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
         self.ask(Question::TotpCode)?.into_code()
+    }
+}
+
+impl ItemSecretInput for Pinentry {
+    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+        self.ask(Question::ItemPassword)
+            .map(Line::into_plaintext)
+            .map_err(item_secret_error)
+    }
+
+    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+        self.ask(Question::ItemTotp)
+            .map(Line::into_plaintext)
+            .map_err(item_secret_error)
+    }
+
+    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+        self.ask(Question::ItemNotes)
+            .map(Line::into_plaintext)
+            .map_err(item_secret_error)
     }
 }
