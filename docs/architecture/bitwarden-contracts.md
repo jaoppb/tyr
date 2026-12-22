@@ -1024,6 +1024,11 @@ All of it follows sections 10 and 11, written independently of `tyr-crypto`:
   under the user key.
 - Every type 2 string has a fresh random 16-byte IV, PKCS#7 padding and a MAC over the IV and
   the ciphertext (section 11).
+- One cipher per account is a blob (section 22, #177): `POST /api/ciphers` with `type` `1`,
+  `data`, `folderId`, `key`, `favorite` and `reprompt`, and no `name` or `login`. `data` is built
+  from section 22.6 with an AES-256-GCM content-encryption key and the seeder's own CBOR encoder.
+  The wrapping key is an item key on the PBKDF2 account and the user key (`key` `null`) on the
+  Argon2id one.
 
 ### 17.7 Container settings the fixture relies on
 
@@ -1031,6 +1036,7 @@ All of it follows sections 10 and 11, written independently of `tyr-crypto`:
 | :-- | :-- | :-- |
 | `SIGNUPS_ALLOWED` | `true` (the default) | 17.1 needs signups open; `SIGNUPS_VERIFY` stays `false` and no mail is configured |
 | `LOGIN_RATELIMIT_SECONDS`, `LOGIN_RATELIMIT_MAX_BURST` | `1`, `1000` | The default allows a burst of ten sign-in requests a minute (section 6); the test signs in many times from one address |
+| `UNAUTHENTICATED_RATELIMIT_SECONDS`, `UNAUTHENTICATED_RATELIMIT_MAX_BURST` | `1`, `1000` | `1.38.0` limits prelogin and other routes that need no session apart from sign-in, by default to a burst of 50 and then one a minute (read, `VW1.38:src/ratelimit.rs` and `src/config.rs`; a `429` on prelogin observed, #177); the test's clients prelogin more often than that |
 | `DATA_FOLDER` (the `/data` volume of the image) | a tmpfs mount, no volume | The fixture lives only as long as the container |
 
 Source: `VW:src/config.rs` (the settings above) and `VW:src/ratelimit.rs`.
@@ -2379,6 +2385,9 @@ Two facts about reaching it, which explain the failures of section 15.2 items 1 
 The blob that the probe sent was built by a script from the reading of section 22.6 (an AES-GCM
 COSE_Encrypt0 over padded CBOR, a `wrapped_cek` of type 2 under a random key) so that its
 structure is realistic; the server does not open it, and no claim about the `SDK` rests on it.
+
+Later, the acceptance run (#177) has `1.38.0` store one blob per account built by the seeder
+(section 17.6), which `tyr` reads after a sync (observed, 2026-12-22).
 
 Not observed: a V2 account, a blob written by an official client, an organization blob, a blob in
 a collection, and any error other than the `400` rows of section 22.5.

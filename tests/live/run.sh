@@ -105,11 +105,13 @@ echo "live-contract: pull $IMAGE"
 "$ENGINE" pull --quiet "$IMAGE" > /dev/null 2> "$SCRATCH/pull.err" \
   || infra pull "could not pull the image"
 
-# No volume: /data is a tmpfs, so the fixture vanishes with the container. The sign-in rate limit
-# is raised because the test signs in many times from one address (bitwarden-contracts.md 17.7).
+# No volume: /data is a tmpfs, so the fixture vanishes with the container. The sign-in and
+# unauthenticated (prelogin) rate limits are raised because the test signs in many times from one
+# address (bitwarden-contracts.md 17.7).
 echo "live-contract: start the container"
 CONTAINER=$("$ENGINE" run --detach --tmpfs /data --publish 127.0.0.1::80 \
   --env SIGNUPS_ALLOWED=true --env LOGIN_RATELIMIT_SECONDS=1 --env LOGIN_RATELIMIT_MAX_BURST=1000 \
+  --env UNAUTHENTICATED_RATELIMIT_SECONDS=1 --env UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 \
   "$IMAGE" 2> "$SCRATCH/run.err") || infra start "the container did not start"
 
 port_line=$("$ENGINE" port "$CONTAINER" 80/tcp 2> /dev/null | head -n 1) || true
@@ -188,11 +190,20 @@ for label in $(jq -r '.accounts | keys[]' "$SCRATCH/fixture.json"); do
     TYR_ACC_RICH_PASSWORD=$(fx .items.rich.password)
     TYR_ACC_RICH_HISTORY_PASSWORD=$(fx .items.rich.history_password)
     TYR_ACC_RICH_FIELDS=$(fx '.items.rich.fields | tojson')
+    TYR_ACC_BLOB_NAME=$(fx .items.blob.name)
+    TYR_ACC_BLOB_USER=$(fx .items.blob.username)
+    TYR_ACC_BLOB_PASSWORD=$(fx .items.blob.password)
+    TYR_ACC_BLOB_TOTP_SEED=$(fx .items.blob.totp)
+    TYR_ACC_BLOB_NOTES=$(fx .items.blob.notes)
+    TYR_ACC_BLOB_URI=$(fx .items.blob.uri)
+    TYR_ACC_BLOB_OTHER_URI=$(fx .items.blob.uri_other)
     export TYR_ACC_EMAIL TYR_ACC_PASSWORD TYR_ACC_ACCOUNT_TOTP_SEED TYR_ACC_TOTP_LAST_STEP \
       TYR_ACC_FOLDER TYR_ACC_UNIQUE_NAME TYR_ACC_UNIQUE_PASSWORD TYR_ACC_UNIQUE_TOTP_SEED \
       TYR_ACC_UNIQUE_URI \
       TYR_ACC_DUP_NAME TYR_ACC_DUP_USER_A TYR_ACC_DUP_USER_B \
       TYR_ACC_RICH_NAME TYR_ACC_RICH_PASSWORD TYR_ACC_RICH_HISTORY_PASSWORD TYR_ACC_RICH_FIELDS
+    export TYR_ACC_BLOB_NAME TYR_ACC_BLOB_USER TYR_ACC_BLOB_PASSWORD TYR_ACC_BLOB_TOTP_SEED \
+      TYR_ACC_BLOB_NOTES TYR_ACC_BLOB_URI TYR_ACC_BLOB_OTHER_URI
     export TYR_ACC_OTHER_CLIENT="$HERE/other_client.py"
     export TYR_BIN="$TYR" TYR_AGENT_BIN="$TYR_AGENT"
     exec sh "$ROOT/docs/architecture/cli-acceptance.sh"
