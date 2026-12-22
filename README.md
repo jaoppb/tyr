@@ -77,6 +77,19 @@ tyr config set pinentry.program /usr/bin/pinentry-gnome3
 `PATH` is not searched, and the program must be owned by you or root and not be writable by
 others. See [the pinentry protocol](docs/architecture/pinentry-protocol.md).
 
+## Picking among matches
+
+`item get` and `item totp` select by ID, URL or exact name. To get a menu when several items
+match, and optionally fuzzy name matching, turn them on:
+
+```sh
+tyr config set cli.picker true
+tyr config set cli.fuzzy_match true
+```
+
+A fuzzy match is only used once you choose it. See
+[the CLI surface](docs/architecture/cli-surface.md#61-picker-and-fuzzy-matching).
+
 ## Contributing
 
 Contributor and agent guidelines live in [AGENTS.md](AGENTS.md).

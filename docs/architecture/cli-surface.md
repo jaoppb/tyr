@@ -378,7 +378,8 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
 ```
 
 - Shows one item. `<item>` is required, exactly one; each flag at most once. Selection is in
-  [section 6](#6-item-selection-and-ambiguity): `<item>` is an ID, a URL or a name. The values of
+  [section 6](#6-item-selection-and-ambiguity): `<item>` is an ID, a URL or a name, and the picker
+  of [section 6.1](#61-picker-and-fuzzy-matching) may open. The values of
   `<item>`, `--username`, `--folder` and `--uri` are never echoed, logged or put in an error
   (`TM-LEAK-2`).
 
@@ -491,7 +492,10 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [
 
 ```console
 $ tyr config list
+cli.default_uri_match  domain  default
+cli.fuzzy_match  false  default
 cli.log_level  warn  default
+cli.picker  false  default
 pinentry.args    default
 pinentry.program    default
 ```
@@ -1069,12 +1073,13 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
 ## 6. Item selection and ambiguity
 
 - `<item>` is an item ID (a UUID), a URL or an exact, case-insensitive name. There is no substring
-  or fuzzy matching. When `<item>` has the shape of a UUID (hex of either case) the candidates
-  are the items with that ID, and only if no item has that ID is it tried further. When `<item>`
-  contains `://` it is a URL: the candidates are the items with a URI that matches it, and only
-  if no item has one is it tried as a name (so an item named like a URL stays reachable). A bare
-  host such as `github.com` is a name; select by it with `--uri`. A name matches when both sides
-  are equal after `str::to_lowercase()`, with no trimming and no normalization.
+  or fuzzy matching unless `item get` or `item totp` is configured for it ([section
+  6.1](#61-picker-and-fuzzy-matching)). When `<item>` has the shape of a UUID (hex of either case)
+  the candidates are the items with that ID, and only if no item has that ID is it tried further.
+  When `<item>` contains `://` it is a URL: the candidates are the items with a URI that matches it,
+  and only if no item has one is it tried as a name (so an item named like a URL stays reachable). A
+  bare host such as `github.com` is a name; select by it with `--uri`. A name matches when both
+  sides are equal after `str::to_lowercase()`, with no trimming and no normalization.
 - A URI matches a URL by the rule stored with it, or by the default rule when it has none
   (`bitwarden-contracts.md` section 19): base domain, host, starts with, exact, regular
   expression or never. The default rule is `cli.default_uri_match` ([section
@@ -1098,7 +1103,8 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
   nothing was usable the command is exit 1 `internal` (`undecryptable`), with no warning. An ID
   whose item is in the cache but was skipped is not "no match": it is exit 1 `internal`
   (`item_undecryptable`), with no fallback to a name.
-- Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one.
+- Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one (the person can,
+  [section 6.1](#61-picker-and-fuzzy-matching)).
 - The write commands (`item edit`, `item delete`) use these rules with a narrower candidate set
   and with an ID that reaches any stored object: see 3.18. Neither the picker nor fuzzy matching of
   #49 reaches them.
@@ -1114,6 +1120,38 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
 ```text
 tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03. Narrow with --username, --folder or --uri, or run: tyr item list --name <NAME> or tyr item list --uri <URL>
 ```
+
+### 6.1 Picker and fuzzy matching
+
+Added by #49. Both are off unless the configuration file turns them on (`cli.picker`,
+`cli.fuzzy_match`, [section 13.2](#132-keys)), and both reach `item get` and `item totp` only
+(#43 D10): a write command, `item list` and `folder list` behave the same whatever the two keys
+say. With both off, selection is exactly the rules above.
+
+- **When the picker opens.** `cli.picker` is on, neither `--json` nor `--no-prompt` is given, the
+  controlling terminal can be opened, and there are two or more matches (by ID, URL or name, after
+  the narrowing flags) or at least one fuzzy one. It does not depend on stdin or stdout, which may
+  be pipes, nor on a configured pinentry. Otherwise the outcome is exit 9 or 8 as above. A single
+  exact match is used with no picker.
+- **Fuzzy matching.** Only when the rules above end in no match, and only with the picker: the
+  candidates are then the items whose name, lower-cased, has the characters of `<item>`,
+  lower-cased, in order (a subsequence). `--username`, `--folder` and `--uri` narrow them as
+  usual; names only, never IDs, usernames or folder names. An empty `<item>` matches nothing. A
+  fuzzy match is **never used without being chosen**, even when it is the only one, so with the
+  picker off or unable to open `cli.fuzzy_match` has no effect.
+- **Order.** Exact matches keep the order of `item list`. Fuzzy ones come with those whose name
+  starts with the text first, then those that contain it, then the rest by the shortest stretch of
+  the name that holds the characters; ties keep the order of `item list`.
+- **The menu** is drawn on the terminal, never on stdout or stderr: a header with the position,
+  then one row per item with its name, username and folder (what there is of them), control
+  characters as `?`, cut to the width, at most ten rows at once. Up and Down (or `k` and `j`)
+  move, Enter chooses, Esc, `q`, Ctrl-C and Ctrl-\ end the command with `cancelled`, exit 130.
+  Input typed before the menu appeared is discarded. The menu is erased and the terminal restored
+  when it closes. It decrypts nothing that selection does not already decrypt.
+- `item totp` offers the same items as `item get`; choosing one with no TOTP secret is exit 13.
+- The warnings for skipped entries and unchecked URIs are written before the menu. No lock is held
+  and nothing is sent to the server while it is open. If the agent locks meanwhile, the next
+  request is exit 4.
 
 ## 7. Output
 
@@ -1473,8 +1511,9 @@ Not in `v0.1.0`. Each is a follow-up for #16:
 - A URL as the `<item>` argument, with Bitwarden's URI match rules, and the `--uri` narrowing
   flag: done after `v0.1.0` (#47), [section 6](#6-item-selection-and-ambiguity). Equivalent domains
   are the follow-up #104.
-- An interactive picker on ambiguity, and fuzzy matching. Both are opt-in through configuration
-  when they arrive.
+- An interactive picker on ambiguity, and fuzzy matching: done in `v0.3.0` (#49), opt-in through
+  the configuration, [section 6.1](#61-picker-and-fuzzy-matching). Not done: a typing filter, mouse
+  support, an external picker program, typo tolerance.
 - A `config` noun and a user-edited configuration file: done after `v0.1.0` (#48), [section
   13](#13-the-configuration-file).
 - Shipped systemd or launchd units, socket activation, and a `tyr` command that starts or stops
@@ -1578,7 +1617,9 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | Key | Type | Values | Default | Environment |
 | :-- | :-- | :-- | :-- | :-- |
 | `cli.default_uri_match` | string | `domain`, `host`, `starts_with`, `exact`, `never` | `domain` | none |
+| `cli.fuzzy_match` | boolean | `true`, `false` | `false` | none |
 | `cli.log_level` | string | `error`, `warn`, `info`, `debug`, `trace` | `warn` | `TYR_LOG` |
+| `cli.picker` | boolean | `true`, `false` | `false` | none |
 | `pinentry.args` | array of strings | at most 32 strings, none with a NUL byte | `[]` | none |
 | `pinentry.program` | string | an absolute path: starts with `/`, no NUL byte | unset (no pinentry) | none |
 
@@ -1589,8 +1630,10 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   `v0.1.0` in every other respect: a set but invalid value gives the default of the file or the
   built-in one, and one warning.
 - The `cli` table is for settings of the `tyr` binary, so that a later `agent` table is
-  unambiguous. The keys of the picker and fuzzy matching (#49) are not reserved here: that issue
-  adds rows to this table.
+  unambiguous.
+- `cli.picker` and `cli.fuzzy_match` ([section 6.1](#61-picker-and-fuzzy-matching)) are TOML
+  booleans in the file (a string is `config_invalid`), `true` or `false` in `config set`, and JSON
+  booleans under `--json`.
 - `pinentry.program` is the program that asks for the master password and the TOTP code. It is
   used as written: no `PATH` search, no bare name, no environment override. When it is unset
   `tyr` prompts on the terminal. `pinentry.args` are fixed arguments appended after it and are

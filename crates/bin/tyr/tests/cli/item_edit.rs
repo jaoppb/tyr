@@ -897,3 +897,39 @@ fn a_folder_name_two_folders_have_is_ambiguous_and_sends_nothing() {
     let out = edit(&world, ID, &["--set-folder", &name, "--password-stdin"], "");
     assert_refused(&world, &out, "ambiguous_match", 9, &before);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn item_edit_never_opens_the_picker_and_never_matches_fuzzily() {
+    use crate::terminal::{MENU, PICKER_AND_FUZZY, config_home, tyr_on_terminal};
+
+    let account = vectors::pbkdf2();
+    let name = plain(&account, "name");
+    let text: String = name.to_lowercase().chars().step_by(2).collect();
+    let first = keyed(&account);
+    let second = with(&first, |v| {
+        v["id"] = json!(OTHER_ID);
+        v["folderId"] = Value::Null;
+    });
+    let world = world_of(
+        account,
+        &[first, second],
+        vec![Post::Echo],
+        &Seed::default(),
+    );
+    let before = world.cache_text();
+    let config = config_home(PICKER_AND_FUZZY);
+    let run = |args: &[&str]| {
+        tyr_on_terminal(&world.agent.sock(), world.home.path(), &config, args, b"\r")
+    };
+    // The control: the same terminal and configuration do open it for a read.
+    let (_, screen) = run(&["item", "get", &name, "--field", "id"]);
+    assert!(screen.contains(MENU));
+
+    for (item, exit) in [(name.as_str(), 9), (text.as_str(), 8)] {
+        let (out, screen) = run(&["item", "edit", item, "--set-name", NAME]);
+        assert_eq!(out.status.code(), Some(exit), "{:?}", stderr_lines(&out));
+        assert!(!screen.contains(MENU), "{screen:?}");
+        world.assert_untouched(&before);
+    }
+}

@@ -5,6 +5,7 @@
 //! (`TM-LEAK-2`).
 
 use core::fmt;
+use std::collections::BTreeMap;
 
 use thiserror::Error;
 use tyr_vault_domain::{ItemId, LoginItem, VaultView};
@@ -115,7 +116,113 @@ impl From<ListError> for SelectError {
     }
 }
 
-/// Select the one item `selector` names.
+/// The items `selector` leads to, before anyone chooses among them.
+pub struct Candidates<'a> {
+    /// The items: in the order of `item list` when exact, best match first when fuzzy.
+    offers: Vec<(&'a LoginItem, ItemSummary)>,
+    /// Nothing matched exactly and these are fuzzy name matches: none is used unconfirmed.
+    pub fuzzy: bool,
+    /// Items left out because a field could not be decrypted.
+    pub skipped_items: usize,
+    /// Folders whose name could not be decrypted.
+    pub skipped_folders: usize,
+    /// URIs that could not be decrypted while matching, and so were not checked.
+    pub unchecked_uris: usize,
+}
+
+impl fmt::Debug for Candidates<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Candidates")
+            .field("offers", &self.offers.len())
+            .field("fuzzy", &self.fuzzy)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Candidates<'a> {
+    /// The summaries of the candidates, in the order to offer them.
+    pub fn summaries(&self) -> impl ExactSizeIterator<Item = &ItemSummary> {
+        self.offers.iter().map(|(_, summary)| summary)
+    }
+
+    /// The selection of candidate `index`, as confirmed by whoever chose it.
+    #[must_use]
+    pub fn choose(&self, index: usize) -> Option<Selection<'a>> {
+        let (item, summary) = self.offers.get(index)?;
+        Some(Selection {
+            item,
+            summary: summary.clone(),
+            skipped_items: self.skipped_items,
+            skipped_folders: self.skipped_folders,
+            unchecked_uris: self.unchecked_uris,
+        })
+    }
+
+    /// The selection when nobody is asked: the only exact match. A fuzzy match, even a single
+    /// one, is never used.
+    ///
+    /// # Errors
+    ///
+    /// [`SelectError::NoMatch`] or [`SelectError::Ambiguous`].
+    pub fn unattended(&self) -> Result<Selection<'a>, SelectError> {
+        let &Self {
+            skipped_items,
+            skipped_folders,
+            unchecked_uris,
+            ..
+        } = self;
+        let no_match = SelectError::NoMatch {
+            skipped_items,
+            skipped_folders,
+            unchecked_uris,
+        };
+        if self.fuzzy {
+            return Err(no_match);
+        }
+        match self.offers.as_slice() {
+            [] => Err(no_match),
+            [_] => self.choose(0).ok_or(no_match),
+            _ => Err(SelectError::Ambiguous {
+                candidates: self.summaries().map(|summary| summary.id.clone()).collect(),
+                skipped_items,
+                skipped_folders,
+                unchecked_uris,
+            }),
+        }
+    }
+}
+
+/// How well `name` matches `wanted`, both lower-cased; less is better: a prefix, then a
+/// substring, then the tightest subsequence. `None` when `wanted` is empty or not a
+/// subsequence of `name`.
+fn fuzzy_rank(name: &str, wanted: &str) -> Option<(u8, usize)> {
+    if wanted.is_empty() {
+        return None;
+    }
+    if name.starts_with(wanted) {
+        return Some((0, 0));
+    }
+    if name.contains(wanted) {
+        return Some((1, 0));
+    }
+    let name: Vec<char> = name.chars().collect();
+    let wanted: Vec<char> = wanted.chars().collect();
+    (0..name.len())
+        .filter(|&start| name[start] == wanted[0])
+        .filter_map(|start| {
+            let mut next = 0;
+            name[start..].iter().position(|c| {
+                if *c == wanted[next] {
+                    next += 1;
+                }
+                next == wanted.len()
+            })
+        })
+        .min()
+        .map(|span| (2, span))
+}
+
+/// Find the items `selector` names.
 ///
 /// When `selector.item` has the shape of a UUID the candidates are the items with that ID, and
 /// only if no item of the cache has that ID is it tried further. When it contains `://` it is a
@@ -125,14 +232,19 @@ impl From<ListError> for SelectError {
 /// left. An ID whose item could not be decrypted is [`SelectError::ItemUndecryptable`], with no
 /// fallback to a name.
 ///
+/// With `fuzzy`, when no item matches, the candidates are instead the items whose name has the
+/// text of `selector.item` as a subsequence, narrowed by the same three values.
+///
 /// # Errors
 ///
-/// [`SelectError`].
-pub fn select_item<'a>(
+/// [`SelectError`], without [`SelectError::NoMatch`] and [`SelectError::Ambiguous`]: those are
+/// for [`Candidates::unattended`] to say.
+pub fn find_candidates<'a>(
     snapshot: &'a VaultView,
     agent: &mut (impl Decryptor + UriMatcher),
     selector: &Selector,
-) -> Result<Selection<'a>, SelectError> {
+    fuzzy: bool,
+) -> Result<Candidates<'a>, SelectError> {
     let decoded = decode(snapshot, &snapshot.items, agent)?;
     let skipped_items = decoded.skipped_ids.len();
     let skipped_folders = decoded.skipped_folders;
@@ -175,6 +287,54 @@ pub fn select_item<'a>(
             .filter(|row| row.name.to_lowercase() == wanted)
             .collect();
     }
+    let (mut candidates, unchecked) = narrow(candidates, selector, agent)?;
+    unchecked_uris += unchecked;
+    let mut is_fuzzy = false;
+    if candidates.is_empty() && fuzzy {
+        let wanted = selector.item.to_lowercase();
+        let ranked: Vec<&Row<'_>> = decoded
+            .rows
+            .iter()
+            // An exact name was already tried and narrowed away.
+            .filter(|row| row.name.to_lowercase() != wanted)
+            .filter(|row| fuzzy_rank(&row.name.to_lowercase(), &wanted).is_some())
+            .collect();
+        let (matched, unchecked) = narrow(ranked, selector, agent)?;
+        unchecked_uris += unchecked;
+        is_fuzzy = !matched.is_empty();
+        candidates = matched;
+    }
+    let items: BTreeMap<&str, &LoginItem> = candidates
+        .iter()
+        .map(|row| (row.item.id.as_str(), row.item))
+        .collect();
+    let mut summaries: Vec<ItemSummary> = candidates.iter().map(|row| row.summary()).collect();
+    sort_summaries(&mut summaries);
+    if is_fuzzy {
+        let wanted = selector.item.to_lowercase();
+        // Stable: ties keep the order of `item list`.
+        summaries.sort_by_cached_key(|summary| fuzzy_rank(&summary.name.to_lowercase(), &wanted));
+    }
+    let offers = summaries
+        .into_iter()
+        .filter_map(|summary| Some((*items.get(summary.id.as_str())?, summary)))
+        .collect();
+    Ok(Candidates {
+        offers,
+        fuzzy: is_fuzzy,
+        skipped_items,
+        skipped_folders,
+        unchecked_uris,
+    })
+}
+
+/// Keep the candidates that `--username`, `--folder` and `--uri` keep, and count the URIs that
+/// were not checked.
+fn narrow<'r, 'a>(
+    mut candidates: Vec<&'r Row<'a>>,
+    selector: &Selector,
+    agent: &mut (impl Decryptor + UriMatcher),
+) -> Result<(Vec<&'r Row<'a>>, usize), SelectError> {
     if let Some(wanted) = selector.username.as_deref().map(str::to_lowercase) {
         candidates.retain(|row| {
             row.username
@@ -185,38 +345,26 @@ pub fn select_item<'a>(
     if let Some(wanted) = selector.folder.as_deref().map(str::to_lowercase) {
         candidates.retain(|row| in_folder(row, &wanted));
     }
-    if let Some(url) = &selector.uri {
-        let target = UriTarget {
-            url: url.clone(),
-            default_match: selector.default_match,
-        };
-        let (matched, unchecked) = retain_matching(candidates, &target, agent)?;
-        unchecked_uris += unchecked;
-        candidates = matched;
-    }
-    match candidates.as_slice() {
-        [] => Err(SelectError::NoMatch {
-            skipped_items,
-            skipped_folders,
-            unchecked_uris,
-        }),
-        [row] => Ok(Selection {
-            item: row.item,
-            summary: row.summary(),
-            skipped_items,
-            skipped_folders,
-            unchecked_uris,
-        }),
-        _ => {
-            let mut summaries: Vec<ItemSummary> =
-                candidates.iter().map(|row| row.summary()).collect();
-            sort_summaries(&mut summaries);
-            Err(SelectError::Ambiguous {
-                candidates: summaries.into_iter().map(|summary| summary.id).collect(),
-                skipped_items,
-                skipped_folders,
-                unchecked_uris,
-            })
-        }
-    }
+    let Some(url) = &selector.uri else {
+        return Ok((candidates, 0));
+    };
+    let target = UriTarget {
+        url: url.clone(),
+        default_match: selector.default_match,
+    };
+    Ok(retain_matching(candidates, &target, agent)?)
+}
+
+/// Select the one item `selector` names by the exact rules: [`find_candidates`] without fuzzy
+/// matching and with nobody to ask. The write commands select this way and no other.
+///
+/// # Errors
+///
+/// [`SelectError`].
+pub fn select_item<'a>(
+    snapshot: &'a VaultView,
+    agent: &mut (impl Decryptor + UriMatcher),
+    selector: &Selector,
+) -> Result<Selection<'a>, SelectError> {
+    find_candidates(snapshot, agent, selector, false)?.unattended()
 }

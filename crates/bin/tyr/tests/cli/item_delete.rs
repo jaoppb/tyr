@@ -631,3 +631,45 @@ fn the_item_is_resolved_again_under_the_lock() {
     });
     world.assert_refused(&out, "item_trashed", 19);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn item_delete_and_restore_never_open_the_picker_and_never_match_fuzzily() {
+    use crate::terminal::{MENU, PICKER_AND_FUZZY, config_home, tyr_on_terminal};
+
+    let world = World::new(vec![empty()]);
+    let mut twin = like_a(&world.account, TWIN, false);
+    twin["folderId"] = Value::Null;
+    let mut snapshot = SnapshotStore::load(&world.home.store()).unwrap().unwrap();
+    snapshot.ciphers.push(RawCipher::new(twin.to_string()));
+    world.home.store().save(&snapshot).unwrap();
+    let name = world.name();
+    let text: String = name.to_lowercase().chars().step_by(2).collect();
+    let config = config_home(PICKER_AND_FUZZY);
+    let run = |args: &[&str]| {
+        tyr_on_terminal(&world.agent.sock(), world.home.path(), &config, args, b"\r")
+    };
+    // The control: the same terminal and configuration do open it for a read.
+    let (_, screen) = run(&["item", "get", &name, "--field", "id"]);
+    assert!(screen.contains(MENU));
+
+    for (args, exit) in [
+        (vec!["item", "delete", name.as_str()], 9),
+        (vec!["item", "delete", text.as_str()], 8),
+        (vec!["item", "delete", name.as_str(), "--permanent"], 9),
+        (vec!["item", "delete", text.as_str(), "--permanent"], 8),
+        // `item restore` takes an ID only.
+        (vec!["item", "restore", name.as_str()], 2),
+        (vec!["item", "restore", text.as_str()], 2),
+    ] {
+        let (out, screen) = run(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(exit),
+            "{args:?}: {:?}",
+            stderr_lines(&out)
+        );
+        assert!(!screen.contains(MENU), "{args:?}: {screen:?}");
+    }
+    assert!(world.writes().is_empty());
+}

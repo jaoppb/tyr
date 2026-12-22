@@ -74,7 +74,7 @@ impl Terminal {
         }
     }
 
-    fn open(&self) -> io::Result<File> {
+    pub(crate) fn open(&self) -> io::Result<File> {
         OpenOptions::new().read(true).write(true).open(&self.path)
     }
 

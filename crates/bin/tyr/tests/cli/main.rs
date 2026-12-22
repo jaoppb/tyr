@@ -26,9 +26,13 @@ mod item_totp;
 mod item_uri;
 mod leak;
 mod password_generate;
+#[cfg(target_os = "linux")]
+mod picker;
 mod pinentry;
 mod preflight;
 mod state_errors;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod vault_lock;
 mod vault_status;
 mod vault_sync;

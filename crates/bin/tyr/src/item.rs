@@ -9,17 +9,20 @@ use std::fmt;
 use std::io::Write;
 
 use tyr_agent_client::BlockingAgent;
+use tyr_prompt::Terminal;
 use tyr_vault::{
-    DefaultMatch, Field, ItemDetail, SelectError, Selection, Selector, Want, get_item, item_totp,
-    select_item,
+    DefaultMatch, Field, ItemDetail, ItemSummary, SelectError, Selection, Selector, Want,
+    find_candidates, get_item, item_totp, select_item,
 };
 
-use crate::error::{CliError, from_get_error, from_select_error, from_totp_error};
-use crate::globals::Globals;
+use crate::error::{
+    CliError, from_get_error, from_prompt_error, from_select_error, from_totp_error,
+};
+use crate::globals::{Globals, Picker};
 use crate::list::{Read, prepare_read};
 use crate::output::{
-    NewlineFlag, skipped_folders_message, skipped_items_message, unchecked_uris_message, warn,
-    write_item_human, write_item_json, write_totp, write_value,
+    NewlineFlag, printable, skipped_folders_message, skipped_items_message, unchecked_uris_message,
+    warn, write_item_human, write_item_json, write_totp, write_value,
 };
 use tyr_vault_domain::VaultView;
 
@@ -78,7 +81,64 @@ fn warn_skipped(
     }
 }
 
-/// Select the item of `target`, writing the count warnings whatever the outcome.
+/// The selector of `target`, once the agent is known to match URIs when it has to.
+fn selector(agent: &BlockingAgent, target: ItemTarget) -> Result<Selector, CliError> {
+    // A URL is an `<item>` with `://` or `--uri`: the agent must be able to match it, which is
+    // checked before any `decrypt` request.
+    if (target.item.contains("://") || target.uri.is_some()) && !agent.supports_uri_match() {
+        return Err(CliError::agent_version_mismatch());
+    }
+    Ok(Selector {
+        item: target.item,
+        username: target.username,
+        folder: target.folder,
+        uri: target.uri,
+        default_match: target.default_match,
+    })
+}
+
+/// The error of a failed selection, after the count warnings it carries.
+fn failed(error: SelectError, globals: Globals, stderr: &mut impl Write) -> CliError {
+    tracing::debug!(%error, "selection failed");
+    match &error {
+        SelectError::ItemUndecryptable {
+            skipped_items,
+            skipped_folders,
+        } => warn_skipped(*skipped_items, *skipped_folders, 0, globals, stderr),
+        SelectError::NoMatch {
+            skipped_items,
+            skipped_folders,
+            unchecked_uris,
+        }
+        | SelectError::Ambiguous {
+            skipped_items,
+            skipped_folders,
+            unchecked_uris,
+            ..
+        } => warn_skipped(
+            *skipped_items,
+            *skipped_folders,
+            *unchecked_uris,
+            globals,
+            stderr,
+        ),
+        _ => {}
+    }
+    from_select_error(error)
+}
+
+fn warn_selection(selection: &Selection<'_>, globals: Globals, stderr: &mut impl Write) {
+    warn_skipped(
+        selection.skipped_items,
+        selection.skipped_folders,
+        selection.unchecked_uris,
+        globals,
+        stderr,
+    );
+}
+
+/// Select the item of `target` by the exact rules, writing the count warnings whatever the
+/// outcome. It never opens the picker: the write commands select through it.
 pub(crate) fn select<'a>(
     snapshot: &'a VaultView,
     agent: &mut BlockingAgent,
@@ -86,58 +146,68 @@ pub(crate) fn select<'a>(
     globals: Globals,
     stderr: &mut impl Write,
 ) -> Result<Selection<'a>, CliError> {
-    // A URL is an `<item>` with `://` or `--uri`: the agent must be able to match it, which is
-    // checked before any `decrypt` request.
-    if (target.item.contains("://") || target.uri.is_some()) && !agent.supports_uri_match() {
-        return Err(CliError::agent_version_mismatch());
-    }
-    let selector = Selector {
-        item: target.item,
-        username: target.username,
-        folder: target.folder,
-        uri: target.uri,
-        default_match: target.default_match,
-    };
+    let selector = selector(agent, target)?;
     match select_item(snapshot, agent, &selector) {
         Ok(selection) => {
-            warn_skipped(
-                selection.skipped_items,
-                selection.skipped_folders,
-                selection.unchecked_uris,
-                globals,
-                stderr,
-            );
+            warn_selection(&selection, globals, stderr);
             Ok(selection)
         }
-        Err(error) => {
-            tracing::debug!(%error, "selection failed");
-            match &error {
-                SelectError::ItemUndecryptable {
-                    skipped_items,
-                    skipped_folders,
-                } => warn_skipped(*skipped_items, *skipped_folders, 0, globals, stderr),
-                SelectError::NoMatch {
-                    skipped_items,
-                    skipped_folders,
-                    unchecked_uris,
-                }
-                | SelectError::Ambiguous {
-                    skipped_items,
-                    skipped_folders,
-                    unchecked_uris,
-                    ..
-                } => warn_skipped(
-                    *skipped_items,
-                    *skipped_folders,
-                    *unchecked_uris,
-                    globals,
-                    stderr,
-                ),
-                _ => {}
-            }
-            Err(from_select_error(error))
-        }
+        Err(error) => Err(failed(error, globals, stderr)),
     }
+}
+
+/// A row of the picker: name, username and folder, what there is of them.
+fn row(summary: &ItemSummary) -> String {
+    [
+        Some(&summary.name),
+        summary.username.as_ref(),
+        summary.folder.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|value| printable(value))
+    .collect::<Vec<_>>()
+    .join("  ")
+}
+
+/// The selection of `item get` and `item totp` only (#43 D10): [`select`], unless `cli.picker`
+/// is on and a person can be asked, on the controlling terminal. Then several matches, or fuzzy
+/// ones with `cli.fuzzy_match`, are offered in the picker.
+fn select_or_pick<'a>(
+    snapshot: &'a VaultView,
+    agent: &mut BlockingAgent,
+    target: ItemTarget,
+    globals: Globals,
+    stderr: &mut impl Write,
+) -> Result<Selection<'a>, CliError> {
+    let terminal = Terminal::new();
+    if globals.picker == Picker::Off || globals.json || globals.no_prompt || !terminal.can_open() {
+        return select(snapshot, agent, target, globals, stderr);
+    }
+    let selector = selector(agent, target)?;
+    let candidates = find_candidates(snapshot, agent, &selector, globals.picker == Picker::Fuzzy)
+        .map_err(|error| failed(error, globals, stderr))?;
+    let offered = candidates.summaries().len();
+    if offered == 0 || (offered == 1 && !candidates.fuzzy) {
+        return match candidates.unattended() {
+            Ok(selection) => {
+                warn_selection(&selection, globals, stderr);
+                Ok(selection)
+            }
+            Err(error) => Err(failed(error, globals, stderr)),
+        };
+    }
+    // The warnings come before the menu, which is erased when it closes.
+    warn_skipped(
+        candidates.skipped_items,
+        candidates.skipped_folders,
+        candidates.unchecked_uris,
+        globals,
+        stderr,
+    );
+    let rows: Vec<String> = candidates.summaries().map(row).collect();
+    let index = terminal.pick(&rows).map_err(from_prompt_error)?;
+    candidates.choose(index).ok_or_else(CliError::internal)
 }
 
 /// Run `item get`; `field` is `--field`, none for the whole item.
@@ -165,7 +235,7 @@ pub fn item_get(
         None => Want::Human,
     };
     let detail: ItemDetail = {
-        let selection = select(&snapshot, &mut agent, target, globals, stderr)?;
+        let selection = select_or_pick(&snapshot, &mut agent, target, globals, stderr)?;
         get_item(&selection, &mut agent, want).map_err(|error| {
             tracing::debug!(%error, "get failed");
             from_get_error(error)
@@ -204,7 +274,7 @@ pub fn item_totp_command(
         return Err(CliError::agent_version_mismatch());
     }
     let code = {
-        let selection = select(&snapshot, &mut agent, target, globals, stderr)?;
+        let selection = select_or_pick(&snapshot, &mut agent, target, globals, stderr)?;
         item_totp(&selection, &mut agent).map_err(|error| {
             tracing::debug!(%error, "totp failed");
             from_totp_error(error)

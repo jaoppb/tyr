@@ -305,6 +305,11 @@ Three classes. Anything not classified is treated as SECRET.
   error message, in a panic message or in `Debug` output.
 - `TM-LEAK-2` (mandatory, `v0.1.0`): PRIVATE data MUST appear only in logs at debug level and
   MUST NOT appear in an error shown by default.
+- The picker of `item get` and `item totp` (`cli-surface.md` section 6.1, #49) is a display the
+  person asked for, not an error or a log: with `cli.picker` on it writes item names, usernames and
+  folder names (PRIVATE) to the controlling terminal only, never to stdout or stderr, with control
+  characters replaced, and erases them when it closes. A terminal that records its output keeps
+  them.
 - `TM-LEAK-3` (mandatory, `v0.1.0`): Data not classified in the table MUST be treated as
   SECRET. A feature that adds a kind of data classifies it in this table in the same PR.
 - `TM-LEAK-4` (mandatory, `v0.1.0`, widened in `v0.3.0`): The master password, TOTP codes and tokens

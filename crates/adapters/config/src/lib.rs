@@ -21,7 +21,7 @@ use rustix::io::Errno;
 use toml_edit::{DocumentMut, Item};
 
 pub use check::{EntryKind, holder_readable, readable, writable};
-pub use keys::{ALL as KEYS, Key, LOG_LEVELS, MAX_ARGS, URI_MATCHES};
+pub use keys::{ALL as KEYS, BOOLS, Key, LOG_LEVELS, MAX_ARGS, URI_MATCHES};
 
 /// The most the file may hold.
 pub const MAX_FILE_LEN: usize = 64 * 1024;
@@ -69,11 +69,13 @@ pub fn path_from_env() -> Result<PathBuf, ConfigError> {
     .ok_or(ConfigError::Invalid)
 }
 
-/// The value of a key: one string, or an array of strings.
+/// The value of a key: a string, a boolean, or an array of strings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// A string.
     Text(String),
+    /// A boolean.
+    Bool(bool),
     /// An array of strings.
     List(Vec<String>),
 }
@@ -84,7 +86,7 @@ impl Value {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
-            Self::List(_) => None,
+            Self::Bool(_) | Self::List(_) => None,
         }
     }
 
@@ -92,8 +94,17 @@ impl Value {
     #[must_use]
     pub fn as_list(&self) -> Option<&[String]> {
         match self {
-            Self::Text(_) => None,
+            Self::Text(_) | Self::Bool(_) => None,
             Self::List(items) => Some(items),
+        }
+    }
+
+    /// The boolean, when it is one.
+    #[must_use]
+    pub const fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            Self::Text(_) | Self::List(_) => None,
         }
     }
 
@@ -102,6 +113,7 @@ impl Value {
     pub fn display(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
+            Self::Bool(value) => value.to_string(),
             Self::List(items) => items.join(" "),
         }
     }
@@ -327,6 +339,9 @@ fn read_value(key: Key, entry: &Item) -> Result<Value, ConfigError> {
         }
         return Ok(Value::List(items));
     }
+    if key.is_bool() {
+        return Ok(Value::Bool(entry.as_bool().ok_or(ConfigError::Invalid)?));
+    }
     Ok(Value::Text(
         entry.as_str().ok_or(ConfigError::Invalid)?.to_owned(),
     ))
@@ -355,6 +370,7 @@ fn parse(text: &str) -> Result<(DocumentMut, Loaded), ConfigError> {
             let value = read_value(key, entry)?;
             let values = match &value {
                 Value::Text(text) => vec![text.clone()],
+                Value::Bool(value) => vec![value.to_string()],
                 Value::List(items) => items.clone(),
             };
             if !key.accepts_values(&values) {
@@ -439,6 +455,8 @@ fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
                         .map(String::as_str)
                         .collect::<toml_edit::Array>()
                         .into()
+                } else if key.is_bool() {
+                    toml_edit::Value::from(values.first().is_some_and(|value| value == "true"))
                 } else {
                     toml_edit::Value::from(values.first().map_or("", String::as_str))
                 };

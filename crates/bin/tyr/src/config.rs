@@ -11,7 +11,7 @@ use tyr_config::{Effective, KEYS, Key, Loaded, Value};
 use tyr_vault::DefaultMatch;
 
 use crate::error::{CliError, from_config_error, from_config_write_error};
-use crate::globals::{Globals, PinentrySettings};
+use crate::globals::{Globals, Picker, PinentrySettings};
 use crate::output::{
     ConfigEntry, ConfigPath, ConfigSet, ConfigUnset, printable, warn, write_config_list,
 };
@@ -84,6 +84,17 @@ pub fn default_match(loaded: &Loaded) -> DefaultMatch {
         Some("exact") => DefaultMatch::Exact,
         Some("never") => DefaultMatch::Never,
         _ => DefaultMatch::Domain,
+    }
+}
+
+/// What the picker may offer: `cli.picker`, and then `cli.fuzzy_match`.
+#[must_use]
+pub fn picker(loaded: &Loaded) -> Picker {
+    let on = |key| effective(loaded, key).value.as_bool() == Some(true);
+    match (on(Key::CliPicker), on(Key::CliFuzzyMatch)) {
+        (false, _) => Picker::Off,
+        (true, false) => Picker::Exact,
+        (true, true) => Picker::Fuzzy,
     }
 }
 
@@ -169,6 +180,8 @@ pub fn config_set(
     }
     let written = if key.is_list() {
         Value::List(values.to_vec())
+    } else if key.is_bool() {
+        Value::Bool(values.first().is_some_and(|value| value == "true"))
     } else {
         Value::Text(match values {
             [only] => only.clone(),

@@ -45,7 +45,7 @@ pub use list::{
     list_folders, list_items, load_view,
 };
 pub use secrets::{ItemSecretError, ItemSecretInput};
-pub use select::{SelectError, Selection, Selector, select_item};
+pub use select::{Candidates, SelectError, Selection, Selector, find_candidates, select_item};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
 pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};
 pub use write::{Applied, Method, WriteError, WriteFailure, WriteRequest, WriteServer, send_write};
