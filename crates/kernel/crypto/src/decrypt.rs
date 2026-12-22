@@ -1,6 +1,8 @@
 //! MAC-then-decrypt for type 2 cipherstrings (`bitwarden-contracts.md` section 12, rule 1).
 
 use aes::Aes256;
+use aes_gcm::aead::{Aead, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use cbc::Decryptor;
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
@@ -73,4 +75,31 @@ pub fn decrypt(
         .len();
     buffer.truncate(length);
     Ok(Plaintext::new(buffer))
+}
+
+/// Open AES-256-GCM (`bitwarden-contracts.md` section 22.6).
+///
+/// A 32-byte key, a 12-byte nonce, the associated data and the ciphertext with its 16-byte tag
+/// appended. A tag that does not verify is [`DecryptError::MacMismatch`] and nothing is returned.
+///
+/// # Errors
+///
+/// [`DecryptError::InvalidKeyLength`] for a key or a nonce of the wrong length,
+/// [`DecryptError::MacMismatch`] when authentication fails.
+pub fn open_aes256_gcm(
+    key: &[u8],
+    nonce: &[u8],
+    associated_data: &[u8],
+    ciphertext: &[u8],
+) -> Result<Plaintext, DecryptError> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| DecryptError::InvalidKeyLength)?;
+    let nonce = Nonce::try_from(nonce).map_err(|_| DecryptError::InvalidKeyLength)?;
+    let payload = Payload {
+        msg: ciphertext,
+        aad: associated_data,
+    };
+    cipher
+        .decrypt(&nonce, payload)
+        .map(|plain| Plaintext::new(Zeroizing::new(plain)))
+        .map_err(|_| DecryptError::MacMismatch)
 }

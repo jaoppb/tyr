@@ -13,6 +13,10 @@ name = "tyr-cipherstring"
 paths = ["crates/kernel/cipherstring/**"]
 
 [[scopes]]
+name = "tyr-blob"
+paths = ["crates/kernel/blob/**"]
+
+[[scopes]]
 name = "tyr-crypto"
 paths = ["crates/kernel/crypto/**"]
 
@@ -108,6 +112,11 @@ to = []
 name = "allow-dep:tyr-cipherstring"
 
 [[allow-dep]]
+from = "tyr-blob"
+to = []
+name = "allow-dep:tyr-blob"
+
+[[allow-dep]]
 from = "tyr-crypto"
 to = ["tyr-cipherstring"]
 name = "allow-dep:tyr-crypto"
@@ -164,7 +173,7 @@ name = "allow-dep:tyr-keyring-domain"
 
 [[allow-dep]]
 from = "tyr-keyring"
-to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp", "tyr-uri-match"]
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp", "tyr-uri-match", "tyr-blob"]
 name = "allow-dep:tyr-keyring"
 
 [[allow-dep]]
@@ -234,7 +243,7 @@ message = "Kernel, domain, and application crates do no I/O; filesystem, network
 [[restrict-use]]
 name = "crypto-in-kernel-only"
 files = ["crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/**", "crates/bin/**"]
-deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
+deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "aes_gcm::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
 message = "Cryptographic primitives may be imported only under crates/kernel/ (TM-CRYPTO-3); call them through tyr-crypto."
 
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).

@@ -10,9 +10,9 @@ copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
 
 Status: proposed. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
-edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; the sections
-below carry the result. The contexts and the glossary are in
-[bounded-contexts.md](bounded-contexts.md).
+edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
+(`tyr-blob`) and one edge (`tyr-keyring` to it); the sections below carry the result. The contexts
+and the glossary are in [bounded-contexts.md](bounded-contexts.md).
 
 The layout was validated on a stub workspace, not on real code (section 8). The first real compile
 is the walking skeleton (section 10), and the first real `arch-lint` run on real code is #12.
@@ -54,6 +54,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/kernel/cipherstring` | `tyr-cipherstring` | kernel | both | key-free cipherstring format: parse, validate, serialize |
 | `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | key types, KDF, user-key unwrap, decryption, HMAC for TOTP |
 | `crates/kernel/otp` | `tyr-otp` | kernel | agent | TOTP secret parsing and code formatting (the HMAC is `tyr-crypto`'s) |
+| `crates/kernel/blob` | `tyr-blob` | kernel | agent | the blob format of `bitwarden-contracts.md` section 22.6 (#152): a strict decode-only CBOR reader, the COSE_Key and COSE_Encrypt0 structures and their checks, the padding rule and the version 1 login content; pure, no `tyr-*` dependency and no primitive (AES-256-GCM is `tyr-crypto`'s) |
 | `crates/kernel/generator` | `tyr-generator` | kernel | CLI | the password and passphrase generator of `cli-surface.md` section 3.17 (`v0.3.0`): pure, no `tyr-*` dependency, driven by an open-ended random byte source its caller supplies (a trait or closure, because rejection sampling cannot know how many bytes it needs), with the EFF large word list |
 | `crates/kernel/uri-match` | `tyr-uri-match` | kernel | agent | the URI match rules of `bitwarden-contracts.md` section 19 on plain text: base domain (Public Suffix List), host, starts with, exact, regular expression, never |
 | `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
@@ -75,10 +76,10 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
 
-That is 23 crates (20 at `v0.2.0`, plus three); #132 adds none. `tyr-agent` is the minimal agent
-that `v0.1.0` ships; its split of work with the CLI is `ipc-contract.md` section 2. `tyr-ipc` holds
-only the protocol types and framing; the message set, framing, socket path, and lifecycle are owned
-by #5.
+That is 24 crates (20 at `v0.2.0`, plus three, plus `tyr-blob` of #152); #132 adds none. `tyr-agent`
+is the minimal agent that `v0.1.0` ships; its split of work with the CLI is `ipc-contract.md`
+section 2. `tyr-ipc` holds only the protocol types and framing; the message set, framing, socket
+path, and lifecycle are owned by #5.
 
 ## 4. Dependency table
 
@@ -90,6 +91,7 @@ the domain and the application crate of that context.
 | Crate | May depend on |
 | :-- | :-- |
 | `tyr-cipherstring` | nothing |
+| `tyr-blob` | nothing |
 | `tyr-otp` | nothing |
 | `tyr-uri-match` | nothing |
 | `tyr-generator` | nothing |
@@ -101,7 +103,7 @@ the domain and the application crate of that context.
 | `tyr-identity` | `tyr-identity-domain`, `tyr-cipherstring` |
 | `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring` |
 | `tyr-cipher-json` | Vault, `tyr-cipherstring` |
-| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match` |
+| `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match`, `tyr-blob` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-config` | nothing |
@@ -113,17 +115,17 @@ the domain and the application crate of that context.
 | `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` |
 | `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
-The table has 64 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
-the table itself. `v0.3.0` adds nine: `tyr-prompt` to the two Vault crates (#132, "The
-item-secret prompts" below) and seven of #131: `tyr-cli` to `tyr-generator`, to `tyr-random` and to
+The table has 65 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
+the table itself. `v0.3.0` adds nine: `tyr-prompt` to the two Vault crates (#132, "The item-secret
+prompts" below) and seven of #131: `tyr-cli` to `tyr-generator`, to `tyr-random` and to
 `tyr-cipher-json`; `tyr-agent` to `tyr-random`; and `tyr-cipher-json` to the two Vault crates and to
-`tyr-cipherstring`. The 55 edges before it are what the table said at `v0.2.0`; the figure of 53
-below was written for #92 (which moved `tyr-otp` to the agent side: it removed `tyr-vault` to
-`tyr-otp` and `tyr-cli` to `tyr-otp` and added `tyr-keyring` to `tyr-otp`) and was not kept in step
-by the later edges to `tyr-uri-match` and `tyr-config`. The stub workspace of section 8 had exactly
-the edges of the earlier table, and `arch-lint graph` reported 52 edges for it before
-`tyr-hardening` (#33) added two; the stub was not re-run for the 53 edges of #92, whose rule set
-`just lint` checks on the repository.
+`tyr-cipherstring`. #152 adds one, `tyr-keyring` to `tyr-blob`. The 55 edges before it are what the
+table said at `v0.2.0`; the figure of 53 below was written for #92 (which moved `tyr-otp` to the
+agent side: it removed `tyr-vault` to `tyr-otp` and `tyr-cli` to `tyr-otp` and added `tyr-keyring`
+to `tyr-otp`) and was not kept in step by the later edges to `tyr-uri-match` and `tyr-config`. The
+stub workspace of section 8 had exactly the edges of the earlier table, and `arch-lint graph`
+reported 52 edges for it before `tyr-hardening` (#33) added two; the stub was not re-run for the 53
+edges of #92, whose rule set `just lint` checks on the repository.
 
 ### The item-secret prompts and the `--stdin-json` parser (#132)
 
@@ -170,7 +172,8 @@ dev-dependency rule) and the `cargo tree` gate of Gap 1 are therefore the guard.
 Durable rules:
 
 - **Nothing on the CLI side reaches `tyr-crypto`, Keyring, or `tyr-agent-server`.** The user key
-  cannot be linked into the CLI. Nothing on the CLI side reaches `tyr-otp` either, so that the CLI
+  cannot be linked into the CLI. Nothing on the CLI side reaches `tyr-blob` either: a blob cipher is
+  opened only in the agent (#152). Nothing on the CLI side reaches `tyr-otp` either, so that the CLI
   never parses or decrypts a seed (restated for `v0.3.0` by D15: a seed typed for a write is in the
   CLI's memory on its way to `encrypt` and is zeroized after sending; a stored seed is never
   decrypted for the CLI; the agent parses a typed one, `ipc-contract.md` section 6.9; revisit with
@@ -208,7 +211,7 @@ move into the agent):
 | Side  | Crates linked in `v0.1.0` | Binary |
 | :-- | :-- | :-- |
 | CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-agent-client`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` | `tyr` |
-| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
+| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
 
 Shared by both: `tyr-cipherstring`, `tyr-ipc`, `tyr-hardening` and `tyr-random`. They are
 context-free; the first two are also key-free, and `tyr-hardening` and `tyr-random` depend on no
@@ -217,6 +220,7 @@ context-free; the first two are also key-free, and `tyr-hardening` and `tyr-rand
 | Rule | Class | After `v0.4.0` |
 | :-- | :-- | :-- |
 | CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | unchanged |
+| CLI side never links `tyr-blob` | durable (#152: blobs are opened in the agent) | unchanged |
 | CLI side never links `tyr-uri-match` | durable (#47: no decrypted URI in the CLI) | unchanged |
 | CLI side never links `tyr-otp`, and never parses or decrypts a seed | durable (D15, `v0.3.0`) | revisited: the agent computes the code (#92); a typed seed still goes to the agent unparsed |
 | Agent side never links `tyr-generator`, `tyr-cipher-json` | durable (`v0.3.0`) | unchanged |
@@ -243,9 +247,9 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   JSON and file access (the known-answer vector tests read `vectors.json`).
 - **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
   `crates/kernel/` (`TM-CRYPTO-3` in [threat-model.md](threat-model.md): block-cipher modes, MACs,
-  and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of
-  primitive crates is owned by #6 (`TM-CRYPTO-1`, the closed allowlist). The rule below carries a
-  provisional list taken from that allowlist's primitive rows (`pbkdf2`, `argon2`, `hkdf`, `aes`,
+  and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of primitive
+  crates is owned by #6 (`TM-CRYPTO-1`, the closed allowlist). The rule below carries a provisional
+  list taken from that allowlist's primitive rows (`pbkdf2`, `argon2`, `hkdf`, `aes`, `aes-gcm`,
   `cbc`, `hmac`, `sha2`, `sha1`) and is **replaced by #6's list** when it changes. `tyr-otp` is
   under `crates/kernel/` and uses no primitive crate: it parses secrets and formats codes from a
   digest the caller supplies. The HMAC for TOTP is in `tyr-crypto`, which uses `hmac` and `sha1`
@@ -309,6 +313,10 @@ enabled = false
 [[scopes]]
 name = "tyr-cipherstring"
 paths = ["crates/kernel/cipherstring/**"]
+
+[[scopes]]
+name = "tyr-blob"
+paths = ["crates/kernel/blob/**"]
 
 [[scopes]]
 name = "tyr-crypto"
@@ -406,6 +414,11 @@ to = []
 name = "allow-dep:tyr-cipherstring"
 
 [[allow-dep]]
+from = "tyr-blob"
+to = []
+name = "allow-dep:tyr-blob"
+
+[[allow-dep]]
 from = "tyr-crypto"
 to = ["tyr-cipherstring"]
 name = "allow-dep:tyr-crypto"
@@ -462,7 +475,7 @@ name = "allow-dep:tyr-keyring-domain"
 
 [[allow-dep]]
 from = "tyr-keyring"
-to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp", "tyr-uri-match"]
+to = ["tyr-keyring-domain", "tyr-crypto", "tyr-cipherstring", "tyr-otp", "tyr-uri-match", "tyr-blob"]
 name = "allow-dep:tyr-keyring"
 
 [[allow-dep]]
@@ -532,7 +545,7 @@ message = "Kernel, domain, and application crates do no I/O; filesystem, network
 [[restrict-use]]
 name = "crypto-in-kernel-only"
 files = ["crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/**", "crates/bin/**"]
-deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
+deny = ["pbkdf2::**", "argon2::**", "hkdf::**", "aes::**", "aes_gcm::**", "cbc::**", "hmac::**", "sha2::**", "sha1::**"]
 message = "Cryptographic primitives may be imported only under crates/kernel/ (TM-CRYPTO-3); call them through tyr-crypto."
 
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).
@@ -681,10 +694,10 @@ Decision: this gap is **recorded as unenforced by `arch-lint`**.
 - **Mechanism, first line:** Cargo manifests. A forbidden edge that is declared appears in a
   `Cargo.toml`; for the key-custody rule, nothing on the CLI side declares `tyr-crypto`.
 - **Mechanism, second line (`just rust-lint`):** `cargo tree -p tyr-cli -e normal` must not list
-  `tyr-crypto`, `tyr-keyring`, `tyr-keyring-domain` or `tyr-agent-server`. It reads the resolved
-  dependency graph, so it also catches a manifest-only edge, a bare crate name and the test-only
-  edges of section 4. It fails when such a dependency is added to `tyr-cli` (shown in the PR of
-  #32).
+  `tyr-blob`, `tyr-crypto`, `tyr-keyring`, `tyr-keyring-domain` or `tyr-agent-server`. It reads the
+  resolved dependency graph, so it also catches a manifest-only edge, a bare crate name and the
+  test-only edges of section 4. It fails when such a dependency is added to `tyr-cli` (shown in the
+  PR of #32).
 - **Mechanism, `v0.3.0` (#131):** the same gate, added by the implementing PR of the crates, also
   checks that `cargo tree -p tyr-agent -e normal` lists neither `tyr-generator` nor
   `tyr-cipher-json`, and that `cargo tree -p tyr-cli -e normal` still lists none of the crates
