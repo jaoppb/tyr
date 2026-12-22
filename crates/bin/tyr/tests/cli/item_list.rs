@@ -598,3 +598,28 @@ fn trash_with_nothing_in_the_trash_is_an_empty_list() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(json_of(&out.stdout), json!([]));
 }
+
+#[test]
+fn a_cache_of_version_1_or_2_is_not_synced_exit_14_and_another_version_is_unreadable() {
+    let old = [
+        include_str!("../../../../adapters/store/tests/fixtures/vault-v1.json"),
+        include_str!("../../../../adapters/store/tests/fixtures/vault-v2.json"),
+    ];
+    for (text, code, exit) in [
+        (old[0], "not_synced", 14),
+        (old[1], "not_synced", 14),
+        (r#"{"version":4}"#, "internal", 1),
+    ] {
+        let world = World::new(vectors::pbkdf2(), true);
+        let file = world.home.state_dir().join("vault.json");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        for args in [["item", "list", "--json"], ["item", "list", "--trash"]] {
+            let out = world.run(&args);
+            assert_eq!(out.status.code(), Some(exit), "{text}");
+            if args[2] == "--json" {
+                assert_error(&out, code);
+            }
+        }
+    }
+}
