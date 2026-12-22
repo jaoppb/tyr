@@ -232,7 +232,7 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
     };
     assert_eq!(
         hello.capabilities,
-        ["totp", "uri-match", "encrypt", "encrypt-compare"]
+        ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"]
     );
 
     let password = SecretBytes::new(account.password.clone().into_bytes());
@@ -257,7 +257,7 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
         encode_totp(
             &id,
             Some(&account.wrapped_item_key),
-            vectors::totp::PBKDF2_STEAM,
+            &tyr_ipc::TotpSource::Secret(vectors::totp::PBKDF2_STEAM.to_owned()),
         )
         .unwrap()
     });

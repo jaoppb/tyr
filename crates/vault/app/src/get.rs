@@ -1,18 +1,18 @@
 //! Read one selected item: the fields `item get` prints (`cli-surface.md` section 3.9).
 //!
 //! Only what the mode prints is decrypted, in one request under the item's key. The TOTP secret
-//! is never sent. `has_totp` and `has_password` come from the cache. Decrypted values are
+//! is never sent. `has_totp` and `has_password` come from the selection. Decrypted values are
 //! [`Plaintext`], wiped on drop; `Debug` prints the ID only.
 
 use core::fmt;
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::Plaintext;
+use tyr_vault_domain::{Blob, Content, Fields, Plaintext};
 
 use crate::list::ItemSummary;
 use crate::select::Selection;
-use crate::{DecryptError, DecryptGroup, Decryptor};
+use crate::{BlobRequest, DecryptError, DecryptGroup, Decryptor};
 
 /// What `item get` prints in one mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,16 +125,20 @@ struct Plan<'a> {
     notes: bool,
 }
 
-fn plan<'a>(selection: &'a Selection<'_>, want: Want) -> Result<Plan<'a>, GetError> {
-    let item = selection.item;
-    let (password, uris, notes) = match want {
-        Want::Human => (false, item.uris.len(), true),
-        Want::Json => (true, item.uris.len(), true),
+/// The optional parts one mode prints: the password, how many URIs, the notes.
+const fn parts(want: Want) -> (bool, usize, bool) {
+    match want {
+        Want::Human => (false, usize::MAX, true),
+        Want::Json => (true, usize::MAX, true),
         Want::Field(Field::Password) => (true, 0, false),
         Want::Field(Field::Notes) => (false, 0, true),
         Want::Field(Field::Uri) => (false, 1, false),
         Want::Field(Field::Id | Field::Name | Field::Username | Field::Folder) => (false, 0, false),
-    };
+    }
+}
+
+fn plan<'a>(selection: &Selection<'_>, item: &'a Fields, want: Want) -> Result<Plan<'a>, GetError> {
+    let (password, uris, notes) = parts(want);
     if let Want::Field(field) = want {
         let absent = match field {
             Field::Username => item.username.is_none(),
@@ -177,15 +181,88 @@ pub fn get_item(
     decryptor: &mut impl Decryptor,
     want: Want,
 ) -> Result<ItemDetail, GetError> {
-    let plan = plan(selection, want)?;
-    let mut detail = ItemDetail {
+    let detail = ItemDetail {
         summary: selection.summary.clone(),
-        has_totp: selection.item.totp.is_some(),
-        has_password: selection.item.password.is_some(),
+        has_totp: selection.has_totp,
+        has_password: selection.has_password,
         password: None,
         uris: Vec::new(),
         notes: None,
     };
+    match &selection.item.content {
+        Content::Fields(item) => fields(selection, item, decryptor, want, detail),
+        Content::Blob(blob) => sealed(selection, blob, decryptor, want, detail),
+    }
+}
+
+/// The blob path: the username, password and folder are known from the selection; whether there
+/// are notes or a URI is only known once the blob is open.
+fn sealed(
+    selection: &Selection<'_>,
+    blob: &Blob,
+    decryptor: &mut impl Decryptor,
+    want: Want,
+    mut detail: ItemDetail,
+) -> Result<ItemDetail, GetError> {
+    let absent = match want {
+        Want::Field(Field::Username) => selection.summary.username.is_none(),
+        Want::Field(Field::Password) => !selection.has_password,
+        Want::Field(Field::Folder) => selection.summary.folder.is_none(),
+        Want::Human | Want::Json | Want::Field(_) => false,
+    };
+    if absent {
+        return Err(GetError::FieldAbsent);
+    }
+    let (password, uris, notes) = parts(want);
+    if !(password || uris > 0 || notes) {
+        return Ok(detail);
+    }
+    let request = BlobRequest {
+        item_key: selection.item.item_key.as_ref(),
+        blob,
+        password,
+        uris: uris > 0,
+        notes,
+    };
+    let mut answers = decryptor.open_blobs(&[request])?;
+    if answers.len() != 1 {
+        return Err(GetError::Failed);
+    }
+    let Some(Ok(opened)) = answers.pop() else {
+        return Err(GetError::ItemUndecryptable);
+    };
+    let text = |value: &Plaintext| value.as_utf8().is_some();
+    if !opened
+        .password
+        .iter()
+        .chain(&opened.uris)
+        .chain(&opened.notes)
+        .all(text)
+    {
+        return Err(GetError::ItemUndecryptable);
+    }
+    detail.password = opened.password;
+    detail.uris = opened.uris.into_iter().take(uris).collect();
+    detail.notes = opened.notes;
+    let missing = match want {
+        Want::Field(Field::Uri) => detail.uris.is_empty(),
+        Want::Field(Field::Notes) => detail.notes.is_none(),
+        Want::Human | Want::Json | Want::Field(_) => false,
+    };
+    if missing {
+        return Err(GetError::FieldAbsent);
+    }
+    Ok(detail)
+}
+
+fn fields(
+    selection: &Selection<'_>,
+    item: &Fields,
+    decryptor: &mut impl Decryptor,
+    want: Want,
+    mut detail: ItemDetail,
+) -> Result<ItemDetail, GetError> {
+    let plan = plan(selection, item, want)?;
     if plan.fields.is_empty() {
         return Ok(detail);
     }

@@ -2,8 +2,8 @@
 
 use tyr_cipherstring::CipherString;
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate, Snapshot, SyncTime,
-    VaultView,
+    Content, Fields, Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate,
+    Snapshot, SyncTime, VaultView,
 };
 
 const UUID: &str = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -135,15 +135,17 @@ fn debug_shows_identifiers_and_counts_only() {
         folder_id: None,
         revision_date: RevisionDate::parse("2026-01-15T10:30:00Z").unwrap(),
         item_key: None,
-        name: cipher(),
-        notes: Some(cipher()),
-        username: None,
-        password: None,
-        totp: None,
-        uris: vec![LoginUri {
-            uri: cipher(),
-            match_rule: None,
-        }],
+        content: Content::Fields(Fields {
+            name: cipher(),
+            notes: Some(cipher()),
+            username: None,
+            password: None,
+            totp: None,
+            uris: vec![LoginUri {
+                uri: cipher(),
+                match_rule: None,
+            }],
+        }),
     };
     let view = VaultView {
         synced_at: SyncTime::from_unix_secs(0).unwrap(),

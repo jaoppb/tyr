@@ -16,8 +16,12 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use tyr_cipherstring::CipherString;
-use tyr_vault::{CipherAnswers, CipherIds, CipherRead, CipherReader, CipherTargets, TargetFacts};
-use tyr_vault_domain::{FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate};
+use tyr_vault::{
+    CipherAnswers, CipherFormat, CipherIds, CipherRead, CipherReader, CipherTargets, TargetFacts,
+};
+use tyr_vault_domain::{
+    Blob, Content, Fields, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate,
+};
 
 /// A string field: absent or `null`, a string, or something else.
 #[derive(Default)]
@@ -561,14 +565,96 @@ enum Unusable {
     NotUnderstood,
 }
 
+/// The container of a blob cipher's `data`, read without a key (section 22.4).
+#[derive(Deserialize)]
+struct BlobWire<'a> {
+    #[serde(default)]
+    format_version: Marker,
+    #[serde(borrow, default)]
+    wrapped_cek: Text<'a>,
+    #[serde(borrow, default)]
+    envelope: Text<'a>,
+}
+
+/// The blob of a `data` that is one, when `tyr` can read it: `format_version` is the number 1,
+/// `wrapped_cek` is a type 2 cipherstring, `envelope` is a non-empty standard base64 string and
+/// the item key is `null` or a type 2 cipherstring. `None` for any other container. The content
+/// is not opened.
+fn readable_blob(data: &Text<'_>, key: &Text<'_>) -> Option<Blob> {
+    let Text::Str(data) = data else { return None };
+    let wire = present(serde_json::from_str::<BlobWire<'_>>(data))?;
+    let Text::Str(wrapped_cek) = &wire.wrapped_cek else {
+        return None;
+    };
+    let Text::Str(envelope) = &wire.envelope else {
+        return None;
+    };
+    // A wrong type is not understood, as in a cipher of the field format: that is for the head.
+    let key_is_usable = match key {
+        Text::Null | Text::Wrong => true,
+        Text::Str(key) => key.parse::<CipherString>().is_ok(),
+    };
+    let usable = wire.format_version.one && key_is_usable && is_base64(envelope);
+    let wrapped_cek = present(wrapped_cek.parse::<CipherString>())?;
+    usable.then(|| Blob {
+        wrapped_cek,
+        envelope: envelope.clone().into_owned(),
+    })
+}
+
+/// Whether `text` is non-empty standard padded base64.
+fn is_base64(text: &str) -> bool {
+    let body = text.trim_end_matches('=');
+    !body.is_empty()
+        && text.len().is_multiple_of(4)
+        && text.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+}
+
+/// The identity of an item, whatever its format.
+struct Head {
+    id: Option<ItemId>,
+    folder_id: Option<FolderId>,
+    revision_date: Option<RevisionDate>,
+    item_key: Option<CipherString>,
+}
+
+fn head(reader: &mut Reader, wire: &CipherWire<'_>) -> Result<Head, Unusable> {
+    Ok(Head {
+        id: reader.id(&wire.id, |text| present(ItemId::parse(text)))?,
+        folder_id: reader.optional_id(&wire.folder_id, |text| present(FolderId::parse(text)))?,
+        revision_date: reader.id(&wire.revision_date, |text| {
+            present(RevisionDate::parse(text))
+        })?,
+        item_key: reader.cipher(&wire.key)?,
+    })
+}
+
+/// The item of `head` with `content`, unless a field it needs was not usable.
+fn assemble(reader: &Reader, head: Head, content: Content) -> Result<LoginItem, Unusable> {
+    match (head.id, head.revision_date) {
+        (Some(id), Some(revision_date)) if !reader.dropped => Ok(LoginItem {
+            id,
+            folder_id: head.folder_id,
+            revision_date,
+            item_key: head.item_key,
+            content,
+        }),
+        _ => Err(Unusable::Dropped),
+    }
+}
+
+fn blob_item(wire: &CipherWire<'_>, blob: Blob) -> Result<LoginItem, Unusable> {
+    let mut reader = Reader { dropped: false };
+    let head = head(&mut reader, wire)?;
+    assemble(&reader, head, Content::Blob(blob))
+}
+
 fn item(wire: &CipherWire<'_>) -> Result<LoginItem, Unusable> {
     let mut reader = Reader { dropped: false };
-    let id = reader.id(&wire.id, |text| present(ItemId::parse(text)))?;
-    let folder_id = reader.optional_id(&wire.folder_id, |text| present(FolderId::parse(text)))?;
-    let revision_date = reader.id(&wire.revision_date, |text| {
-        present(RevisionDate::parse(text))
-    })?;
-    let item_key = reader.cipher(&wire.key)?;
+    let head = head(&mut reader, wire)?;
     let name = reader.required_cipher(&wire.name)?;
     let notes = reader.cipher(&wire.notes)?;
     let (mut username, mut password, mut totp, mut uris) = (None, None, None, Vec::new());
@@ -600,21 +686,18 @@ fn item(wire: &CipherWire<'_>) -> Result<LoginItem, Unusable> {
             }
         }
     }
-    match (id, revision_date, name) {
-        (Some(id), Some(revision_date), Some(name)) if !reader.dropped => Ok(LoginItem {
-            id,
-            folder_id,
-            revision_date,
-            item_key,
-            name,
-            notes,
-            username,
-            password,
-            totp,
-            uris,
-        }),
-        _ => Err(Unusable::Dropped),
-    }
+    let Some(name) = name else {
+        return Err(Unusable::Dropped);
+    };
+    let fields = Fields {
+        name,
+        notes,
+        username,
+        password,
+        totp,
+        uris,
+    };
+    assemble(&reader, head, Content::Fields(fields))
 }
 
 /// Reads the JSON of a stored cipher object.
@@ -635,15 +718,21 @@ impl CipherReader for JsonCipherReader {
         if !wire.kind.one || wire.organization_id.present {
             return CipherRead::Skipped;
         }
+        let read = if is_blob(&wire.data) {
+            match readable_blob(&wire.data, &wire.key) {
+                Some(blob) => blob_item(&wire, blob),
+                None if wire.deleted_date.present => return CipherRead::Skipped,
+                None => return CipherRead::Blob,
+            }
+        } else {
+            item(&wire)
+        };
         if wire.deleted_date.present {
             // A trashed cipher is listed when it reads well, and otherwise left alone: it was
             // never examined before the trash was listed, so it never fails a sync.
-            return item(&wire).map_or(CipherRead::Skipped, CipherRead::Trashed);
+            return read.map_or(CipherRead::Skipped, CipherRead::Trashed);
         }
-        if is_blob(&wire.data) {
-            return CipherRead::Blob;
-        }
-        match item(&wire) {
+        match read {
             Ok(item) => CipherRead::Login(item),
             Err(Unusable::Dropped) => CipherRead::Dropped,
             Err(Unusable::NotUnderstood) => CipherRead::NotUnderstood,
@@ -699,6 +788,8 @@ struct FactsWire<'a> {
     folder_id: Text<'a>,
     #[serde(borrow, default)]
     data: Text<'a>,
+    #[serde(borrow, default)]
+    key: Text<'a>,
 }
 
 impl CipherTargets for JsonCipherReader {
@@ -711,7 +802,13 @@ impl CipherTargets for JsonCipherReader {
         Some(TargetFacts {
             organization: wire.organization_id.present,
             login: wire.kind.one,
-            blob: is_blob(&wire.data),
+            format: if !is_blob(&wire.data) {
+                CipherFormat::Fields
+            } else if readable_blob(&wire.data, &wire.key).is_some() {
+                CipherFormat::ReadableBlob
+            } else {
+                CipherFormat::UnreadableBlob
+            },
             trashed: wire.deleted_date.present,
             folder_id,
         })

@@ -13,8 +13,8 @@ use tyr_vault_domain::RawCipher;
 use crate::auth_login::mock::Reply;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, SHORT_LOCK_WAIT, assert_error, assert_valid, error_of,
-    example, fake_agent_scripted, json_of, plain, stderr_lines, tyr_stdin,
+    FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, SHORT_LOCK_WAIT, assert_error, assert_valid,
+    blob_case, error_of, example, fake_agent_scripted, json_of, plain, stderr_lines, tyr_stdin,
 };
 use crate::item_create::{Post, Seed, USER_ID, World};
 
@@ -931,5 +931,44 @@ fn item_edit_never_opens_the_picker_and_never_matches_fuzzily() {
         assert_eq!(out.status.code(), Some(exit), "{:?}", stderr_lines(&out));
         assert!(!screen.contains(MENU), "{screen:?}");
         world.assert_untouched(&before);
+    }
+}
+
+/// A blob cipher `tyr` reads, as the server sends it, holding the blob of `case`.
+fn blob_cipher(case: &str) -> String {
+    let inputs = blob_case(case)["inputs"].clone();
+    let data = json!({"format_version": 1, "wrapped_cek": inputs["wrapped_cek"],
+                      "envelope": inputs["envelope"]});
+    json!({"object": "cipherDetails", "id": ID, "type": 1, "organizationId": null,
+           "deletedDate": null, "revisionDate": REVISION, "key": inputs["item_key"],
+           "name": null, "notes": null, "login": null, "data": data.to_string()})
+    .to_string()
+}
+
+/// `tyr` never writes a blob cipher (`bitwarden-contracts.md` section 22.5): every edit of one it
+/// reads is refused before any prompt and any request, by ID, by name and by URL.
+#[test]
+fn an_edit_of_a_blob_item_is_read_only_and_sends_nothing() {
+    let case = "blob_login_item_key_pbkdf2";
+    let content = blob_case(case)["expected"]["content"].clone();
+    let name = content["name"].as_str().unwrap().to_owned();
+    let uri = content["uris"][0]["uri"].as_str().unwrap().to_owned();
+    let world = world_of(
+        vectors::pbkdf2(),
+        &[blob_cipher(case)],
+        vec![Post::Echo],
+        &Seed::default(),
+    );
+    let before = world.cache_text();
+    for (target, args) in [
+        (ID, vec!["--set-name", NAME]),
+        (ID, vec!["--password"]),
+        (ID, vec!["--set-folder", FOLDER_ID]),
+        (name.as_str(), vec!["--set-name", NAME]),
+        (uri.as_str(), vec!["--set-name", NAME]),
+    ] {
+        let out = edit(&world, target, &args, "");
+        assert_refused(&world, &out, "read_only_format", 19, &before);
+        assert_eq!(error_of(&out), example("error-exit-19-read_only_format"));
     }
 }

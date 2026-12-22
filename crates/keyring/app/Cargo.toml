@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64ct.workspace = true
+tyr-blob.workspace = true
 tyr-cipherstring.workspace = true
 tyr-crypto.workspace = true
 tyr-keyring-domain.workspace = true

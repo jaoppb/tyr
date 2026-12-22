@@ -11,9 +11,9 @@ use tyr_vault_domain::{LoginItem, VaultView};
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, ITEM_A_ID, ITEM_B_ID, OnDecrypt, OnTotp, StateHome, assert_error, assert_valid,
-    error_of, example, fake_agent_scripted, item, json_of, plain, scratch, stderr_lines, tyr_stdin,
-    vector_snapshot,
+    FOLDER_ID, Held, ITEM_A_ID, ITEM_B_ID, OnDecrypt, OnTotp, StateHome, assert_error,
+    assert_valid, error_of, example, fake_agent_scripted, item, json_of, plain, scratch,
+    stderr_lines, tyr_stdin, vector_snapshot,
 };
 use crate::item_list::World;
 
@@ -56,14 +56,14 @@ fn big_snapshot(account: &Account) -> VaultView {
         None,
         true,
     );
-    damaged.password = Some(account.folder_cipher.parse().unwrap());
+    damaged.held_mut().password = Some(account.folder_cipher.parse().unwrap());
     snapshot.items.push(damaged);
     let mut bare = item(ITEM_E_ID, account, &name, None, None, true);
-    bare.notes = None;
-    bare.password = None;
-    bare.totp = None;
-    bare.uris.clear();
-    bare.name = field_of(account, "username").parse().unwrap();
+    bare.held_mut().notes = None;
+    bare.held_mut().password = None;
+    bare.held_mut().totp = None;
+    bare.held_mut().uris.clear();
+    bare.held_mut().name = field_of(account, "username").parse().unwrap();
     snapshot.items.push(bare);
     snapshot.items.push(item(
         ITEM_F_ID,

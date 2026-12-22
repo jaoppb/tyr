@@ -11,15 +11,17 @@ use tyr_identity_domain::{
     Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
 };
 use tyr_ipc::{
-    CipherAnswer, DecryptGroup as WireGroup, EncryptGroupRef, EncryptItemRef, ErrorCode,
-    ItemAnswer, KdfSpec, MatchEntry, MatchGroup, SecretBytes,
+    BlobAnswer, BlobContent, BlobItem, CipherAnswer, DecryptGroup as WireGroup, EncryptGroupRef,
+    EncryptItemRef, ErrorCode, ItemAnswer, KdfSpec, MatchEntry, MatchGroup, SealedBlob,
+    SecretBytes,
 };
 use tyr_vault::{
-    CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch, EncryptError,
-    EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup, Encryptor, FieldError, FieldKind,
-    MatchError, TotpCode as VaultCode, UriAnswer, UriGroup, UriMatcher,
+    BlobRequest, CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch,
+    EncryptError, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup, Encryptor,
+    FieldError, FieldKind, MatchError, OpenedBlob, TotpCode as VaultCode, TotpSecret, UriAnswer,
+    UriGroup, UriMatcher,
 };
-use tyr_vault_domain::Plaintext;
+use tyr_vault_domain::{Blob, Plaintext};
 
 use crate::{Agent, AgentStatus, ConnectError, RequestError, TotpCode};
 
@@ -58,6 +60,12 @@ impl BlockingAgent {
         self.agent.supports_uri_match()
     }
 
+    /// Whether the agent announced `blob`, as [`Agent::supports_blob`].
+    #[must_use]
+    pub fn supports_blob(&self) -> bool {
+        self.agent.supports_blob()
+    }
+
     /// Whether the agent announced `encrypt-compare`, as [`Agent::supports_encrypt_compare`].
     #[must_use]
     pub fn supports_encrypt_compare(&self) -> bool {
@@ -87,6 +95,34 @@ impl BlockingAgent {
     /// [`RequestError`], as [`Agent::status`].
     pub fn status(&mut self) -> Result<AgentStatus, RequestError> {
         self.runtime.block_on(self.agent.status())
+    }
+}
+
+fn sealed(blob: &Blob) -> SealedBlob {
+    SealedBlob {
+        wrapped_cek: blob.wrapped_cek.to_wire(),
+        envelope: blob.envelope.clone(),
+    }
+}
+
+fn plain(bytes: &SecretBytes) -> Plaintext {
+    Plaintext::new(bytes.expose_bytes().to_vec())
+}
+
+fn opened(content: &BlobContent) -> OpenedBlob {
+    OpenedBlob {
+        name: plain(&content.name),
+        username: content.username.as_ref().map(plain),
+        has_password: content.has_password,
+        has_totp: content.has_totp,
+        password: content.password.as_ref().map(plain),
+        uris: content
+            .uris
+            .iter()
+            .flatten()
+            .map(|uri| plain(&uri.uri))
+            .collect(),
+        notes: content.notes.as_ref().map(plain),
     }
 }
 
@@ -208,6 +244,33 @@ impl Decryptor for BlockingAgent {
             })
             .collect())
     }
+
+    fn open_blobs(
+        &mut self,
+        requests: &[BlobRequest<'_>],
+    ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
+        let wire: Vec<BlobItem> = requests
+            .iter()
+            .map(|request| BlobItem {
+                item_key: request.item_key.map(CipherString::to_wire),
+                blob: sealed(request.blob),
+                password: request.password,
+                uris: request.uris,
+                notes: request.notes,
+            })
+            .collect();
+        let answers = self
+            .runtime
+            .block_on(self.agent.open_blobs(&wire))
+            .map_err(|error| decrypt_error(&error))?;
+        Ok(answers
+            .into_iter()
+            .map(|answer| match answer {
+                BlobAnswer::Content(content) => Ok(opened(&content)),
+                BlobAnswer::Error(_) => Err(FieldError),
+            })
+            .collect())
+    }
 }
 
 const fn decrypt_error(error: &RequestError) -> DecryptError {
@@ -227,12 +290,16 @@ impl CodeSource for BlockingAgent {
     fn totp(
         &mut self,
         item_key: Option<&CipherString>,
-        secret: &CipherString,
+        secret: TotpSecret<'_>,
     ) -> Result<VaultCode, CodeError> {
         let key = item_key.map(CipherString::to_wire);
-        let answer = self
-            .totp(key.as_deref(), &secret.to_wire())
-            .map_err(|error| code_error(&error))?;
+        let answer = match secret {
+            TotpSecret::Field(secret) => self.totp(key.as_deref(), &secret.to_wire()),
+            TotpSecret::Blob(blob) => self
+                .runtime
+                .block_on(self.agent.totp_blob(key.as_deref(), sealed(blob))),
+        }
+        .map_err(|error| code_error(&error))?;
         Ok(VaultCode {
             code: Plaintext::new(answer.code.expose_str().as_bytes().to_vec()),
             period: answer.period,
@@ -273,6 +340,7 @@ impl UriMatcher for BlockingAgent {
                         rule: rule.map(i64::from),
                     })
                     .collect(),
+                blob: group.blob.map(sealed),
             })
             .collect();
         let answers = self

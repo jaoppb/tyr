@@ -10,12 +10,12 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::{FolderId, ItemId, LoginItem, Plaintext, VaultView};
+use tyr_vault_domain::{Content, FolderId, ItemId, LoginItem, Plaintext, VaultView};
 
 use crate::uri::retain_matching;
 use crate::{
-    CipherReader, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, SnapshotStore,
-    StoreError, UriMatcher, UriTarget, derive_lenient,
+    BlobRequest, CipherReader, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError,
+    OpenedBlob, SnapshotStore, StoreError, UriMatcher, UriTarget, derive_lenient,
 };
 
 /// Why the snapshot could not be had.
@@ -200,8 +200,11 @@ fn shaped(answers: &Answers, groups: &[DecryptGroup<'_>]) -> bool {
 }
 
 /// Send `groups` and return the answers; the decryptor is not called when there is nothing to
-/// decrypt. `Undecryptable` when something was sent and not one value was usable.
-fn ask(decryptor: &mut impl Decryptor, groups: &[DecryptGroup<'_>]) -> Result<Answers, ListError> {
+/// decrypt.
+fn request(
+    decryptor: &mut impl Decryptor,
+    groups: &[DecryptGroup<'_>],
+) -> Result<Answers, ListError> {
     let sent: usize = groups.iter().map(|group| group.fields.len()).sum();
     if sent == 0 {
         return Ok(Vec::new());
@@ -210,14 +213,52 @@ fn ask(decryptor: &mut impl Decryptor, groups: &[DecryptGroup<'_>]) -> Result<An
     if !shaped(&answers, groups) {
         return Err(ListError::Failed);
     }
-    if !answers
+    Ok(answers)
+}
+
+fn usable(answers: &Answers) -> bool {
+    answers
         .iter()
         .flatten()
         .any(|answer| text(answer).is_some())
-    {
+}
+
+/// [`request`], failing with `Undecryptable` when something was sent and not one value was usable.
+fn ask(decryptor: &mut impl Decryptor, groups: &[DecryptGroup<'_>]) -> Result<Answers, ListError> {
+    let answers = request(decryptor, groups)?;
+    if groups.iter().any(|group| !group.fields.is_empty()) && !usable(&answers) {
         return Err(ListError::Undecryptable);
     }
     Ok(answers)
+}
+
+/// Open the blobs of `items` for their names and usernames; the decryptor is not called when
+/// there is none.
+fn open(
+    decryptor: &mut impl Decryptor,
+    items: &[LoginItem],
+) -> Result<Vec<Option<OpenedBlob>>, ListError> {
+    let requests: Vec<BlobRequest<'_>> = items
+        .iter()
+        .filter_map(|item| match &item.content {
+            Content::Blob(blob) => Some(BlobRequest {
+                item_key: item.item_key.as_ref(),
+                blob,
+                password: false,
+                uris: false,
+                notes: false,
+            }),
+            Content::Fields(_) => None,
+        })
+        .collect();
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let answers = decryptor.open_blobs(&requests)?;
+    if answers.len() != requests.len() {
+        return Err(ListError::Failed);
+    }
+    Ok(answers.into_iter().map(Result::ok).collect())
 }
 
 /// The decrypted folder names, in the order of the snapshot, and the answers that follow the
@@ -245,6 +286,8 @@ pub struct Row<'a> {
     pub name: String,
     pub username: Option<String>,
     pub folder: Option<String>,
+    pub has_password: bool,
+    pub has_totp: bool,
 }
 
 impl Row<'_> {
@@ -266,9 +309,10 @@ pub struct Decoded<'a> {
     pub skipped_folders: usize,
 }
 
-/// Decrypt what `item list` shows, in one call: a group of the folder names under the user key,
-/// and one group per item with the item's key holding its name and its username. Nothing else
-/// is sent. An item with an undecryptable key, name or username is left out and counted; a
+/// Decrypt what `item list` shows, in one `decrypt` call: a group of the folder names under the
+/// user key, and one group per item with the item's key holding its name and its username. The
+/// blob items are opened in one more call, for the same two values. Nothing else is sent. An item
+/// with an undecryptable key, name or username (or blob) is left out and counted; a
 /// folder with an undecryptable name is counted and its items show no folder. The decryptor is
 /// not called when there is nothing to decrypt.
 pub fn decode<'a>(
@@ -280,14 +324,26 @@ pub fn decode<'a>(
     groups.extend(folder_group(snapshot));
     let offset = groups.len();
     for item in items {
-        let mut fields: Vec<&CipherString> = vec![&item.name];
-        fields.extend(item.username.as_ref());
+        let Content::Fields(held) = &item.content else {
+            continue;
+        };
+        let mut fields: Vec<&CipherString> = vec![&held.name];
+        fields.extend(held.username.as_ref());
         groups.push(DecryptGroup {
             item_key: item.item_key.as_ref(),
             fields,
         });
     }
-    let answers = ask(decryptor, &groups)?;
+    let answers = request(decryptor, &groups)?;
+    let blobs = open(decryptor, items)?;
+    let sent = groups.iter().any(|group| !group.fields.is_empty()) || !blobs.is_empty();
+    let opened_text = blobs
+        .iter()
+        .flatten()
+        .any(|opened| opened.name.as_utf8().is_some());
+    if sent && !usable(&answers) && !opened_text {
+        return Err(ListError::Undecryptable);
+    }
     let names = folder_names(snapshot, answers.first());
     let folder_name: HashMap<&FolderId, Option<&str>> = snapshot
         .folders
@@ -299,14 +355,28 @@ pub fn decode<'a>(
 
     let mut rows = Vec::new();
     let mut skipped_ids = Vec::new();
-    for (item, answer) in items.iter().zip(answers.iter().skip(offset)) {
-        let name = answer.first().and_then(text);
-        let username = if item.username.is_some() {
-            answer.get(1).and_then(text).map(Some)
-        } else {
-            Some(None)
+    let mut field_answers = answers.iter().skip(offset);
+    let mut blob_answers = blobs.into_iter();
+    for item in items {
+        let values = match &item.content {
+            Content::Fields(held) => field_answers.next().map(|answer| {
+                let name = answer.first().and_then(text);
+                let username = if held.username.is_some() {
+                    answer.get(1).and_then(text).map(Some)
+                } else {
+                    Some(None)
+                };
+                (name, username, held.password.is_some(), held.totp.is_some())
+            }),
+            Content::Blob(_) => blob_answers.next().flatten().map(|opened| {
+                let name = opened.name.as_utf8().map(str::to_owned);
+                let username = opened.username.as_ref().map_or(Some(None), |value| {
+                    value.as_utf8().map(str::to_owned).map(Some)
+                });
+                (name, username, opened.has_password, opened.has_totp)
+            }),
         };
-        let (Some(name), Some(username)) = (name, username) else {
+        let Some((Some(name), Some(username), has_password, has_totp)) = values else {
             skipped_ids.push(&item.id);
             continue;
         };
@@ -320,6 +390,8 @@ pub fn decode<'a>(
             name,
             username,
             folder,
+            has_password,
+            has_totp,
         });
     }
     Ok(Decoded {

@@ -15,8 +15,8 @@ use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, ITEM_A_ID, ITEM_B_ID, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
-    assert_valid, error_of, example, json_of, no_socket, plain, raw_login, released_during,
-    stderr_lines, tyr_stdin, vector_snapshot,
+    assert_valid, blob_case, error_of, example, json_of, no_socket, plain, raw_login,
+    released_during, stderr_lines, tyr_stdin, vector_snapshot,
 };
 
 const TRASHED: &str = "10000009-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -403,11 +403,7 @@ fn an_ambiguous_name_is_exit_9_with_nothing_sent() {
 #[test]
 fn refusals_by_id_come_first_need_no_unlock_and_send_nothing() {
     let world = World::locked(vec![empty()]);
-    for (id, code) in [
-        (ORG, "organization_item"),
-        (NOTE, "not_a_login"),
-        (BLOB, "unreadable_format"),
-    ] {
+    for (id, code) in [(ORG, "organization_item"), (NOTE, "not_a_login")] {
         for args in [
             vec!["item", "delete", id],
             vec!["item", "delete", id, "--permanent"],
@@ -420,6 +416,53 @@ fn refusals_by_id_come_first_need_no_unlock_and_send_nothing() {
             assert_eq!(error_of(&out), example(&format!("error-exit-19-{code}")));
         }
     }
+}
+
+/// A trash, a purge and a restore send no body, so a blob cipher is deleted and restored by ID
+/// even when `tyr` cannot read it (`bitwarden-contracts.md` section 22.5).
+#[test]
+fn a_blob_tyr_cannot_read_is_deleted_and_restored_by_id_with_bodiless_requests() {
+    for (args, method, suffix) in [
+        (vec!["item", "delete", BLOB], "PUT", "/delete"),
+        (vec!["item", "delete", BLOB, "--permanent"], "DELETE", ""),
+    ] {
+        let world = World::locked(vec![empty()]);
+        let out = world.run_agentless(&args);
+        assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+        let sent = world.writes();
+        assert_eq!(sent.len(), 1, "{args:?}");
+        assert_eq!(sent[0].method, method);
+        assert_eq!(sent[0].path, format!("/api/ciphers/{BLOB}{suffix}"));
+        assert_eq!(sent[0].body, [] as [u8; 0], "{args:?}");
+    }
+}
+
+/// A blob item `tyr` reads is deleted and restored by its own selection rules, like any login.
+#[test]
+fn a_readable_blob_item_is_deleted_by_name_and_restored_by_id() {
+    let case = blob_case("blob_login_item_key_pbkdf2");
+    let inputs = &case["inputs"];
+    let id = "10000015-4f50-4a61-8b72-93a4b5c6d7e8";
+    let data = json!({"format_version": 1, "wrapped_cek": inputs["wrapped_cek"],
+                      "envelope": inputs["envelope"]});
+    let world = World::new(vec![empty()]);
+    let mut blob = like_a(&world.account, id, false);
+    blob["data"] = data.to_string().into();
+    blob["key"] = inputs["item_key"].clone();
+    for field in ["name", "notes", "login"] {
+        blob[field] = Value::Null;
+    }
+    let mut snapshot = SnapshotStore::load(&world.home.store()).unwrap().unwrap();
+    snapshot.ciphers.push(RawCipher::new(blob.to_string()));
+    world.home.store().save(&snapshot).unwrap();
+    let name = case["expected"]["content"]["name"].as_str().unwrap();
+    let out = world.run(&["item", "delete", name]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+    assert_eq!(json_of(&out.stdout)["id"], id);
+    let sent = world.writes();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, format!("/api/ciphers/{id}/delete"));
+    assert_eq!(sent[0].body, [] as [u8; 0]);
 }
 
 #[test]

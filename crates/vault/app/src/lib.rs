@@ -24,7 +24,7 @@ mod write_target;
 
 pub use cache::{CipherIds, put_cipher, put_folder, remove_cipher, remove_folder};
 pub use cipher::{CipherRead, CipherReader, Derived, NotUnderstood, derive_lenient, derive_strict};
-pub use decrypt::{DecryptError, DecryptGroup, Decryptor, FieldError};
+pub use decrypt::{BlobRequest, DecryptError, DecryptGroup, Decryptor, FieldError, OpenedBlob};
 pub use encrypt::{
     EncryptError, EncryptField, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup,
     Encryptor, FieldKind,
@@ -46,10 +46,12 @@ pub use list::{
 };
 pub use secrets::{ItemSecretError, ItemSecretInput};
 pub use select::{Candidates, SelectError, Selection, Selector, find_candidates, select_item};
-pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
+pub use totp::{CodeError, CodeSource, TotpCode, TotpError, TotpSecret, item_totp};
 pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};
 pub use write::{Applied, Method, WriteError, WriteFailure, WriteRequest, WriteServer, send_write};
-pub use write_target::{CipherTargets, TargetFacts, WriteRefusal, WriteTarget, write_target};
+pub use write_target::{
+    CipherFormat, CipherTargets, TargetFacts, WriteRefusal, WriteTarget, write_target,
+};
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;

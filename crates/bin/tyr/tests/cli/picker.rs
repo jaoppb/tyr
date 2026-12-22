@@ -8,7 +8,7 @@ use std::process::Output;
 use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
-use crate::harness::{ITEM_A_ID, item, plain, stderr_lines, vector_snapshot};
+use crate::harness::{Held, ITEM_A_ID, item, plain, stderr_lines, vector_snapshot};
 use crate::item_list::World;
 use crate::terminal::{MENU, PICKER_AND_FUZZY, config_home, tyr_on_terminal};
 
@@ -28,7 +28,7 @@ fn snapshot(account: &Account) -> VaultView {
         .1
         .clone();
     let mut twin = item(TWIN, account, &name, None, None, true);
-    twin.totp = None;
+    twin.held_mut().totp = None;
     snapshot.items.push(twin);
     snapshot
 }

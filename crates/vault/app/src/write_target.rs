@@ -3,14 +3,26 @@
 //!
 //! Every item write reaches any stored object by ID, so it has to say what the object is before
 //! any prompt and again under the state lock. [`write_target`] does the part the writes share:
-//! an organization item, a non-login and a blob cipher are refused whatever the write. Whether a
-//! trashed item is wanted depends on the write, so that is asked of the [`WriteTarget`]. Checks
-//! of one write only (the encryption types an edit can write back) belong to that write.
+//! an organization item and a non-login are refused whatever the write. Whether a trashed item is
+//! wanted, and whether the write sends a body (which a blob cipher never gets), depends on the
+//! write, so those are asked of the [`WriteTarget`]. Checks of one write only (the encryption
+//! types an edit can write back) belong to that write.
 
 use thiserror::Error;
 use tyr_vault_domain::{FolderId, ItemId, RawCipher};
 
 use crate::CipherIds;
+
+/// How the content of a stored cipher is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CipherFormat {
+    /// One cipherstring per field.
+    Fields,
+    /// One encrypted blob `tyr` reads (`bitwarden-contracts.md` section 22.4).
+    ReadableBlob,
+    /// One encrypted blob `tyr` cannot read.
+    UnreadableBlob,
+}
 
 /// What a stored cipher is, as far as a write by ID cares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +32,8 @@ pub struct TargetFacts {
     pub organization: bool,
     /// Its `type` is 1.
     pub login: bool,
-    /// Its content is one encrypted blob (`bitwarden-contracts.md` section 22.4).
-    pub blob: bool,
+    /// How its content is held.
+    pub format: CipherFormat,
     /// It is in the trash.
     pub trashed: bool,
     /// The folder it is in, when any.
@@ -43,6 +55,9 @@ pub enum WriteRefusal {
     /// The item is not a login.
     #[error("the item is not a login")]
     NotALogin,
+    /// The item is in a format `tyr` reads but does not write.
+    #[error("the item is in a format that is read but not written")]
+    ReadOnlyFormat,
     /// The item is in a format `tyr` cannot read.
     #[error("the item is in a format that cannot be read")]
     UnreadableFormat,
@@ -54,7 +69,7 @@ pub enum WriteRefusal {
     ItemNotTrashed,
 }
 
-/// A stored cipher a write may name: a personal login in a format `tyr` can read.
+/// A stored cipher a write may name: a personal login, of any format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteTarget<'a> {
     /// The object, as the server sent it.
@@ -63,9 +78,25 @@ pub struct WriteTarget<'a> {
     pub trashed: bool,
     /// The folder it is in, when any.
     pub folder_id: Option<FolderId>,
+    /// How its content is held.
+    pub format: CipherFormat,
 }
 
 impl WriteTarget<'_> {
+    /// For a write that sends a body: a blob cipher would lose its content to one
+    /// (`bitwarden-contracts.md` section 22.5).
+    ///
+    /// # Errors
+    ///
+    /// [`WriteRefusal::ReadOnlyFormat`] or [`WriteRefusal::UnreadableFormat`].
+    pub const fn require_editable(&self) -> Result<(), WriteRefusal> {
+        match self.format {
+            CipherFormat::Fields => Ok(()),
+            CipherFormat::ReadableBlob => Err(WriteRefusal::ReadOnlyFormat),
+            CipherFormat::UnreadableBlob => Err(WriteRefusal::UnreadableFormat),
+        }
+    }
+
     /// For a write that wants the item out of the trash.
     ///
     /// # Errors
@@ -97,8 +128,8 @@ impl WriteTarget<'_> {
 ///
 /// # Errors
 ///
-/// The first of [`WriteRefusal::OrganizationItem`], [`WriteRefusal::NotALogin`] and
-/// [`WriteRefusal::UnreadableFormat`] that applies.
+/// The first of [`WriteRefusal::OrganizationItem`] and [`WriteRefusal::NotALogin`] that applies;
+/// [`WriteRefusal::UnreadableFormat`] for an object that cannot be read at all.
 pub fn write_target<'a>(
     ciphers: &'a [RawCipher],
     id: &ItemId,
@@ -117,12 +148,10 @@ pub fn write_target<'a>(
     if !facts.login {
         return Err(WriteRefusal::NotALogin);
     }
-    if facts.blob {
-        return Err(WriteRefusal::UnreadableFormat);
-    }
     Ok(Some(WriteTarget {
         cipher,
         trashed: facts.trashed,
         folder_id: facts.folder_id,
+        format: facts.format,
     }))
 }

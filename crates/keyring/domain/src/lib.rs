@@ -155,6 +155,26 @@ pub enum ItemError {
     InvalidKeyLength,
 }
 
+/// Why one blob cipher was not opened. The messages are fixed and carry no data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum BlobItemError {
+    /// The item key could not be unwrapped.
+    #[error("item key: {0}")]
+    ItemKey(ItemError),
+    /// The wrapped content-encryption key could not be decrypted.
+    #[error("wrapped key: {0}")]
+    WrappedKey(ItemError),
+    /// Not the structure of section 22.6.
+    #[error("malformed blob")]
+    Malformed,
+    /// An algorithm, a content version or an item type `tyr` does not open.
+    #[error("unsupported blob")]
+    Unsupported,
+    /// The header does not fit the key, or authentication or the padding failed.
+    #[error("the blob could not be authenticated")]
+    Rejected,
+}
+
 /// Why an item TOTP code was not computed. The messages are fixed and carry no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum TotpError {
@@ -164,6 +184,12 @@ pub enum TotpError {
     /// The item key could not be unwrapped.
     #[error("item key: {0}")]
     ItemKey(ItemError),
+    /// The blob could not be opened.
+    #[error("{0}")]
+    Blob(BlobItemError),
+    /// The blob stores no TOTP secret.
+    #[error("the item has no TOTP secret")]
+    Absent,
     /// The decrypted secret is not one of the forms of `bitwarden-contracts.md` section 18.
     #[error("unsupported TOTP secret")]
     Unsupported,

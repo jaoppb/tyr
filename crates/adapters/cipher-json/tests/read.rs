@@ -8,8 +8,10 @@ mod sync_fixture;
 use serde_json::{Value, json};
 use sync_fixture as fixture;
 use tyr_cipher_json::JsonCipherReader;
-use tyr_vault::{CipherRead, CipherReader, Derived, NotUnderstood, derive_strict};
-use tyr_vault_domain::{LoginItem, RawCipher};
+use tyr_vault::{
+    CipherFormat, CipherRead, CipherReader, CipherTargets, Derived, NotUnderstood, derive_strict,
+};
+use tyr_vault_domain::{Content, Fields, LoginItem, RawCipher};
 
 /// The ciphers of a `/sync` body, each as the exact text it has in the body.
 fn raw_ciphers(body: &Value) -> Vec<RawCipher> {
@@ -19,6 +21,14 @@ fn raw_ciphers(body: &Value) -> Vec<RawCipher> {
         .iter()
         .map(|cipher| RawCipher::new(cipher.to_string()))
         .collect()
+}
+
+/// The fields of an item of the field format.
+fn held(item: &LoginItem) -> &Fields {
+    match &item.content {
+        Content::Fields(fields) => fields,
+        Content::Blob(_) => panic!("a blob item has no fields"),
+    }
 }
 
 struct Vault {
@@ -187,24 +197,24 @@ fn the_tolerated_shapes_are_kept() {
         vault.items.into_iter().last().unwrap()
     };
     let item = keep(&|c| c["login"] = json!(null));
-    assert!(item.username.is_none() && item.uris.is_empty());
+    assert!(held(&item).username.is_none() && held(&item).uris.is_empty());
     let item = keep(&|c| {
         c.as_object_mut().unwrap().remove("login");
     });
-    assert!(item.password.is_none() && item.uris.is_empty());
+    assert!(held(&item).password.is_none() && held(&item).uris.is_empty());
     let item = keep(&|c| c["login"]["uris"] = json!(null));
-    assert!(item.uris.is_empty() && item.username.is_some());
+    assert!(held(&item).uris.is_empty() && held(&item).username.is_some());
     let item = keep(&|c| c["login"]["uris"][0]["uri"] = json!(null));
-    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
+    assert_eq!(held(&item).uris, [] as [tyr_vault_domain::LoginUri; 0]);
     let item = keep(&|c| c["login"]["uris"] = json!([{"match": null}, {}]));
-    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
+    assert_eq!(held(&item).uris, [] as [tyr_vault_domain::LoginUri; 0]);
     let item = keep(&|c| {
         let object = c.as_object_mut().unwrap();
         for field in ["key", "notes", "folderId", "favorite", "reprompt"] {
             object.remove(field);
         }
     });
-    assert!(item.item_key.is_none() && item.notes.is_none() && item.folder_id.is_none());
+    assert!(item.item_key.is_none() && held(&item).notes.is_none() && item.folder_id.is_none());
 }
 
 #[test]
@@ -230,7 +240,10 @@ fn the_rule_of_a_uri_is_kept_as_the_server_sent_it() {
         }
         cipher["login"]["uris"] = json!([entry]);
         let vault = vault_of(&fixture::with_cipher(&cipher));
-        (vault.dropped, vault.items.into_iter().last().unwrap().uris)
+        (
+            vault.dropped,
+            held(vault.items.last().unwrap()).uris.clone(),
+        )
     };
     for (given, kept) in [
         (None, None),
@@ -296,20 +309,144 @@ fn blob(data: Value) -> Value {
     cipher
 }
 
+const WRAPPED: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+fn container(format_version: &Value, wrapped_cek: &Value, envelope: &Value) -> Value {
+    json!(
+        json!({"format_version": format_version, "wrapped_cek": wrapped_cek, "envelope": envelope})
+            .to_string()
+    )
+}
+
+fn readable() -> Value {
+    container(&json!(1), &json!(WRAPPED), &json!("AAECAw=="))
+}
+
 #[test]
-fn a_blob_cipher_is_counted_on_its_own_and_is_neither_dropped_nor_shown() {
-    let data = json!(r#"{"format_version":1,"wrapped_cek":"2.x","envelope":"AA=="}"#);
-    assert_eq!(read(&blob(data.clone())), CipherRead::Blob);
-    // `login: null` and a null name are normal for it; the same cipher without `data` is dropped.
-    let mut legacy = blob(data.clone());
-    legacy.as_object_mut().unwrap().remove("data");
-    assert_eq!(read(&legacy), CipherRead::Dropped);
-    let body = fixture::with_cipher(&blob(data));
+fn a_readable_blob_is_a_login_item_like_any_other() {
+    for key in [
+        json!(null),
+        fixture::login_item(fixture::ITEM_WITH_KEY_ID)["key"].clone(),
+    ] {
+        let mut cipher = blob(readable());
+        cipher["key"] = key.clone();
+        let CipherRead::Login(item) = read(&cipher) else {
+            panic!("a login item for key {key}")
+        };
+        assert_eq!(item.id.as_str(), "20000000-0000-4000-8000-0000000000b1");
+        assert_eq!(item.item_key.is_some(), !key.is_null());
+        let Content::Blob(sealed) = &item.content else {
+            panic!("blob content")
+        };
+        assert_eq!(sealed.wrapped_cek.to_wire(), WRAPPED);
+        assert_eq!(sealed.envelope, "AAECAw==");
+        assert!(!format!("{item:?}").contains("AAECAw"), "{item:?}");
+
+        cipher["deletedDate"] = json!("2026-01-14T00:00:00Z");
+        assert!(matches!(read(&cipher), CipherRead::Trashed(_)), "{key}");
+    }
+    let body = fixture::with_cipher(&blob(readable()));
     let derived = derive_strict(&raw_ciphers(&body), &JsonCipherReader).unwrap();
     assert_eq!(
         (derived.items.len(), derived.dropped, derived.blobs),
-        (fixture::KEPT_ITEMS, 0, 1)
+        (fixture::KEPT_ITEMS + 1, 0, 0)
     );
+}
+
+#[test]
+fn an_unreadable_blob_is_counted_on_its_own_and_is_neither_dropped_nor_shown() {
+    let type7 = "7.AAAAAAAAAAAAAAAAAAAAAA==";
+    let causes = [
+        (
+            "version 2",
+            container(&json!(2), &json!(WRAPPED), &json!("AA==")),
+        ),
+        (
+            "version text",
+            container(&json!("1"), &json!(WRAPPED), &json!("AA==")),
+        ),
+        (
+            "version 1.0",
+            container(&json!(1.0), &json!(WRAPPED), &json!("AA==")),
+        ),
+        (
+            "cek type 7",
+            container(&json!(1), &json!(type7), &json!("AA==")),
+        ),
+        (
+            "cek not a cipherstring",
+            container(&json!(1), &json!("2.x"), &json!("AA==")),
+        ),
+        (
+            "cek missing",
+            json!(r#"{"format_version":1,"envelope":"AA=="}"#),
+        ),
+        (
+            "envelope not base64",
+            container(&json!(1), &json!(WRAPPED), &json!("A A=")),
+        ),
+        (
+            "envelope unpadded",
+            container(&json!(1), &json!(WRAPPED), &json!("AAE")),
+        ),
+        (
+            "envelope empty",
+            container(&json!(1), &json!(WRAPPED), &json!("")),
+        ),
+        (
+            "envelope number",
+            container(&json!(1), &json!(WRAPPED), &json!(5)),
+        ),
+    ];
+    let mut ciphers: Vec<(String, Value)> = causes
+        .into_iter()
+        .map(|(name, data)| (name.to_owned(), blob(data)))
+        .collect();
+    let mut by_key = blob(readable());
+    by_key["key"] = json!(type7);
+    ciphers.push(("item key type 7".to_owned(), by_key));
+    for (name, mut cipher) in ciphers {
+        assert_eq!(read(&cipher), CipherRead::Blob, "{name}");
+        let body = fixture::with_cipher(&cipher);
+        let derived = derive_strict(&raw_ciphers(&body), &JsonCipherReader).unwrap();
+        assert_eq!(
+            (derived.items.len(), derived.dropped, derived.blobs),
+            (fixture::KEPT_ITEMS, 0, 1),
+            "{name}"
+        );
+        // In the trash it is left alone, as any cipher that cannot be read there.
+        cipher["deletedDate"] = json!("2026-01-14T00:00:00Z");
+        assert_eq!(read(&cipher), CipherRead::Skipped, "{name}");
+    }
+    // A null name with no `data` is a damaged entry, not a blob.
+    let mut legacy = blob(readable());
+    legacy.as_object_mut().unwrap().remove("data");
+    assert_eq!(read(&legacy), CipherRead::Dropped);
+}
+
+#[test]
+fn a_readable_blob_with_a_damaged_head_is_dropped_and_a_wrong_key_type_is_not_understood() {
+    let mut cipher = blob(readable());
+    cipher["revisionDate"] = json!(null);
+    assert_eq!(read(&cipher), CipherRead::Dropped);
+    let mut cipher = blob(readable());
+    cipher["key"] = json!([]);
+    assert_eq!(read(&cipher), CipherRead::NotUnderstood);
+}
+
+#[test]
+fn the_facts_of_a_write_name_the_format() {
+    let facts = |cipher: &Value| {
+        JsonCipherReader
+            .facts(&RawCipher::new(cipher.to_string()))
+            .expect("facts")
+            .format
+    };
+    let legacy = fixture::login_item(fixture::ITEM_WITH_KEY_ID);
+    assert_eq!(facts(&legacy), CipherFormat::Fields);
+    assert_eq!(facts(&blob(readable())), CipherFormat::ReadableBlob);
+    let data = container(&json!(2), &json!(WRAPPED), &json!("AA=="));
+    assert_eq!(facts(&blob(data)), CipherFormat::UnreadableBlob);
 }
 
 #[test]

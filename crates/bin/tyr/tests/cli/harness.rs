@@ -42,8 +42,8 @@ use tyr_keyring_domain::IdleTimeout;
 use tyr_store::{StateDir, StateGuard};
 use tyr_vault::SnapshotStore;
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate, Snapshot, SyncTime,
-    VaultView,
+    Blob, Content, Fields, Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate,
+    Snapshot, SyncTime, VaultView,
 };
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
@@ -581,15 +581,17 @@ pub fn item(
         folder_id: folder.map(|f| FolderId::parse(f).unwrap()),
         revision_date: revision(),
         item_key: keyed.then(|| vector.wrapped_item_key.parse().unwrap()),
-        name: name.parse().unwrap(),
-        notes: Some(field("notes")),
-        username: username.map(|u| u.parse().unwrap()),
-        password: Some(field("password")),
-        totp: Some(field("totp_secret")),
-        uris: vec![LoginUri {
-            uri: field("uri"),
-            match_rule: None,
-        }],
+        content: Content::Fields(Fields {
+            name: name.parse().unwrap(),
+            notes: Some(field("notes")),
+            username: username.map(|u| u.parse().unwrap()),
+            password: Some(field("password")),
+            totp: Some(field("totp_secret")),
+            uris: vec![LoginUri {
+                uri: field("uri"),
+                match_rule: None,
+            }],
+        }),
     }
 }
 
@@ -624,37 +626,56 @@ pub fn vector_snapshot(vector: &VectorAccount) -> VaultView {
     }
 }
 
-/// The cipher object of a login item as a server sends it.
+/// The `data` string of a blob cipher as a client writes it.
+pub fn blob_data(blob: &Blob) -> String {
+    serde_json::json!({
+        "format_version": 1,
+        "wrapped_cek": blob.wrapped_cek.to_wire(),
+        "envelope": blob.envelope,
+    })
+    .to_string()
+}
+
+/// The cipher object of a login item as a server sends it: a blob item has its `data` and a null
+/// name and login (`bitwarden-contracts.md` section 22.3).
 pub fn raw_login(item: &LoginItem, trashed: bool) -> RawCipher {
     let wire = |cipher: &Option<tyr_cipherstring::CipherString>| {
         cipher.as_ref().map(tyr_cipherstring::CipherString::to_wire)
     };
-    let uris: Vec<serde_json::Value> = item
-        .uris
-        .iter()
-        .map(|uri| serde_json::json!({"uri": uri.uri.to_wire(), "match": uri.match_rule}))
-        .collect();
-    RawCipher::new(
-        serde_json::json!({
-            "object": "cipherDetails",
-            "id": item.id.as_str(),
-            "type": 1,
-            "organizationId": null,
-            "folderId": item.folder_id.as_ref().map(tyr_vault_domain::FolderId::as_str),
-            "deletedDate": trashed.then_some("2026-01-14T00:00:00Z"),
-            "revisionDate": item.revision_date.as_str(),
-            "key": wire(&item.item_key),
-            "name": item.name.to_wire(),
-            "notes": wire(&item.notes),
-            "login": {
-                "username": wire(&item.username),
-                "password": wire(&item.password),
-                "totp": wire(&item.totp),
+    let mut object = serde_json::json!({
+        "object": "cipherDetails",
+        "id": item.id.as_str(),
+        "type": 1,
+        "organizationId": null,
+        "folderId": item.folder_id.as_ref().map(tyr_vault_domain::FolderId::as_str),
+        "deletedDate": trashed.then_some("2026-01-14T00:00:00Z"),
+        "revisionDate": item.revision_date.as_str(),
+        "key": wire(&item.item_key),
+    });
+    match &item.content {
+        Content::Fields(held) => {
+            let uris: Vec<serde_json::Value> = held
+                .uris
+                .iter()
+                .map(|uri| serde_json::json!({"uri": uri.uri.to_wire(), "match": uri.match_rule}))
+                .collect();
+            object["name"] = held.name.to_wire().into();
+            object["notes"] = wire(&held.notes).into();
+            object["login"] = serde_json::json!({
+                "username": wire(&held.username),
+                "password": wire(&held.password),
+                "totp": wire(&held.totp),
                 "uris": uris,
-            },
-        })
-        .to_string(),
-    )
+            });
+        }
+        Content::Blob(blob) => {
+            object["name"] = serde_json::Value::Null;
+            object["notes"] = serde_json::Value::Null;
+            object["login"] = serde_json::Value::Null;
+            object["data"] = blob_data(blob).into();
+        }
+    }
+    RawCipher::new(object.to_string())
 }
 
 /// The plaintext of the vector's item field `wanted`.
@@ -916,4 +937,48 @@ pub fn released_during<T: Send + 'static>(
     assert!(!handle.is_finished(), "it did not wait for the lock");
     drop(guard);
     handle.join().unwrap()
+}
+
+/// The fields of an item of the field format, for the tests that damage or remove one.
+pub trait Held {
+    fn held_mut(&mut self) -> &mut Fields;
+}
+
+impl Held for LoginItem {
+    fn held_mut(&mut self) -> &mut Fields {
+        match &mut self.content {
+            Content::Fields(fields) => fields,
+            Content::Blob(_) => panic!("a blob item has no fields"),
+        }
+    }
+}
+
+const VECTORS: &str =
+    include_str!("../../../../../docs/architecture/bitwarden-contracts/vectors.json");
+
+/// The `blob_cases` entry `name` of `vectors.json`: made under a vector account's keys.
+pub fn blob_case(name: &str) -> serde_json::Value {
+    let file: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+    file["blob_cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap_or_else(|| panic!("no blob case {name}"))
+        .clone()
+}
+
+/// The login item with the id `id` whose content is the blob of the case `name`.
+pub fn blob_item(id: &str, name: &str, folder: Option<&str>) -> LoginItem {
+    let inputs = blob_case(name)["inputs"].clone();
+    LoginItem {
+        id: ItemId::parse(id).unwrap(),
+        folder_id: folder.map(|f| FolderId::parse(f).unwrap()),
+        revision_date: revision(),
+        item_key: inputs["item_key"].as_str().map(|key| key.parse().unwrap()),
+        content: Content::Blob(Blob {
+            wrapped_cek: inputs["wrapped_cek"].as_str().unwrap().parse().unwrap(),
+            envelope: inputs["envelope"].as_str().unwrap().to_owned(),
+        }),
+    }
 }

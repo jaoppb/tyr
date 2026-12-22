@@ -6,7 +6,7 @@ use tyr_cipherstring::CipherString;
 use tyr_vault::{DecryptError, Field, GetError, Selection, Selector, Want, get_item, select_item};
 use tyr_vault_domain::VaultView;
 
-use support::{Fake, World, snapshot, uuid};
+use support::{Fake, Held, World, snapshot, uuid};
 
 fn select<'a>(snap: &'a VaultView, w: &World, n: usize) -> Selection<'a> {
     let mut fake = Fake::new(w);
@@ -38,7 +38,7 @@ fn world() -> (World, VaultView) {
     let mut w = World::default();
     let f = w.folder(1, "Work");
     let mut item = w.item(1, "alpha", Some("alice"), Some(&f));
-    item.uris.push(w.uri(b"uri-1-2", None));
+    item.held_mut().uris.push(w.uri(b"uri-1-2", None));
     (w, snapshot(vec![f], vec![item]))
 }
 
@@ -51,29 +51,32 @@ fn each_mode_sends_exactly_its_group_under_the_item_key() {
         (
             Want::Human,
             vec![
-                wire(&item.uris[0].uri),
-                wire(&item.uris[1].uri),
-                wire(item.notes.as_ref().unwrap()),
+                wire(&item.held().uris[0].uri),
+                wire(&item.held().uris[1].uri),
+                wire(item.held().notes.as_ref().unwrap()),
             ],
         ),
         (
             Want::Json,
             vec![
-                wire(item.password.as_ref().unwrap()),
-                wire(&item.uris[0].uri),
-                wire(&item.uris[1].uri),
-                wire(item.notes.as_ref().unwrap()),
+                wire(item.held().password.as_ref().unwrap()),
+                wire(&item.held().uris[0].uri),
+                wire(&item.held().uris[1].uri),
+                wire(item.held().notes.as_ref().unwrap()),
             ],
         ),
         (
             Want::Field(Field::Password),
-            vec![wire(item.password.as_ref().unwrap())],
+            vec![wire(item.held().password.as_ref().unwrap())],
         ),
         (
             Want::Field(Field::Notes),
-            vec![wire(item.notes.as_ref().unwrap())],
+            vec![wire(item.held().notes.as_ref().unwrap())],
         ),
-        (Want::Field(Field::Uri), vec![wire(&item.uris[0].uri)]),
+        (
+            Want::Field(Field::Uri),
+            vec![wire(&item.held().uris[0].uri)],
+        ),
     ];
     for (want, expected) in cases {
         let mut fake = Fake::new(&w);
@@ -84,7 +87,7 @@ fn each_mode_sends_exactly_its_group_under_the_item_key() {
             item.item_key.as_ref().map(CipherString::to_wire)
         );
         // Never the TOTP secret.
-        assert!(!sent(&fake).contains(&wire(item.totp.as_ref().unwrap())));
+        assert!(!sent(&fake).contains(&wire(item.held().totp.as_ref().unwrap())));
     }
 }
 
@@ -149,10 +152,10 @@ fn no_request_is_sent_for_the_fields_of_the_selection() {
 fn a_mode_with_nothing_to_decrypt_sends_no_request() {
     let mut w = World::default();
     let mut item = w.item(1, "bare", None, None);
-    item.password = None;
-    item.notes = None;
-    item.uris.clear();
-    item.totp = None;
+    item.held_mut().password = None;
+    item.held_mut().notes = None;
+    item.held_mut().uris.clear();
+    item.held_mut().totp = None;
     let snap = snapshot(vec![], vec![item]);
     let sel = select(&snap, &w, 1);
     for want in [Want::Human, Want::Json] {
@@ -168,9 +171,9 @@ fn a_mode_with_nothing_to_decrypt_sends_no_request() {
 fn every_absent_case_is_decided_before_any_request() {
     let mut w = World::default();
     let mut bare = w.item(1, "bare", None, None);
-    bare.password = None;
-    bare.notes = None;
-    bare.uris.clear();
+    bare.held_mut().password = None;
+    bare.held_mut().notes = None;
+    bare.held_mut().uris.clear();
     // Folder known by ID but missing from the cache.
     let mut orphan = w.item(2, "orphan", Some("o"), None);
     orphan.folder_id = Some(tyr_vault_domain::FolderId::parse(&uuid('f', 9)).unwrap());
@@ -203,7 +206,7 @@ fn a_damaged_or_non_utf8_field_fails_the_whole_read() {
     for make_bad in [true, false] {
         let mut w = World::default();
         let mut item = w.item(1, "alpha", None, None);
-        item.password = Some(if make_bad {
+        item.held_mut().password = Some(if make_bad {
             w.broken()
         } else {
             w.text(&[0xff, 0xfe])
@@ -227,7 +230,7 @@ fn a_damaged_or_non_utf8_field_fails_the_whole_read() {
 fn a_damaged_note_or_uri_fails_the_human_view() {
     let mut w = World::default();
     let mut item = w.item(1, "alpha", None, None);
-    item.notes = Some(w.broken());
+    item.held_mut().notes = Some(w.broken());
     let snap = snapshot(vec![], vec![item]);
     let sel = select(&snap, &w, 1);
     let mut fake = Fake::new(&w);

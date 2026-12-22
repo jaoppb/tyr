@@ -21,7 +21,7 @@ use tyr_vault::{
     Change, CipherEditor, CipherIds, FolderError, ItemEdit, NewUri, SelectedWriteError,
     SnapshotStore, edit_item, load_view, select_folder, write_target,
 };
-use tyr_vault_domain::{ItemId, LoginItem, SyncTime, VaultView};
+use tyr_vault_domain::{Content, ItemId, LoginItem, SyncTime, VaultView};
 
 use crate::error::{
     CliError, from_edit_error, from_folder_error, from_load_error, from_lock_error, from_refusal,
@@ -76,6 +76,7 @@ fn resolve(
         None => None,
     };
     let items = if let Some(found) = &found {
+        found.require_editable().map_err(from_refusal)?;
         found.require_untrashed().map_err(from_refusal)?;
         if JsonCipherReader.has_unsupported_encryption(found.cipher) {
             return Err(CliError::unsupported_encryption());
@@ -107,12 +108,21 @@ fn resolve(
         trashed: Vec::new(),
     };
     match select(&candidates, agent, target.clone(), globals, stderr) {
+        // A blob cipher is read and listed like any login, and never written (`cli-surface.md`
+        // section 3.18).
+        Ok(selection) if matches!(selection.item.content, Content::Blob(_)) => {
+            Err(CliError::read_only_format())
+        }
         Ok(selection) => Ok(selection.item.clone()),
         Err(error) if found.is_none() && id.is_some() && error == CliError::no_match() => {
             Err(CliError::no_match_unsynced())
         }
         Err(error) => Err(error),
     }
+}
+
+const fn has_password(item: &LoginItem) -> bool {
+    matches!(&item.content, Content::Fields(held) if held.password.is_some())
 }
 
 /// A secret the edit sets, as the source to ask.
@@ -223,7 +233,7 @@ pub fn item_edit(
             .map_err(|error| from_selected_write_error(SelectedWriteError::Select(error)))?;
     }
     let sets_password = matches!(input.password, Change::Set(_));
-    if sets_password && item.password.is_some() && !agent.supports_encrypt_compare() {
+    if sets_password && has_password(&item) && !agent.supports_encrypt_compare() {
         return Err(CliError::agent_version_mismatch());
     }
     let edit = ask(input, globals)?;

@@ -14,6 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   contain its characters in order; such a match is only used once chosen. Neither opens under
   `--json` or `--no-prompt`, and neither reaches a write command. `config get` and `config list`
   print the two new keys as booleans.
+- `tyr` reads a cipher stored as one encrypted blob (AES-256-GCM, COSE and CBOR): it is listed,
+  searched and read like any login (`item list`, `item get`, `item totp`, URL selection), and can
+  be trashed, restored and purged. `item edit` refuses it with the new error code
+  `read_only_format` (exit `19`); `tyr` never writes a blob. A blob `tyr` cannot read keeps the
+  `vault sync` warning. The agent opens blobs under the new `blob` capability and never returns a
+  TOTP secret. No official client writes a blob on an account `tyr` can unlock today: the SDK writes
+  them for accounts of the newer key format (V2), which `tyr` does not unlock yet (#121).
 - `tyr item delete <ITEM>` moves a login item to the trash, and with `--permanent` deletes it for
   good (by ID or exact name only, never a URL); `tyr item restore <ID>` moves it back. By ID
   neither needs the agent or an unlocked vault. Organization items, items that are not logins and

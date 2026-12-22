@@ -12,7 +12,7 @@ use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    ITEM_A_ID, OnDecrypt, OnTotp, StateHome, assert_error, assert_valid, error_of, example,
+    Held, ITEM_A_ID, OnDecrypt, OnTotp, StateHome, assert_error, assert_valid, error_of, example,
     fake_agent, fake_agent_scripted, item, json_of, no_socket, plain, scratch, stderr_lines,
     tyr_stdin, vector_snapshot,
 };
@@ -53,7 +53,7 @@ fn snapshot_with(account: &Account) -> VaultView {
         (ITEM_E_ID, None),
     ] {
         let mut extra = item(id, account, &name, None, None, true);
-        extra.totp = secret.map(|s| s.parse().unwrap());
+        extra.held_mut().totp = secret.map(|s| s.parse().unwrap());
         snapshot.items.push(extra);
     }
     snapshot

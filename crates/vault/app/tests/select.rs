@@ -6,7 +6,7 @@ use tyr_vault::ItemFilter;
 use tyr_vault::{DecryptError, SelectError, Selector, find_candidates, list_items, select_item};
 use tyr_vault_domain::{ItemId, VaultView};
 
-use support::{Fake, World, item_id, snapshot, uuid};
+use support::{Fake, Held, World, item_id, snapshot, uuid};
 
 fn sel(item: &str) -> Selector {
     Selector {
@@ -170,7 +170,7 @@ fn skipped_entries_are_counted_in_every_outcome() {
     let mut w = World::default();
     let bad_folder = w.broken_folder(1);
     let mut bad_item = w.item(1, "x", None, None);
-    bad_item.name = w.broken();
+    bad_item.held_mut().name = w.broken();
     let good = w.item(2, "good", None, Some(&bad_folder));
     let twin = w.item(3, "good", None, None);
     let snap = snapshot(vec![bad_folder], vec![bad_item, good, twin]);
@@ -205,7 +205,7 @@ fn skipped_entries_are_counted_in_every_outcome() {
 fn an_id_of_a_skipped_item_is_item_undecryptable_with_no_fallback_to_a_name() {
     let mut w = World::default();
     let mut bad = w.item(1, "x", None, None);
-    bad.name = w.broken();
+    bad.held_mut().name = w.broken();
     // Another item is named with the skipped item's ID: no fallback.
     let namesake = w.item(2, &uuid('1', 1), None, None);
     let snap = snapshot(vec![], vec![bad, namesake]);
@@ -229,7 +229,7 @@ fn a_damaged_item_key_skips_the_item() {
 fn nothing_usable_is_undecryptable() {
     let mut w = World::default();
     let mut only = w.item(1, "x", None, None);
-    only.name = w.broken();
+    only.held_mut().name = w.broken();
     let snap = snapshot(vec![], vec![only]);
     assert!(matches!(
         chosen(&snap, &w, &sel("x")),
@@ -273,13 +273,13 @@ fn the_groups_sent_are_those_of_item_list_and_never_a_secret() {
 
     let sent: Vec<&String> = selecting.calls[0].iter().flat_map(|(_, f)| f).collect();
     for item in [&a, &b] {
-        for secret in [&item.password, &item.totp, &item.notes]
+        for secret in [&item.held().password, &item.held().totp, &item.held().notes]
             .into_iter()
             .flatten()
         {
             assert!(!sent.contains(&&secret.to_wire()));
         }
-        for uri in &item.uris {
+        for uri in &item.held().uris {
             assert!(!sent.contains(&&uri.uri.to_wire()));
         }
     }
@@ -313,14 +313,14 @@ fn url_sel(item: &str) -> Selector {
 fn url_world() -> (World, VaultView) {
     let mut w = World::default();
     let mut alpha = w.item(1, "alpha", Some("alice"), None);
-    alpha.uris = vec![w.uri(b"https://a.example/x", None)];
+    alpha.held_mut().uris = vec![w.uri(b"https://a.example/x", None)];
     let mut beta = w.item(2, "beta", Some("bob"), None);
-    beta.uris = vec![
+    beta.held_mut().uris = vec![
         w.uri(b"https://other.example", None),
         w.uri(b"https://a.example/x", Some(3)),
     ];
     let mut gamma = w.item(3, "gamma", None, None);
-    gamma.uris = vec![w.uri(b"https://c.example", None)];
+    gamma.held_mut().uris = vec![w.uri(b"https://c.example", None)];
     let named = w.item(4, "https://named.example", None, None);
     let snap = snapshot(vec![], vec![alpha, beta, gamma, named]);
     (w, snap)
@@ -441,7 +441,7 @@ fn unreadable_uris_are_counted_and_do_not_match() {
     let mut w = World::default();
     let mut a = w.item(1, "alpha", None, None);
     let broken = w.broken();
-    a.uris = vec![
+    a.held_mut().uris = vec![
         tyr_vault_domain::LoginUri {
             uri: broken,
             match_rule: None,

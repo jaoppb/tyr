@@ -3,10 +3,12 @@
 mod support;
 
 use tyr_cipherstring::CipherString;
-use tyr_vault::{CodeError, CodeSource, Selector, TotpCode, TotpError, item_totp, select_item};
+use tyr_vault::{
+    CodeError, CodeSource, Selector, TotpCode, TotpError, TotpSecret, item_totp, select_item,
+};
 use tyr_vault_domain::Plaintext;
 
-use support::{Fake, World, snapshot, uuid};
+use support::{Fake, Held, World, snapshot, uuid};
 
 struct Source {
     calls: Vec<(Option<String>, String)>,
@@ -17,10 +19,14 @@ impl CodeSource for Source {
     fn totp(
         &mut self,
         item_key: Option<&CipherString>,
-        secret: &CipherString,
+        secret: TotpSecret<'_>,
     ) -> Result<TotpCode, CodeError> {
+        let secret = match secret {
+            TotpSecret::Field(secret) => secret.to_wire(),
+            TotpSecret::Blob(blob) => blob.envelope.clone(),
+        };
         self.calls
-            .push((item_key.map(CipherString::to_wire), secret.to_wire()));
+            .push((item_key.map(CipherString::to_wire), secret));
         self.answer
             .clone()
             .map(|(code, period, remaining_secs)| TotpCode {
@@ -59,11 +65,11 @@ fn the_port_gets_the_totp_cipherstring_and_the_item_key() {
         source.calls,
         [(
             item.item_key.as_ref().map(CipherString::to_wire),
-            item.totp.as_ref().unwrap().to_wire()
+            item.held().totp.as_ref().unwrap().to_wire()
         )]
     );
     // Selecting decrypted no secret.
-    let secret = item.totp.as_ref().unwrap().to_wire();
+    let secret = item.held().totp.as_ref().unwrap().to_wire();
     assert!(
         !fake.calls[0]
             .iter()
@@ -76,7 +82,7 @@ fn the_port_gets_the_totp_cipherstring_and_the_item_key() {
 fn an_item_without_a_totp_is_absent_and_the_port_is_not_called() {
     let mut w = World::default();
     let mut item = w.item(1, "alpha", None, None);
-    item.totp = None;
+    item.held_mut().totp = None;
     let snap = snapshot(vec![], vec![item]);
     let mut fake = Fake::new(&w);
     let sel = select_item(&snap, &mut fake, &selector(1)).unwrap();

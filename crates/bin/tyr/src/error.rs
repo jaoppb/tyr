@@ -92,6 +92,8 @@ pub enum ErrorCode {
     NotALogin,
     /// A write refused before any request: the item's format cannot be read.
     UnreadableFormat,
+    /// An edit refused before any request: the item's format is read but not written.
+    ReadOnlyFormat,
     /// A write refused before any request: the item is in the trash.
     ItemTrashed,
     /// A write refused before any request: the item is not in the trash.
@@ -112,7 +114,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -143,6 +145,7 @@ impl ErrorCode {
         Self::OrganizationItem,
         Self::NotALogin,
         Self::UnreadableFormat,
+        Self::ReadOnlyFormat,
         Self::ItemTrashed,
         Self::ItemNotTrashed,
         Self::UnsupportedEncryption,
@@ -179,6 +182,7 @@ impl ErrorCode {
             Self::OrganizationItem
             | Self::NotALogin
             | Self::UnreadableFormat
+            | Self::ReadOnlyFormat
             | Self::ItemTrashed
             | Self::ItemNotTrashed
             | Self::UnsupportedEncryption
@@ -371,6 +375,8 @@ fixed! {
     not_a_login => NotALogin, "the item is not a login and tyr changes logins only. Use another client.";
     /// A write on an item stored in a format `tyr` cannot read.
     unreadable_format => UnreadableFormat, "the item is stored in a format tyr cannot read yet and tyr changes only what it can read. Use another client.";
+    /// An edit of an item stored in a format `tyr` reads and does not write.
+    read_only_format => ReadOnlyFormat, "the item is stored in a format tyr reads but does not write yet. Use another client to change it.";
     /// A write that wants the item out of the trash.
     item_trashed => ItemTrashed, "the item is in the trash. Run: tyr item restore <ID>, or delete it for good with: tyr item delete <ID> --permanent";
     /// A write that wants the item in the trash.
@@ -622,6 +628,7 @@ pub fn from_refusal(refusal: WriteRefusal) -> CliError {
         WriteRefusal::OrganizationItem => CliError::organization_item(),
         WriteRefusal::NotALogin => CliError::not_a_login(),
         WriteRefusal::UnreadableFormat => CliError::unreadable_format(),
+        WriteRefusal::ReadOnlyFormat => CliError::read_only_format(),
         WriteRefusal::ItemTrashed => CliError::item_trashed(),
         WriteRefusal::ItemNotTrashed => CliError::item_not_trashed(),
     }

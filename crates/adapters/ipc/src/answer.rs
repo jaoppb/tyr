@@ -123,6 +123,55 @@ pub struct MatchUriOk {
     pub groups: Vec<MatchAnswer>,
 }
 
+/// One URI of an opened blob.
+pub struct BlobUri {
+    /// The URI. PRIVATE.
+    pub uri: SecretBytes,
+    /// The match rule as stored.
+    pub rule: Option<i64>,
+}
+
+/// An opened blob. The values are PRIVATE or SECRET: no `Debug`. It never has the TOTP secret.
+pub struct BlobContent {
+    /// The name.
+    pub name: SecretBytes,
+    /// The username.
+    pub username: Option<SecretBytes>,
+    /// Whether it stores a password.
+    pub has_password: bool,
+    /// Whether it stores a TOTP secret.
+    pub has_totp: bool,
+    /// The password, when asked and stored.
+    pub password: Option<SecretBytes>,
+    /// The URIs, when asked.
+    pub uris: Option<Vec<BlobUri>>,
+    /// The notes, when asked and stored.
+    pub notes: Option<SecretBytes>,
+}
+
+/// One result of an `open-blob` answer.
+pub enum BlobAnswer {
+    /// The content.
+    Content(Box<BlobContent>),
+    /// The blob was not opened.
+    Error(ErrorBody),
+}
+
+impl fmt::Debug for BlobAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Content(_) => f.write_str("Content"),
+            Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
+        }
+    }
+}
+
+/// The `ok` payload of `open-blob`: one answer per request item, in order.
+pub struct OpenBlobOk {
+    /// The answers.
+    pub items: Vec<BlobAnswer>,
+}
+
 /// One result of an `encrypt` answer.
 #[derive(Clone, PartialEq, Eq)]
 pub enum CipherAnswer {
@@ -199,6 +248,8 @@ pub enum Payload {
     Totp(TotpOk),
     /// The `match-uri` answer.
     MatchUri(MatchUriOk),
+    /// The `open-blob` answer.
+    OpenBlob(OpenBlobOk),
     /// The `encrypt` answer.
     Encrypt(EncryptOk),
 }
@@ -213,6 +264,7 @@ impl fmt::Debug for Payload {
             Self::Decrypt(_) => "Decrypt",
             Self::Totp(_) => "Totp",
             Self::MatchUri(_) => "MatchUri",
+            Self::OpenBlob(_) => "OpenBlob",
             Self::Encrypt(_) => "Encrypt",
         })
     }
@@ -307,6 +359,68 @@ fn write_encrypt_ok<W: Write>(writer: &mut W, answer: &EncryptOk) -> io::Result<
     writer.write_all(b"]}")
 }
 
+fn push_string(line: &mut LineBuffer, key: &str, value: &SecretBytes) -> io::Result<()> {
+    write!(line, "\"{key}\":\"")?;
+    line.push_base64(value.expose_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    line.write_all(b"\"")
+}
+
+fn write_blob_content(line: &mut LineBuffer, content: &BlobContent) -> io::Result<()> {
+    line.write_all(b"{")?;
+    push_string(line, "name", &content.name)?;
+    if let Some(username) = &content.username {
+        line.write_all(b",")?;
+        push_string(line, "username", username)?;
+    }
+    write!(
+        line,
+        ",\"has_password\":{},\"has_totp\":{}",
+        content.has_password, content.has_totp
+    )?;
+    if let Some(password) = &content.password {
+        line.write_all(b",")?;
+        push_string(line, "password", password)?;
+    }
+    if let Some(uris) = &content.uris {
+        line.write_all(b",\"uris\":[")?;
+        for (index, uri) in uris.iter().enumerate() {
+            if index > 0 {
+                line.write_all(b",")?;
+            }
+            line.write_all(b"{")?;
+            push_string(line, "uri", &uri.uri)?;
+            line.write_all(b",\"match\":")?;
+            json(line, &uri.rule)?;
+            line.write_all(b"}")?;
+        }
+        line.write_all(b"]")?;
+    }
+    if let Some(notes) = &content.notes {
+        line.write_all(b",")?;
+        push_string(line, "notes", notes)?;
+    }
+    line.write_all(b"}")
+}
+
+fn write_open_blob_ok(line: &mut LineBuffer, answer: &OpenBlobOk) -> io::Result<()> {
+    line.write_all(b"{\"items\":[")?;
+    for (index, item) in answer.items.iter().enumerate() {
+        if index > 0 {
+            line.write_all(b",")?;
+        }
+        match item {
+            BlobAnswer::Content(content) => write_blob_content(line, content)?,
+            BlobAnswer::Error(body) => {
+                line.write_all(b"{\"error\":")?;
+                json(line, body)?;
+                line.write_all(b"}")?;
+            }
+        }
+    }
+    line.write_all(b"]}")
+}
+
 fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
     match payload {
         Payload::Empty => line.write_all(b"{}"),
@@ -318,6 +432,7 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
             line.write_all(b"\"}")
         }
         Payload::MatchUri(answer) => json(line, answer),
+        Payload::OpenBlob(answer) => write_open_blob_ok(line, answer),
         Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
         Payload::Totp(totp) => {
             // The code is digits or characters of the Steam alphabet: no JSON escaping needed.
@@ -498,6 +613,8 @@ pub enum Expect {
     Totp,
     /// The `match-uri` answer.
     MatchUri,
+    /// The `open-blob` answer.
+    OpenBlob,
     /// The `encrypt` answer.
     Encrypt,
 }
@@ -612,6 +729,78 @@ fn decode_decrypt(wire: DecryptWire<'_>) -> Result<DecryptOk, MalformedResponse>
     Ok(DecryptOk { groups })
 }
 
+#[derive(Deserialize)]
+struct BlobUriWire<'a> {
+    #[serde(borrow)]
+    uri: &'a str,
+    #[serde(rename = "match")]
+    rule: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct BlobAnswerWire<'a> {
+    #[serde(borrow)]
+    name: Option<&'a str>,
+    #[serde(borrow)]
+    username: Option<&'a str>,
+    has_password: Option<bool>,
+    has_totp: Option<bool>,
+    #[serde(borrow)]
+    password: Option<&'a str>,
+    #[serde(borrow)]
+    uris: Option<Vec<BlobUriWire<'a>>>,
+    #[serde(borrow)]
+    notes: Option<&'a str>,
+    error: Option<ErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct OpenBlobWire<'a> {
+    #[serde(borrow)]
+    items: Vec<BlobAnswerWire<'a>>,
+}
+
+fn secret_text(text: &str) -> Result<SecretBytes, MalformedResponse> {
+    decode_secret(text).ok_or(MalformedResponse)
+}
+
+fn decode_blob_content(wire: BlobAnswerWire<'_>) -> Result<BlobAnswer, MalformedResponse> {
+    if let Some(error) = wire.error {
+        return if wire.name.is_none() {
+            Ok(BlobAnswer::Error(error))
+        } else {
+            Err(MalformedResponse)
+        };
+    }
+    let (Some(name), Some(has_password), Some(has_totp)) =
+        (wire.name, wire.has_password, wire.has_totp)
+    else {
+        return Err(MalformedResponse);
+    };
+    let uris = wire
+        .uris
+        .map(|uris| {
+            uris.into_iter()
+                .map(|uri| {
+                    Ok(BlobUri {
+                        uri: secret_text(uri.uri)?,
+                        rule: uri.rule,
+                    })
+                })
+                .collect::<Result<_, _>>()
+        })
+        .transpose()?;
+    Ok(BlobAnswer::Content(Box::new(BlobContent {
+        name: secret_text(name)?,
+        username: wire.username.map(secret_text).transpose()?,
+        has_password,
+        has_totp,
+        password: wire.password.map(secret_text).transpose()?,
+        uris,
+        notes: wire.notes.map(secret_text).transpose()?,
+    })))
+}
+
 /// Parse one response line (without its newline). `expect` names the payload of an `ok` answer;
 /// an `error` answer is read whatever the request was.
 ///
@@ -635,6 +824,16 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
             Expect::MatchUri => Payload::MatchUri(payload(line)?),
+            Expect::OpenBlob => {
+                let wire: OpenBlobWire<'_> = payload(line)?;
+                Payload::OpenBlob(OpenBlobOk {
+                    items: wire
+                        .items
+                        .into_iter()
+                        .map(decode_blob_content)
+                        .collect::<Result<_, _>>()?,
+                })
+            }
             Expect::Encrypt => Payload::Encrypt(decode_encrypt(payload(line)?)?),
             Expect::Totp => {
                 let wire: TotpWire<'_> = payload(line)?;
@@ -911,6 +1110,64 @@ mod tests {
             br#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":-1}]}}"#,
         ] {
             assert!(decode_response(bad, Expect::MatchUri).is_err());
+        }
+    }
+
+    fn content(name: Vec<u8>) -> BlobContent {
+        BlobContent {
+            name: SecretBytes::new(name),
+            username: None,
+            has_password: true,
+            has_totp: false,
+            password: Some(SecretBytes::new(b"pw".to_vec())),
+            uris: Some(vec![BlobUri {
+                uri: SecretBytes::new(b"u".to_vec()),
+                rule: Some(3),
+            }]),
+            notes: None,
+        }
+    }
+
+    fn open_blob(items: Vec<BlobAnswer>) -> Response {
+        Response::ok(Some(Id::Int(9)), Payload::OpenBlob(OpenBlobOk { items }))
+    }
+
+    #[test]
+    fn the_open_blob_answer_round_trips_and_is_bounded() {
+        let response = open_blob(vec![
+            BlobAnswer::Content(Box::new(content(b"n".to_vec()))),
+            BlobAnswer::Error(ErrorBody {
+                code: ErrorCode::Unsupported,
+                message: "unsupported blob".into(),
+            }),
+        ]);
+        let line = encode_response(&response).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":9,"ok":{"items":[{"name":"bg==","has_password":true,"has_totp":false,"password":"cHc=","uris":[{"uri":"dQ==","match":3}]},{"error":{"code":"unsupported","message":"unsupported blob"}}]}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::OpenBlob).unwrap();
+        let Outcome::Ok(Payload::OpenBlob(back)) = decoded.outcome else {
+            panic!("not an open-blob answer")
+        };
+        let BlobAnswer::Content(first) = &back.items[0] else {
+            panic!("content")
+        };
+        assert_eq!(first.name.expose_bytes(), b"n");
+        assert_eq!(first.uris.as_ref().unwrap()[0].rule, Some(3));
+        assert!(matches!(back.items[1], BlobAnswer::Error(_)));
+
+        let huge = open_blob(vec![BlobAnswer::Content(Box::new(content(vec![
+            0;
+            crate::MAX_LINE_BYTES
+        ])))]);
+        assert_eq!(encode_response(&huge).err(), Some(LineTooLong));
+        for bad in [
+            &br#"{"id":9,"ok":{"items":[{}]}}"#[..],
+            br#"{"id":9,"ok":{"items":[{"name":"bg==","has_password":true}]}}"#,
+            br#"{"id":9,"ok":{"items":[{"name":"!","has_password":true,"has_totp":true}]}}"#,
+        ] {
+            assert!(decode_response(bad, Expect::OpenBlob).is_err());
         }
     }
 }

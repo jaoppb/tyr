@@ -5,7 +5,7 @@ use core::fmt;
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::LoginItem;
+use tyr_vault_domain::{Blob, Content, LoginItem};
 
 use crate::list::{ListError, Row};
 
@@ -46,6 +46,8 @@ pub struct UriGroup<'a> {
     pub item_key: Option<&'a CipherString>,
     /// Each encrypted URI with its rule number (`None`: the default rule).
     pub uris: Vec<(&'a CipherString, Option<u8>)>,
+    /// A blob item instead: its URIs are inside, and `uris` is empty.
+    pub blob: Option<&'a Blob>,
 }
 
 /// What the agent answers for one item.
@@ -111,19 +113,30 @@ impl fmt::Debug for UriTarget {
     }
 }
 
-fn group(item: &LoginItem) -> UriGroup<'_> {
-    UriGroup {
-        item_key: item.item_key.as_ref(),
-        uris: item
-            .uris
-            .iter()
-            .map(|uri| (&uri.uri, uri.match_rule))
-            .collect(),
+/// The group of an item; `None` for an item that is known to have no URI. What a blob holds is
+/// only known once opened, so a blob item is always asked.
+fn group(item: &LoginItem) -> Option<UriGroup<'_>> {
+    let item_key = item.item_key.as_ref();
+    match &item.content {
+        Content::Fields(held) => (!held.uris.is_empty()).then(|| UriGroup {
+            item_key,
+            uris: held
+                .uris
+                .iter()
+                .map(|uri| (&uri.uri, uri.match_rule))
+                .collect(),
+            blob: None,
+        }),
+        Content::Blob(blob) => Some(UriGroup {
+            item_key,
+            uris: Vec::new(),
+            blob: Some(blob),
+        }),
     }
 }
 
 /// Keep the rows with a URI that matches `target`. Returns them and the count of URIs that could
-/// not be checked. Items with no URI are not sent. An empty target matches nothing and sends
+/// not be checked (a blob that cannot be opened counts as one). Items with no URI are not sent. An empty target matches nothing and sends
 /// nothing.
 ///
 /// # Errors
@@ -137,14 +150,13 @@ pub fn retain_matching<'r, 'a>(
     if target.url.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let with_uris: Vec<&Row<'_>> = rows
+    let (with_uris, groups): (Vec<&Row<'_>>, Vec<UriGroup<'_>>) = rows
         .into_iter()
-        .filter(|row| !row.item.uris.is_empty())
-        .collect();
+        .filter_map(|row| group(row.item).map(|group| (row, group)))
+        .unzip();
     if with_uris.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let groups: Vec<UriGroup<'_>> = with_uris.iter().map(|row| group(row.item)).collect();
     let answers = matcher.match_uris(&target.url, target.default_match, &groups)?;
     if answers.len() != groups.len() {
         return Err(ListError::Failed);

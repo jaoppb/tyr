@@ -332,7 +332,7 @@
                 "ambiguous_match", "prompt_required", "agent_unavailable",
                 "agent_version_mismatch", "field_absent", "rate_limited", "cancelled", "not_synced",
                 "totp_unsupported", "config_unsafe", "config_invalid", "pinentry_unsafe", "pinentry_failed",
-                "state_busy", "organization_item", "not_a_login", "unreadable_format", "item_trashed",
+                "state_busy", "organization_item", "not_a_login", "unreadable_format", "read_only_format", "item_trashed",
                 "item_not_trashed", "unsupported_encryption", "folder_exists", "write_rejected",
                 "outcome_unknown", "client_version_refused", "state_unsafe", "state_unreadable"
               ]
@@ -366,7 +366,7 @@
             { "properties": { "code": { "enum": ["config_unsafe", "config_invalid"] }, "exit_code": { "const": 16 } } },
             { "properties": { "code": { "enum": ["pinentry_unsafe", "pinentry_failed"] }, "exit_code": { "const": 17 } } },
             { "properties": { "code": { "const": "state_busy" }, "exit_code": { "const": 18 } } },
-            { "properties": { "code": { "enum": ["organization_item", "not_a_login", "unreadable_format", "item_trashed", "item_not_trashed", "unsupported_encryption", "folder_exists"] }, "exit_code": { "const": 19 } } },
+            { "properties": { "code": { "enum": ["organization_item", "not_a_login", "unreadable_format", "read_only_format", "item_trashed", "item_not_trashed", "unsupported_encryption", "folder_exists"] }, "exit_code": { "const": 19 } } },
             { "properties": { "code": { "const": "write_rejected" }, "exit_code": { "const": 20 } } },
             { "properties": { "code": { "const": "outcome_unknown" }, "exit_code": { "const": 21 } } },
             { "properties": { "code": { "enum": ["state_unsafe", "state_unreadable"] }, "exit_code": { "const": 22 } } },

@@ -6,12 +6,12 @@ use std::cell::{Cell, RefCell};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    AccessTokenSource, After, Applied, CipherIds, DecryptError, DecryptGroup, Decryptor,
-    EncryptError, EncryptGroup, EncryptedGroup, Encryptor, FieldError, FolderError, FolderReader,
-    FolderSelectError, Method, SelectedWriteError, SnapshotStore, StoreError, TokenError,
-    WriteError, WriteFailure, WriteRequest, WriteServer, create_folder, delete_folder,
-    folder_by_id, put_cipher, put_folder, remove_cipher, remove_folder, rename_folder,
-    select_folder, send_write,
+    AccessTokenSource, After, Applied, BlobRequest, CipherIds, DecryptError, DecryptGroup,
+    Decryptor, EncryptError, EncryptGroup, EncryptedGroup, Encryptor, FieldError, FolderError,
+    FolderReader, FolderSelectError, Method, OpenedBlob, SelectedWriteError, SnapshotStore,
+    StoreError, TokenError, WriteError, WriteFailure, WriteRequest, WriteServer, create_folder,
+    delete_folder, folder_by_id, put_cipher, put_folder, remove_cipher, remove_folder,
+    rename_folder, select_folder, send_write,
 };
 use tyr_vault_domain::{
     Folder, FolderId, ItemId, Plaintext, RawCipher, RevisionDate, Snapshot, SyncTime,
@@ -135,6 +135,13 @@ impl Decryptor for Agent {
                     .collect()
             })
             .collect())
+    }
+
+    fn open_blobs(
+        &mut self,
+        _: &[BlobRequest<'_>],
+    ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
+        Err(DecryptError::Failed)
     }
 }
 
@@ -675,6 +682,13 @@ impl Decryptor for Never {
         _: &[DecryptGroup<'_>],
     ) -> Result<Vec<Vec<Result<Plaintext, FieldError>>>, DecryptError> {
         panic!("a selector that is a cached ID needs no agent");
+    }
+
+    fn open_blobs(
+        &mut self,
+        _: &[BlobRequest<'_>],
+    ) -> Result<Vec<Result<OpenedBlob, FieldError>>, DecryptError> {
+        Err(DecryptError::Failed)
     }
 }
 
