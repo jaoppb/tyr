@@ -66,6 +66,8 @@ pub struct EncryptField<'a> {
     pub value: &'a Plaintext,
     /// What the value is.
     pub kind: FieldKind,
+    /// A stored cipherstring under the group's key, to be told whether it holds this value.
+    pub same_as: Option<&'a CipherString>,
 }
 
 /// The values to encrypt with one key.
@@ -83,6 +85,8 @@ pub struct EncryptedGroup {
     pub item_key: Option<CipherString>,
     /// One result per field, in the caller's order.
     pub results: Vec<Result<CipherString, EncryptFieldError>>,
+    /// The fields, by position, that are equal to their `same_as`.
+    pub same: Vec<usize>,
 }
 
 /// What encrypts values: the agent, behind an adapter.

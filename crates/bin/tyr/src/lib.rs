@@ -12,6 +12,7 @@ pub mod globals;
 pub mod item;
 pub mod item_create;
 pub mod item_delete;
+pub mod item_edit;
 pub mod item_input;
 pub mod list;
 pub mod lock;

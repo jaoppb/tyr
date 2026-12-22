@@ -42,6 +42,9 @@ pub const URI_MATCH_CAPABILITY: &str = "uri-match";
 /// The capability that announces the `encrypt` request (`ipc-contract.md` sections 5 and 6.9).
 pub const ENCRYPT_CAPABILITY: &str = "encrypt";
 
+/// The capability that announces `same_as` in `encrypt` (`ipc-contract.md` section 6.9).
+pub const ENCRYPT_COMPARE_CAPABILITY: &str = "encrypt-compare";
+
 /// Time allowed to connect, and for each response.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -523,6 +526,15 @@ impl Agent {
         Ok(results)
     }
 
+    /// Whether the agent announced `encrypt-compare`. `same_as` is never sent to an agent that
+    /// did not: it would ignore the field and answer no `same`.
+    #[must_use]
+    pub fn supports_encrypt_compare(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == ENCRYPT_COMPARE_CAPABILITY)
+    }
+
     /// Encrypt the groups in one request: the agent makes the IVs and any new item key, and the
     /// answer has the shape of `groups`. The batch is never split. Before anything is written
     /// the exact length of the request line and of the answer line are computed; when either
@@ -547,6 +559,15 @@ impl Agent {
                 message: "the agent does not announce `encrypt`".to_owned(),
             });
         }
+        let compares = groups
+            .iter()
+            .any(|group| group.items.iter().any(|item| item.same_as.is_some()));
+        if compares && !self.supports_encrypt_compare() {
+            return Err(RequestError::Agent {
+                code: ErrorCode::Unsupported,
+                message: "the agent does not announce `encrypt-compare`".to_owned(),
+            });
+        }
         let id = Id::Int(self.next_id);
         if encrypt_request_len(&id, groups) > MAX_LINE_BYTES {
             return Err(RequestError::Oversized);
@@ -561,6 +582,7 @@ impl Agent {
                     .map(|item| EncryptItemShape {
                         plaintext_len: item.value.len(),
                         totp: item.totp,
+                        compared: item.same_as.is_some(),
                     })
                     .collect(),
             })
@@ -578,6 +600,13 @@ impl Agent {
             && answer.groups.iter().zip(groups).all(|(answered, asked)| {
                 answered.results.len() == asked.items.len()
                     && answered.item_key.is_some() == asked.new_item_key
+                    && answered.results.iter().zip(&asked.items).all(
+                        |(result, item)| match result {
+                            CipherAnswer::Cipher(_) => item.same_as.is_none(),
+                            CipherAnswer::Compared { .. } => item.same_as.is_some(),
+                            CipherAnswer::Error(_) => true,
+                        },
+                    )
             });
         if !as_asked {
             return Err(RequestError::Protocol("the answer has the wrong shape"));

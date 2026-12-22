@@ -20,8 +20,8 @@ use tyr_identity::{
     StateError, UnlockError,
 };
 use tyr_vault::{
-    CreateError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError, LoadError,
-    SelectError, SelectedWriteError, StoreError, SyncError, TotpError, WriteRefusal,
+    CreateError, EditError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError,
+    LoadError, SelectError, SelectedWriteError, StoreError, SyncError, TotpError, WriteRefusal,
 };
 
 use crate::style::{ERROR, paint};
@@ -650,6 +650,16 @@ pub fn from_selected_write_error(error: SelectedWriteError) -> CliError {
                 _ => CliError::internal(),
             }
         }
+    }
+}
+
+/// Map the failure of an item edit, as that of a create.
+#[must_use]
+pub fn from_edit_error(error: EditError) -> CliError {
+    match error {
+        EditError::Select(error) => from_selected_write_error(SelectedWriteError::Select(error)),
+        EditError::TotpUnsupported => CliError::totp_unsupported_write(),
+        EditError::Write(error) => from_folder_error(error),
     }
 }
 

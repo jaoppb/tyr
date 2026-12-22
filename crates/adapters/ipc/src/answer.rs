@@ -128,6 +128,13 @@ pub struct MatchUriOk {
 pub enum CipherAnswer {
     /// The type 2 cipherstring of the value.
     Cipher(String),
+    /// The cipherstring of a value that came with `same_as`, and whether the two are equal.
+    Compared {
+        /// The type 2 cipherstring of the value.
+        cipher: String,
+        /// Whether the plaintext of `same_as` equals the value.
+        same: bool,
+    },
     /// The value was not encrypted.
     Error(ErrorBody),
 }
@@ -136,6 +143,7 @@ impl fmt::Debug for CipherAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cipher(_) => f.write_str("Cipher"),
+            Self::Compared { .. } => f.write_str("Compared"),
             Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
         }
     }
@@ -261,6 +269,12 @@ fn write_encrypt_result<W: Write>(writer: &mut W, result: &CipherAnswer) -> io::
             writer.write_all(b"{\"cipher\":")?;
             json(writer, cipher)?;
         }
+        CipherAnswer::Compared { cipher, same } => {
+            writer.write_all(b"{\"cipher\":")?;
+            json(writer, cipher)?;
+            writer.write_all(b",\"same\":")?;
+            json(writer, same)?;
+        }
         CipherAnswer::Error(body) => {
             writer.write_all(b"{\"error\":")?;
             json(writer, body)?;
@@ -382,6 +396,8 @@ pub struct EncryptItemShape {
     pub plaintext_len: usize,
     /// Whether the value is marked as a TOTP secret (it may be refused instead of encrypted).
     pub totp: bool,
+    /// Whether the value comes with `same_as`, so that its result says `same`.
+    pub compared: bool,
 }
 
 /// A group of an `encrypt` request, as far as the size of its answer goes.
@@ -427,11 +443,24 @@ pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
                     .iter()
                     .map(|item| {
                         let len = cipherstring_len((item.plaintext_len / 16 + 1) * 16);
-                        // `{"cipher":"` and `"}` are 13 bytes around the cipherstring.
-                        if item.totp && refusal_len > len + 13 {
+                        // `{"cipher":"` and `"}` are 13 bytes around the cipherstring, and
+                        // `,"same":false` (the longer of the two) 13 more.
+                        let cipher = placeholder(len);
+                        let (sealed, sealed_len) = if item.compared {
+                            (
+                                CipherAnswer::Compared {
+                                    cipher,
+                                    same: false,
+                                },
+                                len + 26,
+                            )
+                        } else {
+                            (CipherAnswer::Cipher(cipher), len + 13)
+                        };
+                        if item.totp && refusal_len > sealed_len {
                             refusal.clone()
                         } else {
-                            CipherAnswer::Cipher(placeholder(len))
+                            sealed
                         }
                     })
                     .collect(),
@@ -524,6 +553,7 @@ struct DecryptWire<'a> {
 #[derive(Deserialize)]
 struct CipherWire {
     cipher: Option<String>,
+    same: Option<bool>,
     error: Option<ErrorBody>,
 }
 
@@ -543,9 +573,10 @@ fn decode_encrypt(wire: EncryptOkWire) -> Result<EncryptOk, MalformedResponse> {
     for group in wire.groups {
         let mut results = Vec::with_capacity(group.results.len());
         for result in group.results {
-            results.push(match (result.cipher, result.error) {
-                (Some(cipher), None) => CipherAnswer::Cipher(cipher),
-                (None, Some(error)) => CipherAnswer::Error(error),
+            results.push(match (result.cipher, result.same, result.error) {
+                (Some(cipher), None, None) => CipherAnswer::Cipher(cipher),
+                (Some(cipher), Some(same), None) => CipherAnswer::Compared { cipher, same },
+                (None, None, Some(error)) => CipherAnswer::Error(error),
                 _ => return Err(MalformedResponse),
             });
         }

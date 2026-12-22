@@ -8,6 +8,8 @@
 //! of the wrong type is "not understood". Wire names stay in here and in `tyr-api`. Nothing of a
 //! cipher is logged or put in an error (`TM-LEAK-1`, `TM-LEAK-3`).
 
+mod edit;
+
 use std::borrow::Cow;
 use std::fmt;
 

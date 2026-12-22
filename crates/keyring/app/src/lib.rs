@@ -221,6 +221,33 @@ pub struct EncryptEntry<'a> {
     pub value: &'a [u8],
     /// Whether the value is a TOTP secret, checked against section 18 before it is encrypted.
     pub totp: bool,
+    /// The cipherstring to compare the value with (`ipc-contract.md` section 6.9).
+    pub same_as: Option<&'a Comparison>,
+}
+
+/// The `same_as` of an entry: a type 2 cipherstring under the key of its group.
+pub struct Comparison(CipherString);
+
+impl Comparison {
+    /// Read `text`; `None` when it is not a type 2 cipherstring.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        // Any other text is the one answer `None`; the parse error adds nothing.
+        // arch-lint: allow(no-silent-result-drop)
+        text.parse().ok().map(Self)
+    }
+}
+
+/// Whether the two are equal, in time that depends on the lengths only.
+fn equal_in_constant_time(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let difference = left
+        .iter()
+        .zip(right)
+        .fold(0_u8, |acc, (a, b)| acc | (a ^ b));
+    std::hint::black_box(difference) == 0
 }
 
 /// One group of an `encrypt` batch.
@@ -242,6 +269,9 @@ pub enum EncryptOutcome {
         item_key: Option<CipherString>,
         /// One result per value, in order.
         results: Vec<Result<CipherString, EncryptEntryError>>,
+        /// One per value, in order: whether it equals its `same_as`. `None` for a value without
+        /// one, or that was not encrypted.
+        same: Vec<Option<bool>>,
     },
 }
 
@@ -271,24 +301,45 @@ fn draw<const N: usize>(
     Ok(bytes)
 }
 
+/// One result per value, and for each whether it equals its `same_as`.
+type Sealed = (
+    Vec<Result<CipherString, EncryptEntryError>>,
+    Vec<Option<bool>>,
+);
+
 /// Encrypt the entries of a group under `key`, drawing one IV per entry in order. An entry marked
 /// as a TOTP secret is checked first and refused alone, with no draw. The parsed secret is
-/// dropped at once.
+/// dropped at once. An entry with a `same_as` is also compared with its plaintext, which is wiped
+/// at once; one that cannot be decrypted is not the same.
 fn encrypt_entries(
     entries: &[EncryptEntry<'_>],
     random: Option<&dyn RandomSource>,
     encrypt: impl Fn(&[u8], &[u8; 16]) -> CipherString,
-) -> Result<Vec<Result<CipherString, EncryptEntryError>>, RandomFailed> {
+    decrypt: impl Fn(&CipherString) -> Result<Plaintext, DecryptError>,
+) -> Result<Sealed, RandomFailed> {
     let mut results = Vec::with_capacity(entries.len());
+    let mut same = Vec::with_capacity(entries.len());
     for entry in entries {
         if entry.totp && tyr_otp::parse(entry.value).is_err() {
             results.push(Err(EncryptEntryError::UnsupportedTotp));
+            same.push(None);
             continue;
         }
         let iv = draw::<16>(random)?;
+        same.push(entry.same_as.map(|old| {
+            decrypt(&old.0).is_ok_and(|old| equal_in_constant_time(old.expose_bytes(), entry.value))
+        }));
         results.push(Ok(encrypt(entry.value, &iv)));
     }
-    Ok(results)
+    Ok((results, same))
+}
+
+fn encrypted(item_key: Option<CipherString>, (results, same): Sealed) -> EncryptOutcome {
+    EncryptOutcome::Encrypted {
+        item_key,
+        results,
+        same,
+    }
 }
 
 fn encrypt_group(
@@ -297,12 +348,15 @@ fn encrypt_group(
     random: Option<&dyn RandomSource>,
 ) -> Result<EncryptOutcome, RandomFailed> {
     match group.key {
-        EncryptKey::User => Ok(EncryptOutcome::Encrypted {
-            item_key: None,
-            results: encrypt_entries(&group.entries, random, |value, iv| {
-                key.encrypt_field(value, iv)
-            })?,
-        }),
+        EncryptKey::User => Ok(encrypted(
+            None,
+            encrypt_entries(
+                &group.entries,
+                random,
+                |value, iv| key.encrypt_field(value, iv),
+                |old| key.decrypt_field(old),
+            )?,
+        )),
         EncryptKey::Item(wrapped) => {
             let unwrapped = wrapped
                 .parse::<CipherString>()
@@ -312,12 +366,15 @@ fn encrypt_group(
                 Ok(item_key) => item_key,
                 Err(error) => return Ok(EncryptOutcome::ItemKeyFailed(error)),
             };
-            Ok(EncryptOutcome::Encrypted {
-                item_key: None,
-                results: encrypt_entries(&group.entries, random, |value, iv| {
-                    item_key.encrypt_field(value, iv)
-                })?,
-            })
+            Ok(encrypted(
+                None,
+                encrypt_entries(
+                    &group.entries,
+                    random,
+                    |value, iv| item_key.encrypt_field(value, iv),
+                    |old| item_key.decrypt_field(old),
+                )?,
+            ))
         }
         EncryptKey::New => {
             // Draw order: the 64 bytes of the key, the IV that wraps it, then one IV per value.
@@ -327,12 +384,15 @@ fn encrypt_group(
                 unreachable!("64 drawn bytes are a valid item key")
             };
             let wrapped = key.wrap_item_key(&item_key, &wrap_iv);
-            Ok(EncryptOutcome::Encrypted {
-                item_key: Some(wrapped),
-                results: encrypt_entries(&group.entries, random, |value, iv| {
-                    item_key.encrypt_field(value, iv)
-                })?,
-            })
+            Ok(encrypted(
+                Some(wrapped),
+                encrypt_entries(
+                    &group.entries,
+                    random,
+                    |value, iv| item_key.encrypt_field(value, iv),
+                    |old| item_key.decrypt_field(old),
+                )?,
+            ))
         }
     }
 }

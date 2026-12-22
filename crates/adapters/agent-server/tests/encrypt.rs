@@ -56,7 +56,7 @@ async fn hello_lists_encrypt_and_the_protocol_stays_1() {
     assert_eq!(hello["ok"]["protocol"], 1);
     assert_eq!(
         hello["ok"]["capabilities"],
-        json!(["totp", "uri-match", "encrypt"])
+        json!(["totp", "uri-match", "encrypt", "encrypt-compare"])
     );
     drop(client);
     running.finish().await;
@@ -500,4 +500,51 @@ fn the_handler_logs_nothing() {
             "the encrypt handler contains {call}"
         );
     }
+}
+
+/// `same_as` (`encrypt-compare`): the answer says whether it holds the value; a stored value that
+/// does not decrypt is not the same; no plaintext of it crosses back.
+#[tokio::test]
+async fn same_as_is_answered_with_same_and_nothing_else() {
+    let account = vectors::pbkdf2();
+    let random = ScriptedRandom::new(vec![iv(1), iv(2), iv(3)]);
+    let running = start_with(keyring_drawing(900, random)).await;
+    let mut client = unlocked(&running, &account).await;
+    let old = &account.encrypt_user[0];
+    let value = b64(&String::from_utf8(old.plaintext.clone()).unwrap());
+    let other = &account.encrypt_item[0].cipherstring;
+    let answer = client
+        .ask(&encrypt_line(&json!([{"items": [
+            {"value": value, "same_as": old.cipherstring},
+            {"value": b64("new"), "same_as": old.cipherstring},
+            {"value": value, "same_as": other},
+        ]}])))
+        .await;
+    let results = answer["ok"]["groups"][0]["results"].as_array().unwrap();
+    let same: Vec<&Value> = results.iter().map(|result| &result["same"]).collect();
+    assert_eq!(same, [true, false, false]);
+    assert!(results.iter().all(|r| r.as_object().unwrap().len() == 2));
+    drop(client);
+    running.finish().await;
+}
+
+#[tokio::test]
+async fn a_same_as_that_cannot_be_used_is_invalid_request_and_the_connection_stays_open() {
+    let account = vectors::pbkdf2();
+    let running = start_with(keyring_drawing(900, ScriptedRandom::new(vec![]))).await;
+    let mut client = unlocked(&running, &account).await;
+    let cipher = account.encrypt_user[0].cipherstring.as_str();
+    let value = b64("x");
+    for groups in [
+        json!([{"items": [{"value": value, "same_as": "a note"}]}]),
+        json!([{"items": [{"value": value, "same_as": "0.aXY=|Y3Q="}]}]),
+        json!([{"items": [{"value": value, "same_as": null}]}]),
+        json!([{"new_item_key": true, "items": [{"value": value, "same_as": cipher}]}]),
+    ] {
+        let answer = client.ask(&encrypt_line(&groups)).await;
+        assert_eq!(code(&answer), "invalid_request", "{groups}");
+    }
+    assert!(client.ask(&encrypt_line(&json!([]))).await["ok"].is_object());
+    drop(client);
+    running.finish().await;
 }

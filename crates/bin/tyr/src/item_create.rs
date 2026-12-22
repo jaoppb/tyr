@@ -47,7 +47,7 @@ impl tyr_generator::ByteSource for OsRandom {
 
 /// A password made with the defaults of `password generate` (3.17), zeroized when dropped and
 /// never printed.
-fn generated() -> Result<Plaintext, CliError> {
+pub(crate) fn generated() -> Result<Plaintext, CliError> {
     let value = generate_password(&PasswordOptions::default(), &mut OsRandom).map_err(|error| {
         tracing::debug!(%error, "cannot generate");
         CliError::internal()

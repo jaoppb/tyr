@@ -831,6 +831,13 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
   the item's key (the `key` of the cached object, unwrapped by the agent) or under the user key when
   `key` is `null` (21.14). Every field the table does not edit goes back as stored, unmodelled ones
   and custom fields included. The password rule is 3.19.
+- **By ID**, the refusals come before the narrowing flags: an item `tyr` does not edit answers
+  with its own `code` whatever `--username`, `--folder` or `--uri` say. **By name or URL**, an item
+  whose stored object holds a cipherstring that is not type 2 is no candidate, as the other refused
+  items are not. "The shape of a cipherstring" is `<type>.` followed by one to three base64 parts
+  of 24 characters or more, or the untyped `<iv>|<ciphertext>` of type 0.
+- **Clearing an empty field** still sends the request. `--clear-password` on an item with no
+  password adds no history entry and leaves the revision date alone.
 - **No-op.** Non-secret values are not compared with the stored ones: the request is sent. When
   the only edit is a password the agent found equal to the stored one, nothing is sent: exit 0,
   `changed` false, the output of `item edit` below.
