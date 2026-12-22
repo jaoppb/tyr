@@ -35,6 +35,12 @@ pub fn from_kind(kind: ErrorKind) -> CliError {
     CliError::usage(sentence.to_owned())
 }
 
+/// A folder name that is empty (`cli-surface.md` section 3.24): nothing typed is echoed.
+#[must_use]
+pub fn empty_folder_name() -> CliError {
+    CliError::usage("the folder name must not be empty".to_owned())
+}
+
 /// A configuration key `tyr` does not know.
 #[must_use]
 pub fn unknown_config_key() -> CliError {

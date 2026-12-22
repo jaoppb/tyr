@@ -11,6 +11,7 @@ mod auth_logout;
 mod auth_status;
 mod config;
 mod errors;
+mod folder_create;
 mod folder_list;
 mod globals;
 mod hardening;

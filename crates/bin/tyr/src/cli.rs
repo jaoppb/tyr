@@ -10,6 +10,7 @@ use tyr_vault::{DefaultMatch, Field};
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
 use crate::error::{CliError, report_color};
+use crate::folder::folder_create;
 use crate::globals::{Colors, Globals};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::list::{ItemListOptions, folder_list, item_list};
@@ -313,6 +314,22 @@ struct FolderArgs {
 enum FolderCommand {
     /// List the folders: ID and name.
     List,
+    /// Create a folder.
+    Create(FolderCreateArgs),
+}
+
+/// The name is PRIVATE: `Debug` prints none.
+#[derive(Args)]
+struct FolderCreateArgs {
+    /// The folder's name.
+    #[arg(value_name = "NAME")]
+    name: String,
+}
+
+impl std::fmt::Debug for FolderCreateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderCreateArgs(..)")
+    }
 }
 
 #[derive(Debug, Args)]
@@ -631,6 +648,9 @@ pub fn run_with(
         Command::Folder(FolderArgs {
             command: FolderCommand::List,
         }) => folder_list(globals, stdout, stderr),
+        Command::Folder(FolderArgs {
+            command: FolderCommand::Create(args),
+        }) => folder_create(globals, &args.name, stdout, stderr),
         Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };
     match result {

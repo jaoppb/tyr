@@ -47,14 +47,14 @@ const fn failure(error: ServerError) -> ServerFailure {
 /// The access token for the vault, over Identity's `refresh_session`. It may hold a token; a
 /// run of `vault sync` starts with none, so every run begins with one refresh (the access token
 /// is never on disk), and a refresh rotates the stored refresh token.
-struct Tokens {
+pub(crate) struct Tokens {
     state: StateDir,
     server: HttpServer,
     held: Option<AccessToken>,
 }
 
 impl Tokens {
-    const fn new(state: StateDir) -> Self {
+    pub(crate) const fn new(state: StateDir) -> Self {
         Self {
             state,
             server: HttpServer::new(),
@@ -147,7 +147,10 @@ fn write_failed(error: &std::io::Error) -> CliError {
 }
 
 /// Sync with `tokens` against the account and session kept in `state`.
-fn run_sync(state: &mut StateDir, tokens: &mut Tokens) -> Result<tyr_vault::SyncReport, SyncError> {
+pub(crate) fn run_sync(
+    state: &mut StateDir,
+    tokens: &mut Tokens,
+) -> Result<tyr_vault::SyncReport, SyncError> {
     let (Some(account), Some(session)) = (
         state
             .load_account()

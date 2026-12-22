@@ -160,6 +160,38 @@ pub fn account_status(state: &impl LocalState) -> Result<AccountStatus, StateErr
     Ok(AccountStatus { logged_in, account })
 }
 
+/// What a command that prompts must find unchanged after the prompt: the email, the KDF and the
+/// protected user key (`local-state.md` section 6). No content is printed or logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Identity {
+    email: Email,
+    kdf: KdfParams,
+    protected_key: ProtectedUserKey,
+}
+
+impl core::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Identity")
+    }
+}
+
+/// The identity of the account that is logged in, or `None` when there is no session or no
+/// account.
+///
+/// # Errors
+///
+/// [`StateError`] from the state.
+pub fn identity(state: &impl LocalState) -> Result<Option<Identity>, StateError> {
+    let (Some(account), Some(session)) = (state.load_account()?, state.load_session()?) else {
+        return Ok(None);
+    };
+    Ok(Some(Identity {
+        email: account.email,
+        kdf: session.kdf,
+        protected_key: session.protected_key,
+    }))
+}
+
 /// Why signing out failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SignOutError {

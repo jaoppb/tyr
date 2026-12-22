@@ -60,7 +60,7 @@ pub enum Roots {
     CaFile(Vec<Certificate<'static>>),
 }
 
-fn agent(roots: Roots) -> Agent {
+pub(crate) fn agent(roots: Roots) -> Agent {
     let roots = match roots {
         Roots::Bundled => RootCerts::WebPki,
         Roots::CaFile(certificates) => RootCerts::new_with_certs(&certificates),

@@ -5,20 +5,27 @@
 //! composition root implement them. Vault names no Identity type: the access token is an opaque
 //! associated type. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
+mod cache;
 mod cipher;
 mod decrypt;
 mod encrypt;
+mod folder;
 mod get;
 mod list;
 mod select;
 mod totp;
 mod uri;
+mod write;
 
+pub use cache::{CipherIds, put_cipher, put_folder, remove_cipher, remove_folder};
 pub use cipher::{CipherRead, CipherReader, Derived, NotUnderstood, derive_lenient, derive_strict};
 pub use decrypt::{DecryptError, DecryptGroup, Decryptor, FieldError};
 pub use encrypt::{
     EncryptError, EncryptField, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup,
     Encryptor, FieldKind,
+};
+pub use folder::{
+    Created, FolderError, FolderReader, create_folder, create_request, folder_body, name_is_taken,
 };
 pub use get::{Field, GetError, ItemDetail, Want, get_item};
 pub use list::{
@@ -28,6 +35,7 @@ pub use list::{
 pub use select::{SelectError, Selection, Selector, select_item};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
 pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};
+pub use write::{Applied, Method, WriteError, WriteFailure, WriteRequest, WriteServer, send_write};
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
