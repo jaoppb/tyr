@@ -298,7 +298,8 @@ request content.
 | prelogin | `200` with another integer `kdf` | unknown KDF: passed to the agent as such, which answers `unsupported` |
 | password grant | `200` with string `access_token`, `refresh_token` and a `Key` that parses as a type 2 cipherstring | signed in |
 | password grant | `400` whose body has a `TwoFactorProviders` array | second factor required; it holds `"0"` (or the number 0): TOTP; otherwise `unsupported_two_factor` |
-| password grant without a code | any other `400` | `wrong_password` (known gap: this includes `invalid_client_version` and `version_header_missing`, so a server that raises its floor reads as a wrong password until #163 gives them their own code) |
+| password grant, with or without a code | any other `400` whose `error` is the string `version_header_missing` or `invalid_client_version` | `client_version_refused`: the server requires a newer client (section 4; `VW:src/api/identity.rs`, `client_version_error`) |
+| password grant without a code | any other `400` | `wrong_password` |
 | password grant with a code | any other `400`, or "second factor required" again | `wrong_totp_code` |
 | refresh | `200` with string `access_token` and `refresh_token` | refreshed |
 | refresh | any `400` | session expired |
@@ -1505,7 +1506,7 @@ fall through to `wrong_password`. Every answer of this section can be:
 
 | Request | Answer | Result | Seen |
 | :-- | :-- | :-- | :-- |
-| password grant | `400` with `error` = `version_header_missing` | not understood (`tyr` sent no version: a defect) | observed |
+| password grant | `400` with `error` = `version_header_missing` | not understood (`tyr` sent no version: a defect); superseded by section 8.1 (#163): the server refuses this client version | observed |
 | password grant | `400` with `error` = `invalid_client_version` | the server refuses this client version | observed |
 | password grant | `400` with `error` = `invalid_client` or `invalid_request` | not understood | observed |
 | password grant without `newDeviceOtp` | `400` with `error` = `device_error` | a device code is required | read |

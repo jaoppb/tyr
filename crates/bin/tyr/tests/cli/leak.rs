@@ -123,6 +123,7 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::account_changed(),
         CliError::config_unmanaged(),
         CliError::item_undecryptable(),
+        CliError::client_version_refused(),
     ];
     assert_eq!(errors.len(), ErrorCode::ALL.len() + 7);
     for error in &errors {

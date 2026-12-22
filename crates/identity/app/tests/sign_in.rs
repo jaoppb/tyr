@@ -620,6 +620,7 @@ fn server_failures_pass_through_at_each_call_and_leave_the_state_alone() {
         ServerError::Unreachable,
         ServerError::Certificate,
         ServerError::NotUnderstood,
+        ServerError::ClientVersionRefused,
     ] {
         let mut world = World::new();
         world.server.kdf = Err(error);

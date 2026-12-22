@@ -48,6 +48,8 @@ pub enum ErrorCode {
     WrongTotpCode,
     /// The account needs a second factor other than TOTP.
     UnsupportedTwoFactor,
+    /// The server requires a newer client than this `tyr`.
+    ClientVersionRefused,
     /// The refresh token was rejected.
     SessionExpired,
     /// The server cannot be reached.
@@ -94,7 +96,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -125,13 +127,14 @@ impl ErrorCode {
         Self::FolderExists,
         Self::WriteRejected,
         Self::OutcomeUnknown,
+        Self::ClientVersionRefused,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
     #[must_use]
     pub const fn exit_code(self) -> u8 {
         match self {
-            Self::Internal | Self::Unsupported => 1,
+            Self::Internal | Self::Unsupported | Self::ClientVersionRefused => 1,
             Self::Usage | Self::AlreadyLoggedIn => 2,
             Self::NotLoggedIn => 3,
             Self::VaultLocked => 4,
@@ -230,6 +233,8 @@ fixed! {
     internal => Internal, "internal error. Run tyr-agent and tyr again, then report a bug if it repeats.";
     /// The agent does not support the account's key derivation.
     unsupported => Unsupported, "the agent does not support this account's key derivation. Update tyr-agent and tyr.";
+    /// The server requires a newer client than this `tyr`.
+    client_version_refused => ClientVersionRefused, "the server requires a newer client than this tyr. Update tyr, then run: tyr auth login";
     /// A login was requested while logged in.
     already_logged_in => AlreadyLoggedIn, "already logged in. Run: tyr auth logout";
     /// The command needs an account.
@@ -691,6 +696,7 @@ pub fn from_server_error(error: ServerError) -> CliError {
         ServerError::RateLimited => CliError::rate_limited(),
         ServerError::Unreachable => CliError::login_unreachable(),
         ServerError::Certificate => CliError::certificate_rejected(),
+        ServerError::ClientVersionRefused => CliError::client_version_refused(),
         // A `400` is read by the use case; one that reaches here has no known meaning.
         ServerError::Rejected | ServerError::NotUnderstood => CliError::answer_not_understood(),
     }

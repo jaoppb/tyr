@@ -25,6 +25,9 @@ pub enum ServerError {
     /// The server answered `400`: what that means depends on the request.
     #[error("the server rejected the request")]
     Rejected,
+    /// The server refused the client version of a password grant: it requires a newer client.
+    #[error("the server requires a newer client")]
+    ClientVersionRefused,
     /// The server answered `429`.
     #[error("the server is limiting requests")]
     RateLimited,
@@ -71,7 +74,8 @@ pub trait ServerAccess {
     ///
     /// # Errors
     ///
-    /// [`ServerError`]; [`ServerError::Rejected`] is the answer to a wrong password or code.
+    /// [`ServerError`]; [`ServerError::Rejected`] is the answer to a wrong password or code and
+    /// [`ServerError::ClientVersionRefused`] a client below the server's version floor.
     fn password_grant(
         &mut self,
         endpoint: &Endpoint<'_>,

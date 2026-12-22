@@ -74,6 +74,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sync` with the older binary, which ignores the cache and writes a version 2 one, or `tyr auth
   logout` and log in again.
 
+### Fixed
+
+- A server that refuses `tyr`'s client version at sign-in (Vaultwarden 1.38.0 and its version
+  floor) is no longer reported as a wrong password: `tyr auth login` fails with the new code
+  `client_version_refused`, exit `1`, and says to update `tyr`.
+
 ## [0.2.0] - 2026-12-19
 
 ### Fixed

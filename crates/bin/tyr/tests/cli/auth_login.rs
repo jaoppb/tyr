@@ -40,6 +40,8 @@ enum Mode {
     Normal,
     /// Every grant is a plain `400`.
     WrongPassword,
+    /// Every grant is refused for the client version.
+    OldClient,
     /// A second factor is needed and TOTP is not offered.
     OtherProvider,
     TooMany,
@@ -114,6 +116,9 @@ fn token(request: &Request, hash: &str, key: &str, totp: bool, mode: Mode) -> Re
         Mode::Status(status) => return Reply::json(status, "{}"),
         Mode::Html => return Reply::text(200, "text/html", "<html>sign in</html>"),
         Mode::WrongPassword => return Reply::json(400, r#"{"error":"invalid_grant"}"#),
+        Mode::OldClient => {
+            return Reply::json(400, r#"{"error":"invalid_client_version"}"#);
+        }
         Mode::OtherProvider => {
             return Reply::json(
                 400,
@@ -521,7 +526,14 @@ fn after_a_failed_first_sync_vault_sync_succeeds_once_the_server_recovers() {
 
 #[test]
 fn each_failure_leaves_no_session_and_a_locked_agent() {
-    let cases: [(Mode, bool, &str, i32, &str); 9] = [
+    let cases: [(Mode, bool, &str, i32, &str); 10] = [
+        (
+            Mode::OldClient,
+            false,
+            "PASSWORD\n",
+            1,
+            "client_version_refused",
+        ),
         (Mode::WrongPassword, true, "password\n", 5, "wrong_password"),
         (Mode::Normal, true, "WRONG\n123456\n", 5, "wrong_password"),
         (
