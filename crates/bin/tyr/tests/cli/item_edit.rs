@@ -882,3 +882,18 @@ fn an_item_is_selected_by_url_and_a_folder_by_name() {
     ok(&out, ID, true);
     assert_eq!(one_body(&world, ID).1["folderId"], FOLDER_ID);
 }
+
+#[test]
+fn a_folder_name_two_folders_have_is_ambiguous_and_sends_nothing() {
+    let account = vectors::pbkdf2();
+    let name = account.folder_plain.clone();
+    let cipher = keyed(&account);
+    let seed = Seed {
+        second_folder: true,
+        ..Seed::default()
+    };
+    let world = world_of(account, &[cipher], vec![Post::Echo], &seed);
+    let before = world.cache_text();
+    let out = edit(&world, ID, &["--set-folder", &name, "--password-stdin"], "");
+    assert_refused(&world, &out, "ambiguous_match", 9, &before);
+}
