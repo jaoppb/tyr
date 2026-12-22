@@ -7,9 +7,9 @@ user can do when it ships, not a date: the roadmap is ordered, not scheduled, an
 a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
 `bitwarden/sdk-internal`.
 
-Status: current through `v0.3.0`. The milestones are declared in `tools.toml`
-(`[github.milestones]`) and applied with `tools repo sync`. Each later milestone is refined when it
-starts; until then its epic holds only scope and non-goals.
+Status: current through `v0.3.0`; `v0.4.0` is refined and planned (section 6). The milestones are
+declared in `tools.toml` (`[github.milestones]`) and applied with `tools repo sync`. Each later
+milestone is refined when it starts; until then its epic holds only scope and non-goals.
 
 ## 2. Milestones at a glance
 
@@ -18,7 +18,7 @@ starts; until then its epic holds only scope and non-goals.
 | `v0.1.0` | Log in, unlock, sync, and read logins on Vaultwarden | #4 | Acceptance scenario green for PBKDF2 and Argon2id; release tagged with binaries, checksums, and attestations |
 | `v0.2.0` | Pinentry, URL matching, config and colour on Vaultwarden | #42 | Ships #46, #47, #48, #75 and #103; bitwarden.com support moved to `Backlog` (section 4) |
 | `v0.3.0` | Write and edit vault items | #43 | Login items and folders can be created, edited, and deleted |
-| `v0.4.0` | Background sync and notifications | #44 | The agent owns sync and re-syncs on server notifications |
+| `v0.4.0` | Background sync and notifications | #44 | The agent owns the state, sync, reads and writes, and re-syncs on a timer and on server notifications |
 | `v0.5.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
 | `Backlog` | Unscheduled | none | Not applicable |
 
@@ -215,16 +215,80 @@ The story #138 also carries the agent side of the password comparison (`same_as`
 
 ## 6. `v0.4.0`: background sync and server notifications
 
-Epic: #44. Scope: the committed shift of `ipc-contract.md` section 2, where sync, tokens, and the
-cache move into the agent; a periodic sync; the server's notification channel.
+Epic: #44, refined on 2026-12-22 (decisions D1 to D13 are in its body). Scope: the committed shift
+of `ipc-contract.md` section 2, taken to its end; a periodic sync; the server's notification
+channel.
 
-Non-goals: desktop notifications and SSH.
+What the move means:
 
-Children: none yet. A spike on the state store (#150) is in the milestone.
+- The agent is the only process that reads or writes the state directory and the only one that
+  talks to the server. It runs the Identity and Vault use cases: sign-in, sync, the read commands
+  and the write commands (this replaces #43 D4, which left writes in the CLI). The CLI is flags,
+  prompts and rendering, and sends use-case requests.
+- The protocol version becomes `2` and the key-service requests (`decrypt`, `encrypt` and the
+  others) leave the socket. The CLI and the agent are upgraded together.
+- Every command that touches the account needs a running agent (exit 11 without one), `vault
+  sync`, `vault status`, `auth status` and `auth logout` included. `password generate` and the
+  `config` noun work alone.
+- Background sync and the notification connection run whenever a session exists, also while the
+  agent is locked. A notification schedules one ordinary, debounced sync; nothing is fetched or
+  patched per object. `vault status` reports the background work; the read commands stay silent.
+- The agent reads `config.toml` once at start and uses a new `agent` table only. This replaces the
+  rule of #48 that the agent never reads the file.
 
-First step: the pin bump, then amend the threat model (`TM-DISK-9`) and relax the rules of
-`crate-layout.md` section 5. Recorded constraints: `TM-DISK-1` to `TM-DISK-7` and `TM-LEAK-*` hold
-when the work moves into the agent.
+Non-goals: desktop notifications (#67) and SSH; events pushed from the agent to a CLI connection;
+fetching or patching one object on a notification; a reload of the configuration without a
+restart; the CLI starting the agent (#59); offline or queued writes.
+
+First step: the pin bump (#189), then the notification contracts (#190) beside the amendment of the
+threat model (`TM-DISK-9`), the crate layout and the contexts (#191); then the design of protocol 2
+and the CLI surface (#192) and of the state ownership (#193, after the store spike #150). Recorded
+constraints: `TM-DISK-1` to `TM-DISK-7`, `TM-LEAK-*` and `TM-NET-*` bind the agent once the work
+moves into it.
+
+### Issues
+
+| Issue | Kind | Title | Blocked by |
+| :-- | :-- | :-- | :-- |
+| #189 | task | Bump the pins, re-verify the contracts | none |
+| #150 | spike | Replace the JSON state files with an optimised and robust store | none |
+| #190 | spike | Notification channel contracts and the stop-rule tests | #189 |
+| #191 | task | Design the move: threat model, crate layout, context hosting | #189 |
+| #192 | task | Design protocol 2 and the CLI surface | #191 |
+| #193 | task | Design state ownership by the agent | #191, #150 |
+| #194 | story | Walking skeleton: the agent owns the state, sign-in and sync | #192, #193 |
+| #195 | story | Reads in the agent | #194 |
+| #196 | story | Writes in the agent | #195 |
+| #197 | story | Periodic sync, its status and the `agent` table | #194 |
+| #198 | story | Sync on a server notification | #190, #197 |
+| #199 | task | Background-sync acceptance scenario | #196, #198 |
+| #200 | task | Close out the milestone | #199, #150 |
+
+### Dependency graph
+
+```text
+#189 pin bump -> #190 notification contracts
+#189          -> #191 move design -> #192 protocol 2 and CLI design
+#191, #150 store spike -> #193 state ownership design
+#192, #193 -> #194 skeleton -> #195 reads -> #196 writes
+              #194          -> #197 periodic sync
+#190, #197 -> #198 notification sync
+#196, #198 -> #199 acceptance
+#199, #150 -> #200 close-out
+```
+
+`main` builds and passes acceptance after every story: each story removes the old requests and the
+CLI-side crates it orphans, and #196 removes the last ones. #195 and #197 run beside each other and
+share crates (`tyr-agent-server`, `tyr-vault`, `tyr-cli`).
+
+The agent move and the periodic sync never wait for the notification spike. If #190 fails one of
+its stated tests (the channel works on the pinned Vaultwarden with `rustls` and `aws-lc-rs` only,
+every new crate passes `just deny`, a change notification is identified by structure), #198 moves
+to `Backlog`, #199 drops its notification pass, and `v0.4.0` ships with the timer.
+
+Only #193 waits for the store spike (#150). #194 moves the present store behind the agent through
+its existing ports; if #150 recommends a new store, its story is filed from the spike's report,
+blocked by #194, and #200 waits for it.
 
 ## 7. `v0.5.0`: SSH agent
 
@@ -284,7 +348,11 @@ An item gets a parent epic and a real milestone when it is scheduled.
   scheduled live test (#20) are the alarms.
 - **bitwarden.com is not supported.** Throwaway accounts exist (`docs/live-accounts.md`), but the
   version floor and the V2 account encryption block it (section 4, #121).
-- **The agent shift in `v0.4.0` reopens the disk and socket rules.** It is gated by `TM-DISK-9`.
+- **The agent shift in `v0.4.0` reopens the disk and socket rules.** It is gated by `TM-DISK-9`
+  (#191): the process that holds the user key then talks to the network, parses server answers and
+  reads a user-edited file.
+- **The notification channel is unobserved.** Its contracts and dependencies are not known before
+  #190; the stop rule of section 6 keeps the rest of `v0.4.0` shippable without it.
 
 ## 11. References
 
