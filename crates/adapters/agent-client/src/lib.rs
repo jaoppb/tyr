@@ -600,15 +600,13 @@ impl Agent {
             && answer.groups.iter().zip(groups).all(|(answered, asked)| {
                 answered.results.len() == asked.items.len()
                     && answered.item_key.is_some() == asked.new_item_key
-                    && answered
-                        .results
-                        .iter()
-                        .zip(&asked.items)
-                        .all(|(result, item)| match result {
+                    && answered.results.iter().zip(&asked.items).all(
+                        |(result, item)| match result {
                             CipherAnswer::Cipher(_) => item.same_as.is_none(),
                             CipherAnswer::Compared { .. } => item.same_as.is_some(),
                             CipherAnswer::Error(_) => true,
-                        })
+                        },
+                    )
             });
         if !as_asked {
             return Err(RequestError::Protocol("the answer has the wrong shape"));

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use support::{Account, Kdf, ScriptedRandom};
 use tyr_cipherstring::CipherString;
 use tyr_keyring::{
-    Clock, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Encrypted, Group, GroupOutcome,
-    Keyring, RandomFailed, derive_user_key,
+    Clock, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Encrypted, Group,
+    GroupOutcome, Keyring, RandomFailed, derive_user_key,
 };
 use tyr_keyring_domain::{EncryptEntryError, IdleTimeout, ItemError, KdfParams, Locked};
 
@@ -72,11 +72,19 @@ fn both() -> [Account; 2] {
 }
 
 const fn entry(value: &[u8]) -> EncryptEntry<'_> {
-    EncryptEntry { value, totp: false, same_as: None }
+    EncryptEntry {
+        value,
+        totp: false,
+        same_as: None,
+    }
 }
 
 const fn totp(value: &[u8]) -> EncryptEntry<'_> {
-    EncryptEntry { value, totp: true, same_as: None }
+    EncryptEntry {
+        value,
+        totp: true,
+        same_as: None,
+    }
 }
 
 const fn group<'a>(key: EncryptKey<'a>, entries: Vec<EncryptEntry<'a>>) -> EncryptGroup<'a> {
@@ -589,7 +597,7 @@ fn encrypt_alone_never_moves_the_deadline_and_confirm_does() {
     assert_eq!(keyring.deadline(), Some(deadline + Duration::from_secs(30)));
 }
 
-fn compared<'a>(value: &'a [u8], old: &'a Comparison) -> EncryptEntry<'a> {
+const fn compared<'a>(value: &'a [u8], old: &'a Comparison) -> EncryptEntry<'a> {
     EncryptEntry {
         value,
         totp: false,

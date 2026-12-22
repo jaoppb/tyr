@@ -621,7 +621,11 @@ fn encrypt_group<'a>(
         new_item_key,
         items: values
             .iter()
-            .map(|value| EncryptItemRef { value, totp, same_as: None })
+            .map(|value| EncryptItemRef {
+                value,
+                totp,
+                same_as: None,
+            })
             .collect(),
     }
 }

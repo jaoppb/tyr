@@ -409,7 +409,9 @@ impl Encryptor for BlockingAgent {
                     .results
                     .iter()
                     .enumerate()
-                    .filter(|(_, result)| matches!(result, CipherAnswer::Compared { same: true, .. }))
+                    .filter(|(_, result)| {
+                        matches!(result, CipherAnswer::Compared { same: true, .. })
+                    })
                     .map(|(index, _)| index)
                     .collect();
                 let results = answered

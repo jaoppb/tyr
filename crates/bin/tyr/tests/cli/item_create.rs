@@ -41,11 +41,14 @@ pub enum Post {
 fn echo(request: &Request) -> Reply {
     let mut object = json_of(&request.body);
     let map = object.as_object_mut().unwrap();
-    map.insert("id".to_owned(), json!(NEW_ID));
+    // An update names the item in its path; a create gets a new id.
+    let id = request.path.strip_prefix("/api/ciphers/").unwrap_or(NEW_ID);
+    map.insert("id".to_owned(), json!(id));
     map.insert("object".to_owned(), json!("cipherDetails"));
     map.insert("revisionDate".to_owned(), json!("2026-02-01T00:00:00Z"));
     map.insert("deletedDate".to_owned(), Value::Null);
     map.remove("encryptedFor");
+    map.remove("lastKnownRevisionDate");
     Reply::json(200, &object.to_string())
 }
 
@@ -87,7 +90,7 @@ impl World {
                     .to_string(),
                 )
             }
-            "/api/ciphers" => {
+            p if p.starts_with("/api/ciphers") => {
                 let mut posts = posts.lock().unwrap();
                 let next = if posts.len() > 1 {
                     posts.remove(0)

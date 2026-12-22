@@ -13,6 +13,7 @@ mod folder;
 mod get;
 mod item_create;
 mod item_delete;
+mod item_edit;
 mod list;
 mod secrets;
 mod select;
@@ -36,6 +37,9 @@ pub use folder::{
 pub use get::{Field, GetError, ItemDetail, Want, get_item};
 pub use item_create::{CipherAnswers, CreateError, CreatedItem, NewItem, NewUri, create_item};
 pub use item_delete::{purge_item, restore_item, trash_item};
+pub use item_edit::{
+    Change, CipherEditor, CipherUpdate, EditError, EditedItem, ItemEdit, edit_item,
+};
 pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
     list_folders, list_items, load_view,

@@ -93,7 +93,6 @@ fn every_code_renders_a_valid_document_with_its_exit_code() {
 
 #[test]
 fn the_default_documents_equal_their_examples() {
-    const NOT_EMITTED_YET: [&str; 1] = ["unsupported_encryption"];
     let files = std::fs::read_dir(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../docs/architecture/cli-examples"),
@@ -111,12 +110,6 @@ fn the_default_documents_equal_their_examples() {
         let expected = example(&name);
         assert_valid("error", &expected);
         let code = expected["error"]["code"].as_str().unwrap();
-        // Codes the CLI does not emit yet (`v0.3.0` design, #131, #132): the example and the
-        // schema exist, the code arrives with the state lock or with the write command that
-        // emits it (#136 to #139), which removes it from this list.
-        if NOT_EMITTED_YET.contains(&code) {
-            continue;
-        }
         let rendered = all
             .iter()
             .map(document)

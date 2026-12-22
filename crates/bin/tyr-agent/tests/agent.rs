@@ -230,7 +230,10 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
     let Outcome::Ok(Payload::Hello(hello)) = session.answer(&hello, Expect::Hello) else {
         panic!("not a hello answer")
     };
-    assert_eq!(hello.capabilities, ["totp", "uri-match", "encrypt", "encrypt-compare"]);
+    assert_eq!(
+        hello.capabilities,
+        ["totp", "uri-match", "encrypt", "encrypt-compare"]
+    );
 
     let password = SecretBytes::new(account.password.clone().into_bytes());
     let line = session.next(|id| {

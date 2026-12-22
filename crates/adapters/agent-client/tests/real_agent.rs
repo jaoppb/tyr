@@ -185,7 +185,10 @@ async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
     ] {
         let running = start().await;
         let mut agent = Agent::connect(&running.sock).await.unwrap();
-        assert_eq!(agent.capabilities(), ["totp", "uri-match", "encrypt", "encrypt-compare"]);
+        assert_eq!(
+            agent.capabilities(),
+            ["totp", "uri-match", "encrypt", "encrypt-compare"]
+        );
         assert!(agent.supports_uri_match());
         assert!(agent.supports_totp());
         let password = SecretBytes::new(account.password.clone().into_bytes());
@@ -398,7 +401,11 @@ fn encrypt_group<'a>(
         new_item_key,
         items: values
             .iter()
-            .map(|value| EncryptItemRef { value, totp: false, same_as: None })
+            .map(|value| EncryptItemRef {
+                value,
+                totp: false,
+                same_as: None,
+            })
             .collect(),
     }
 }
@@ -836,7 +843,11 @@ mod blocking {
                 key: EncryptKey::User,
                 fields: fields
                     .iter()
-                    .map(|(value, kind)| EncryptField { value, kind: *kind, same_as: None })
+                    .map(|(value, kind)| EncryptField {
+                        value,
+                        kind: *kind,
+                        same_as: None,
+                    })
                     .collect(),
             }])
             .unwrap();

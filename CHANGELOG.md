@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   neither needs the agent or an unlocked vault. Organization items, items that are not logins and
   items `tyr` cannot read are refused with exit `19`, as is trashing an item already in the trash
   or restoring one that is not.
+- `tyr item edit <item>` changes a login item: name, username, password, URIs (add or clear),
+  folder, notes and TOTP secret, by flags or by one `--stdin-json` document. Secrets come from a
+  prompt, stdin or `--generate`, never from argv. A changed password moves the old one into the
+  item's history; a password equal to the stored one sends nothing. What `tyr` does not edit goes
+  back as the server sent it, and an edit of a revision the server has moved on from fails. The
+  agent compares the two passwords under the new `encrypt-compare` capability.
 - `tyr password generate` prints a random password (`--length`, default 20, at most 128, with
   `--no-lowercase`, `--no-uppercase`, `--no-digits` and `--no-symbols`) or, with `--passphrase`, a
   passphrase of EFF large list words (`--words`, `--separator`, `--capitalize`,

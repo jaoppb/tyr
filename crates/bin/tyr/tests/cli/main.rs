@@ -19,6 +19,7 @@ mod hardening;
 mod harness;
 mod item_create;
 mod item_delete;
+mod item_edit;
 mod item_get;
 mod item_list;
 mod item_totp;

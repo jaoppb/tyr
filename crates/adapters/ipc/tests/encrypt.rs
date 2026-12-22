@@ -397,7 +397,10 @@ fn same_as_is_read_from_the_request_and_written_back() {
     let RequestKind::Encrypt(encrypt) = &request.kind else {
         panic!("not an encrypt request")
     };
-    assert_eq!(encrypt.groups[0].items[0].same_as.as_deref(), Some("2.a|b|c"));
+    assert_eq!(
+        encrypt.groups[0].items[0].same_as.as_deref(),
+        Some("2.a|b|c")
+    );
     assert_eq!(encrypt.groups[0].items[1].same_as, None);
     let written = encode_request(&request).expect("fits");
     assert_eq!(written.as_bytes().trim_ascii_end(), line.as_bytes());
@@ -451,7 +454,8 @@ fn a_compared_result_round_trips_and_same_without_a_cipher_is_malformed() {
         std::str::from_utf8(line.as_bytes()).expect("text"),
         "{\"id\":9,\"ok\":{\"groups\":[{\"results\":[{\"cipher\":\"2.a|b|c\",\"same\":true}]}]}}\n"
     );
-    let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Encrypt).expect("reads");
+    let decoded =
+        decode_response(line.as_bytes().trim_ascii_end(), Expect::Encrypt).expect("reads");
     let Outcome::Ok(Payload::Encrypt(back)) = decoded.outcome else {
         panic!("not an encrypt answer")
     };

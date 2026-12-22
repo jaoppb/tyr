@@ -1,4 +1,4 @@
-//! The input of `item create` (`cli-surface.md` section 3.19): the field flags, or the one JSON
+//! The input of `item create` and `item edit` (`cli-surface.md` section 3.19): the field flags, or the one JSON
 //! document of `--stdin-json`, the same validation behind each, and the secrets asked for.
 //!
 //! The document is `tyr`'s own input shape (`cli-input.schema.json`), not a Bitwarden object, so it
@@ -12,7 +12,7 @@ use std::io::Read;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
-use tyr_vault::{DefaultMatch, ItemSecretError, ItemSecretInput};
+use tyr_vault::{Change, DefaultMatch, ItemSecretError, ItemSecretInput};
 use tyr_vault_domain::Plaintext;
 use zeroize::Zeroizing;
 
@@ -239,6 +239,261 @@ fn given(value: Sensitive) -> Plaintext {
     Plaintext::new(std::mem::take(&mut *inner).into_bytes())
 }
 
+/// What `item edit` was asked to change. Nothing prints.
+#[derive(Default)]
+pub struct EditInput {
+    /// The new name.
+    pub name: Option<Plaintext>,
+    /// The username.
+    pub username: Change<Plaintext>,
+    /// The folder, by name or ID.
+    pub folder: Change<String>,
+    /// The password.
+    pub password: Change<PasswordSource>,
+    /// The TOTP secret.
+    pub totp: Change<Secret>,
+    /// The notes.
+    pub notes: Change<Secret>,
+    /// Empty the URI list before `add_uris`.
+    pub clear_uris: bool,
+    /// URIs to add.
+    pub add_uris: Vec<UriInput>,
+}
+
+impl fmt::Debug for EditInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EditInput(..)")
+    }
+}
+
+impl EditInput {
+    /// Whether a field is asked on the prompt (`--password`, `--totp`, `--notes`).
+    #[must_use]
+    pub const fn needs_prompt(&self) -> bool {
+        matches!(self.password, Change::Set(PasswordSource::Prompt))
+            || matches!(self.totp, Change::Set(Secret::Prompt))
+            || matches!(self.notes, Change::Set(Secret::Prompt))
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.username.is_keep()
+            && self.folder.is_keep()
+            && self.password.is_keep()
+            && self.totp.is_keep()
+            && self.notes.is_keep()
+            && !self.clear_uris
+            && self.add_uris.is_empty()
+    }
+}
+
+/// The edit flags of `item edit`; the narrowing flags are the selector's, not these.
+#[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // one switch per flag
+pub struct EditFlags {
+    /// `--set-name`.
+    pub set_name: Option<String>,
+    /// `--set-username`.
+    pub set_username: Option<String>,
+    /// `--set-folder`.
+    pub set_folder: Option<String>,
+    /// `--add-uri`, repeated.
+    pub add_uris: Vec<String>,
+    /// `--clear-username`.
+    pub clear_username: bool,
+    /// `--clear-password`.
+    pub clear_password: bool,
+    /// `--clear-totp`.
+    pub clear_totp: bool,
+    /// `--clear-notes`.
+    pub clear_notes: bool,
+    /// `--clear-folder`.
+    pub clear_folder: bool,
+    /// `--clear-uris`.
+    pub clear_uris: bool,
+    /// `--password`.
+    pub password: bool,
+    /// `--password-stdin`.
+    pub password_stdin: bool,
+    /// `--generate`.
+    pub generate: bool,
+    /// `--totp`.
+    pub totp: bool,
+    /// `--totp-stdin`.
+    pub totp_stdin: bool,
+    /// `--notes`.
+    pub notes: bool,
+    /// `--notes-stdin`.
+    pub notes_stdin: bool,
+}
+
+/// `set` or `clear`; the two together are refused by clap.
+fn change<T>(set: Option<T>, clear: bool) -> Change<T> {
+    match (set, clear) {
+        (Some(value), _) => Change::Set(value),
+        (None, true) => Change::Clear,
+        (None, false) => Change::Keep,
+    }
+}
+
+fn nothing_to_edit() -> CliError {
+    CliError::usage("nothing to edit. Run: tyr item edit --help".to_owned())
+}
+
+/// The input of the edit flags.
+///
+/// # Errors
+///
+/// `usage` for an empty value or for no edit at all.
+pub fn from_edit_flags(flags: EditFlags) -> Result<EditInput, CliError> {
+    let password = match (flags.password, flags.password_stdin, flags.generate) {
+        (true, _, _) => Some(PasswordSource::Prompt),
+        (_, true, _) => Some(PasswordSource::Stdin),
+        (_, _, true) => Some(PasswordSource::Generate),
+        _ => None,
+    };
+    let line = |prompt: bool, stdin: bool| match (prompt, stdin) {
+        (true, _) => Some(Secret::Prompt),
+        (_, true) => Some(Secret::Stdin),
+        _ => None,
+    };
+    let input = EditInput {
+        name: flags.set_name.map(text).transpose()?,
+        username: change(
+            flags.set_username.map(text).transpose()?,
+            flags.clear_username,
+        ),
+        folder: change(
+            flags.set_folder.map(non_empty).transpose()?,
+            flags.clear_folder,
+        ),
+        password: change(password, flags.clear_password),
+        totp: change(line(flags.totp, flags.totp_stdin), flags.clear_totp),
+        notes: change(line(flags.notes, flags.notes_stdin), flags.clear_notes),
+        clear_uris: flags.clear_uris,
+        add_uris: flags
+            .add_uris
+            .into_iter()
+            .map(|uri| {
+                Ok(UriInput {
+                    uri: text(uri)?,
+                    rule: None,
+                })
+            })
+            .collect::<Result<_, CliError>>()?,
+    };
+    if input.is_empty() {
+        return Err(nothing_to_edit());
+    }
+    Ok(input)
+}
+
+/// A key that may be `null`: absent is `None`, `null` is `Some(None)`.
+#[allow(clippy::option_option)] // absent, `null` and a value are three different edits
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(clippy::option_option)] // absent, `null` and a value are three different edits
+struct EditDocument {
+    #[serde(default, deserialize_with = "present")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    username: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    folder: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    password: Option<Option<Sensitive>>,
+    #[serde(default, deserialize_with = "present")]
+    generate: Option<bool>,
+    #[serde(default, deserialize_with = "nullable")]
+    totp: Option<Option<Sensitive>>,
+    #[serde(default, deserialize_with = "nullable")]
+    notes: Option<Option<Sensitive>>,
+    #[serde(default, deserialize_with = "nullable")]
+    uris: Option<Option<de::IgnoredAny>>,
+    #[serde(default, deserialize_with = "present")]
+    add_uris: Option<Vec<UriDocument>>,
+}
+
+/// A key of the edit document as a change: absent keeps, `null` clears.
+#[allow(clippy::option_option)] // as `nullable` reads it
+fn keyed<T, U>(
+    key: Option<Option<T>>,
+    read: impl FnOnce(T) -> Result<U, CliError>,
+) -> Result<Change<U>, CliError> {
+    Ok(match key {
+        None => Change::Keep,
+        Some(None) => Change::Clear,
+        Some(Some(value)) => Change::Set(read(value)?),
+    })
+}
+
+fn uri_inputs(entries: Vec<UriDocument>) -> Result<Vec<UriInput>, CliError> {
+    entries
+        .into_iter()
+        .map(|entry| {
+            let rule = match entry.rule.as_deref() {
+                None => None,
+                Some(name) => Some(rule(name).ok_or_else(CliError::document_invalid)?),
+            };
+            Ok(UriInput {
+                uri: text(entry.uri)?,
+                rule,
+            })
+        })
+        .collect()
+}
+
+/// The edit of a `--stdin-json` document.
+///
+/// # Errors
+///
+/// As [`from_document`]; also `usage` for a document with no key, a `null` `name`, or `uris` that
+/// is not `null`.
+pub fn from_edit_document(bytes: &[u8]) -> Result<EditInput, CliError> {
+    let document: EditDocument = serde_json::from_slice(bytes).map_err(|error| {
+        tracing::debug!(category = ?error.classify(), "the document is not valid");
+        CliError::document_invalid()
+    })?;
+    let password = match (document.password, document.generate) {
+        (Some(_), Some(_)) | (None, Some(false)) => return Err(CliError::document_invalid()),
+        (None, Some(true)) => Change::Set(PasswordSource::Generate),
+        (password, None) => keyed(password, |value| {
+            validate_password(given(value)).map(PasswordSource::Given)
+        })?,
+    };
+    let clear_uris = match document.uris {
+        None => false,
+        Some(None) => true,
+        Some(Some(_)) => return Err(CliError::document_invalid()),
+    };
+    // `add_uris: []` is a key, so such a document is an edit that changes no field.
+    let has_add_uris = document.add_uris.is_some();
+    let input = EditInput {
+        name: document.name.map(text).transpose()?,
+        username: keyed(document.username, text)?,
+        folder: keyed(document.folder, non_empty)?,
+        password,
+        totp: keyed(document.totp, |value| {
+            validate_totp(given(value)).map(Secret::Given)
+        })?,
+        notes: keyed(document.notes, |value| {
+            validate_notes(given(value)).map(Secret::Given)
+        })?,
+        clear_uris,
+        add_uris: uri_inputs(document.add_uris.into_iter().flatten().collect())?,
+    };
+    if input.is_empty() && !has_add_uris {
+        return Err(nothing_to_edit());
+    }
+    Ok(input)
+}
+
 /// Read the document whole from `reader`, into a zeroizing buffer of fixed capacity.
 ///
 /// # Errors
@@ -287,20 +542,7 @@ pub fn from_document(bytes: &[u8]) -> Result<CreateInput, CliError> {
         (None, Some(true)) => PasswordSource::Generate,
         (None, None) => PasswordSource::Absent,
     };
-    let uris = uris
-        .into_iter()
-        .flatten()
-        .map(|entry| {
-            let rule = match entry.rule.as_deref() {
-                None => None,
-                Some(name) => Some(rule(name).ok_or_else(CliError::document_invalid)?),
-            };
-            Ok(UriInput {
-                uri: text(entry.uri)?,
-                rule,
-            })
-        })
-        .collect::<Result<_, CliError>>()?;
+    let uris = uri_inputs(uris.into_iter().flatten().collect())?;
     Ok(CreateInput {
         name: text(name)?,
         username: username.map(text).transpose()?,
@@ -385,8 +627,31 @@ pub fn ask_secrets(
     prompt: &mut impl ItemSecretInput,
     generate: impl FnOnce() -> Result<Plaintext, CliError>,
 ) -> Result<Secrets, CliError> {
+    ask_sources(
+        std::mem::replace(&mut input.password, PasswordSource::Absent),
+        std::mem::replace(&mut input.totp, Secret::Absent),
+        std::mem::replace(&mut input.notes, Secret::Absent),
+        stdin,
+        prompt,
+        generate,
+    )
+}
+
+/// [`ask_secrets`] over the three sources themselves, as `item create` and `item edit` share it.
+///
+/// # Errors
+///
+/// As [`ask_secrets`].
+pub fn ask_sources(
+    password: PasswordSource,
+    totp: Secret,
+    notes: Secret,
+    stdin: &mut impl ItemSecretInput,
+    prompt: &mut impl ItemSecretInput,
+    generate: impl FnOnce() -> Result<Plaintext, CliError>,
+) -> Result<Secrets, CliError> {
     let from = |error: ItemSecretError, notes: bool| from_item_secret_error(error, notes);
-    let password = match std::mem::replace(&mut input.password, PasswordSource::Absent) {
+    let password = match password {
         PasswordSource::Absent => None,
         PasswordSource::Given(value) => Some(value),
         PasswordSource::Generate => Some(generate()?),
@@ -397,7 +662,7 @@ pub fn ask_secrets(
             stdin.password().map_err(|e| from(e, false))?,
         )?),
     };
-    let totp = match std::mem::replace(&mut input.totp, Secret::Absent) {
+    let totp = match totp {
         Secret::Absent => None,
         Secret::Given(value) => Some(value),
         Secret::Prompt => Some(validate_totp(
@@ -407,7 +672,7 @@ pub fn ask_secrets(
             stdin.totp_secret().map_err(|e| from(e, false))?,
         )?),
     };
-    let notes = match std::mem::replace(&mut input.notes, Secret::Absent) {
+    let notes = match notes {
         Secret::Absent => None,
         Secret::Given(value) => Some(value),
         Secret::Prompt => Some(validate_notes(prompt.notes().map_err(|e| from(e, true))?)?),

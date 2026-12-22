@@ -447,7 +447,13 @@ pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
                         // `,"same":false` (the longer of the two) 13 more.
                         let cipher = placeholder(len);
                         let (sealed, sealed_len) = if item.compared {
-                            (CipherAnswer::Compared { cipher, same: false }, len + 26)
+                            (
+                                CipherAnswer::Compared {
+                                    cipher,
+                                    same: false,
+                                },
+                                len + 26,
+                            )
                         } else {
                             (CipherAnswer::Cipher(cipher), len + 13)
                         };

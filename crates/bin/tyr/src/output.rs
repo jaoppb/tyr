@@ -387,6 +387,36 @@ impl ItemRestored {
     }
 }
 
+/// The `item_edit` document.
+#[derive(Debug, Serialize)]
+pub struct ItemEdited {
+    id: String,
+    changed: bool,
+}
+
+impl ItemEdited {
+    /// The item `id`; `changed` is false when nothing was sent.
+    #[must_use]
+    pub const fn new(id: String, changed: bool) -> Self {
+        Self { id, changed }
+    }
+
+    /// Write the document, or `edited <id>` / `unchanged <id>`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            // A struct of a string and a flag always serializes.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        let verb = if self.changed { "edited" } else { "unchanged" };
+        writeln!(out, "{} {}", paint(color, GOOD, verb), self.id)
+    }
+}
+
 /// The warning of an accepted write whose cache could not be brought up to date.
 pub const CACHE_STALE_MESSAGE: &str =
     "the change was saved, but the local cache could not be updated. Run: tyr vault sync";

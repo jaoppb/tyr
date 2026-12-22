@@ -17,8 +17,8 @@ use tyr_ipc::{
     Step, TotpOk, encode_response, parse_request,
 };
 use tyr_keyring::{
-    Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Group, GroupOutcome, Plaintext,
-    RandomFailed, UnlockPlan, password_hash,
+    Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Group, GroupOutcome,
+    Plaintext, RandomFailed, UnlockPlan, password_hash,
 };
 use tyr_keyring_domain::{
     ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked, TotpError, UnlockError,
@@ -494,13 +494,16 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
                 .into_iter()
                 .zip(same)
                 .map(|(result, same)| match result {
-                    Ok(cipher) => match same {
-                        Some(same) => CipherAnswer::Compared {
-                            cipher: cipher.to_wire(),
-                            same,
-                        },
-                        None => CipherAnswer::Cipher(cipher.to_wire()),
-                    },
+                    Ok(cipher) => {
+                        let cipher = cipher.to_wire();
+                        same.map_or_else(
+                            || CipherAnswer::Cipher(cipher.clone()),
+                            |same| CipherAnswer::Compared {
+                                cipher: cipher.clone(),
+                                same,
+                            },
+                        )
+                    }
                     Err(error) => CipherAnswer::Error(ErrorBody {
                         code: ErrorCode::Unsupported,
                         message: error.to_string(),

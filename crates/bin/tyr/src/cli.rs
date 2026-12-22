@@ -15,7 +15,10 @@ use crate::globals::{Colors, Globals};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::item_create::item_create;
 use crate::item_delete::{item_delete, item_restore};
-use crate::item_input::{Flags, from_document, from_flags, read_document};
+use crate::item_edit::item_edit;
+use crate::item_input::{
+    EditFlags, Flags, from_document, from_edit_document, from_edit_flags, from_flags, read_document,
+};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
 use crate::output::NewlineFlag;
@@ -186,6 +189,8 @@ enum ItemCommand {
     Totp(ItemTotpArgs),
     /// Create a login item.
     Create(ItemCreateArgs),
+    /// Change fields of a login item.
+    Edit(ItemEditArgs),
     /// Move a login item to the trash, or delete it for good with --permanent.
     Delete(ItemDeleteArgs),
     /// Move an item out of the trash.
@@ -284,6 +289,92 @@ struct ItemCreateArgs {
 impl std::fmt::Debug for ItemCreateArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ItemCreateArgs(..)")
+    }
+}
+
+/// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none. No flag takes a secret's value.
+#[derive(Args)]
+#[allow(clippy::struct_excessive_bools)] // one switch per flag
+struct ItemEditArgs {
+    /// The item: its ID, a URL that one of its URIs matches, or its exact name (case-insensitive).
+    #[arg(value_name = "ITEM")]
+    item: String,
+    /// Narrow the selection to this username.
+    #[arg(long, value_name = "NAME")]
+    username: Option<String>,
+    /// Narrow the selection to this folder (ID or name).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// Narrow the selection to items with a URI that matches this URL.
+    #[arg(long, value_name = "URL")]
+    uri: Option<String>,
+    /// Rename the item.
+    #[arg(long, value_name = "NAME")]
+    set_name: Option<String>,
+    /// Set the username.
+    #[arg(long, value_name = "NAME", conflicts_with = "clear_username")]
+    set_username: Option<String>,
+    /// Move the item to the folder with this ID or name (case-insensitive).
+    #[arg(long, value_name = "NAME or ID", conflicts_with = "clear_folder")]
+    set_folder: Option<String>,
+    /// Add a URI; repeat the flag for several.
+    #[arg(long = "add-uri", value_name = "URL")]
+    add_uris: Vec<String>,
+    /// Remove the username.
+    #[arg(long)]
+    clear_username: bool,
+    /// Remove the password.
+    #[arg(long, conflicts_with = "password_source")]
+    clear_password: bool,
+    /// Remove the TOTP secret.
+    #[arg(long, conflicts_with = "totp_source")]
+    clear_totp: bool,
+    /// Remove the notes.
+    #[arg(long, conflicts_with = "notes_source")]
+    clear_notes: bool,
+    /// Take the item out of its folder.
+    #[arg(long)]
+    clear_folder: bool,
+    /// Remove every URI; with --add-uri, replace them.
+    #[arg(long)]
+    clear_uris: bool,
+    /// Ask for the new password.
+    #[arg(long, group = "password_source")]
+    password: bool,
+    /// Read the password from a line of stdin (password, TOTP secret, notes, in that order).
+    #[arg(long, group = "password_source")]
+    password_stdin: bool,
+    /// Make a password with the defaults of `tyr password generate`; it is not printed.
+    #[arg(long, group = "password_source")]
+    generate: bool,
+    /// Ask for the TOTP secret.
+    #[arg(long, group = "totp_source")]
+    totp: bool,
+    /// Read the TOTP secret from a line of stdin.
+    #[arg(long, group = "totp_source")]
+    totp_stdin: bool,
+    /// Ask for the notes (one line).
+    #[arg(long, group = "notes_source")]
+    notes: bool,
+    /// Read the notes from stdin: everything after the other lines, up to end of input.
+    #[arg(long, group = "notes_source")]
+    notes_stdin: bool,
+    /// Read the whole edit as one JSON document from stdin (see cli-input.schema.json).
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "set_name", "set_username", "set_folder", "add_uris", "clear_username",
+            "clear_password", "clear_totp", "clear_notes", "clear_folder", "clear_uris",
+            "password", "password_stdin", "generate", "totp", "totp_stdin", "notes",
+            "notes_stdin"
+        ]
+    )]
+    stdin_json: bool,
+}
+
+impl std::fmt::Debug for ItemEditArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemEditArgs(..)")
     }
 }
 
@@ -716,6 +807,47 @@ fn run_item_create(
     item_create(globals, input, stdout, stderr)
 }
 
+/// Run `item edit`: the input first (usage), then the command.
+fn run_item_edit(
+    args: ItemEditArgs,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    let input = if args.stdin_json {
+        let document = read_document(tyr_prompt::Fd0)?;
+        from_edit_document(&document)?
+    } else {
+        from_edit_flags(EditFlags {
+            set_name: args.set_name,
+            set_username: args.set_username,
+            set_folder: args.set_folder,
+            add_uris: args.add_uris,
+            clear_username: args.clear_username,
+            clear_password: args.clear_password,
+            clear_totp: args.clear_totp,
+            clear_notes: args.clear_notes,
+            clear_folder: args.clear_folder,
+            clear_uris: args.clear_uris,
+            password: args.password,
+            password_stdin: args.password_stdin,
+            generate: args.generate,
+            totp: args.totp,
+            totp_stdin: args.totp_stdin,
+            notes: args.notes,
+            notes_stdin: args.notes_stdin,
+        })?
+    };
+    let target = ItemTarget {
+        item: args.item,
+        username: args.username,
+        folder: args.folder,
+        uri: args.uri,
+        default_match: globals.default_match,
+    };
+    item_edit(globals, &target, input, stdout, stderr)
+}
+
 /// Run one of the `item` commands.
 fn run_item(
     command: ItemCommand,
@@ -740,6 +872,7 @@ fn run_item(
         ItemCommand::Get(args) => run_item_get(args, globals, stdout_is_terminal, stdout, stderr),
         ItemCommand::Totp(args) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
         ItemCommand::Create(args) => run_item_create(args, globals, stdout, stderr),
+        ItemCommand::Edit(args) => run_item_edit(args, globals, stdout, stderr),
         ItemCommand::Delete(args) => item_delete(
             globals,
             &ItemTarget {
