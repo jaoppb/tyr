@@ -31,6 +31,32 @@ pub enum StateError {
     Io,
 }
 
+/// Why the state lock could not be taken (`local-state.md` section 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum LockError {
+    /// The bound passed with the lock held by another process.
+    #[error("another command is changing the state")]
+    Busy,
+    /// The lock file could not be used.
+    #[error(transparent)]
+    State(#[from] StateError),
+}
+
+/// The state lock (`TM-DISK-11`): one exclusive advisory lock that serialises the commands that
+/// change the account's state or hand a key to the agent. The guard releases it when dropped.
+pub trait StateLock {
+    /// What holds the lock.
+    type Guard;
+
+    /// Take the lock, waiting up to the bound.
+    ///
+    /// # Errors
+    ///
+    /// [`LockError::Busy`] when the bound passes; [`LockError::State`] when the lock file is
+    /// unsafe or cannot be used.
+    fn acquire(&self) -> Result<Self::Guard, LockError>;
+}
+
 /// Where the account and the session are kept.
 pub trait LocalState {
     /// The account, or `None` when there is none.
@@ -143,6 +169,9 @@ pub enum SignOutError {
     /// The state could not be used.
     #[error(transparent)]
     State(#[from] StateError),
+    /// The state lock was not free within the bound; nothing was deleted.
+    #[error("another command is changing the state")]
+    StateBusy,
     /// The key could not be dropped; nothing was deleted.
     #[error(transparent)]
     Custody(#[from] CustodyError),
@@ -159,22 +188,42 @@ pub trait SignOutCleanup {
     fn forget(&mut self) -> Result<(), StateError>;
 }
 
+impl From<LockError> for SignOutError {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::Busy => Self::StateBusy,
+            LockError::State(error) => Self::State(error),
+        }
+    }
+}
+
 /// Sign out.
 ///
-/// The order is: no session is [`SignOutError::NotSignedIn`]; with a `custody`, lock; then
+/// The order is: no session is [`SignOutError::NotSignedIn`]; with a `custody`, lock; then the
+/// state lock, held until the end; the session is read again (a logout that finished meanwhile
+/// is [`SignOutError::NotSignedIn`]); the `custody` locks again, the one that counts: an unlock
+/// that was waiting for the state lock cannot hand the key back after the logout; then
 /// `cleanup.forget()`; then delete the session, last. An error at any step stops there, so a
 /// logout that stopped halfway is still logged in and can be run again. The account is never
 /// touched (`TM-MEM-4`).
 ///
 /// # Errors
 ///
-/// [`SignOutError::NotSignedIn`] with no session; the lock error; the state error of the cleanup
-/// or of deleting the session.
+/// [`SignOutError::NotSignedIn`] with no session; [`SignOutError::StateBusy`]; the lock error;
+/// the state error of the cleanup or of deleting the session.
 pub fn sign_out(
     state: &mut impl LocalState,
-    custody: Option<&mut impl KeyCustody>,
+    mut custody: Option<&mut impl KeyCustody>,
     cleanup: &mut impl SignOutCleanup,
+    lock: &impl StateLock,
 ) -> Result<(), SignOutError> {
+    if state.load_session()?.is_none() {
+        return Err(SignOutError::NotSignedIn);
+    }
+    if let Some(custody) = custody.as_deref_mut() {
+        custody.lock()?;
+    }
+    let _held = lock.acquire()?;
     if state.load_session()?.is_none() {
         return Err(SignOutError::NotSignedIn);
     }

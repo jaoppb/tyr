@@ -23,7 +23,7 @@ while IFS= read -r line; do
         answers)
             # What the test left in answer.<n> (else answer): the first line, or CANCEL.
             f="$dir/answer.$n"
-            [ -f "$f" ] || f="$dir/answer"
+            [ -e "$f" ] || f="$dir/answer"
             IFS= read -r answer < "$f"
             if [ "$answer" = "CANCEL" ]; then
                 echo "ERR 83886179 Operation cancelled <Pinentry>"

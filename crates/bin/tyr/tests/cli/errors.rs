@@ -49,6 +49,7 @@ fn defaults() -> Vec<CliError> {
         CliError::config_invalid(),
         CliError::pinentry_unsafe(),
         CliError::pinentry_failed(),
+        CliError::state_busy(),
     ]
 }
 
@@ -65,6 +66,7 @@ fn document(error: &CliError) -> serde_json::Value {
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
         1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15, 16, 16, 17, 17,
+        18,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -79,8 +81,7 @@ fn every_code_renders_a_valid_document_with_its_exit_code() {
 
 #[test]
 fn the_default_documents_equal_their_examples() {
-    const NOT_EMITTED_YET: [&str; 10] = [
-        "state_busy",
+    const NOT_EMITTED_YET: [&str; 9] = [
         "organization_item",
         "not_a_login",
         "unreadable_format",

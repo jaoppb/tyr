@@ -112,10 +112,12 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::config_invalid(),
         CliError::pinentry_unsafe(),
         CliError::pinentry_failed(),
+        CliError::state_busy(),
+        CliError::account_changed(),
         CliError::config_unmanaged(),
         CliError::item_undecryptable(),
     ];
-    assert_eq!(errors.len(), ErrorCode::ALL.len() + 2);
+    assert_eq!(errors.len(), ErrorCode::ALL.len() + 3);
     for error in &errors {
         for json in [false, true] {
             let mut stderr = Vec::new();

@@ -16,8 +16,8 @@ use std::io::Write;
 use serde::Serialize;
 use tyr_agent_client::{ConnectError, RequestError};
 use tyr_identity::{
-    CustodyError, PromptError, RefreshError, ServerError, SignInError, SignOutError, StateError,
-    UnlockError,
+    CustodyError, LockError, PromptError, RefreshError, ServerError, SignInError, SignOutError,
+    StateError, UnlockError,
 };
 use tyr_vault::{GetError, ListError, LoadError, SelectError, StoreError, SyncError, TotpError};
 
@@ -79,11 +79,13 @@ pub enum ErrorCode {
     PinentryUnsafe,
     /// The configured pinentry program could not be used.
     PinentryFailed,
+    /// Another command holds the state lock.
+    StateBusy,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -110,6 +112,7 @@ impl ErrorCode {
         Self::ConfigInvalid,
         Self::PinentryUnsafe,
         Self::PinentryFailed,
+        Self::StateBusy,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -133,6 +136,7 @@ impl ErrorCode {
             Self::TotpUnsupported => 15,
             Self::ConfigUnsafe | Self::ConfigInvalid => 16,
             Self::PinentryUnsafe | Self::PinentryFailed => 17,
+            Self::StateBusy => 18,
             Self::Cancelled => 130,
         }
     }
@@ -287,6 +291,10 @@ fixed! {
     pinentry_unsafe => PinentryUnsafe, "the pinentry program or its directory has unsafe ownership or permissions. Fix them, or choose another: tyr config set pinentry.program <PATH>";
     /// The pinentry program could not be used.
     pinentry_failed => PinentryFailed, "the pinentry program could not be used. Check it: tyr config get pinentry.program";
+    /// Another command holds the state lock past the bound; nothing changed.
+    state_busy => StateBusy, "another tyr command is changing the state. Run the command again.";
+    /// The account or session changed while a prompt was open.
+    account_changed => NotLoggedIn, "the account changed while the prompt was open. Run: tyr auth login";
     /// `config set` or `config unset` cannot rewrite the file.
     config_unmanaged => ConfigUnsafe, "the configuration file is managed outside tyr and was not changed. Edit it where it is managed.";
 }
@@ -467,6 +475,15 @@ pub fn from_config_write_error(error: tyr_config::ConfigError) -> CliError {
     }
 }
 
+/// Map a failure to take the state lock: the bound passing is `state_busy`.
+#[must_use]
+pub fn from_lock_error(error: LockError) -> CliError {
+    match error {
+        LockError::Busy => CliError::state_busy(),
+        LockError::State(error) => from_state_error(error),
+    }
+}
+
 /// Map a failure of the local state to an error. The cause is never forwarded (`TM-LEAK-2`).
 #[must_use]
 pub fn from_state_error(error: StateError) -> CliError {
@@ -494,6 +511,7 @@ pub fn from_sign_out_error(error: SignOutError) -> CliError {
     match error {
         SignOutError::NotSignedIn => CliError::not_logged_in(),
         SignOutError::State(error) => from_state_error(error),
+        SignOutError::StateBusy => CliError::state_busy(),
         SignOutError::Custody(error) => from_custody_error(error),
     }
 }
@@ -504,6 +522,8 @@ pub fn from_unlock_error(error: UnlockError) -> CliError {
     match error {
         UnlockError::NotSignedIn => CliError::not_logged_in(),
         UnlockError::State(error) => from_state_error(error),
+        UnlockError::StateBusy => CliError::state_busy(),
+        UnlockError::AccountChanged => CliError::account_changed(),
         UnlockError::Prompt(error) => from_prompt_error(error),
         UnlockError::Custody(error) => from_custody_error(error),
     }
@@ -542,6 +562,7 @@ pub fn from_sign_in_error(error: SignInError) -> CliError {
         SignInError::ServerRequired => CliError::server_required(),
         SignInError::InvalidEmail => CliError::email_invalid(),
         SignInError::State(error) => from_state_error(error),
+        SignInError::StateBusy => CliError::state_busy(),
         SignInError::Prompt(error) => from_prompt_error(error),
         SignInError::Server(error) => from_server_error(error),
         SignInError::WrongPassword => CliError::wrong_password(),

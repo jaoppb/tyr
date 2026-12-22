@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::harness::{
-    RealAgent, StateHome, assert_error, assert_valid, error_of, example, fake_agent, json_of,
-    no_socket, scratch, tyr_stdin,
+    LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error, assert_valid, error_of,
+    example, fake_agent, json_of, no_socket, scratch, tyr_stdin,
 };
 use mock::{Mock, Reply, Request};
 use serde_json::{Value, json};
@@ -974,4 +974,108 @@ fn rate_limited_and_cancelled_render_valid_error_documents() {
     let document: Value = json_of(&stderr);
     assert_valid("error", &document);
     assert_eq!(document, example("error-exit-130-cancelled"));
+}
+
+impl World {
+    /// A login that owns what it needs, to run on another thread: `--password-stdin`, `--json`,
+    /// the lock wait of `env`.
+    fn login_owned(
+        &self,
+        with_code: bool,
+        env: &'static [(&'static str, &'static str)],
+    ) -> impl FnOnce() -> Output + Send + use<> {
+        let url = self.mock.http_url();
+        let email = self.account.email.clone();
+        let sock = self.agent.sock();
+        let home = self.home.path().to_owned();
+        let stdin = self.password_stdin(with_code);
+        move || {
+            tyr_stdin(
+                &sock,
+                &home,
+                &[
+                    "auth",
+                    "login",
+                    "--json",
+                    "--password-stdin",
+                    "--server",
+                    &url,
+                    "--email",
+                    &email,
+                ],
+                env,
+                stdin.as_bytes(),
+            )
+        }
+    }
+}
+
+#[test]
+fn a_login_that_meets_a_held_lock_gives_the_agent_nothing_and_writes_nothing() {
+    let world = World::argon2id(Mode::Normal);
+    let guard = world.home.hold_lock();
+    let out = world.login_owned(false, &SHORT_LOCK_WAIT)();
+    assert_eq!(out.status.code(), Some(18));
+    assert_error(&out, "state_busy");
+    assert!(!world.session_exists());
+    assert!(!world.state_file("account.json").exists());
+    assert_eq!(world.vault_state(), "locked");
+    assert_eq!(count_of(&world, "/api/sync"), 0);
+    drop(guard);
+    // Run again, unchanged: it now logs in.
+    let out = world.login_owned(false, &SHORT_LOCK_WAIT)();
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn a_login_waits_for_a_holder_and_the_holders_agent_key_is_untouched_meanwhile() {
+    let world = World::argon2id(Mode::Normal);
+    let guard = world.home.hold_lock();
+    let run = world.login_owned(false, &LONG_LOCK_WAIT);
+    let handle = std::thread::spawn(run);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(!handle.is_finished(), "it did not wait for the lock");
+    // The holder's `encrypt` still runs under the old key: the agent got nothing yet.
+    assert_eq!(world.vault_state(), "locked");
+    assert!(!world.session_exists());
+    drop(guard);
+    let out = handle.join().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(world.vault_state(), "unlocked");
+}
+
+#[test]
+fn a_second_login_that_waited_behind_a_first_is_already_logged_in_and_changes_nothing() {
+    let world = World::argon2id(Mode::Normal);
+    let guard = world.home.hold_lock();
+    let run = world.login_owned(false, &LONG_LOCK_WAIT);
+    let handle = std::thread::spawn(run);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    // The first login finishes while the second waits: its files are on disk.
+    world.home.seed_logged_in();
+    let session = fs::read(world.state_file("session.json")).unwrap();
+    let account = fs::read(world.state_file("account.json")).unwrap();
+    drop(guard);
+    let out = handle.join().unwrap();
+    assert_error(&out, "already_logged_in");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fs::read(world.state_file("session.json")).unwrap(), session);
+    assert_eq!(fs::read(world.state_file("account.json")).unwrap(), account);
+    assert_eq!(world.vault_state(), "locked", "nothing reached the agent");
+}
+
+#[test]
+fn a_normal_login_does_not_wait_on_its_own_lock_for_the_first_sync() {
+    // A bound of 300 ms: a first sync that took the lock again would be exit 18.
+    let world = World::argon2id(Mode::Normal);
+    let out = world.login_owned(false, &SHORT_LOCK_WAIT)();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(count_of(&world, "/api/sync"), 1);
+    // And the lock is free once the command ended.
+    drop(world.home.hold_lock());
 }

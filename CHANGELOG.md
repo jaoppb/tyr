@@ -23,6 +23,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `tyr vault sync` warns, with the count only, when the server stores items in a format `tyr`
   cannot read yet (one encrypted blob, as Vaultwarden 1.38.0 can); they are kept and left out of
   every read command.
+- `tyr vault sync`, `tyr auth login`, `tyr auth logout` and every unlock (`tyr vault unlock`, and
+  the unlock a read command does on a locked vault) take one exclusive state lock (the `lock` file
+  of the state directory), so that two of them cannot undo each other: a logout cannot be undone
+  by a sync or an unlock that was waiting, and a second login cannot overwrite the first. A command
+  waits at most 45 seconds in silence, then fails with the new code `state_busy`, exit `18`,
+  having changed nothing, and can be run again unchanged. An unlock whose prompt spanned a logout
+  and a login to another account is `not_logged_in` and gives the agent nothing. Readers and
+  `tyr vault lock` never take the lock.
 
 ### Changed
 

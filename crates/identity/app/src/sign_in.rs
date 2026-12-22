@@ -11,7 +11,9 @@ use crate::server::{
     CredentialPrompt, DeviceIds, Endpoint, GrantOutcome, PasswordHasher, PromptError, ServerAccess,
     ServerError,
 };
-use crate::{CustodyError, KeyCustody, LocalState, StateError, account_status};
+use crate::{
+    CustodyError, KeyCustody, LocalState, LockError, StateError, StateLock, account_status,
+};
 
 /// What the command line asked for, already validated.
 #[derive(Debug, Default)]
@@ -24,9 +26,12 @@ pub struct SignInRequest {
     pub ca_file: Option<CaFile>,
 }
 
-/// A completed sign-in.
+/// A completed sign-in. `guard` is the state lock, still held: the caller keeps it until the
+/// first sync has ended (`local-state.md` section 6).
 #[derive(Debug)]
-pub struct SignedIn {
+pub struct SignedIn<G> {
+    /// What holds the state lock.
+    pub guard: G,
     /// The account's email.
     pub email: Email,
     /// The access token, for the first sync (#35); dropped unused until then.
@@ -48,6 +53,9 @@ pub enum SignInError {
     /// The state could not be used.
     #[error(transparent)]
     State(#[from] StateError),
+    /// The state lock was not free within the bound; nothing was given to the agent.
+    #[error("another command is changing the state")]
+    StateBusy,
     /// A value could not be asked for.
     #[error(transparent)]
     Prompt(#[from] PromptError),
@@ -69,6 +77,15 @@ pub enum SignInError {
     /// The key's keeper failed.
     #[error(transparent)]
     Custody(CustodyError),
+}
+
+impl From<LockError> for SignInError {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::Busy => Self::StateBusy,
+            LockError::State(error) => Self::State(error),
+        }
+    }
 }
 
 /// The server and CA file a request resolves to: what the request says; for the CA file, with a
@@ -140,23 +157,29 @@ struct Granted {
 /// Sign in: nothing is written until the keeper holds the key, so a failure before that leaves
 /// the state as it was. One attempt, no retry.
 ///
+/// The state lock is taken after the prompts and the server sign-in and before the key reaches
+/// the keeper; under it no session may exist ([`SignInError::AlreadySignedIn`]). The guard is
+/// returned in [`SignedIn`]; on any error it is released.
+///
 /// # Errors
 ///
 /// [`SignInError`].
-pub fn sign_in<St, Sv, Ag, Pr, Dv>(
+pub fn sign_in<St, Sv, Ag, Pr, Dv, Lk>(
     request: SignInRequest,
     state: &mut St,
     server: &mut Sv,
     agent: &mut Ag,
     prompt: &mut Pr,
     devices: &mut Dv,
-) -> Result<SignedIn, SignInError>
+    lock: &Lk,
+) -> Result<SignedIn<Lk::Guard>, SignInError>
 where
     St: LocalState,
     Sv: ServerAccess,
     Ag: PasswordHasher + KeyCustody,
     Pr: CredentialPrompt,
     Dv: DeviceIds,
+    Lk: StateLock,
 {
     let status = account_status(state)?;
     if status.logged_in {
@@ -189,6 +212,10 @@ where
     let Kdf::Known(params) = kdf else {
         return Err(SignInError::Custody(CustodyError::Unsupported));
     };
+    let guard = lock.acquire()?;
+    if account_status(state)?.logged_in {
+        return Err(SignInError::AlreadySignedIn);
+    }
     agent
         .unlock(&password, &email, &params, &granted.protected_key)
         .map_err(|error| match error {
@@ -217,6 +244,7 @@ where
         return Err(SignInError::State(error));
     }
     Ok(SignedIn {
+        guard,
         email,
         access_token: granted.access_token,
     })

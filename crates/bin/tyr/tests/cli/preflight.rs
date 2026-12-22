@@ -12,6 +12,16 @@ use tyr_identity_domain::{
 };
 use tyr_ipc::{ErrorCode as AgentCode, LockState};
 
+/// A lock that is always free: these tests are about the check order.
+struct NoLock;
+
+impl tyr_identity::StateLock for NoLock {
+    type Guard = ();
+    fn acquire(&self) -> Result<(), tyr_identity::LockError> {
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Recorder {
     calls: Vec<&'static str>,
@@ -223,7 +233,7 @@ fn an_unlocked_agent_asks_nothing() {
     for possible in [true, false] {
         let mut agent = FakeAgent::new(LockState::Unlocked);
         let mut asker = Asker::typing(b"x");
-        ensure_unlocked(&mut agent, &Fixed, &mut asker, possible).unwrap();
+        ensure_unlocked(&mut agent, &Fixed, &mut asker, possible, &NoLock).unwrap();
         assert_eq!(asker.asked, 0);
         assert_eq!(agent.unlocks.len(), 0);
     }
@@ -233,7 +243,7 @@ fn an_unlocked_agent_asks_nothing() {
 fn a_locked_agent_with_a_prompt_asks_once_and_hands_the_password_over() {
     let mut agent = FakeAgent::new(LockState::Locked);
     let mut asker = Asker::typing(b"synthetic-password");
-    ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap();
+    ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap();
     assert_eq!(asker.asked, 1);
     assert_eq!(agent.unlocks, [b"synthetic-password".to_vec()]);
 }
@@ -242,7 +252,7 @@ fn a_locked_agent_with_a_prompt_asks_once_and_hands_the_password_over() {
 fn a_locked_agent_without_a_prompt_is_exit_4_and_nothing_is_asked_or_sent() {
     let mut agent = FakeAgent::new(LockState::Locked);
     let mut asker = Asker::typing(b"x");
-    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, false).unwrap_err();
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, false, &NoLock).unwrap_err();
     assert_eq!(error.code(), ErrorCode::VaultLocked);
     assert_eq!(error.exit_code(), 4);
     assert_eq!(asker.asked, 0);
@@ -266,7 +276,7 @@ fn prompt_and_custody_failures_map_to_their_exits() {
             answer: prompt,
             ..Asker::typing(b"")
         };
-        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
         assert_eq!(error.exit_code(), exit, "{error:?}");
         // One attempt, never a retry.
         assert_eq!(asker.asked, 1);
@@ -291,7 +301,7 @@ fn a_failed_status_request_maps_through_the_request_error() {
         let mut agent = FakeAgent::new(LockState::Locked);
         agent.state = Some(Err(error));
         let mut asker = Asker::typing(b"x");
-        let failed = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        let failed = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
         assert_eq!(failed.exit_code(), exit);
         assert_eq!(asker.asked, 0);
     }
@@ -308,7 +318,7 @@ fn a_wrong_password_is_asked_again_up_to_the_attempts_of_the_prompt() {
     ];
     let mut asker = Asker::typing(b"synthetic-password");
     asker.attempts = 3;
-    ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap();
+    ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap();
     assert_eq!(asker.asked, 3);
     assert_eq!(agent.unlocks.len(), 3);
     assert_eq!(asker.wrong, [(2, 3), (3, 3)]);
@@ -317,7 +327,7 @@ fn a_wrong_password_is_asked_again_up_to_the_attempts_of_the_prompt() {
     agent.unlock = Err(CustodyError::WrongPassword);
     let mut asker = Asker::typing(b"x");
     asker.attempts = 3;
-    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
     assert_eq!(error.exit_code(), 5);
     assert_eq!((asker.asked, agent.unlocks.len()), (3, 3));
     assert_eq!(asker.wrong, [(2, 3), (3, 3)]);
@@ -328,7 +338,7 @@ fn a_prompt_with_one_attempt_never_retries() {
     let mut agent = FakeAgent::new(LockState::Locked);
     agent.unlock = Err(CustodyError::WrongPassword);
     let mut asker = Asker::typing(b"x");
-    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
     assert_eq!(error.exit_code(), 5);
     assert_eq!((asker.asked, agent.unlocks.len()), (1, 1));
     assert_eq!(asker.wrong, [] as [(u32, u32); 0]);
@@ -341,7 +351,7 @@ fn a_cancel_or_another_error_ends_the_loop_at_once() {
     let mut asker = Asker::typing(b"x");
     asker.attempts = 3;
     asker.script = vec![Ok(b"x".to_vec()), Err(PromptError::Cancelled)];
-    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+    let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
     assert_eq!(error.exit_code(), 130);
     assert_eq!((asker.asked, agent.unlocks.len()), (2, 1));
     for (custody, exit) in [
@@ -353,7 +363,7 @@ fn a_cancel_or_another_error_ends_the_loop_at_once() {
         agent.unlock = Err(custody);
         let mut asker = Asker::typing(b"x");
         asker.attempts = 3;
-        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
         assert_eq!(error.exit_code(), exit);
         assert_eq!(asker.asked, 1);
     }
@@ -369,7 +379,7 @@ fn the_pinentry_failures_are_exit_17() {
         let mut asker = Asker::typing(b"x");
         asker.answer = Err(prompt);
         asker.attempts = 3;
-        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true).unwrap_err();
+        let error = ensure_unlocked(&mut agent, &Fixed, &mut asker, true, &NoLock).unwrap_err();
         assert_eq!((error.code(), error.exit_code()), (code, 17));
         assert_eq!(asker.asked, 1);
     }

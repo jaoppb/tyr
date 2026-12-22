@@ -1,15 +1,15 @@
 //! `sign_in` and `refresh_session` against fakes of every port. Synthetic values only
 //! (`TM-LEAK-7`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use tyr_identity::{
     CredentialPrompt, CustodyError, DeviceIds, Endpoint, GrantOutcome, KeyCustody, LocalState,
-    PasswordHasher, PromptError, RefreshError, ServerAccess, ServerError, SignInError,
-    SignInRequest, StateError, refresh_session, sign_in,
+    LockError, PasswordHasher, PromptError, RefreshError, ServerAccess, ServerError, SignInError,
+    SignInRequest, StateError, StateLock, refresh_session, sign_in,
 };
 use tyr_identity_domain::{
     AccessToken, Account, CaFile, DeviceId, Email, Kdf, KdfParams, MasterPassword,
@@ -57,6 +57,28 @@ struct State {
     log: Log,
     fail_save_session: bool,
     saved_accounts: Vec<Account>,
+    /// Set by the lock when it is taken.
+    locked: Rc<Cell<bool>>,
+    /// Another login finished while this one waited for the lock.
+    login_while_waiting: bool,
+}
+
+struct Lock {
+    log: Log,
+    locked: Rc<Cell<bool>>,
+    busy: bool,
+}
+
+impl StateLock for Lock {
+    type Guard = ();
+    fn acquire(&self) -> Result<(), LockError> {
+        note(&self.log, "acquire");
+        if self.busy {
+            return Err(LockError::Busy);
+        }
+        self.locked.set(true);
+        Ok(())
+    }
 }
 
 impl State {
@@ -67,6 +89,8 @@ impl State {
             log: Rc::clone(log),
             fail_save_session: false,
             saved_accounts: Vec::new(),
+            locked: Rc::default(),
+            login_while_waiting: false,
         }
     }
 }
@@ -81,9 +105,19 @@ fn copy_session(session: &Session) -> Session {
 
 impl LocalState for State {
     fn load_account(&self) -> Result<Option<Account>, StateError> {
+        if self.locked.get() && self.login_while_waiting {
+            return Ok(Some(stored_account()));
+        }
         Ok(self.account.clone())
     }
     fn load_session(&self) -> Result<Option<Session>, StateError> {
+        if self.locked.get() && self.login_while_waiting {
+            return Ok(Some(Session {
+                refresh_token: RefreshToken::new("first-login".to_owned()),
+                kdf: PBKDF2,
+                protected_key: KEY.parse().unwrap(),
+            }));
+        }
         Ok(self.session.as_ref().map(copy_session))
     }
     fn save_account(&mut self, account: &Account) -> Result<(), StateError> {
@@ -296,22 +330,30 @@ struct World {
     agent: Agent,
     prompt: Prompt,
     devices: Devices,
+    lock: Lock,
 }
 
 impl World {
     fn new() -> Self {
         let log = Log::default();
+        let state = State::new(&log);
+        let state_locked = Rc::clone(&state.locked);
         Self {
-            state: State::new(&log),
+            state,
             server: Server::new(&log),
             agent: Agent::new(&log),
             prompt: Prompt::new(&log),
             devices: Devices(Rc::clone(&log), 0),
+            lock: Lock {
+                log: Rc::clone(&log),
+                locked: Rc::clone(&state_locked),
+                busy: false,
+            },
             log,
         }
     }
 
-    fn run(&mut self, request: SignInRequest) -> Result<tyr_identity::SignedIn, SignInError> {
+    fn run(&mut self, request: SignInRequest) -> Result<tyr_identity::SignedIn<()>, SignInError> {
         sign_in(
             request,
             &mut self.state,
@@ -319,6 +361,7 @@ impl World {
             &mut self.agent,
             &mut self.prompt,
             &mut self.devices,
+            &self.lock,
         )
     }
 
@@ -355,6 +398,7 @@ fn the_steps_run_in_order_and_nothing_is_written_before_the_unlock() {
             "hash",
             "generate",
             "grant",
+            "acquire",
             "unlock",
             "save_account",
             "save_session"
@@ -755,4 +799,42 @@ fn refreshing_without_a_session_is_not_signed_in() {
         RefreshError::NotSignedIn
     );
     assert_eq!(world.log(), [] as [String; 0]);
+}
+
+#[test]
+fn a_busy_lock_gives_nothing_to_the_agent_and_writes_nothing() {
+    let mut world = World::new();
+    world.server.grants.push_back(Ok(signed_in()));
+    world.lock.busy = true;
+    assert_eq!(
+        world.run(first_login()).unwrap_err(),
+        SignInError::StateBusy
+    );
+    nothing_written(&world);
+    assert_eq!(world.log().last().unwrap(), "acquire");
+    assert!(!world.log().contains(&"unlock".to_owned()));
+}
+
+#[test]
+fn a_login_that_waited_behind_another_is_already_signed_in() {
+    let mut world = World::new();
+    world.server.grants.push_back(Ok(signed_in()));
+    world.state.login_while_waiting = true;
+    assert_eq!(
+        world.run(first_login()).unwrap_err(),
+        SignInError::AlreadySignedIn
+    );
+    assert!(!world.log().contains(&"unlock".to_owned()));
+    assert_eq!(world.state.saved_accounts, []);
+}
+
+#[test]
+fn the_lock_is_taken_after_the_prompts_and_the_grant() {
+    let mut world = World::new();
+    world.server.grants.push_back(Ok(signed_in()));
+    world.run(first_login()).unwrap();
+    let log = world.log();
+    let at = |name: &str| log.iter().position(|e| e == name).unwrap();
+    assert!(at("ask_password") < at("grant") && at("grant") < at("acquire"));
+    assert!(at("acquire") < at("unlock"));
 }

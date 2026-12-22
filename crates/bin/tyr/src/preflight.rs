@@ -6,7 +6,8 @@ use std::io::Write;
 use tyr_agent_client::{BlockingAgent, RequestError};
 use tyr_cipher_json::JsonCipherReader;
 use tyr_identity::{
-    CredentialPrompt, CustodyError, KeyCustody, LocalState, UnlockError, account_status, unlock,
+    CredentialPrompt, CustodyError, KeyCustody, LocalState, StateLock, UnlockError, account_status,
+    unlock,
 };
 use tyr_ipc::LockState;
 use tyr_store::StateDir;
@@ -19,6 +20,7 @@ use crate::error::{
 use crate::globals::Globals;
 use crate::lock::connect;
 use crate::prompter::Prompter;
+use crate::state_lock::locker;
 
 /// What a command needs before it runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -126,16 +128,17 @@ pub trait UnlockPrompt {
 ///
 /// # Errors
 ///
-/// As [`unlock`]; `wrong_password` after the last attempt.
+/// As [`unlock`] (each attempt takes the state lock anew); `wrong_password` after the last attempt.
 pub fn unlock_with_retries<P: CredentialPrompt + UnlockPrompt>(
     state: &impl LocalState,
     custody: &mut impl KeyCustody,
     prompt: &mut P,
+    lock: &impl StateLock,
 ) -> Result<(), UnlockError> {
     let total = prompt.attempts().max(1);
     let mut attempt = 1;
     loop {
-        match unlock(state, custody, prompt) {
+        match unlock(state, custody, prompt, lock) {
             Err(UnlockError::Custody(CustodyError::WrongPassword)) if attempt < total => {
                 attempt += 1;
                 prompt.wrong_password(attempt, total);
@@ -176,6 +179,7 @@ pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
     state: &impl LocalState,
     prompt: &mut (impl CredentialPrompt + UnlockPrompt),
     prompt_possible: bool,
+    lock: &impl StateLock,
 ) -> Result<(), CliError> {
     match agent.lock_state().map_err(|error| {
         tracing::debug!(%error, "status failed");
@@ -183,7 +187,7 @@ pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
     })? {
         LockState::Unlocked => Ok(()),
         LockState::Locked if !prompt_possible => Err(CliError::vault_locked()),
-        LockState::Locked => unlock_with_retries(state, agent, prompt).map_err(|error| {
+        LockState::Locked => unlock_with_retries(state, agent, prompt, lock).map_err(|error| {
             tracing::debug!(%error, "unlock failed");
             from_unlock_error(error)
         }),
@@ -246,6 +250,12 @@ impl<E: Write> Probes for ReadProbes<'_, E> {
         let agent = self.agent.as_mut().ok_or_else(CliError::internal)?;
         let mut prompt = Prompter::choose(self.globals, false);
         let possible = prompt.can_prompt();
-        ensure_unlocked(agent, self.state, &mut prompt, possible)
+        ensure_unlocked(
+            agent,
+            self.state,
+            &mut prompt,
+            possible,
+            &locker(self.state),
+        )
     }
 }

@@ -21,10 +21,11 @@ use tyr_vault::{
 };
 use tyr_vault_domain::SyncTime;
 
-use crate::error::{CliError, from_state_error, from_sync_error};
+use crate::error::{CliError, from_lock_error, from_state_error, from_sync_error};
 use crate::globals::Globals;
 use crate::output::{VaultSync, blob_message, dropped_message, warn};
 use crate::preflight::{self, Needs, StateProbes};
+use crate::state_lock::locker;
 
 const fn store_error(error: StateError) -> StoreError {
     match error {
@@ -207,6 +208,9 @@ pub fn vault_sync(
         },
         &mut StateProbes::new(&state),
     )?;
+    // The lock is held until the rename of `vault.json` ends; `run_sync` reads the session and
+    // the cache after it, so a sync that waited behind a logout finds no session.
+    let _held = tyr_identity::StateLock::acquire(&locker(&state)).map_err(from_lock_error)?;
     let mut tokens = Tokens::new(state.clone());
     let report = run_sync(&mut state, &mut tokens).map_err(|error| {
         tracing::debug!(%error, "sync failed");
