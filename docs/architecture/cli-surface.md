@@ -1452,6 +1452,7 @@ Fixture preconditions (synthetic values only, `TM-LEAK-7`):
 | `unique` | One login item with a unique name, a password, and a TOTP seed, in the folder |
 | `dup-a`, `dup-b` | Two login items with the same name and different usernames, no TOTP seed |
 | `rich` | One login item with custom fields, a password history entry, `favorite` and `reprompt` |
+| `blob` | One login item stored as one encrypted blob (`bitwarden-contracts.md` section 22), with a username, a password, a TOTP seed, notes and two URIs, the first with the exact match rule, in the folder. Its key is an item key on the PBKDF2 account and the user key on the Argon2id one |
 
 The scenario is run twice: once against a PBKDF2 account and once against an Argon2id account.
 
@@ -1476,6 +1477,8 @@ Steps, in order:
    no trailing newline on a non-terminal unless `--newline` is given).
 8. `item get <missing>` is exit 8; `item get <duplicate>` is exit 9, and with `--username` exit 0;
    `item totp` on the item without a seed is exit 13.
+   The `blob` item is read like any login (#177): `item list`, `item get` (human, `--json` and
+   every `--field`), `item totp`, and selection by each of its URIs.
 9. `folder create`, then `folder rename`.
 10. `item create` three times: with the password, TOTP secret and notes on stdin lines, with
     `--generate`, and with `--stdin-json` and a URI match rule. `item get` of each.
@@ -1492,6 +1495,9 @@ Steps, in order:
     succeeds.
 15. `item delete`, `item list --trash`, `item restore`, then `item delete --permanent` of an item
     in the vault and of one in the trash. The other client finds the purged items gone.
+    On the `blob` item, `item edit` (`--set-folder` included) is exit 19 (`read_only_format`) and
+    the server's object is untouched; `item delete`, `item restore` and `item delete --permanent`
+    succeed, the other client finding `data` and `key` unchanged byte for byte, then the item gone.
 16. `folder delete`; the other client finds the folder gone and its item without one.
 17. `auth logout`; `item list` is exit 3.
 18. Nothing written to stderr, by `tyr` or by the agent, holds the master password or an item

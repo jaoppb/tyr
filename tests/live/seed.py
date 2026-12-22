@@ -3,12 +3,13 @@
 
 Usage: seed.py <server-url> <output-json>
 
-Registers two accounts (PBKDF2 and Argon2id), turns on TOTP for both, creates a folder and four
-login items per account (one with custom fields, a password history, `favorite` and `reprompt`), signs in again and checks that /sync returns what was created. The
+Registers two accounts (PBKDF2 and Argon2id), turns on TOTP for both, creates a folder and five
+login items per account (one with custom fields, a password history, `favorite` and `reprompt`;
+one stored as a blob), signs in again and checks that /sync returns what was created. The
 output file (mode 0600) holds everything the driver needs, secrets included, so it lives only in
 the scratch directory of run.sh.
 
-Written against docs/architecture/bitwarden-contracts.md sections 5 to 11 and 17, independently
+Written against docs/architecture/bitwarden-contracts.md sections 5 to 11, 17 and 22, independently
 of tyr's Rust crypto: a disagreement between the two shows up as a failure of the driver.
 
 Output discipline: only step names go to stdout and stderr. A failed request prints its method,
@@ -32,6 +33,7 @@ from argon2.low_level import Type, hash_secret_raw
 from cryptography.hazmat.primitives import padding, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 DEVICE_NAME = "tyr-live-contract"
 
@@ -60,6 +62,7 @@ FOLDER_NAME = "tyr-fixture-folder"
 ITEM_UNIQUE = "tyr-fixture-unique"
 ITEM_DUP = "tyr-fixture-duplicate"
 ITEM_RICH = "tyr-fixture-rich"
+ITEM_BLOB = "tyr-fixture-blob"
 
 
 class StepFailed(Exception):
@@ -169,6 +172,103 @@ def dec_string(cipherstring, key):
 
 def stretch(mkey):
     return hkdf_expand(mkey, b"enc") + hkdf_expand(mkey, b"mac")
+
+
+# --- Blob (bitwarden-contracts.md section 22.6) --------------------------------------------------
+
+
+def cbor(value):
+    """The subset of CBOR (RFC 8949) a blob needs, definite lengths only."""
+    if value is None:
+        return b"\xf6"
+    if isinstance(value, bool):
+        return b"\xf5" if value else b"\xf4"
+    if isinstance(value, int):
+        return cbor_head(0, value) if value >= 0 else cbor_head(1, -1 - value)
+    if isinstance(value, bytes):
+        return cbor_head(2, len(value)) + value
+    if isinstance(value, str):
+        raw = value.encode()
+        return cbor_head(3, len(raw)) + raw
+    if isinstance(value, list):
+        return cbor_head(4, len(value)) + b"".join(cbor(item) for item in value)
+    if isinstance(value, dict):
+        return cbor_head(5, len(value)) + b"".join(cbor(k) + cbor(v) for k, v in value.items())
+    raise TypeError("no CBOR encoding")
+
+
+def cbor_head(major, argument):
+    if argument < 24:
+        return bytes([major << 5 | argument])
+    for info, size in ((24, 1), (25, 2), (26, 4), (27, 8)):
+        if argument < 1 << (8 * size):
+            return bytes([major << 5 | info]) + argument.to_bytes(size, "big")
+    raise ValueError("too large for CBOR")
+
+
+# Examples of RFC 8949 appendix A: a wrong encoder fails here, not as an unreadable item.
+for _value, _hex in (
+    (0, "00"),
+    (23, "17"),
+    (24, "1818"),
+    (1000, "1903e8"),
+    (1000000, "1a000f4240"),
+    (-1, "20"),
+    (-1000, "3903e7"),
+    (bytes([1, 2, 3, 4]), "4401020304"),
+    ("IETF", "6449455446"),
+    ([1, [2, 3], [4, 5]], "8301820203820405"),
+    ({1: 2, 3: 4}, "a201020304"),
+    ({"a": 1, "b": [2, 3]}, "a26161016162820203"),
+    (False, "f4"),
+    (True, "f5"),
+    (None, "f6"),
+):
+    if cbor(_value).hex() != _hex:
+        raise AssertionError("the CBOR encoder differs from RFC 8949")
+
+
+def blob_padding(raw, minimum):
+    """At least one byte, each holding the number of padding bytes, up to `minimum` or more."""
+    count = max(1, minimum - len(raw))
+    return raw + bytes([count]) * count
+
+
+def blob_data(plain, wrapping_key):
+    """The `data` string of a login blob with an AES-256-GCM content-encryption key."""
+    cek, key_id, nonce = secrets.token_bytes(32), secrets.token_bytes(16), secrets.token_bytes(12)
+    # COSE_Key: symmetric, key id, A256GCM, decrypt only, the key.
+    cose_key = {1: 4, 2: key_id, 3: 3, 4: [4], -1: cek}
+    # Algorithm, content type, key id, content namespace, object namespace.
+    protected = cbor(
+        {1: 3, 3: "application/x.bitwarden.cbor-padded", 4: key_id, -80001: 1, -80002: 2}
+    )
+    content = {
+        "version": "1",
+        "content": {
+            "name": plain["name"],
+            "notes": plain["notes"],
+            "typeData": {
+                "type": "login",
+                "username": plain["username"],
+                "password": plain["password"],
+                "totp": plain["totp"],
+                "uris": [
+                    {"uri": plain["uri"], "match": 3},
+                    {"uri": plain["uri_other"], "match": None},
+                ],
+            },
+        },
+    }
+    aad = cbor(["Encrypt0", protected, b""])
+    sealed = AESGCM(cek).encrypt(nonce, blob_padding(cbor(content), 64), aad)
+    return json.dumps(
+        {
+            "format_version": 1,
+            "wrapped_cek": enc_string(blob_padding(cbor(cose_key), 65), wrapping_key),
+            "envelope": b64(cbor([protected, {5: nonce}, sealed])),
+        }
+    )
 
 
 # --- TOTP (RFC 6238, SHA-1, 30 s, 6 digits) -----------------------------------------------------
@@ -347,6 +447,26 @@ def create_login(base, account, access_token, folder_id, item):
     return answer["id"]
 
 
+def create_blob(base, account, access_token, folder_id, item):
+    """A login stored as one blob (section 22): `data` and no `name` or `login`."""
+    user_key = account["_user_key"]
+    wrapped, wrapping_key = None, user_key
+    if item["with_key"]:
+        wrapping_key = secrets.token_bytes(64)
+        wrapped = enc_string(wrapping_key, user_key)
+    item["data"] = blob_data(item["plain"], wrapping_key)
+    body = {
+        "type": 1,
+        "data": item["data"],
+        "folderId": folder_id if item["in_folder"] else None,
+        "key": wrapped,
+        "favorite": False,
+        "reprompt": 0,
+    }
+    answer = request(base, "POST", "/api/ciphers", json_body=body, token=access_token)
+    return answer["id"]
+
+
 def rich_parts(plain, key):
     """What `tyr item edit` must keep or extend: custom fields of the four kinds, one password
     history entry, `favorite` and `reprompt` (section 21.4)."""
@@ -389,6 +509,13 @@ def verify_sync(base, account, access_token, user_id, folder_id, cipher_ids):
             dec_bytes(cipher["key"], user_key) if cipher["key"] is not None else user_key
         )
         plain = item["plain"]
+        if (cipher["folderId"] == folder_id) != item["in_folder"]:
+            raise StepFailed("sync folder membership differs from the seeded one")
+        if item.get("blob"):
+            # The server keeps the string as sent and no legacy field (section 22.3).
+            if (cipher.get("data"), cipher["name"], cipher["login"]) != (item["data"], None, None):
+                raise StepFailed("sync blob cipher differs from the seeded one")
+            continue
         got = {
             "name": dec_string(cipher["name"], field_key),
             "username": dec_string(cipher["login"]["username"], field_key),
@@ -397,8 +524,6 @@ def verify_sync(base, account, access_token, user_id, folder_id, cipher_ids):
         for field in got:
             if got[field] != plain[field]:
                 raise StepFailed("sync plaintext differs from the seeded plaintext")
-        if (cipher["folderId"] == folder_id) != item["in_folder"]:
-            raise StepFailed("sync folder membership differs from the seeded one")
 
 
 def dec_bytes(cipherstring, key):
@@ -489,6 +614,24 @@ def build_items(label):
                 ],
             },
         },
+        {
+            "ref": "blob",
+            # One account wraps the blob's key under an item key, as official writers do, the
+            # other under the user key (`key: null`): both paths meet a real server.
+            "with_key": label == "pbkdf2",
+            "in_folder": True,
+            "blob": True,
+            "plain": {
+                "name": ITEM_BLOB,
+                "username": f"{label}-blob-user",
+                "password": random_secret(),
+                # Base domains no other item's URI shares, so each selects this item alone.
+                "uri": "https://blob.example.org/login",
+                "uri_other": "https://blob.example.net/",
+                "notes": f"notes {random_secret(9)}",
+                "totp": random_totp_seed(),
+            },
+        },
     ]
 
 
@@ -516,7 +659,8 @@ def seed_account(base, spec):
     account["_folder_id"] = folder_id
     account["items"] = build_items(spec["label"])
     for item in account["items"]:
-        item["id"] = create_login(base, account, token, folder_id, item)
+        create = create_blob if item.get("blob") else create_login
+        item["id"] = create(base, account, token, folder_id, item)
     return account
 
 

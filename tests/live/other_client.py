@@ -4,6 +4,7 @@
 Usage: other_client.py verify <expected-json>
        other_client.py snapshot <cipher-id> <output-json>
        other_client.py same <cipher-id> <snapshot-json>
+       other_client.py kept <cipher-id> <snapshot-json> live|trashed
        other_client.py roundtrip <cipher-id> <snapshot-json>
        other_client.py change <cipher-id> <new-name>
 
@@ -14,6 +15,8 @@ without `tyr-crypto`. `docs/architecture/cli-acceptance.sh` calls it through TYR
              its `absent` list is on the server
   snapshot   keep one cipher object as /sync returns it
   same       the cipher object is still the one of the snapshot
+  kept       a blob cipher still has the snapshot's `data` and `key`, byte for byte, and is in the
+             trash or out of it as named
   roundtrip  after a password edit of the rich item, nothing but the password, its history and the
              revision dates changed, and they changed as bitwarden-contracts.md section 21.11 says
   change     rename the item behind tyr's cache, late enough for tyr's next edit to be refused
@@ -216,6 +219,16 @@ def roundtrip(client, cipher_id, snapshot):
     check(fields == json.loads(os.environ["TYR_ACC_RICH_FIELDS"]), "the custom fields differ")
 
 
+def kept(client, cipher_id, snapshot, state):
+    before = load(snapshot)
+    after = client.sync().cipher(cipher_id)
+    check(isinstance(before.get("data"), str), "the snapshot holds no blob")
+    for field in ("data", "key"):
+        check(after.get(field) == before.get(field), f"the blob's `{field}` changed")
+    check(after["name"] is None and after["login"] is None, "the blob became a legacy cipher")
+    check((after["deletedDate"] is not None) == (state == "trashed"), f"the item is not {state}")
+
+
 def change(client, cipher_id, name):
     cipher = client.sync().cipher(cipher_id)
     # The server accepts a stale date for just under 2 s (21.6): write later than that, so that
@@ -243,6 +256,8 @@ def run(command, args):
     elif command == "same":
         cipher_id, snapshot = args
         check(client.sync().cipher(cipher_id) == load(snapshot), "the server's item changed")
+    elif command == "kept":
+        kept(client, *args)
     elif command == "roundtrip":
         roundtrip(client, *args)
     elif command == "change":
@@ -250,7 +265,7 @@ def run(command, args):
 
 
 def main(argv):
-    arity = {"verify": 1, "snapshot": 2, "same": 2, "roundtrip": 2, "change": 2}
+    arity = {"verify": 1, "snapshot": 2, "same": 2, "kept": 3, "roundtrip": 2, "change": 2}
     if len(argv) < 2 or arity.get(argv[1]) != len(argv) - 2:
         print(__doc__, file=sys.stderr)
         return 2

@@ -1,6 +1,7 @@
 #!/bin/sh
 # tyr acceptance scenario: login -> unlock -> sync -> list -> get -> totp (v0.1.0), then the write
 # pass (v0.3.0, #140): folders and login items written by tyr and read back by another client.
+# It also reads a cipher stored as one blob, and trashes, restores and purges it (#177).
 # Specified in docs/architecture/cli-surface.md section 10. CI runs it through tests/live/run.sh
 # (`just acceptance`, #39) against a throwaway Vaultwarden, once per account.
 #
@@ -11,11 +12,13 @@
 # tests/live/seed.py for the other client.
 #
 # Fixture (synthetic values only, TM-LEAK-7). One vaultwarden account with TOTP as its second
-# factor, one folder, and four login items:
+# factor, one folder, and five login items:
 #   unique  one item with a unique name, the fixture password, a TOTP seed, in the folder
 #   dup-a   one item named TYR_ACC_DUP_NAME with username TYR_ACC_DUP_USER_A, no TOTP seed
 #   dup-b   one item named TYR_ACC_DUP_NAME with username TYR_ACC_DUP_USER_B, no TOTP seed
 #   rich    one item with custom fields, a password history entry, favorite and reprompt
+#   blob    one item stored as one encrypted blob, with a username, a password, a TOTP seed, notes
+#           and two URIs (the first with the exact match rule), in the folder
 #
 # Environment (all required unless a default is shown):
 #   TYR_ACC_SERVER            vaultwarden base URL
@@ -34,6 +37,13 @@
 #   TYR_ACC_RICH_PASSWORD     its password
 #   TYR_ACC_RICH_HISTORY_PASSWORD  the password of its history entry
 #   TYR_ACC_RICH_FIELDS       its custom fields: a JSON array of type, name, value, linkedId
+#   TYR_ACC_BLOB_NAME         name of the blob item
+#   TYR_ACC_BLOB_USER         its username
+#   TYR_ACC_BLOB_PASSWORD     its password
+#   TYR_ACC_BLOB_TOTP_SEED    base32 seed of its TOTP
+#   TYR_ACC_BLOB_NOTES        its notes
+#   TYR_ACC_BLOB_URI          its first URI, stored with the exact match rule
+#   TYR_ACC_BLOB_OTHER_URI    its second URI, stored with no match rule
 #   TYR_ACC_OTHER_CLIENT      path of the other client (tests/live/other_client.py)
 #   TYR_ACC_TOTP_LAST_STEP    30-second step of the last account code already used at the server
 #                             (default: 0); a login code is never reused, so the script waits for a
@@ -54,7 +64,8 @@ MISSING_NAME="tyr-acc-no-such-item"
 
 for v in SERVER EMAIL PASSWORD ACCOUNT_TOTP_SEED FOLDER UNIQUE_NAME UNIQUE_PASSWORD \
     UNIQUE_TOTP_SEED UNIQUE_URI DUP_NAME DUP_USER_A DUP_USER_B RICH_NAME RICH_PASSWORD \
-    RICH_HISTORY_PASSWORD RICH_FIELDS OTHER_CLIENT; do
+    RICH_HISTORY_PASSWORD RICH_FIELDS BLOB_NAME BLOB_USER BLOB_PASSWORD BLOB_TOTP_SEED BLOB_NOTES \
+    BLOB_URI BLOB_OTHER_URI OTHER_CLIENT; do
   eval "[ -n \"\${TYR_ACC_$v:-}\" ]" || { echo "missing TYR_ACC_$v" >&2; exit 1; }
 done
 
@@ -84,6 +95,9 @@ secret "$TYR_ACC_UNIQUE_PASSWORD"
 secret "$TYR_ACC_UNIQUE_TOTP_SEED"
 secret "$TYR_ACC_RICH_PASSWORD"
 secret "$TYR_ACC_RICH_HISTORY_PASSWORD"
+secret "$TYR_ACC_BLOB_PASSWORD"
+secret "$TYR_ACC_BLOB_TOTP_SEED"
+secret "$TYR_ACC_BLOB_NOTES"
 secret "$(printf '%s' "$TYR_ACC_RICH_FIELDS" | jq -r '.[] | select(.type == 1).value')"
 
 step() { STEP=$1; echo "== $1"; }
@@ -214,14 +228,15 @@ expect 0 "$TYR" vault unlock --password-stdin
 
 step "4 sync"
 expect 0 "$TYR" vault sync --json
-jq -e '.items == 4 and .folders == 1' "$TMP/out" > /dev/null || fail "sync counts"
+jq -e '.items == 5 and .folders == 1' "$TMP/out" > /dev/null || fail "sync counts"
 valid vault_sync "$TMP/out"
 
 step "5 list"
 expect 0 "$TYR" item list --json
 valid item_list "$TMP/out"
 jq -e --arg u "$TYR_ACC_UNIQUE_NAME" --arg d "$TYR_ACC_DUP_NAME" --arg r "$TYR_ACC_RICH_NAME" \
-  'length == 4 and ([.[].name] | sort) == ([$u, $d, $d, $r] | sort)' "$TMP/out" > /dev/null \
+  --arg b "$TYR_ACC_BLOB_NAME" \
+  'length == 5 and ([.[].name] | sort) == ([$u, $d, $d, $r, $b] | sort)' "$TMP/out" > /dev/null \
   || fail "item list does not hold the fixture"
 expect 0 "$TYR" folder list --json
 valid folder_list "$TMP/out"
@@ -288,6 +303,61 @@ jq -e --arg u "$TYR_ACC_UNIQUE_NAME" 'length == 1 and .[0].name == $u' "$TMP/out
   || fail "item list --uri"
 expect 0 "$TYR" item totp "$TYR_ACC_UNIQUE_URI" --json
 valid item_totp "$TMP/out"
+
+step "8c a cipher stored as one blob"
+# blob_field FIELD VALUE: `item get --field FIELD` of the blob item prints exactly VALUE.
+blob_field() {
+  expect 0 "$TYR" item get "$TYR_ACC_BLOB_NAME" --field "$1"
+  printf '%s' "$2" | cmp -s - "$TMP/out" || fail "--field $1 of the blob item"
+}
+expect 0 "$TYR" item get "$TYR_ACC_BLOB_NAME" --json
+valid item_get "$TMP/out"
+BLOB_ID=$(jq -r .id "$TMP/out")
+jq -e --arg n "$TYR_ACC_BLOB_NAME" --arg u "$TYR_ACC_BLOB_USER" --arg p "$TYR_ACC_BLOB_PASSWORD" \
+  --arg notes "$TYR_ACC_BLOB_NOTES" --arg a "$TYR_ACC_BLOB_URI" --arg b "$TYR_ACC_BLOB_OTHER_URI" \
+  --arg f "$TYR_ACC_FOLDER" \
+  '.name == $n and .username == $u and .password == $p and .notes == $notes and .uris == [$a, $b]
+    and .folder == $f and .has_totp' "$TMP/out" > /dev/null || fail "item get of the blob item"
+expect 0 "$TYR" item list --name "$TYR_ACC_BLOB_NAME" --json
+valid item_list "$TMP/out"
+jq -e --arg id "$BLOB_ID" --arg u "$TYR_ACC_BLOB_USER" --arg f "$TYR_ACC_FOLDER" \
+  'length == 1 and .[0].id == $id and .[0].username == $u and .[0].folder == $f' "$TMP/out" \
+  > /dev/null || fail "item list of the blob item"
+blob_field id "$BLOB_ID"
+blob_field name "$TYR_ACC_BLOB_NAME"
+blob_field username "$TYR_ACC_BLOB_USER"
+blob_field password "$TYR_ACC_BLOB_PASSWORD"
+blob_field uri "$TYR_ACC_BLOB_URI"
+blob_field notes "$TYR_ACC_BLOB_NOTES"
+blob_field folder "$TYR_ACC_FOLDER"
+expect 0 "$TYR" item get "$TYR_ACC_BLOB_NAME"
+if grep -qF -- "$TYR_ACC_BLOB_PASSWORD" "$TMP/out"; then fail "human output shows the password"; fi
+for line in "name: $TYR_ACC_BLOB_NAME" "username: $TYR_ACC_BLOB_USER" "password: ********" \
+    "uri: $TYR_ACC_BLOB_URI" "uri: $TYR_ACC_BLOB_OTHER_URI" "folder: $TYR_ACC_FOLDER" "totp: yes" \
+    "notes: $TYR_ACC_BLOB_NOTES"; do
+  grep -qxF -- "$line" "$TMP/out" || fail "human output of the blob item lacks ${line%%:*}"
+done
+ok=0
+for _ in 1 2; do
+  expect 0 "$TYR" item totp "$TYR_ACC_BLOB_NAME"
+  if [ "$(cat "$TMP/out")" = "$(oathtool --totp -b "$TYR_ACC_BLOB_TOTP_SEED")" ]; then
+    ok=1; break
+  fi
+  sleep 1
+done
+[ "$ok" -eq 1 ] || fail "item totp of the blob item differs from oathtool"
+expect 0 "$TYR" item totp "$TYR_ACC_BLOB_NAME" --json
+valid item_totp "$TMP/out"
+for uri in "$TYR_ACC_BLOB_URI" "$TYR_ACC_BLOB_OTHER_URI"; do
+  expect 0 "$TYR" item get "$uri" --field id
+  printf '%s' "$BLOB_ID" | cmp -s - "$TMP/out" || fail "item get of the blob item by URL"
+  expect 0 "$TYR" item list --uri "$uri" --json
+  valid item_list "$TMP/out"
+  jq -e --arg id "$BLOB_ID" 'length == 1 and .[0].id == $id' "$TMP/out" > /dev/null \
+    || fail "item list --uri of the blob item"
+done
+# The first URI has the exact rule: nothing else under it selects the item.
+expect 8 "$TYR" item get "$TYR_ACC_BLOB_URI/other"
 
 # --- Write pass (#140) ---------------------------------------------------------------------------
 # $TMP/expected.json is what the other client must find: folders (id -> name), items (id -> every
@@ -463,6 +533,34 @@ deleted true "$GENERATED_ID" --permanent
 listed --trash "$GENERATED_ID" 0
 listed "" "$JSON_ID" 0
 want 'del(.items[$a], .items[$b]) | .absent += [$a, $b]' --arg a "$JSON_ID" --arg b "$GENERATED_ID"
+other verify "$TMP/expected.json"
+
+step "15b a blob item: edit refused, trash, restore, purge"
+other snapshot "$BLOB_ID" "$TMP/blob.json"
+# refused ARGS...: `item edit` of the blob item is read_only_format.
+refused() {
+  expect 19 "$TYR" item edit "$BLOB_ID" "$@" --json
+  valid error "$TMP/err"
+  jq -e '.error.code == "read_only_format"' "$TMP/err" > /dev/null || fail "blob edit error code"
+  [ ! -s "$TMP/out" ] || fail "stdout not empty on error"
+  other same "$BLOB_ID" "$TMP/blob.json"
+}
+refused --set-username edited-blob-user
+refused --set-folder "$FOLDER_ID"
+deleted false "$TYR_ACC_BLOB_NAME"
+listed --trash "$BLOB_ID" 1
+listed "" "$BLOB_ID" 0
+other kept "$BLOB_ID" "$TMP/blob.json" trashed
+expect 0 "$TYR" item restore "$BLOB_ID" --json
+valid item_restore "$TMP/out"
+listed --trash "$BLOB_ID" 0
+listed "" "$BLOB_ID" 1
+other kept "$BLOB_ID" "$TMP/blob.json" live
+blob_field password "$TYR_ACC_BLOB_PASSWORD"
+deleted true "$TYR_ACC_BLOB_NAME" --permanent
+listed --trash "$BLOB_ID" 0
+listed "" "$BLOB_ID" 0
+want '.absent += [$id]' --arg id "$BLOB_ID"
 other verify "$TMP/expected.json"
 
 step "16 folder delete"
