@@ -125,8 +125,9 @@ derive does not make the file unreadable.
 (`v0.2.0`, an `items` array of parsed items) is read as no cache: the commands that need it answer
 `not_synced`, and `tyr vault sync` replaces it with a version 3 file. Any other version is
 unreadable. `v0.2.x` does the reverse: it reads a version 3 file as unreadable
-(`state_unreadable`, exit 1), as it does any version it does not know. Checked with the released
-`v0.2.0` binary against a Vaultwarden `1.37.5`, with a synthetic version 3 `vault.json` under a
+(code `internal`, exit 1, the unreadable-state message), as it does any version it does not know.
+Checked with the released `v0.2.0` binary against a Vaultwarden `1.37.5`, with a synthetic
+version 3 `vault.json` under a
 valid session: `tyr vault status`, `tyr item list` and `tyr folder list` answered `tyr: the tyr
 state is unreadable. Remove the state directory and log in again.`, exit 1, and **`tyr vault sync`
 recovers**: it ignores the old cache, fetches and writes a version 2 file, exit 0 (a version 3
@@ -184,8 +185,8 @@ until the next logout.
 | State | Meaning | CLI result |
 | :-- | :-- | :-- |
 | Absent | no directory or no file | not an error: no account, or logged out |
-| Unsafe | a directory or file fails the rules of section 2 or 4 | `internal`, exit 1, message `state_unsafe` |
-| Unreadable | corrupt JSON, another `version`, a session without an account, a file over its limit (64 KiB; `vault.json`: 64 MiB), no usable directory | `internal`, exit 1, message `state_unreadable` |
+| Unsafe | a directory or file fails the rules of section 2 or 4 | `state_unsafe`, exit 22 |
+| Unreadable | corrupt JSON, another `version`, a session without an account, a file over its limit (64 KiB; `vault.json`: 64 MiB), no usable directory | `state_unreadable`, exit 22 |
 
 The lock gives one more result, `state_busy` (section 6), which is not a state of a file.
 

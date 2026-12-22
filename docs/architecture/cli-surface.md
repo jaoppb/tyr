@@ -164,7 +164,7 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   so a new server never inherits the old one's CA; without `--server`, `--ca-file` replaces the
   stored one, and an absent flag keeps it.
 - **Check order** after usage: the flags above are validated (exit 2); then the local state (an
-  unsafe or unreadable state is exit 1; a session that exists is `already_logged_in`; no server from
+  unsafe or unreadable state is exit 22; a session that exists is `already_logged_in`; no server from
   the flag or the state is exit 2 with `--server is required on the first login. Run: tyr auth login
   --help`); then the agent (exit 11 or 12, before any input is read and before any network use);
   then the sign-in, then the state lock, taken after the prompt and the server sign-in (below).
@@ -185,7 +185,7 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   Under it nothing is ever asked on the terminal, so an email that is needed and not given is
   exit 10.
 - Second factors other than TOTP fail with `unsupported_two_factor` (decided in #2).
-- Exit codes: 2, 5, 7, 10, 11, 12, 17, 18, 130, 1.
+- Exit codes: 2, 5, 7, 10, 11, 12, 17, 18, 22, 130, 1.
 - JSON: `auth_login`.
 
 ```console
@@ -219,7 +219,7 @@ logged in as user@example.test, 3 items, 1 folder
 - The cache (`vault.json`) is deleted after the lock and before the session file, so the session
   file goes last: an error at any step stops there, nothing later is deleted, and the logout can be
   run again.
-- Exit codes: 3, 11, 12, 18, 1. JSON: `auth_logout`.
+- Exit codes: 3, 11, 12, 18, 22, 1. JSON: `auth_logout`.
 
 ### 3.3 `tyr auth status`
 
@@ -227,7 +227,7 @@ logged in as user@example.test, 3 items, 1 folder
   the server and email. After `auth logout` it reports `logged_in` false and still shows the kept
   server and email; before the first login they are null.
 - Exit 0 whenever it can read the local state. An unsafe or unreadable state (`local-state.md`
-  section 5) is exit 1. JSON: `auth_status`.
+  section 5) is exit 22. JSON: `auth_status`.
 
 ### 3.4 `tyr vault unlock`
 
@@ -237,7 +237,7 @@ logged in as user@example.test, 3 items, 1 folder
 - It always asks and sends, also when the agent is already unlocked: the agent verifies the
   password, replaces the key and restarts the idle timer (`ipc-contract.md` section 6.3). A wrong
   password on an unlocked agent is exit 5 and the agent keeps the old key.
-- Check order after usage: the local state (unsafe or unreadable is exit 1; no session, or an
+- Check order after usage: the local state (unsafe or unreadable is exit 22; no session, or an
   account without a session, is `not_logged_in`); then the agent (exit 11 or 12, before any input
   is read; an unsafe socket location prints the warning of section 3.7, then exit 11); then the
   password; then, for each attempt, the state lock and `unlock`, up to 3 attempts in total when a
@@ -253,7 +253,7 @@ logged in as user@example.test, 3 items, 1 folder
   3.8 to 3.11 and 5).
 - It sends the password with the email, KDF parameters and protected key read from `account.json`
   and `session.json`: it works offline and writes nothing to disk.
-- Exit codes: 2, 3, 5, 10, 11, 12, 17, 18, 130, 1. JSON: `vault_unlock`.
+- Exit codes: 2, 3, 5, 10, 11, 12, 17, 18, 22, 130, 1. JSON: `vault_unlock`.
 
 ### 3.5 `tyr vault lock`
 
@@ -272,7 +272,7 @@ logged in as user@example.test, 3 items, 1 folder
   `ipc-contract.md` section 2, and the cache is ciphertext).
 - It refreshes the access token silently. A rejected refresh token is exit 6. A failed sync leaves
   the previous cache untouched.
-- **Check order** after usage: the local state (unsafe or unreadable is exit 1; no session is
+- **Check order** after usage: the local state (unsafe or unreadable is exit 22; no session is
   `not_logged_in`, exit 3, before any network use); then the state lock (exit 18 after 45
   seconds, with nothing changed); then the session and the cache are read again under it and the
   sync runs, holding the lock until the rename of `vault.json`. A sync that waited behind a logout
@@ -294,14 +294,14 @@ logged in as user@example.test, 3 items, 1 folder
   count: `1 item is stored in a format tyr cannot read yet and was left out` or `N items are stored
   in a format tyr cannot read yet and were left out`. `items` counts the personal untrashed login
   items of the read view.
-- Exit codes: 3, 6, 7, 18, 1. JSON: `vault_sync`.
+- Exit codes: 3, 6, 7, 18, 22, 1. JSON: `vault_sync`.
 
 ### 3.7 `tyr vault status`
 
 - Reports the agent as `reachable`, `unreachable` (no answer), or `incompatible` (protocol version
   differs), the lock state and idle timeout when reachable, and the last sync time.
 - `last_sync` is the `synced_at` of the cache, RFC 3339 UTC, or `null` when there is no cache. The
-  local state is read first: an unsafe or unreadable state directory or cache is exit 1 and the
+  local state is read first: an unsafe or unreadable state directory or cache is exit 22 and the
   agent is not contacted. It never reads `account.json` or `session.json`.
 - Exit 0 whenever it can report, including when the agent is unreachable or incompatible: that
   state is part of the output. It does not restart the idle timer (`ipc-contract.md` section 6.2).
@@ -318,7 +318,7 @@ logged in as user@example.test, 3 items, 1 folder
   names and usernames. Nothing else is decrypted: no password, TOTP seed, notes or URI is sent to
   the agent for this command.
 - Check order, after usage: (1) the local state, before any socket use: an unsafe or unreadable
-  state is exit 1, no session is `not_logged_in` (3), no `vault.json`, or one of version 1 or 2,
+  state is exit 22, no session is `not_logged_in` (3), no `vault.json`, or one of version 1 or 2,
   is `not_synced` (14); (2) the
   agent: 11 or 12 (never started by `tyr`); (3) the key: one `status` request; when the vault is
   locked and a prompt is possible ([section 5](#5-prompting-and-non-interactive-use)) the master
@@ -362,7 +362,7 @@ logged in as user@example.test, 3 items, 1 folder
 - Human output: one line per item, no header, no padding, columns separated by two
   spaces: `<id>  <name>  <username>  <folder>`; a missing username or folder is an empty column.
   Every control character of a value is printed as `?`.
-- Exit codes: 3, 4, 5, 11, 12, 14, 17, 18, 130, 2, 1. JSON: `item_list`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 17, 18, 22, 130, 2, 1. JSON: `item_list`.
 
 ```console
 $ tyr item list --folder example-folder
@@ -437,7 +437,7 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
   and `--no-newline` never does. JSON documents and the human view of `item get` always end with
   a newline.
 
-- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 17, 18, 130, 2, 1. JSON: `item_get`, secrets unmasked.
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 17, 18, 22, 130, 2, 1. JSON: `item_get`, secrets unmasked.
 
 ### 3.10 `tyr item totp <item>`
 
@@ -465,7 +465,7 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [
   `item_totp` document and a newline. `remaining_secs` runs from `period` down to 1. `code` is 6
   to 8 digits, or 5 characters of the Steam alphabet for a `steam://` secret. The code is SECRET:
   never logged, never on stderr.
-- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 17, 18, 130, 2, 1. JSON: `item_totp` (`code`,
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 17, 18, 22, 130, 2, 1. JSON: `item_totp` (`code`,
   `period`, `remaining_secs`).
 
 ### 3.11 `tyr folder list`
@@ -477,7 +477,7 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [
   nothing could be decrypted the command is exit 1 `internal`.
 - Human output: `<id>  <name>`, one line per folder, control characters printed as `?`. An empty
   result is `[]` under `--json` and nothing in human mode.
-- Exit codes: 3, 4, 5, 11, 12, 14, 17, 18, 130, 2, 1. JSON: `folder_list`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 17, 18, 22, 130, 2, 1. JSON: `folder_list`.
 
 ### 3.12 `tyr config list`
 
@@ -597,7 +597,7 @@ rules below. Each is specified in its own section (3.20 to 3.26); the input of `
   failure stops the command at its step and later steps do not run:
   1. usage (2);
   2. the configuration (16, [section 13](#13-the-configuration-file));
-  3. the local state before any socket or network use: unsafe or unreadable is 1, no session is
+  3. the local state before any socket or network use: unsafe or unreadable is 22, no session is
      `not_logged_in` (3), no cache, a cache of version 1 or 2, and for `item create` a cache whose
      `user_id` is `null` (`encryptedFor`, `bitwarden-contracts.md` section 21.10), is `not_synced`
      (14);
@@ -801,7 +801,7 @@ tyr item create --stdin-json
   server accepted the create with an answer `tyr` could not read (section 8; the follow-up sync
   runs). Human: `created <id>`.
 
-- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21, 130, 1. JSON:
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21, 22, 130, 1. JSON:
   `item_create`.
 
 ```console
@@ -843,7 +843,7 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
   the retry is the user's (`bitwarden-contracts.md` section 21.8, D4).
 - **Output.** `item_edit`: `{"id": "<uuid>", "changed": true}`. Human: `edited <id>`, or
   `unchanged <id>` when `changed` is false.
-- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 19, 20, 21, 130, 1. JSON:
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 19, 20, 21, 22, 130, 1. JSON:
   `item_edit`.
 
 ### 3.22 `tyr item delete <item>`
@@ -873,7 +873,7 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
   already gone is `write_rejected` (20) after its sync.
 - **Output.** `item_delete`: `{"id": "<uuid>", "permanent": false}`. Human: `trashed <id>`, or
   `deleted <id>` with `--permanent`.
-- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 130, 1. JSON:
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 22, 130, 1. JSON:
   `item_delete`.
 
 ### 3.23 `tyr item restore <id>`
@@ -886,7 +886,7 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 - **Cache.** The server answers with the full cipher object (`bitwarden-contracts.md` section
   21.7) and the entry of that ID is replaced by its bytes.
 - **Output.** `item_restore`: `{"id": "<uuid>"}`. Human: `restored <id>`.
-- Exit codes: 2, 3, 6, 7, 8, 14, 18, 19, 20, 21, 1. JSON: `item_restore`.
+- Exit codes: 2, 3, 6, 7, 8, 14, 18, 19, 20, 21, 22, 1. JSON: `item_restore`.
 
 ### 3.24 `tyr folder create <name>`
 
@@ -897,7 +897,7 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 - **Cache.** The folder object of the answer is added to the folder list.
 - **Output.** `folder_create`: `{"id": "<uuid>"}`, `id` `null` only for an unreadable `2xx`. Human:
   `created <id>`.
-- Exit codes: 2, 3, 4, 5, 6, 7, 11, 12, 14, 17, 18, 19, 20, 21, 130, 1. JSON: `folder_create`.
+- Exit codes: 2, 3, 4, 5, 6, 7, 11, 12, 14, 17, 18, 19, 20, 21, 22, 130, 1. JSON: `folder_create`.
 
 ### 3.25 `tyr folder rename <folder> <new-name>`
 
@@ -906,7 +906,7 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
   the agent, an unlocked vault and `encrypt`.
 - **Cache.** The folder entry of that ID is replaced by the folder object of the answer.
 - **Output.** `folder_rename`: `{"id": "<uuid>"}`. Human: `renamed <id>`.
-- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 130, 1. JSON:
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 22, 130, 1. JSON:
   `folder_rename`.
 
 ### 3.26 `tyr folder delete <folder>`
@@ -917,7 +917,7 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 - **Cache.** An ordinary sync inside the command, which also shows the items without a folder.
   A folder already gone is `400` on the server, so it is `write_rejected` (20) after that sync.
 - **Output.** `folder_delete`: `{"id": "<uuid>"}`. Human: `deleted <id>`.
-- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 20, 21, 130, 1. JSON:
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 20, 21, 22, 130, 1. JSON:
   `folder_delete`.
 
 ## 4. Starting the agent
@@ -1190,7 +1190,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | Exit | Class | `code` strings | When |
 | --: | :-- | :-- | :-- |
 | 0 | Success | | |
-| 1 | Internal or unexpected | `internal`, `unsupported`, `client_version_refused` | `auth login` on a server that requires a newer client; unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, an unknown KDF, and an unsafe or unreadable state directory or file |
+| 1 | Internal or unexpected | `internal`, `unsupported`, `client_version_refused` | `auth login` on a server that requires a newer client; unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, an unknown KDF |
 | 2 | Usage error | `usage`, `already_logged_in` | Bad flags or arguments |
 | 3 | Not logged in | `not_logged_in` | Any command that needs an account |
 | 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
@@ -1211,6 +1211,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | A write that `tyr` refuses before any request (below). Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
 | 20 | Write rejected | `write_rejected` | The server answered a write with a JSON `400` or `422`: not applied; the command synced and failed. Reason: the one failure where "run it again" is right after a sync, unlike 19 and 21 |
 | 21 | Outcome unknown | `outcome_unknown` | A write whose request was sent and got no usable answer, or a `3xx`, a `5xx` or an answer over 1 MiB: the change may have been applied. Reason: the only failure that must not be repeated blindly, a create would duplicate |
+| 22 | State unusable | `state_unsafe`, `state_unreadable` | Any command that reads or writes the state directory, when it or a file in it fails the ownership and mode rules (`state_unsafe`) or cannot be read (`state_unreadable`, `local-state.md` section 5). Reason for a number of its own (#43 D13): the user has to act on the state directory; it is neither a `tyr` bug, as `internal` suggests, nor something to run again |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
@@ -1321,14 +1322,19 @@ A write the server accepted whose cache update or follow-up sync then failed is 
 document of section 7, and one warning on stderr: `the change was saved, but the local cache could
 not be updated. Run: tyr vault sync`.
 
-Five messages are `internal` with exit 1: the two of the local state (`local-state.md`), the
+The two messages of the local state (`local-state.md`) are exit 22:
+
+| Case | Code | Message (human mode) |
+| :-- | :-- | :-- |
+| Unsafe state | `state_unsafe` | `tyr: the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.` |
+| Unreadable state | `state_unreadable` | `tyr: the tyr state is unreadable. Remove the state directory and log in again.` |
+
+Three messages are `internal` with exit 1: the
 refusal to run without disabled core dumps (`TM-MEM-11`), a vault nothing of which could be
 decrypted and an item that could not be decrypted:
 
 | Case | Message (human mode) |
 | :-- | :-- |
-| Unsafe state | `tyr: the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.` |
-| Unreadable state | `tyr: the tyr state is unreadable. Remove the state directory and log in again.` |
 | Core dumps cannot be disabled | `tyr: cannot disable core dumps` |
 | Nothing decrypted | `tyr: the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock` |
 | Item undecryptable | `tyr: the item could not be decrypted. Run: tyr vault sync` |

@@ -54,6 +54,8 @@ fn defaults() -> Vec<CliError> {
         CliError::write_rejected_synced(),
         CliError::outcome_unknown(),
         CliError::client_version_refused(),
+        CliError::state_unsafe(),
+        CliError::state_unreadable(),
     ]
 }
 
@@ -70,7 +72,7 @@ fn document(error: &CliError) -> serde_json::Value {
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
         1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15, 16, 16, 17, 17,
-        18, 19, 20, 21, 1,
+        18, 19, 20, 21, 1, 22, 22,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -104,7 +106,7 @@ fn the_default_documents_equal_their_examples() {
         .map(|n| n.trim_end_matches(".json").to_owned())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 31);
     let all = defaults();
     for name in names {
         let expected = example(&name);
@@ -263,35 +265,30 @@ fn usage_errors_from_the_real_binary_are_valid_exit_2() {
 }
 
 #[test]
-fn the_state_errors_are_internal_with_exit_1_and_valid_documents() {
-    for (error, message) in [
+fn the_state_errors_have_their_own_codes_with_exit_22() {
+    for (error, code, name, message) in [
         (
             CliError::state_unsafe(),
+            ErrorCode::StateUnsafe,
+            "state_unsafe",
             "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.",
         ),
         (
             CliError::state_unreadable(),
+            ErrorCode::StateUnreadable,
+            "state_unreadable",
             "the tyr state is unreadable. Remove the state directory and log in again.",
         ),
     ] {
-        assert_eq!(error.code(), ErrorCode::Internal);
-        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.code(), code);
+        assert_eq!(error.exit_code(), 22);
         assert_eq!(error.message(), message);
         assert_eq!(error.human_line(), format!("tyr: {message}"));
         let doc = document(&error);
         assert_valid("error", &doc);
-        assert_eq!(doc["error"]["code"], "internal");
-        assert_eq!(doc["error"]["exit_code"], 1);
+        assert_eq!(doc["error"]["code"], name);
+        assert_eq!(doc["error"]["exit_code"], 22);
     }
-    // The default `internal` message is unchanged.
-    assert_ne!(
-        CliError::internal().message(),
-        CliError::state_unsafe().message()
-    );
-    assert_ne!(
-        CliError::state_unsafe().message(),
-        CliError::state_unreadable().message()
-    );
 }
 
 #[test]

@@ -149,8 +149,8 @@ fn a_session_without_an_account_is_unreadable_before_the_agent() {
         &[],
         b"x\n",
     );
-    assert_eq!(out.status.code(), Some(1));
-    assert_error(&out, "internal");
+    assert_eq!(out.status.code(), Some(22));
+    assert_error(&out, "state_unreadable");
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn the_agents_errors_are_mapped() {
 }
 
 #[test]
-fn an_unsafe_state_directory_and_a_corrupt_session_are_exit_1() {
+fn an_unsafe_state_directory_and_a_corrupt_session_are_exit_22() {
     let home = StateHome::new();
     home.seed_logged_in();
     fs::write(home.state_dir().join("session.json"), "{").unwrap();
@@ -278,15 +278,15 @@ fn an_unsafe_state_directory_and_a_corrupt_session_are_exit_1() {
     .unwrap();
     let args = ["vault", "unlock", "--password-stdin", "--json"];
     let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"x\n");
-    assert_eq!(out.status.code(), Some(1));
-    assert_error(&out, "internal");
+    assert_eq!(out.status.code(), Some(22));
+    assert_error(&out, "state_unreadable");
 
     let home = StateHome::new();
     home.seed_logged_in();
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
     let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"x\n");
-    assert_eq!(out.status.code(), Some(1));
-    assert_error(&out, "internal");
+    assert_eq!(out.status.code(), Some(22));
+    assert_error(&out, "state_unsafe");
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o700)).unwrap();
 }
 

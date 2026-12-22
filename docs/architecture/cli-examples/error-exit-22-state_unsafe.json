@@ -1,0 +1,1 @@
+{"error": {"code": "state_unsafe", "message": "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.", "exit_code": 22}}
