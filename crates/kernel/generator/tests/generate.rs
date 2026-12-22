@@ -6,18 +6,25 @@ use tyr_generator::{
 };
 
 /// Hands out the scripted bytes, then fails.
-struct Script(std::vec::IntoIter<u8>);
+struct Script {
+    bytes: Vec<u8>,
+    at: usize,
+}
 
 impl Script {
     fn new(bytes: &[u8]) -> Self {
-        Self(bytes.to_vec().into_iter())
+        Self {
+            bytes: bytes.to_vec(),
+            at: 0,
+        }
     }
 }
 
 impl ByteSource for Script {
     fn fill(&mut self, buffer: &mut [u8]) -> Result<(), SourceFailed> {
         for slot in buffer {
-            *slot = self.0.next().ok_or(SourceFailed)?;
+            *slot = *self.bytes.get(self.at).ok_or(SourceFailed)?;
+            self.at += 1;
         }
         Ok(())
     }
@@ -33,13 +40,13 @@ impl ByteSource for Lcg {
                 .0
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
-            *slot = (self.0 >> 33) as u8;
+            *slot = u8::try_from((self.0 >> 33) & 0xff).unwrap();
         }
         Ok(())
     }
 }
 
-fn digits_only(length: usize) -> PasswordOptions {
+const fn digits_only(length: usize) -> PasswordOptions {
     PasswordOptions {
         length,
         lowercase: false,

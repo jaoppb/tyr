@@ -24,7 +24,7 @@ fn text(out: &Output) -> String {
 fn a_default_password_has_20_characters_and_no_newline_on_a_pipe() {
     let out = generate(&[]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, [] as [u8; 0]);
     let value = text(&out);
     assert_eq!(value.chars().count(), 20);
     assert!(value.chars().all(|c| c.is_ascii_graphic()));
@@ -95,7 +95,7 @@ fn json_is_the_documented_document_for_both_modes() {
     for args in [&["--json"][..], &["--json", "--passphrase"][..]] {
         let out = generate(args);
         assert_eq!(out.status.code(), Some(0));
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, [] as [u8; 0]);
         assert!(out.stdout.ends_with(b"\n"));
         let document = json_of(&out.stdout);
         assert_valid("password_generate", &document);
@@ -151,7 +151,7 @@ fn unsatisfiable_or_misplaced_options_are_exit_2() {
         }
         let out = generate(&with_json);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(out.stdout, [] as [u8; 0], "{args:?}");
         assert_error(&out, "usage");
     }
 }

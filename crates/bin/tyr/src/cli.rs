@@ -67,8 +67,8 @@ enum PasswordCommand {
 #[allow(clippy::struct_excessive_bools)]
 struct PasswordGenerateArgs {
     /// The number of characters, at most 128 (default 20).
-    #[arg(long, value_name = "N", conflicts_with = "passphrase")]
-    length: Option<usize>,
+    #[arg(long, value_name = "N", conflicts_with = "passphrase", default_value_t = tyr_generator::DEFAULT_LENGTH)]
+    length: usize,
     /// No lower-case letters.
     #[arg(long, conflicts_with = "passphrase")]
     no_lowercase: bool,
@@ -85,11 +85,16 @@ struct PasswordGenerateArgs {
     #[arg(long)]
     passphrase: bool,
     /// The number of words, 3 to 20 (default 6).
-    #[arg(long, value_name = "N", requires = "passphrase")]
-    words: Option<usize>,
+    #[arg(long, value_name = "N", requires = "passphrase", default_value_t = tyr_generator::DEFAULT_WORDS)]
+    words: usize,
     /// Put between the words (default -; may be empty).
-    #[arg(long, value_name = "TEXT", requires = "passphrase")]
-    separator: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "passphrase",
+        default_value = "-"
+    )]
+    separator: String,
     /// Upper-case the first letter of each word.
     #[arg(long, requires = "passphrase")]
     capitalize: bool,
@@ -371,6 +376,21 @@ struct UnlockArgs {
     password_stdin: bool,
 }
 
+fn run_config(
+    command: ConfigCommand,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        ConfigCommand::List => config_list(globals, stdout, stderr),
+        ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
+        ConfigCommand::Set(args) => config_set(globals, &args.key, &args.values, stdout, stderr),
+        ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
+        ConfigCommand::Path => config_path(globals, stdout),
+    }
+}
+
 fn run_password_generate(
     args: PasswordGenerateArgs,
     globals: Globals,
@@ -383,17 +403,16 @@ fn run_password_generate(
         stdout_is_terminal,
     };
     if args.passphrase {
-        let defaults = tyr_generator::PassphraseOptions::default();
         let options = tyr_generator::PassphraseOptions {
-            words: args.words.unwrap_or(defaults.words),
-            separator: args.separator.unwrap_or(defaults.separator),
+            words: args.words,
+            separator: args.separator,
             capitalize: args.capitalize,
             include_digit: args.include_digit,
         };
         password_generate(globals, &Mode::Passphrase(options), ending, stdout)
     } else {
         let options = tyr_generator::PasswordOptions {
-            length: args.length.unwrap_or(tyr_generator::DEFAULT_LENGTH),
+            length: args.length,
             lowercase: !args.no_lowercase,
             uppercase: !args.no_uppercase,
             digits: !args.no_digits,
@@ -608,15 +627,7 @@ pub fn run_with(
         Command::Folder(FolderArgs {
             command: FolderCommand::List,
         }) => folder_list(globals, stdout, stderr),
-        Command::Config(ConfigArgs { command }) => match command {
-            ConfigCommand::List => config_list(globals, stdout, stderr),
-            ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
-            ConfigCommand::Set(args) => {
-                config_set(globals, &args.key, &args.values, stdout, stderr)
-            }
-            ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
-            ConfigCommand::Path => config_path(globals, stdout),
-        },
+        Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };
     match result {
         Ok(()) => 0,

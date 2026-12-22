@@ -1,6 +1,7 @@
 //! The embedded word list is the file eff.org serves (`data/PROVENANCE.md`).
 
 use std::collections::HashSet;
+use std::fmt::Write;
 
 use sha2::{Digest, Sha256};
 
@@ -9,10 +10,10 @@ const SHA256: &str = "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db99
 
 #[test]
 fn the_file_is_the_pinned_one() {
-    let digest: String = Sha256::digest(FILE)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let mut digest = String::new();
+    for byte in Sha256::digest(FILE) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
     assert_eq!(digest, SHA256);
 }
 

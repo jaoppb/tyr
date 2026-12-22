@@ -62,6 +62,7 @@ pub enum GeneratorError {
 
 /// What a password is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // one switch per character class
 pub struct PasswordOptions {
     /// The number of characters, at most [`MAX_LENGTH`].
     pub length: usize,
@@ -117,8 +118,8 @@ pub type Secret = Zeroizing<String>;
 fn into_secret(bytes: Zeroizing<Vec<u8>>) -> Secret {
     let mut bytes = bytes;
     // Only ASCII is ever pushed, so this cannot fail; the empty value is the harmless fallback.
-    let text = String::from_utf8(std::mem::take(&mut *bytes)).unwrap_or_default();
-    Zeroizing::new(text)
+    String::from_utf8(std::mem::take(&mut *bytes))
+        .map_or_else(|_| Zeroizing::new(String::new()), Zeroizing::new)
 }
 
 /// Generate a password.
@@ -171,7 +172,8 @@ pub fn generate_password(
 
 fn pick(set: &[u8], source: &mut impl ByteSource) -> Result<u8, SourceFailed> {
     let index = below(source, set.len())?;
-    Ok(set.get(index).copied().unwrap_or(b'?'))
+    // `below` returns an index inside `set`.
+    Ok(set[index])
 }
 
 /// Generate a passphrase of words of the EFF large list.
@@ -190,7 +192,8 @@ pub fn generate_passphrase(
     let mut chosen: Vec<&'static str> = Vec::with_capacity(options.words);
     for _ in 0..options.words {
         let index = below(source, list.len())?;
-        chosen.push(list.get(index).copied().unwrap_or(""));
+        // `below` returns an index inside `list`.
+        chosen.push(list[index]);
     }
     let digit_at = if options.include_digit {
         Some((below(source, options.words)?, pick(DIGITS, source)?))

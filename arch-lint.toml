@@ -25,6 +25,10 @@ name = "tyr-uri-match"
 paths = ["crates/kernel/uri-match/**"]
 
 [[scopes]]
+name = "tyr-generator"
+paths = ["crates/kernel/generator/**"]
+
+[[scopes]]
 name = "tyr-identity-domain"
 paths = ["crates/identity/domain/**"]
 

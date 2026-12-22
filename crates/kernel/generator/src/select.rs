@@ -4,7 +4,7 @@ use crate::{ByteSource, SourceFailed};
 
 /// A uniform number in `0..bound` (`bound` is at most 65536): draw 16 bits, keep the bits that
 /// cover `bound`, and draw again when the result is not below it. A bound of one needs no draw.
-pub(crate) fn below(source: &mut impl ByteSource, bound: usize) -> Result<usize, SourceFailed> {
+pub fn below(source: &mut impl ByteSource, bound: usize) -> Result<usize, SourceFailed> {
     if bound <= 1 {
         return Ok(0);
     }
