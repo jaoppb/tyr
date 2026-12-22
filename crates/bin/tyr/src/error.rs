@@ -92,11 +92,15 @@ pub enum ErrorCode {
     WriteRejected,
     /// A write was sent and got no usable answer: it may have been applied.
     OutcomeUnknown,
+    /// The state directory or a file in it fails the ownership and mode rules.
+    StateUnsafe,
+    /// The state cannot be read: corrupt, of another version, or no usable directory.
+    StateUnreadable,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -128,6 +132,8 @@ impl ErrorCode {
         Self::WriteRejected,
         Self::OutcomeUnknown,
         Self::ClientVersionRefused,
+        Self::StateUnsafe,
+        Self::StateUnreadable,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -155,6 +161,7 @@ impl ErrorCode {
             Self::FolderExists => 19,
             Self::WriteRejected => 20,
             Self::OutcomeUnknown => 21,
+            Self::StateUnsafe | Self::StateUnreadable => 22,
             Self::Cancelled => 130,
         }
     }
@@ -317,11 +324,11 @@ fixed! {
     answer_not_understood => ServerUnreachable, "the server answered something tyr does not understand. Check --server, then run: tyr auth login";
     /// The state directory or a file in it fails the ownership and mode rules (`TM-DISK-5`,
     /// `TM-DISK-7`).
-    state_unsafe => Internal, "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
+    state_unsafe => StateUnsafe, "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
     /// The process could not disable its core dumps (`TM-MEM-11`).
     core_dumps_on => Internal, "cannot disable core dumps";
     /// The state is corrupt, of another version, or has no usable directory.
-    state_unreadable => Internal, "the tyr state is unreadable. Remove the state directory and log in again.";
+    state_unreadable => StateUnreadable, "the tyr state is unreadable. Remove the state directory and log in again.";
     /// The configuration file or its directory fails `TM-DISK-10`.
     config_unsafe => ConfigUnsafe, "the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path";
     /// The configuration file is not valid, or no location is usable.

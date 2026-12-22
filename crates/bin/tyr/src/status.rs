@@ -19,8 +19,8 @@ use crate::output::{AgentState, VaultStatus, warn};
 ///
 /// # Errors
 ///
-/// `internal` (`state_unsafe`, `state_unreadable`) when the state or the cache is unsafe or
-/// unreadable, before the agent is contacted; `internal` when the runtime cannot start, the agent breaks the protocol or stdout fails.
+/// `state_unsafe` or `state_unreadable` when the state or the cache is unsafe or unreadable,
+/// before the agent is contacted; `internal` when the runtime cannot start, the agent breaks the protocol or stdout fails.
 pub fn vault_status(
     globals: Globals,
     stdout: &mut impl Write,

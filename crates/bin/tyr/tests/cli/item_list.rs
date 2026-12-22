@@ -261,7 +261,7 @@ fn not_logged_in_is_exit_3_before_any_socket_is_used() {
 }
 
 #[test]
-fn an_unsafe_or_unreadable_state_is_exit_1() {
+fn an_unsafe_or_unreadable_state_is_exit_22() {
     let account = vectors::pbkdf2();
     let unsafe_dir = {
         let home = StateHome::new();
@@ -302,8 +302,8 @@ fn an_unsafe_or_unreadable_state_is_exit_1() {
             &[],
             b"",
         );
-        assert_eq!(out.status.code(), Some(1), "{word}");
-        assert_error(&out, "internal");
+        assert_eq!(out.status.code(), Some(22), "{word}");
+        assert_error(&out, &format!("state_{word}"));
         let message = error_of(&out)["error"]["message"]
             .as_str()
             .unwrap()
@@ -608,7 +608,7 @@ fn a_cache_of_version_1_or_2_is_not_synced_exit_14_and_another_version_is_unread
     for (text, code, exit) in [
         (old[0], "not_synced", 14),
         (old[1], "not_synced", 14),
-        (r#"{"version":4}"#, "internal", 1),
+        (r#"{"version":4}"#, "state_unreadable", 22),
     ] {
         let world = World::new(vectors::pbkdf2(), true);
         let file = world.home.state_dir().join("vault.json");

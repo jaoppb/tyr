@@ -99,8 +99,8 @@ fn no_usable_state_directory_is_unreadable() {
             command.env_remove("HOME");
         }
         let out = command.output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{xdg:?} {home:?}");
-        assert_error(&out, "internal");
+        assert_eq!(out.status.code(), Some(22), "{xdg:?} {home:?}");
+        assert_error(&out, "state_unreadable");
         assert_eq!(
             json_of(out.stderr.split(|b| *b == b'\n').next().unwrap())["error"]["message"],
             "the tyr state is unreadable. Remove the state directory and log in again."

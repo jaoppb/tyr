@@ -209,7 +209,7 @@ fn no_cache_is_null_and_never() {
 }
 
 #[test]
-fn an_unsafe_or_corrupt_cache_is_exit_1_with_empty_stdout() {
+fn an_unsafe_or_corrupt_cache_is_exit_22_with_empty_stdout() {
     let home = StateHome::new();
     plant(&home);
     let cache = home.state_dir().join("vault.json");
@@ -218,8 +218,8 @@ fn an_unsafe_or_corrupt_cache_is_exit_1_with_empty_stdout() {
 
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o644)).unwrap();
     let out = tyr_state(&sock, home.path(), &["vault", "status", "--json"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_error(&out, "internal");
+    assert_eq!(out.status.code(), Some(22));
+    assert_error(&out, "state_unsafe");
     assert!(
         error_of(&out)["error"]["message"]
             .as_str()
@@ -230,8 +230,8 @@ fn an_unsafe_or_corrupt_cache_is_exit_1_with_empty_stdout() {
     fs::write(&cache, "{").unwrap();
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
     let out = tyr_state(&sock, home.path(), &["vault", "status", "--json"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_error(&out, "internal");
+    assert_eq!(out.status.code(), Some(22));
+    assert_error(&out, "state_unreadable");
     assert!(
         error_of(&out)["error"]["message"]
             .as_str()

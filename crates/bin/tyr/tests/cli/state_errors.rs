@@ -1,5 +1,5 @@
-//! An unsafe or unreadable state is exit 1 with one of two fixed messages, for both commands,
-//! and never shows a path or file content (`TM-LEAK-1`, `TM-LEAK-2`). Synthetic values only.
+//! An unsafe or unreadable state is exit 22 with its own `code` and fixed message, for every
+//! command that reads it, and never shows a path or file content (`TM-LEAK-1`, `TM-LEAK-2`). Synthetic values only.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -14,10 +14,33 @@ const UNREADABLE: &str =
 
 const COMMANDS: [&[&str]; 2] = [&["auth", "status"], &["auth", "logout"]];
 
+/// Every command that reads the cache, one or more per family. None needs an agent: the state is
+/// read before the socket.
+const CACHE_READERS: [&[&str]; 9] = [
+    &["vault", "status"],
+    &["item", "list"],
+    &["item", "get", "name"],
+    &["item", "totp", "name"],
+    &["item", "create", "--name", "name"],
+    &["folder", "list"],
+    &["folder", "create", "name"],
+    &["folder", "rename", "name", "other"],
+    &["folder", "delete", "name"],
+];
+
 fn check(home: &StateHome, message: &str) {
-    for command in COMMANDS {
+    check_commands(home, &COMMANDS, message);
+}
+
+fn check_commands(home: &StateHome, commands: &[&[&str]], message: &str) {
+    let code = if message == UNSAFE {
+        "state_unsafe"
+    } else {
+        "state_unreadable"
+    };
+    for &command in commands {
         let human = tyr_state(no_socket(), home.path(), command);
-        assert_eq!(human.status.code(), Some(1), "{command:?}");
+        assert_eq!(human.status.code(), Some(22), "{command:?}");
         assert_eq!(human.stdout, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8(human.stderr.clone()).unwrap(),
@@ -28,8 +51,8 @@ fn check(home: &StateHome, message: &str) {
         let mut args = command.to_vec();
         args.push("--json");
         let json = tyr_state(no_socket(), home.path(), &args);
-        assert_eq!(json.status.code(), Some(1), "{command:?}");
-        assert_error(&json, "internal");
+        assert_eq!(json.status.code(), Some(22), "{command:?}");
+        assert_error(&json, code);
         assert_eq!(error_of(&json)["error"]["message"], message);
 
         for output in [&human, &json] {
@@ -94,6 +117,42 @@ fn unreadable_content() {
     }
 }
 
+fn plant_cache(home: &StateHome, content: &str) {
+    let file = home.state_dir().join("vault.json");
+    fs::write(&file, content).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn a_cache_of_an_unknown_version_is_unreadable_for_every_reader() {
+    for content in [
+        r#"{"version":4}"#,
+        r#"{"version":4,"synced_at":"2026-01-15T10:30:00Z","user_id":null,"folders":[],"ciphers":[]}"#,
+    ] {
+        let home = StateHome::new();
+        home.seed_logged_in();
+        plant_cache(&home, content);
+        check_commands(&home, &CACHE_READERS, UNREADABLE);
+        assert_eq!(
+            fs::read_to_string(home.state_dir().join("vault.json")).unwrap(),
+            content
+        );
+    }
+}
+
+#[test]
+fn an_unsafe_cache_is_refused_by_every_reader() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    plant_cache(&home, r#"{"version":3}"#);
+    fs::set_permissions(
+        home.state_dir().join("vault.json"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    check_commands(&home, &CACHE_READERS, UNSAFE);
+}
+
 #[test]
 fn a_session_without_an_account() {
     let home = StateHome::new();
@@ -115,5 +174,5 @@ fn debug_logging_may_name_the_path_but_the_default_never_does() {
         &["auth", "status"],
         &[("TYR_LOG", "debug")],
     );
-    assert_eq!(loud.status.code(), Some(1));
+    assert_eq!(loud.status.code(), Some(22));
 }

@@ -65,6 +65,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- An unsafe or unreadable local state (for example a `vault.json` of an unknown version) has its
+  own error codes, `state_unsafe` and `state_unreadable`, with exit status `22`, instead of
+  `internal` with exit `1`. The messages are unchanged. Scripts that match exit `1` or `internal`
+  for these failures must be updated.
 - The cache (`vault.json`) is now version 3: it keeps every cipher object of the server's `/sync`
   answer exactly as the server sent it (every type, organization items and trashed items
   included), plus the user id, instead of the parsed login items. What the read commands show

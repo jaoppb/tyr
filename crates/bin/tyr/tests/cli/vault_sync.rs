@@ -164,6 +164,17 @@ fn the_json_document_is_valid_and_counts_what_was_written() {
 }
 
 #[test]
+fn a_cache_of_an_unknown_version_is_replaced_by_the_sync() {
+    let mock = ok();
+    let home = logged_in(&mock);
+    plant_cache(&home);
+    fs::write(home.state_dir().join("vault.json"), r#"{"version":4}"#).unwrap();
+    assert_eq!(sync(&home, &[]).status.code(), Some(0));
+    let document: Value = serde_json::from_slice(&cache(&home).unwrap()).unwrap();
+    assert_eq!(document["version"], 3);
+}
+
+#[test]
 fn the_human_form_is_one_line() {
     let mock = ok();
     let home = logged_in(&mock);
@@ -467,13 +478,13 @@ fn not_logged_in_is_exit_3_before_any_network_use() {
 }
 
 #[test]
-fn an_unsafe_state_is_exit_1() {
+fn an_unsafe_state_is_exit_22() {
     let mock = ok();
     let home = logged_in(&mock);
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
     let out = sync(&home, &["--json"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_error(&out, "internal");
+    assert_eq!(out.status.code(), Some(22));
+    assert_error(&out, "state_unsafe");
     assert!(
         error_of(&out)["error"]["message"]
             .as_str()
