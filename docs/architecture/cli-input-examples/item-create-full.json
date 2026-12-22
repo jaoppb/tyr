@@ -1,0 +1,1 @@
+{"name": "example-site", "username": "alice", "folder": "example-folder", "password": "example-password-value", "totp": "JBSWY3DPEHPK3PXP", "notes": "first line\nsecond line", "uris": [{"uri": "https://example.test/login"}, {"uri": "https://app.example.test", "match": "host"}]}

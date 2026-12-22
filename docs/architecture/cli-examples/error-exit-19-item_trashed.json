@@ -1,0 +1,1 @@
+{"error": {"code": "item_trashed", "message": "the item is in the trash. Run: tyr item restore <ID>, or delete it for good with: tyr item delete <ID> --permanent", "exit_code": 19}}

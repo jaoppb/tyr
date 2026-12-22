@@ -40,10 +40,12 @@ workflows:
     actionlint
     tools actions check
 
-# Validate the CLI output schema, its examples and the acceptance script (#7)
+# Validate the CLI output and input schemas, their examples and the acceptance script (#7, #132)
 cli-contract:
     check-jsonschema --check-metaschema docs/architecture/cli-output.schema.json
     check-jsonschema --schemafile docs/architecture/cli-output.schema.json docs/architecture/cli-examples/*.json
+    check-jsonschema --check-metaschema docs/architecture/cli-input.schema.json
+    check-jsonschema --schemafile docs/architecture/cli-input.schema.json docs/architecture/cli-input-examples/*.json
     shellcheck docs/architecture/cli-acceptance.sh
 
 # Lint and test the upstream drift watcher (#19) against canned API answers

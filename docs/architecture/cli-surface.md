@@ -21,6 +21,8 @@ Companion files, all under `docs/architecture/`:
 | :-- | :-- |
 | `cli-output.schema.json` | Normative JSON Schema (draft 2020-12) for every `--json` document |
 | `cli-examples/*.json` | One synthetic example per command and one per exit code |
+| `cli-input.schema.json` | Normative JSON Schema (draft 2020-12) for the `--stdin-json` document of `item create` and `item edit` (`v0.3.0`, section 3.19) |
+| `cli-input-examples/*.json` | Valid synthetic examples of that document |
 | `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
 | `local-state.md` | The state directory, the account, session and cache files that commands read and write, and the state lock (section 6) |
 | `threat-model.md` | `TM-DISK-10`, the read rule of the configuration file ([section 13](#13-the-configuration-file)), and `TM-ACTOR-8`, how the pinentry program is resolved |
@@ -36,6 +38,7 @@ Companion files, all under `docs/architecture/`:
 | Scripted acceptance scenario | 10 |
 | JSON Schema, one example per command and error class | 7 |
 | How the user starts `tyr-agent`; absent agent and version mismatch | 4, 8 |
+| The write commands of `v0.3.0` (#132): grammar, flags, check order, refusals, answers, cache | 2, 3.18 to 3.26, 5, 6, 7, 8, 9 |
 
 Where this document decides something the issue did not state, the text says "decided here".
 
@@ -50,8 +53,8 @@ Nouns in `v0.1.0`:
 | :-- | :-- |
 | `auth` | The server identity and the tokens: log in, log out, who am I |
 | `vault` | The local key and the cache: lock, unlock, sync, state |
-| `item` | A login item |
-| `folder` | A folder |
+| `item` | A login item (`v0.3.0` adds `create`, `edit`, `delete` and `restore`, section 3.18) |
+| `folder` | A folder (`v0.3.0` adds `create`, `rename` and `delete`) |
 | `config` | The user-edited configuration file (added after `v0.1.0`, [section 13](#13-the-configuration-file)) |
 | `password` | A generated password or passphrase (added in `v0.3.0`, [section 3.17](#317-tyr-password-generate)) |
 
@@ -91,7 +94,8 @@ Check order for commands that need an account (decided here): usage (2), then th
 (16, [section 13](#13-the-configuration-file)), then not logged in (3),
 then the cache (`not_synced`, 14, for the commands that read it), then agent unavailable or
 mismatched (11, 12), then locked (4, or a prompt), then the operation's own errors. The local
-state, the cache included, is read before any socket or network use.
+state, the cache included, is read before any socket or network use. The write commands have their
+own, longer order ([section 3.18](#318-the-write-commands-in-common)).
 
 **The state lock** (`local-state.md` section 6, `TM-DISK-11`, `v0.3.0`). A command that changes the
 account's state on disk or gives a key to the agent takes one exclusive advisory lock first
@@ -114,6 +118,13 @@ possible in every command that takes the lock, and is listed with them.
 | `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--newline`, `--no-newline` |
 | `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--newline`, `--no-newline` |
 | `tyr folder list` | List folders | none |
+| `tyr folder create <name>` | Create a folder | none |
+| `tyr folder rename <folder> <new-name>` | Rename a folder | none |
+| `tyr folder delete <folder>` | Delete a folder; its items stay | none |
+| `tyr item create` | Create a login item | `--name <NAME>`, `--username <NAME>`, `--uri <URL>`, `--folder <NAME or ID>`; `--password`, `--password-stdin`, `--generate`; `--totp`, `--totp-stdin`; `--notes`, `--notes-stdin`; `--stdin-json` |
+| `tyr item edit <item>` | Change fields of a login item | the selectors of `item get`; `--set-name`, `--set-username`, `--set-folder`, `--add-uri`, `--clear-username`, `--clear-password`, `--clear-totp`, `--clear-notes`, `--clear-folder`, `--clear-uris`; the secret flags of `item create`; `--stdin-json` |
+| `tyr item delete <item>` | Move a login item to the trash, or purge it | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--permanent` |
+| `tyr item restore <id>` | Move an item out of the trash | none |
 | `tyr config list` | Every known key with its effective value and source | none |
 | `tyr config get <key>` | The effective value of one key | none |
 | `tyr config set <key> <value>` | Write one key to the configuration file | none |
@@ -569,6 +580,326 @@ $ tyr password generate --passphrase --words 4 --capitalize
 Example-Words-Here-Only
 ```
 
+### 3.18 The write commands, in common
+
+`v0.3.0` (#43, designed in #132). Seven commands change the vault on the server: `tyr folder
+create`, `tyr folder rename`, `tyr folder delete`, `tyr item create`, `tyr item edit`, `tyr item
+delete` and `tyr item restore`. They follow the one sequence of `local-state.md` section 6 and the
+rules below. Each is specified in its own section (3.20 to 3.26); the input of `item create` and
+`item edit` is in 3.19. They are written and tested on the pinned Vaultwarden only
+(`threat-model.md` section 9, "Server scope of writes").
+
+- **Every write uses the network and none works offline** (section 9). None asks for a
+  confirmation (D8): `item delete` without `--permanent` moves to the trash, and `--permanent`,
+  `folder delete` and the others do what they say. Under `--json` the document of section 7 is the
+  only output; a human line names an ID and never a name or a secret.
+- **Check order** (decided here; it is the sequence of `local-state.md` section 6, written out). A
+  failure stops the command at its step and later steps do not run:
+  1. usage (2);
+  2. the configuration (16, [section 13](#13-the-configuration-file));
+  3. the local state before any socket or network use: unsafe or unreadable is 1, no session is
+     `not_logged_in` (3), no cache, a cache of version 1 or 2, and for `item create` a cache whose
+     `user_id` is `null` (`encryptedFor`, `bitwarden-contracts.md` section 21.10), is `not_synced`
+     (14);
+  4. **when the agent is needed** (the next point): the agent (11, 12, and the capability the
+     command needs: `encrypt`, and `encrypt-compare` for the password comparison, both 12); then
+     the unlock of a locked vault, by a prompt (section 5) or exit 4 when none is possible, each
+     attempt under the state lock as in 3.4 (so 18 is possible here);
+  5. a first resolution of the selector and of the refusals (8, 9, 19) against the cache just read,
+     with no lock held, so that a command that is going to be refused asks no secret;
+  6. the item secrets (10, 130, 17, 2), in the order of section 5, with no lock held;
+  7. the state lock, once (18);
+  8. the account, the session and the cache are read again; the email, the KDF and the protected
+     key must equal what was read before the prompts, else `not_logged_in` (3) with the message
+     `tyr: the account changed while the prompt was open. Run: tyr auth login`, and nothing was
+     sent;
+  9. the selector and the refusals are resolved again against that cache (a stale first answer
+     changes here at worst into 8, 9 or 19);
+  10. `encrypt` (when the command encrypts), the request, the cache update of
+      `local-state.md` section 7, a follow-up sync included, and the release of the lock.
+- **Agent and key.** `item create`, `item edit`, `folder create` and `folder rename` always need
+  the agent, an unlocked vault and the `encrypt` capability: they encrypt. `item delete`, `item
+  restore` and `folder delete` encrypt nothing and need the agent and the key **only when a name
+  is used**: when the argument has the shape of a UUID and an object with that ID is in the cache,
+  and no narrowing flag needs a decryption (`--username`, or `--folder` by name), the command never
+  opens the agent socket and works with a locked vault or with no agent running, as `vault sync`
+  does. The exit lists below say which codes this removes. A `locked` answer to an `encrypt` or
+  `decrypt` request (the idle timer fired between the key probe and the request) is exit 4 with no
+  second prompt.
+- **Item candidate set** (D10, D11). By **name** or **URL**: personal, untrashed, legacy-format
+  login items only, by the exact rules of [section 6](#6-item-selection-and-ambiguity), never the
+  picker of #49 and never fuzzy matching, even when that is enabled. By **ID**: any stored cipher
+  object, then the refusals of section 8 (an organization item, a non-login, a trashed one and a
+  blob cipher get their own `code`, never "no match"). More than one match is exit 9 and none is
+  exit 8, with nothing sent. An ID that is not in the cache is `no_match`, exit 8, with the hint
+  `Run: tyr vault sync` added (the item may be new on the server). A name or a URL never selects a
+  trashed, organization, non-login or blob item.
+- **Folder selector.** `<folder>` (an argument, or the value of `--folder` and `--set-folder`) is an
+  ID or an exact name, by the rule of 3.8: equal after `str::to_lowercase()`, no trimming, no
+  substring. When it has the shape of a UUID and a folder has that ID, that folder is the match, and
+  only if none has is it tried as a name. Zero matches is exit 8 with the message `tyr: no folder
+  matches. Run: tyr folder list`; several is exit 9 with the folder IDs in `candidates`
+  (`tyr: 2 folders match: <ID>, <ID>. Use the ID.`). A folder whose name cannot be decrypted is
+  selectable by ID only. Two folders may have the same name on the server (made elsewhere), so
+  exit 9 stays possible.
+- **The exit lists** below follow the convention of 3.1 to 3.11: 16 is possible in every command
+  and is not repeated. Exit 18 is in each list, and 130 where a prompt can open.
+
+### 3.19 Input of `item create` and `item edit`
+
+Decided in #132 (it amends D6: the non-secret fields are flags **or** keys of one JSON document;
+no item secret is ever in argv or in the environment, `TM-LEAK-4`). There are three input paths, with
+the same validation behind each, so a value is accepted or refused the same way whichever path
+carried it.
+
+1. **Field flags**, with the secrets asked only on request (below).
+2. **Line flags** `--password-stdin`, `--totp-stdin` and `--notes-stdin`: the fields whose flag
+   was given are read from stdin in the fixed order password, TOTP secret, notes. The password and
+   the TOTP secret are one line each. The notes are everything after, up to end of input, with one
+   final newline dropped, so they can be several lines. Each is read straight into a zeroizing
+   buffer of fixed capacity (`TM-MEM-12`). End of input before a wanted line is exit 10. A write
+   never reads the master password from stdin: a locked vault is unlocked by a prompt or is exit 4
+   (section 5).
+3. **`--stdin-json`**: one JSON document on stdin for the whole item (`item create`) or the whole
+   edit (`item edit`), described by `cli-input.schema.json` (`item_create_input`,
+   `item_edit_input`) and `cli-input-examples/`. It is exclusive with every field flag, every secret
+   flag and every `--*-stdin` flag: exit 2 when combined. On `item edit` the selector and its
+   narrowing flags stay in argv.
+
+**Flags.**
+
+| Command | Field flags | Secret flags (take no value) |
+| :-- | :-- | :-- |
+| `item create` | `--name <NAME>` (required unless `--stdin-json`), `--username <NAME>`, `--uri <URL>` (repeatable), `--folder <NAME or ID>` | `--password`, `--password-stdin`, `--generate`; `--totp`, `--totp-stdin`; `--notes`, `--notes-stdin` |
+| `item edit <item>` | `--set-name`, `--set-username`, `--set-folder <NAME or ID>`, `--add-uri <URL>` (repeatable); the clears below | the same |
+
+- Each non-repeatable flag is given at most once. On `item edit`, `--username`, `--folder` and
+  `--uri` keep the meaning of [section 6](#6-item-selection-and-ambiguity): they **narrow the
+  selection**; `--set-*` and `--add-uri` are the edits.
+- **Secrets are asked only on request**, on create and edit alike. The password: exactly one of
+  `--password` (a prompt), `--password-stdin` or `--generate`. The TOTP secret: `--totp` (a prompt)
+  or `--totp-stdin`. The notes: `--notes` (a prompt of one line) or `--notes-stdin`. Two sources
+  for one field is exit 2. `item create --name x` makes an item with no password and asks nothing.
+  A prompt flag with `--no-prompt`, or with no terminal and no pinentry, is exit 10
+  (`prompt_required`), before any prompt and before any request. Cancel at any prompt is exit 130,
+  nothing sent, the cache untouched.
+- **A new password is asked once**: no repeat dialog, on the terminal or in pinentry
+  (`pinentry-protocol.md` section 5.3). `--generate` uses the defaults of `tyr password generate`
+  (3.17: 20 characters, the four classes) and takes no options; anything else is `tyr password
+  generate ... | tyr item ... --password-stdin`. The generated value is never printed by the write
+  command.
+- **Trimming and limits.** A TOTP secret is trimmed of ASCII white space at both ends by the CLI
+  before `encrypt`; a password is never trimmed. A prompt answer or a stdin line (password, TOTP
+  secret) holds at most 1024 bytes: exit 2 `the input line is too long`, as today. The notes from
+  stdin or from JSON hold at most 7439 bytes, the largest plaintext whose type 2 cipherstring fits
+  the server's 10,000 characters (`bitwarden-contracts.md` section 21.2): exit 2 beyond. A password
+  and a TOTP secret of a JSON document hold at most 1024 bytes too, the same validation as a line.
+- **Empty and clear.** An empty value is never stored. An empty secret (typed, a stdin line or
+  JSON) and an empty value of `--name`, `--username`, `--uri`, `--folder`, `--set-*` and `--add-uri`
+  are exit 2 (`usage`), nothing sent. `item edit` clears a field only with `--clear-username`,
+  `--clear-password`, `--clear-totp`, `--clear-notes`, `--clear-folder` and `--clear-uris`: a clear
+  sends `null` (`uris`: an empty list). There is no `--clear-name`. `--clear-X` together with a flag
+  that sets `X` is exit 2, except `--clear-uris` with `--add-uri`, which **replaces** the list.
+  `item edit` with no edit at all (no `--set-*`, `--add-uri`, `--clear-*` and no secret flag) is
+  exit 2.
+
+**The `--stdin-json` document.** At most 64 KiB, UTF-8, one JSON object; an unknown key, a wrong
+type or a duplicate key is exit 2.
+
+- Keys: `name`, `username`, `folder` (a name or an ID, resolved as the flag), `password`,
+  `generate` (`true`; exclusive with `password`), `totp`, `notes`, and `uris` on create and
+  `add_uris` on edit: arrays of `{"uri": "<URL>", "match": <rule name or null>}`, `match` optional.
+
+- On create `name` is required and no value may be `null`. On edit an absent key leaves the field
+  alone, `null` clears it (`"name": null` is exit 2), and `"uris": null` empties the list (with
+  `add_uris`: replaces it). An edit document with no key is the "no edit" usage error above.
+
+- **The match rule names**, the rules of `bitwarden-contracts.md` section 19 and the values of
+  `cli.default_uri_match` ([section 13.2](#132-keys)):
+
+  | Name | Wire number |
+  | :-- | --: |
+  | `domain` | 0 |
+  | `host` | 1 |
+  | `starts_with` | 2 |
+  | `exact` | 3 |
+  | `never` | 5 |
+
+  `null` or an absent `match` is the default rule (no number is stored). `regex` (4) is not
+  accepted on write: a pattern needs a URI to be the pattern, as for the setting.
+
+- **Memory.** The document is read into a zeroizing buffer and each secret string is copied out
+  into a zeroizing value. The JSON parser's intermediate copies are best effort (`threat-model.md`
+  `TM-MEM-12`); the line flags are the path with the full guarantee.
+
+- Where it is parsed: `crate-layout.md` section 4.
+
+**URIs.** Flags add entries with `match: null`; a per-URI rule exists only in the JSON document.
+Stored entries are never changed, decrypted or reordered: they go back to the server byte for byte
+(`uri`, `match`, `uriChecksum` and anything else), and added ones come after them, with no
+`uriChecksum`. There is no removal of one URI in `v0.3.0`.
+
+**Password history** (D14, `bitwarden-contracts.md` section 21.11), on `item edit` only:
+
+- When the edit sets a password on an item that has a stored password, the CLI sends the stored
+  cipherstring as `same_as` in the `encrypt` entry of the new password (`ipc-contract.md` section
+  6.9), and the agent answers `same`. **Equal** (`same: true`): the new cipherstring is discarded;
+  `login.password`, `passwordHistory` and `login.passwordRevisionDate` are untouched. **Different**
+  (`same: false`), and also `--clear-password`: the old cipherstring goes, byte for byte, in front
+  of `passwordHistory` as `{"password": <old>, "lastUsedDate": <now>}`, the list is cut to 5 (the
+  oldest are dropped), and `login.passwordRevisionDate` is set to the same time (RFC 3339 UTC, the
+  CLI's clock). No stored password and a new one: no history entry, and the revision date is set.
+- Nothing of the old password reaches the CLI. The agent side (`same_as`, `same`, the capability
+  `encrypt-compare`, in `tyr-keyring`, `tyr-ipc`, `tyr-agent-server` and `tyr-agent-client`) is
+  implemented by #138. An agent without `encrypt-compare` is exit 12 on an edit that sets a
+  password over a stored one, and only there.
+
+A guided field-by-field dialogue (a wizard) for `item create` and `item edit` is not in `v0.3.0`;
+it is the follow-up #157 (section 11).
+
+### 3.20 `tyr item create`
+
+```text
+tyr item create --name <NAME> [--username <NAME>] [--uri <URL>]... [--folder <NAME or ID>]
+                [--password | --password-stdin | --generate] [--totp | --totp-stdin]
+                [--notes | --notes-stdin]
+tyr item create --stdin-json
+```
+
+- Creates one login item. Input is 3.19; the common rules and the check order are 3.18.
+  Duplicate item names are allowed: nothing is compared with the cache.
+- **Request.** One `encrypt` group with `new_item_key: true` (the item gets its own key, so the
+  item is created in the format the server's own clients write): the name, the username, the
+  password, the TOTP secret (entry kind `totp`), the notes and each URI are the entries. The body
+  is that of `bitwarden-contracts.md` section 21.2 with `type` 1, `key` the wrapped item key,
+  `encryptedFor` the cache's `user_id`, `login` (`username`, `password`, `totp`, `uris`), `notes`,
+  `folderId`, `organizationId` `null`, `favorite` `false`, `reprompt` 0, and no
+  `lastKnownRevisionDate`. The exact body is for #137 to write against 21.2.
+- **Checks.** A cache with no `user_id` is `not_synced` (14). A `--folder` that matches no folder
+  is 8 and several is 9. A TOTP secret the agent refuses (`unsupported`) is `totp_unsupported`
+  (15) with the message of section 8 and nothing is sent to the server.
+- **Output.** The `item_create` document `{"id": "<uuid>"}`, where `id` is `null` only when the
+  server accepted the create with an answer `tyr` could not read (section 8; the follow-up sync
+  runs). Human: `created <id>`.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 20, 21, 130, 1. JSON:
+  `item_create`.
+
+```console
+$ tyr item create --name example-site --username alice --uri https://example.test --password
+Password:
+created 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05
+```
+
+### 3.21 `tyr item edit <item>`
+
+```text
+tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>]
+                     [--set-name <NAME>] [--set-username <NAME>] [--set-folder <NAME or ID>]
+                     [--add-uri <URL>]... [--clear-username] [--clear-password] [--clear-totp]
+                     [--clear-notes] [--clear-folder] [--clear-uris]
+                     [--password | --password-stdin | --generate] [--totp | --totp-stdin]
+                     [--notes | --notes-stdin]
+tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] --stdin-json
+```
+
+- Changes fields of one login item. `<item>` is an ID, a URL or a name, selected as in 3.18 with
+  the narrowing flags of [section 6](#6-item-selection-and-ambiguity). The input is 3.19; with no
+  edit at all it is exit 2. Always needs the agent, an unlocked vault and `encrypt`.
+- **Body.** The update body of `bitwarden-contracts.md` section 21.4, built from the cached object
+  with only the edited fields replaced. `lastKnownRevisionDate` is the cached `revisionDate` text,
+  unchanged (21.6); `encryptedFor` is the cache's `user_id`; the edited fields are encrypted under
+  the item's key (the `key` of the cached object, unwrapped by the agent) or under the user key when
+  `key` is `null` (21.14). Every field the table does not edit goes back as stored, unmodelled ones
+  and custom fields included. The password rule is 3.19.
+- **No-op.** Non-secret values are not compared with the stored ones: the request is sent. When
+  the only edit is a password the agent found equal to the stored one, nothing is sent: exit 0,
+  `changed` false, the output of `item edit` below.
+- **Refusals** (exit 19, section 8) are checked before any prompt, in the order organization item,
+  not a login, unreadable format, trashed, unsupported encryption: the last is any string value of
+  the stored object, at any depth and unmodelled ones included, that has the shape of a
+  cipherstring and is not type 2. An item is never edited in a format `tyr` cannot write back.
+- **Stale revisions.** An edit sent over a revision the server has moved on from is refused by the
+  server like any other rejection (section 8: `write_rejected`, 20). The command syncs and fails;
+  the retry is the user's (`bitwarden-contracts.md` section 21.8, D4).
+- **Output.** `item_edit`: `{"id": "<uuid>", "changed": true}`. Human: `edited <id>`, or
+  `unchanged <id>` when `changed` is false.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 19, 20, 21, 130, 1. JSON:
+  `item_edit`.
+
+### 3.22 `tyr item delete <item>`
+
+```text
+tyr item delete <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>]
+tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
+```
+
+- Moves one login item to the trash; with `--permanent` it purges the item for good. No
+  confirmation (D8).
+- **Selectors.** Without `--permanent`: ID, URL or name, with the narrowing flags, as `item get`.
+  With `--permanent`: an **ID or a name only**, with `--username` and `--folder`; a URL as `<item>`
+  or `--uri` is exit 2. A name is compared by the name rule of section 6 and, as for every write,
+  selects personal, untrashed legacy-format logins only, so a **trashed item is purged by ID only**
+  (a name never selects one). Several matches are exit 9 and none is exit 8, with nothing sent.
+- **Refusals** (exit 19): an organization item, a non-login and a blob cipher by ID; and `item
+  delete` without `--permanent` on an item already in the trash (`item_trashed`), because a second
+  trash moves the server's retention clock (`bitwarden-contracts.md` section 21.13); the hint
+  names `--permanent` and `item restore`. A purge of a trashed item by ID is allowed. The type
+  guard on cipherstrings does not apply: nothing is encrypted.
+- **Agent.** By ID with no narrowing flag that needs a decryption, none (3.18). By name, with
+  `--username` or with `--folder` by name, the agent decrypts names as `item get` does and the
+  vault is unlocked. Exit 4, 5, 11, 12, 17 and 130 occur only on those paths.
+- **Cache** (`local-state.md` section 7): the trash is an ordinary sync inside the command; a purge
+  removes the entry. A purge repeated is `400` (`bitwarden-contracts.md` section 21.9), so an item
+  already gone is `write_rejected` (20) after its sync.
+- **Output.** `item_delete`: `{"id": "<uuid>", "permanent": false}`. Human: `trashed <id>`, or
+  `deleted <id>` with `--permanent`.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 130, 1. JSON:
+  `item_delete`.
+
+### 3.23 `tyr item restore <id>`
+
+- Moves one item out of the trash. The argument is an **ID only**: anything that is not a UUID is
+  exit 2, and no narrowing flag exists. It never needs the agent, a key or a prompt: it works with
+  a locked vault and with no agent running, as `vault sync` does.
+- An ID that is not in the cache is exit 8. **Refusals** (exit 19): an organization item, a
+  non-login and a blob cipher, and an item that is not in the trash (`item_not_trashed`).
+- **Cache.** The server answers with the full cipher object (`bitwarden-contracts.md` section
+  21.7) and the entry of that ID is replaced by its bytes.
+- **Output.** `item_restore`: `{"id": "<uuid>"}`. Human: `restored <id>`.
+- Exit codes: 2, 3, 6, 7, 8, 14, 18, 19, 20, 21, 1. JSON: `item_restore`.
+
+### 3.24 `tyr folder create <name>`
+
+- Creates a folder. The name is encrypted by the agent (`encrypt`, one group under the user key)
+  and sent. An empty name is exit 2. A name that a cached folder already has (equal after
+  lower-casing; undecryptable names are not compared) is `folder_exists`, exit 19, nothing sent,
+  and checked again under the lock. Always needs the agent, an unlocked vault and `encrypt`.
+- **Cache.** The folder object of the answer is added to the folder list.
+- **Output.** `folder_create`: `{"id": "<uuid>"}`, `id` `null` only for an unreadable `2xx`. Human:
+  `created <id>`.
+- Exit codes: 2, 3, 4, 5, 6, 7, 11, 12, 14, 17, 18, 19, 20, 21, 130, 1. JSON: `folder_create`.
+
+### 3.25 `tyr folder rename <folder> <new-name>`
+
+- Renames a folder. `<folder>` is selected as in 3.18; `<new-name>` is checked as in 3.24
+  (`folder_exists` also when the name is the folder's own: nothing is compared away). Always needs
+  the agent, an unlocked vault and `encrypt`.
+- **Cache.** The folder entry of that ID is replaced by the folder object of the answer.
+- **Output.** `folder_rename`: `{"id": "<uuid>"}`. Human: `renamed <id>`.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 130, 1. JSON:
+  `folder_rename`.
+
+### 3.26 `tyr folder delete <folder>`
+
+- Deletes a folder, whatever it holds: the items stay, without a folder
+  (`bitwarden-contracts.md` section 21.12). No count is printed, and no confirmation (D8).
+  `<folder>` by ID with the folder in the cache needs no agent and no key (3.18); by name it does.
+- **Cache.** An ordinary sync inside the command, which also shows the items without a folder.
+  A folder already gone is `400` on the server, so it is `write_rejected` (20) after that sync.
+- **Output.** `folder_delete`: `{"id": "<uuid>"}`. Human: `deleted <id>`.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 20, 21, 130, 1. JSON:
+  `folder_delete`.
+
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent [--idle-timeout <DURATION>]`. It stays in the
@@ -648,11 +979,27 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
   program and the child process are in [`pinentry-protocol.md`](pinentry-protocol.md).
 - The scripted path is `--password-stdin`, on `auth login` and `vault unlock` only, after the
   precedent of `docker login --password-stdin`. Line 1 of stdin is the master password. On
-  `auth login`, line 2 is the TOTP code, read only when the server asks for a second factor.
+  `auth login`, line 2 is the TOTP code, read only when the server asks for a second factor. (The
+  write commands have stdin flags of their own for item secrets, above.)
 - The master password, TOTP codes, and tokens are never accepted in argv or in an environment
   variable (`TM-LEAK-4`, `TM-LEAK-5`). From `v0.3.0` no item secret (a password, a TOTP secret,
-  notes) is either; the write commands (#132) take them from a prompt or stdin. Their non-secret
-  flags (name, username, URI, folder) are PRIVATE data in argv and in the shell history.
+  notes) is either; the write commands take them from a prompt, from a line flag on stdin or from the
+  `--stdin-json` document ([section 3.19](#319-input-of-item-create-and-item-edit)). Their
+  non-secret flags (name, username, URI, folder) are PRIVATE data in argv and in the shell history.
+- **Item secrets** (`v0.3.0`, #132): the password, the TOTP secret and the notes of `item create`
+  and `item edit`. Nothing is asked unless a flag asks for it (`--password`, `--totp`, `--notes`;
+  the line flags `--password-stdin`, `--totp-stdin`, `--notes-stdin`; `--generate`; or the
+  `--stdin-json` document), as 3.19 says. The order is the unlock of a locked vault first (its own
+  hold of the state lock, section 3.4), then the password, the TOTP secret and the notes, asked
+  once each, never twice. The source is chosen once for the command, as below, but on a write the
+  stdin flags are for item secrets only: the unlock **never reads stdin**, so a locked vault is
+  unlocked by pinentry or the terminal, or is exit 4 under `--no-prompt` or with no prompt
+  possible. A prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt`, or with neither a
+  terminal nor a pinentry, is exit 10 (`prompt_required`) before any prompt or request. End of
+  input before a wanted stdin line is exit 10, Ctrl-C or a cancel at any prompt is exit 130 with
+  nothing sent and the cache untouched, and an over-long line is exit 2. The item-secret dialogues
+  are those of `pinentry-protocol.md` section 5.3 and a port of the Vault context
+  (`crate-layout.md` section 4). The `--stdin-json` document is read whole, once, before any prompt.
 - The source of the secrets is chosen once per command: `--password-stdin`, then `--no-prompt`
   (nothing is asked), then the configured pinentry, then the terminal.
 - A prompt is possible when `--no-prompt` is absent and either a pinentry is configured or a
@@ -721,6 +1068,9 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
   whose item is in the cache but was skipped is not "no match": it is exit 1 `internal`
   (`item_undecryptable`), with no fallback to a name.
 - Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one.
+- The write commands (`item edit`, `item delete`) use these rules with a narrower candidate set
+  and with an ID that reaches any stored object: see 3.18. Neither the picker nor fuzzy matching of
+  #49 reaches them.
 - The ambiguity message prints the number of matches and the hint to narrow with `--username`,
   `--folder` or `--uri`, or to run `tyr item list --name <NAME>` or `tyr item list --uri <URL>`.
   In human mode the line also lists the candidate IDs; the JSON `message` does not, the IDs are
@@ -753,13 +1103,19 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
   | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` (`code` is 6 to 8 digits, or 5 characters for a Steam secret) |
   | `folder list` | `folder_list`: array of `id`, `name` |
+  | `item create` | `item_create`: `id` (`null` only for an unreadable `2xx`) |
+  | `item edit` | `item_edit`: `id`, `changed` |
+  | `item delete` | `item_delete`: `id`, `permanent` |
+  | `item restore` | `item_restore`: `id` |
+  | `folder create` | `folder_create`: `id` (`null` only for an unreadable `2xx`) |
+  | `folder rename`, `folder delete` | `folder_rename`, `folder_delete`: `id` |
   | `config list` | `config_list`: array of `key`, `value`, `source` |
   | `config get` | `config_get`: `key`, `value`, `source` |
   | `config set` | `config_set`: `key`, `value` (a string or an array of strings, as the key) |
   | `config unset` | `config_unset`: `key` |
   | `config path` | `config_path`: `path`, `exists` |
   | `password generate` | `password_generate`: `password` (the value, for both modes; SECRET) |
-  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 18, or 130 for `cancelled`), and `candidates` |
+  | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 21, or 130 for `cancelled`), and `candidates` |
 
 - Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
   RFC 3339 in UTC.
@@ -772,7 +1128,8 @@ tyr: 2 items match: 3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02, 3f1c2a54-7b0e-4c1d-9a5
 - stdout carries only the requested data. Prompts, warnings, and errors go to stderr. Nothing SECRET
   goes to stderr (`TM-LEAK-6`). A decrypted value reaches stdout only from a command whose purpose
   is to print it: `item list` and `folder list` (names and usernames), `item get` and `item totp`;
-  and `password generate`, which prints a value it generated.
+  and `password generate`, which prints a value it generated. A write command prints an ID and
+  nothing it decrypted, encrypted or was given (`TM-LEAK-6`).
 
 - Colour only when the stream it is written to is a terminal, and never when `NO_COLOR` is set
   (<https://no-color.org>) or under `--json`. Each stream decides for itself: stdout for human
@@ -795,7 +1152,8 @@ Schema and examples:
   (design first). It is not generated from Rust types. Each document is a `$defs` entry; the root
   accepts any of them.
 - `cli-examples/` has one synthetic example per command (named after the `$defs` entry, with `-`
-  for `_`) and one per exit code (`error-exit-NN-<code>.json`). Every example validates against
+  for `_`) and one per exit code (`error-exit-NN-<code>.json`; from `v0.3.0` one per `code` of
+  exits 19, 20 and 21 too). Every example validates against
   its `$defs` entry.
 - **Requirement on the `v0.1.0` feature issues:** a contract test validates the real `tyr --json`
   output against this schema file. A permanent gate that validates the examples in `just check`
@@ -818,18 +1176,21 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
 | 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
 | 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
-| 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync` |
-| 8 | No item matches | `no_match` | `item get`, `item totp` |
-| 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp` |
-| 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt` |
+| 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync`, and every write command before its request was sent or when the server limits it (the table of the server's answers below) |
+| 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, a folder selector (3.18) |
+| 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp`, `item edit`, `item delete`, a folder selector (3.18); `candidates` are item IDs, or folder IDs for a folder |
+| 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt`; on a write, an item-secret prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt` or with no prompt possible, or end of input before a wanted stdin line (3.19) |
 | 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
-| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent; also an agent without the `uri-match` capability, when a URL or `--uri` is used |
+| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent; also an agent without the `uri-match` capability, when a URL or `--uri` is used, and an agent without `encrypt` (every write that encrypts) or without `encrypt-compare` (`item edit` that sets a password over a stored one) |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
 | 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent, or is of version 1 (`v0.1.0`) or 2 (`v0.2.0`; the cache of `v0.3.0` is version 3): sync again |
-| 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support |
+| 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support; `item create` and `item edit` with a TOTP secret the agent refuses |
 | 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite |
-| 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list` ([`pinentry-protocol.md`](pinentry-protocol.md)) |
+| 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list`, and the write commands that unlock or ask an item secret ([`pinentry-protocol.md`](pinentry-protocol.md)) |
 | 18 | State busy | `state_busy` | Any command that takes the state lock (`auth login`, `auth logout`, `vault sync`, every unlock, the write commands) and could not within 45 seconds: another `tyr` command is changing the state. It changed nothing and is safe to run again unchanged (`local-state.md` section 6) |
+| 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | A write that `tyr` refuses before any request (below). Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
+| 20 | Write rejected | `write_rejected` | The server answered a write with a JSON `400` or `422`: not applied; the command synced and failed. Reason: the one failure where "run it again" is right after a sync, unlike 19 and 21 |
+| 21 | Outcome unknown | `outcome_unknown` | A write whose request was sent and got no usable answer, or a `3xx`, a `5xx` or an answer over 1 MiB: the change may have been applied. Reason: the only failure that must not be repeated blindly, a create would duplicate |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
@@ -842,6 +1203,11 @@ Mapping of the agent error codes (`ipc-contract.md` section 7) to this table:
 | `wrong_password` | 5 | `wrong_password` |
 | `unsupported` (unknown KDF) | 1 | `unsupported` |
 | `unsupported` (from `totp`: the secret's format or cipherstring type) | 15 | `totp_unsupported` |
+| `unsupported` (from `encrypt`, a `totp` entry: the secret's format; `item create`, `item edit`) | 15 | `totp_unsupported`, the write message below; nothing is sent to the server |
+| `unsupported` (request level, from `encrypt`: an agent built before it, which the capability check catches first) | 12 | `agent_version_mismatch` |
+| `unsupported` (per item, from `encrypt`: an item key that cannot be unwrapped) | 1 | `internal` |
+| `locked` (from `encrypt`) | 4 | `vault_locked`, with no second prompt |
+| `invalid_request`, `too_large`, `internal` (from `encrypt`) | 1 | `internal` |
 | `invalid_request` | 1 | `internal` |
 | `invalid_request` (from `totp`: the secret or its key could not be decrypted) | 1 | `internal`, the `item_undecryptable` message |
 | `too_large` | 1 | `internal` |
@@ -873,6 +1239,7 @@ The cases the issue names:
 | State busy | 18 | `tyr: another tyr command is changing the state. Run the command again.` |
 | Account changed during a prompt | 3 | `tyr: the account changed while the prompt was open. Run: tyr auth login` |
 | TOTP secret not supported | 15 | `tyr: the item's TOTP secret is in a format tyr does not support.` |
+| TOTP secret not supported, on a write | 15 | `tyr: the TOTP secret is in a format tyr does not support.` |
 | Empty result | 0 | none: `item list` prints nothing (`[]` under `--json`) |
 | No match | 8 | `tyr: no item matches. Run: tyr item list` |
 | Ambiguous result | 9 | see [section 6](#6-item-selection-and-ambiguity) |
@@ -895,6 +1262,43 @@ Three messages are exit 16 (no path, no value; the path is `tyr config path`):
 | Unsafe configuration | `config_unsafe` | `tyr: the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path` |
 | Invalid configuration | `config_invalid` | `tyr: the configuration file is not valid. Fix it. Its path: tyr config path` |
 | Not rewritable | `config_unsafe` | `tyr: the configuration file is managed outside tyr and was not changed. Edit it where it is managed.` |
+
+The seven refusals of exit 19 (`v0.3.0`, #132). Each is decided from the cache alone, before any
+prompt and any request, and checked again under the state lock. Each message is one line, says what
+to do, and names no item, no folder and no ID beyond the one the user typed. When several apply the
+order is: organization, not a login, unreadable format, trashed or not trashed, unsupported
+encryption.
+
+| `code` | When | Message (human mode) |
+| :-- | :-- | :-- |
+| `organization_item` | any item write on a cipher with an `organizationId` | `tyr: the item belongs to an organization and tyr does not change those. Use another client.` |
+| `not_a_login` | any item write on a cipher whose `type` is not 1 | `tyr: the item is not a login and tyr changes logins only. Use another client.` |
+| `unreadable_format` | any write (edit, delete, `--permanent`, restore) on a blob cipher (`bitwarden-contracts.md` section 22.4): `tyr` changes only what it can read; revisited by #152 | `tyr: the item is stored in a format tyr cannot read yet and tyr changes only what it can read. Use another client.` |
+| `item_trashed` | `item edit` on a trashed item; `item delete` without `--permanent` on a trashed item (a second trash moves the server's retention clock, 21.13) | `tyr: the item is in the trash. Run: tyr item restore <ID>, or delete it for good with: tyr item delete <ID> --permanent` |
+| `item_not_trashed` | `item restore` on an item that is not in the trash | `tyr: the item is not in the trash. Run: tyr item delete <ID>` |
+| `unsupported_encryption` | `item edit` only: any string value of the stored object, at any depth, unmodelled ones included, that has the shape of a cipherstring and is not type 2. `item delete` and `item restore` are exempt: they encrypt nothing | `tyr: the item holds a value in an encryption format tyr does not support. Use another client.` |
+| `folder_exists` | `folder create` or `folder rename` to a name a cached folder already has | `tyr: a folder with that name already exists. Choose another name.` |
+
+**The server's answers to a write** (`v0.3.0`, #132). The classification is by status and
+structure, never by message text (`bitwarden-contracts.md` section 8.1); each row of its section 21.8
+is here. A write is repeated automatically in one case only, the `401` (D4); every other failure
+is the user's to repeat. The cache effect of each success is in `local-state.md` section 7.
+
+| Answer (`bitwarden-contracts.md` 21.8) | Result |
+| :-- | :-- |
+| `200` with the expected body | success; the cache update of `local-state.md` section 7 |
+| `200` or any `2xx` whose body is not what the write expects | **success**: the write was applied (21.9). The follow-up sync runs; a create's `id` is `null`; the warning below only when that sync fails |
+| `401`, HTML | refresh the token once and repeat the write once (no write was applied, 21.8), then `session_expired`, exit 6 |
+| `400` or `422` with a JSON error body, on any write | `write_rejected`, exit 20: **not applied**. The command runs one ordinary sync under the lock it already holds, then fails with `tyr: the server rejected the change; the vault was synced. Check the item, then run the command again.`; when that sync fails the message is `tyr: the server rejected the change. Run: tyr vault sync, then run the command again.` Nothing is retried. This is the D13 fallback: a stale revision, an item or a folder that is gone, a dangling folder and the others are not told apart, and no message text is read. The "sync, and retry once" of 21.8 is the user's retry |
+| `422` or `400`, HTML (the server could not read the body) | `internal`, exit 1, not applied: a `tyr` bug |
+| `429` | exit 7 `rate_limited`, nothing applied: `tyr: the server is limiting requests; nothing was changed. Wait a minute, then run the command again.` |
+| DNS or connection failure before the request left | exit 7 `server_unreachable`, nothing applied: `tyr: cannot reach the server; nothing was changed. Check the network, then run the command again.` |
+| TLS or certificate failure | exit 7 `server_unreachable`, nothing applied: the certificate message above |
+| a timeout or a dropped connection after the request was sent; a `3xx`; a `5xx`; a body over 1 MiB | `outcome_unknown`, exit 21: `tyr: no answer from the server; the change may have been applied. Run: tyr vault sync, and check before running the command again.` **No sync is attempted**: a second request of up to 30 seconds would outlast the 45-second bound of the state lock |
+
+A write the server accepted whose cache update or follow-up sync then failed is **exit 0**, the
+document of section 7, and one warning on stderr: `the change was saved, but the local cache could
+not be updated. Run: tyr vault sync`.
 
 Five messages are `internal` with exit 1: the two of the local state (`local-state.md`), the
 refusal to run without disabled core dumps (`TM-MEM-11`), a vault nothing of which could be
@@ -922,9 +1326,14 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 
 ## 9. Network and cache behaviour
 
-- Only `auth login` and `vault sync` use the network.
-- `item` and `folder` commands read the local cache, never sync on their own, and work offline.
-  There is no staleness check: whatever the cache holds is listed. No cache is exit 14.
+- `auth login`, `vault sync` and the write commands (`item create`, `item edit`, `item delete`,
+  `item restore`, `folder create`, `folder rename`, `folder delete`) use the network. A write needs
+  it, never works offline, and holds the state lock across its request and its cache update
+  (section 3.18).
+- The read commands (`item list`, `item get`, `item totp`, `folder list`) read the local cache,
+  never sync on their own, and work offline. There is no staleness check: whatever the cache holds
+  is listed. No cache is exit 14. A write never reads the cache stale on purpose either: it resolves
+  its selector against the cache and lets the server refuse a stale change (`write_rejected`).
 - `vault sync` refreshes the access token silently. A rejected refresh token is exit 6, and the
   cache stays readable until `auth logout`.
 - A failed sync leaves the previous cache untouched: the cache is replaced by one atomic rename
@@ -932,7 +1341,8 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 - Offline (exit 7) never prevents reading, locking, or unlocking.
 - The cache (`vault.json`, version 3) holds the server's own cipher objects; the commands that read
   it derive the personal login items from them on every read (`local-state.md` section 3). Commands
-  that change the state take the state lock and wait at most 45 seconds for it (section 3).
+  that change the state take the state lock and wait at most 45 seconds for it (section 3). What a
+  write does to the cache, per kind of write, is `local-state.md` section 7.
 
 ## 10. Acceptance scenario
 
@@ -1006,6 +1416,12 @@ Not in `v0.1.0`. Each is a follow-up for #16:
   the agent.
 - Shell completions, man pages, clipboard support, command aliases, a pager.
 - Custom fields on items, multi-account, Windows.
+- Done in `v0.3.0`: the write commands (#132, sections 3.18 to 3.26). Not in `v0.3.0` and left as
+  follow-ups: a guided field-by-field dialogue (a wizard) for `item create` and `item edit`
+  (#157, Backlog); removing or changing one stored URI; a per-URI match-rule flag and `regex` on
+  write; options of `--generate`; a repeat-password prompt; an automatic retry after a rejected
+  write; a sync after an unknown outcome; `--allow-duplicate` and `--force`; a confirmation prompt;
+  any write on a blob cipher (#152).
 - Generating the JSON schema from Rust types.
 
 Risks:
@@ -1017,6 +1433,11 @@ Risks:
   terminal; such scripts must pass `--no-prompt`.
 - Ambiguity errors show only IDs, so a human needs a second command.
 - The schema precedes the code, so the first feature issue may find a field it cannot produce.
+- A write the server accepted can be followed by a failed cache update (a warning, exit 0), and a
+  write with no usable answer can have been applied (`outcome_unknown`, exit 21): a repeated
+  create then duplicates. A rejected write holds the state lock across two requests (the write and
+  its sync), so a waiting command can meet `state_busy`. The three input paths of `item create`
+  and `item edit` must keep one validation (3.19).
 - One attempt at `auth login` and under `--password-stdin` means a typo in the master password
   fails the whole command.
 
@@ -1032,6 +1453,7 @@ Risks:
 | `just check`, CI, dev shell packages, a schema gate | #9 and #11 |
 | The configuration file, its keys and the `config` noun | #48 (section 13) |
 | Pinentry: resolution, check, protocol, exit 17 | #46 (`pinentry-protocol.md`) |
+| The write commands, their errors and the cache rules after a write | #132 (sections 3.18 to 3.26, 8; `local-state.md` section 7) |
 
 The CLI nouns map to the glossary in `docs/architecture/bounded-contexts.md` (#14) without
 changing it:
@@ -1042,7 +1464,8 @@ changing it:
 - `vault unlock` and `vault lock` act on the Keyring's locked and unlocked state, and `vault sync`
   and `vault status` on the Vault's snapshot. The `vault` noun covers both because the user thinks
   of one thing, the local vault; the contexts stay an internal split.
-- `item`, `folder`, and `item totp` (the item TOTP code) use the glossary terms as written.
+- `item`, `folder`, and `item totp` (the item TOTP code) use the glossary terms as written; so do
+  the write verbs (`create`, `edit`, `delete`, `restore`, `rename`).
 
 No glossary row changes in this PR.
 
