@@ -252,6 +252,8 @@ pub struct EncryptItem {
     pub value: SecretBytes,
     /// `kind: "totp"`: parse the value as a TOTP secret before it is encrypted.
     pub totp: bool,
+    /// `same_as`: a cipherstring to compare the value with (`encrypt-compare`).
+    pub same_as: Option<String>,
 }
 
 /// One group of an `encrypt` request.
@@ -278,6 +280,8 @@ pub struct EncryptItemRef<'a> {
     pub value: &'a [u8],
     /// Whether the value is a TOTP secret.
     pub totp: bool,
+    /// A cipherstring to compare the value with; SECRET.
+    pub same_as: Option<&'a str>,
 }
 
 /// A group of an `encrypt` request, borrowed for encoding.
@@ -424,12 +428,21 @@ fn totp_kind<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, 
     }
 }
 
+/// `same_as`: absent or a string; `null` and any other type are refused.
+fn some_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct EncryptItemWire<'a> {
     #[serde(borrow)]
     value: &'a str,
     #[serde(default, deserialize_with = "totp_kind")]
     kind: bool,
+    #[serde(default, deserialize_with = "some_string")]
+    same_as: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -512,11 +525,16 @@ fn parse_encrypt(line: &[u8], id: &Id) -> Result<Encrypt, InvalidRequest> {
         if group.new_item_key && group.item_key.is_some() {
             return Err(bad());
         }
+        // A fresh key cannot have encrypted the old value.
+        if group.new_item_key && group.items.iter().any(|item| item.same_as.is_some()) {
+            return Err(bad());
+        }
         let mut items = Vec::with_capacity(group.items.len());
         for item in group.items {
             items.push(EncryptItem {
                 value: decode_secret(item.value).ok_or_else(bad)?,
                 totp: item.kind,
+                same_as: item.same_as,
             });
         }
         groups.push(EncryptGroup {
@@ -681,6 +699,7 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
                         .map(|item| EncryptItemRef {
                             value: item.value.expose_bytes(),
                             totp: item.totp,
+                            same_as: item.same_as.as_deref(),
                         })
                         .collect(),
                 })
@@ -757,6 +776,10 @@ fn write_encrypt_groups<W: Sink>(writer: &mut W, groups: &[EncryptGroupRef<'_>])
             writer.write_all(b"\"")?;
             if item.totp {
                 writer.write_all(b",\"kind\":\"totp\"")?;
+            }
+            if let Some(same_as) = item.same_as {
+                writer.write_all(b",\"same_as\":")?;
+                json(writer, same_as)?;
             }
             writer.write_all(b"}")?;
         }

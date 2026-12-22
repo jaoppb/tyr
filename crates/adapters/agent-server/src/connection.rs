@@ -17,7 +17,7 @@ use tyr_ipc::{
     Step, TotpOk, encode_response, parse_request,
 };
 use tyr_keyring::{
-    EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Group, GroupOutcome, Plaintext,
+    Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Group, GroupOutcome, Plaintext,
     RandomFailed, UnlockPlan, password_hash,
 };
 use tyr_keyring_domain::{
@@ -27,7 +27,7 @@ use tyr_keyring_domain::{
 use crate::state::Shared;
 
 /// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
-const CAPABILITIES: [&str; 3] = ["totp", "uri-match", "encrypt"];
+const CAPABILITIES: [&str; 4] = ["totp", "uri-match", "encrypt", "encrypt-compare"];
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -484,12 +484,23 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
                 .map(|_| CipherAnswer::Error(item_body(error, "item key: ")))
                 .collect(),
         },
-        EncryptOutcome::Encrypted { item_key, results } => EncryptGroupAnswer {
+        EncryptOutcome::Encrypted {
+            item_key,
+            results,
+            same,
+        } => EncryptGroupAnswer {
             item_key: item_key.map(|wrapped| wrapped.to_wire()),
             results: results
                 .into_iter()
-                .map(|result| match result {
-                    Ok(cipher) => CipherAnswer::Cipher(cipher.to_wire()),
+                .zip(same)
+                .map(|(result, same)| match result {
+                    Ok(cipher) => match same {
+                        Some(same) => CipherAnswer::Compared {
+                            cipher: cipher.to_wire(),
+                            same,
+                        },
+                        None => CipherAnswer::Cipher(cipher.to_wire()),
+                    },
                     Err(error) => CipherAnswer::Error(ErrorBody {
                         code: ErrorCode::Unsupported,
                         message: error.to_string(),
@@ -503,6 +514,22 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
 /// Nothing of the request or of the answer is logged (`TM-LEAK-1`); the decoded plaintext is
 /// wiped when `request` drops, after the answer was made (`TM-MEM-12`).
 fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> Answer {
+    // Every `same_as` is read first: one that is not a type 2 cipherstring fails the request.
+    let mut compared = Vec::new();
+    for item in request.groups.iter().flat_map(|group| &group.items) {
+        compared.push(match item.same_as.as_deref().map(Comparison::parse) {
+            None => None,
+            Some(Some(comparison)) => Some(comparison),
+            Some(None) => {
+                return Answer::reply(Response::error(
+                    id,
+                    ErrorCode::InvalidRequest,
+                    "`same_as` is not a type 2 cipherstring",
+                ));
+            }
+        });
+    }
+    let mut compared = compared.iter();
     let groups: Vec<EncryptGroup<'_>> = request
         .groups
         .iter()
@@ -521,6 +548,7 @@ fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> An
                 .map(|item| EncryptEntry {
                     value: item.value.expose_bytes(),
                     totp: item.totp,
+                    same_as: compared.next().and_then(Option::as_ref),
                 })
                 .collect(),
         })

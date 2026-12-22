@@ -621,7 +621,7 @@ fn encrypt_group<'a>(
         new_item_key,
         items: values
             .iter()
-            .map(|value| EncryptItemRef { value, totp })
+            .map(|value| EncryptItemRef { value, totp, same_as: None })
             .collect(),
     }
 }
@@ -655,10 +655,12 @@ async fn encrypt_sends_the_values_as_base64_and_reads_the_answer() {
             EncryptItemRef {
                 value: b"a",
                 totp: false,
+                same_as: None,
             },
             EncryptItemRef {
                 value: b"b",
                 totp: true,
+                same_as: None,
             },
         ],
     };
@@ -779,6 +781,71 @@ async fn a_batch_over_one_mib_by_request_or_by_answer_writes_nothing() {
         let error = handle.encrypt(&groups).await.unwrap_err();
         assert!(matches!(error, RequestError::Oversized), "{label}: {error}");
         drop(handle);
+        agent.await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn comparing(value: &'static [u8]) -> EncryptGroupRef<'static> {
+    EncryptGroupRef {
+        item_key: None,
+        new_item_key: false,
+        items: vec![EncryptItemRef {
+            value,
+            totp: false,
+            same_as: Some(CIPHER),
+        }],
+    }
+}
+
+/// `same_as` never reaches an agent that would ignore it.
+#[tokio::test]
+async fn an_agent_without_encrypt_compare_is_not_sent_same_as() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello_with(1, &["encrypt"]).await;
+        assert!(
+            conn.request().await.is_none(),
+            "nothing was sent; the client hung up"
+        );
+    });
+    let mut handle = connect(&dir).await;
+    assert!(!handle.supports_encrypt_compare());
+    let error = handle.encrypt(&[comparing(b"a")]).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestError::Agent {
+                code: ErrorCode::Unsupported,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    drop(handle);
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn same_as_is_sent_and_an_answer_without_same_is_a_protocol_error() {
+    for (result, good) in [
+        (json!({"cipher": CIPHER, "same": true}), true),
+        (json!({"cipher": CIPHER}), false),
+    ] {
+        let dir = scratch();
+        let agent = fake(&dir, |mut conn| async move {
+            conn.hello_with(1, &["encrypt", "encrypt-compare"]).await;
+            let request = conn.request().await.unwrap();
+            assert_eq!(request["groups"][0]["items"][0]["same_as"], CIPHER);
+            conn.send(&json!({"id": request["id"],
+                "ok": {"groups": [{"results": [result]}]}}))
+                .await;
+        });
+        let mut handle = connect(&dir).await;
+        assert!(handle.supports_encrypt_compare());
+        let answer = handle.encrypt(&[comparing(b"a")]).await;
+        assert_eq!(answer.is_ok(), good);
         agent.await.unwrap();
         fs::remove_dir_all(dir).unwrap();
     }

@@ -105,6 +105,7 @@ fn seal(item: &NewItem, encryptor: &mut impl Encryptor) -> Result<Sealed, Create
     let mut fields = vec![EncryptField {
         value: &item.name,
         kind: FieldKind::Plain,
+        same_as: None,
     }];
     let optional = [
         (&item.username, FieldKind::Plain),
@@ -114,13 +115,18 @@ fn seal(item: &NewItem, encryptor: &mut impl Encryptor) -> Result<Sealed, Create
     ];
     for (value, kind) in optional {
         if let Some(value) = value {
-            fields.push(EncryptField { value, kind });
+            fields.push(EncryptField {
+                value,
+                kind,
+                same_as: None,
+            });
         }
     }
     for uri in &item.uris {
         fields.push(EncryptField {
             value: &uri.uri,
             kind: FieldKind::Plain,
+            same_as: None,
         });
     }
     let groups = [EncryptGroup {

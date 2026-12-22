@@ -164,6 +164,7 @@ fn groups<'a>(
             .map(|(index, value)| EncryptItemRef {
                 value,
                 totp: totp_last && index + 1 == values.len(),
+                same_as: None,
             })
             .collect(),
     }]
@@ -264,6 +265,7 @@ fn the_answer_length_helper_is_the_encoded_length() {
     let item = |plaintext_len, totp| EncryptItemShape {
         plaintext_len,
         totp,
+        compared: false,
     };
     let shapes = vec![
         EncryptGroupShape {
@@ -383,4 +385,103 @@ fn debug_output_holds_counts_only_and_no_value_or_cipherstring() {
         "{shown}"
     );
     assert!(shown.contains("encrypt"), "{shown}");
+}
+
+#[test]
+fn same_as_is_read_from_the_request_and_written_back() {
+    let line = concat!(
+        r#"{"id":9,"type":"encrypt","groups":[{"items":[{"value":"YQ==","same_as":"2.a|b|c"},"#,
+        r#"{"value":"Yg=="}]}]}"#
+    );
+    let request = parse_request(line.as_bytes()).expect("a valid request");
+    let RequestKind::Encrypt(encrypt) = &request.kind else {
+        panic!("not an encrypt request")
+    };
+    assert_eq!(encrypt.groups[0].items[0].same_as.as_deref(), Some("2.a|b|c"));
+    assert_eq!(encrypt.groups[0].items[1].same_as, None);
+    let written = encode_request(&request).expect("fits");
+    assert_eq!(written.as_bytes().trim_ascii_end(), line.as_bytes());
+    let sent = [EncryptGroupRef {
+        item_key: None,
+        new_item_key: false,
+        items: vec![EncryptItemRef {
+            value: b"a",
+            totp: false,
+            same_as: Some("2.a|b|c"),
+        }],
+    }];
+    assert_eq!(
+        encrypt_request_len(&Id::Int(9), &sent),
+        encode_encrypt(&Id::Int(9), &sent)
+            .expect("fits")
+            .as_bytes()
+            .len()
+    );
+}
+
+#[test]
+fn a_same_as_that_is_not_a_string_or_comes_with_a_new_key_is_refused() {
+    for groups in [
+        r#"[{"items":[{"value":"YQ==","same_as":null}]}]"#,
+        r#"[{"items":[{"value":"YQ==","same_as":2}]}]"#,
+        r#"[{"new_item_key":true,"items":[{"value":"YQ==","same_as":"2.a|b|c"}]}]"#,
+    ] {
+        let line = format!(r#"{{"id":9,"type":"encrypt","groups":{groups}}}"#);
+        assert!(parse_request(line.as_bytes()).is_err(), "{groups}");
+    }
+}
+
+#[test]
+fn a_compared_result_round_trips_and_same_without_a_cipher_is_malformed() {
+    let ok = EncryptOk {
+        groups: vec![EncryptGroupAnswer {
+            item_key: None,
+            results: vec![CipherAnswer::Compared {
+                cipher: "2.a|b|c".into(),
+                same: true,
+            }],
+        }],
+    };
+    let line = encode_response(&Response::ok(
+        Some(Id::Int(9)),
+        Payload::Encrypt(ok.clone()),
+    ))
+    .expect("fits");
+    assert_eq!(
+        std::str::from_utf8(line.as_bytes()).expect("text"),
+        "{\"id\":9,\"ok\":{\"groups\":[{\"results\":[{\"cipher\":\"2.a|b|c\",\"same\":true}]}]}}\n"
+    );
+    let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Encrypt).expect("reads");
+    let Outcome::Ok(Payload::Encrypt(back)) = decoded.outcome else {
+        panic!("not an encrypt answer")
+    };
+    assert_eq!(back, ok);
+    let bad = r#"{"id":9,"ok":{"groups":[{"results":[{"same":true}]}]}}"#;
+    assert!(decode_response(bad.as_bytes(), Expect::Encrypt).is_err());
+}
+
+#[test]
+fn the_answer_length_of_a_compared_value_is_that_of_the_longer_answer() {
+    let shapes = [EncryptGroupShape {
+        new_item_key: false,
+        items: vec![EncryptItemShape {
+            plaintext_len: 20,
+            totp: false,
+            compared: true,
+        }],
+    }];
+    let line = encode_response(&Response::ok(
+        Some(Id::Int(9)),
+        Payload::Encrypt(EncryptOk {
+            groups: vec![EncryptGroupAnswer {
+                item_key: None,
+                results: vec![CipherAnswer::Compared {
+                    cipher: cipher(20),
+                    same: false,
+                }],
+            }],
+        }),
+    ))
+    .expect("fits");
+    assert_eq!(encrypt_answer_len(&Id::Int(9), &shapes), line.len());
 }

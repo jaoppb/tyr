@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use support::{Account, Kdf, ScriptedRandom};
 use tyr_cipherstring::CipherString;
 use tyr_keyring::{
-    Clock, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Encrypted, Group, GroupOutcome,
+    Clock, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome, Encrypted, Group, GroupOutcome,
     Keyring, RandomFailed, derive_user_key,
 };
 use tyr_keyring_domain::{EncryptEntryError, IdleTimeout, ItemError, KdfParams, Locked};
@@ -72,11 +72,11 @@ fn both() -> [Account; 2] {
 }
 
 const fn entry(value: &[u8]) -> EncryptEntry<'_> {
-    EncryptEntry { value, totp: false }
+    EncryptEntry { value, totp: false, same_as: None }
 }
 
 const fn totp(value: &[u8]) -> EncryptEntry<'_> {
-    EncryptEntry { value, totp: true }
+    EncryptEntry { value, totp: true, same_as: None }
 }
 
 const fn group<'a>(key: EncryptKey<'a>, entries: Vec<EncryptEntry<'a>>) -> EncryptGroup<'a> {
@@ -98,7 +98,9 @@ fn encrypted(
     &[Result<CipherString, EncryptEntryError>],
 ) {
     match outcome {
-        EncryptOutcome::Encrypted { item_key, results } => (item_key.as_ref(), results),
+        EncryptOutcome::Encrypted {
+            item_key, results, ..
+        } => (item_key.as_ref(), results),
         EncryptOutcome::ItemKeyFailed(error) => panic!("the item key failed: {error}"),
     }
 }
@@ -585,4 +587,69 @@ fn encrypt_alone_never_moves_the_deadline_and_confirm_does() {
     assert_eq!(keyring.deadline(), Some(deadline));
     keyring.confirm_encrypt();
     assert_eq!(keyring.deadline(), Some(deadline + Duration::from_secs(30)));
+}
+
+fn compared<'a>(value: &'a [u8], old: &'a Comparison) -> EncryptEntry<'a> {
+    EncryptEntry {
+        value,
+        totp: false,
+        same_as: Some(old),
+    }
+}
+
+fn same(outcome: &EncryptOutcome) -> &[Option<bool>] {
+    match outcome {
+        EncryptOutcome::Encrypted { same, .. } => same,
+        EncryptOutcome::ItemKeyFailed(error) => panic!("the item key failed: {error}"),
+    }
+}
+
+/// `same_as` says whether the stored cipherstring holds the value, under the key of the group; a
+/// cipherstring that does not decrypt is not the same, and a value without one says nothing.
+#[test]
+fn a_value_is_compared_with_same_as_under_the_key_of_its_group() {
+    for account in both() {
+        let clock = FakeClock::new();
+        let random = ScriptedRandom::new(vec![vec![7; 16]; 6]);
+        let mut keyring = keyring(&clock, Some(random));
+        unlock(&account, &mut keyring);
+        let user = &account.encrypt_user[0];
+        let item = &account.encrypt_item[0];
+        let user_old = Comparison::parse(&user.cipherstring).expect("type 2");
+        let item_old = Comparison::parse(&item.cipherstring).expect("type 2");
+        let answer = run(
+            &mut keyring,
+            &[
+                group(
+                    EncryptKey::User,
+                    vec![
+                        compared(&user.plaintext, &user_old),
+                        compared(b"something else", &user_old),
+                        // Under the item key, so the user key cannot open it.
+                        compared(&item.plaintext, &item_old),
+                        entry(&user.plaintext),
+                    ],
+                ),
+                group(
+                    EncryptKey::Item(&account.wrapped_item_key),
+                    vec![compared(&item.plaintext, &item_old)],
+                ),
+            ],
+        );
+        assert_eq!(
+            same(&answer.outcomes[0]),
+            [Some(true), Some(false), Some(false), None],
+            "{}",
+            account.suffix
+        );
+        assert_eq!(same(&answer.outcomes[1]), [Some(true)]);
+        assert_eq!(answer.encrypted, 5);
+    }
+}
+
+#[test]
+fn only_a_type_2_cipherstring_is_a_comparison() {
+    for text in ["", "a note", "0.aXY=|Y3Q=", "2.a|b|c"] {
+        assert!(Comparison::parse(text).is_none(), "{text}");
+    }
 }

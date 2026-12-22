@@ -207,6 +207,7 @@ fn encrypt_name(name: &str, encryptor: &mut impl Encryptor) -> Result<CipherStri
         fields: vec![EncryptField {
             value: &value,
             kind: FieldKind::Plain,
+            same_as: None,
         }],
     }];
     let answers = encryptor.encrypt(&groups)?;

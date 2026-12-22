@@ -185,7 +185,7 @@ async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
     ] {
         let running = start().await;
         let mut agent = Agent::connect(&running.sock).await.unwrap();
-        assert_eq!(agent.capabilities(), ["totp", "uri-match", "encrypt"]);
+        assert_eq!(agent.capabilities(), ["totp", "uri-match", "encrypt", "encrypt-compare"]);
         assert!(agent.supports_uri_match());
         assert!(agent.supports_totp());
         let password = SecretBytes::new(account.password.clone().into_bytes());
@@ -381,7 +381,8 @@ fn cipher_texts(group: &tyr_agent_client::EncryptGroupAnswer) -> Vec<&str> {
         .results
         .iter()
         .map(|result| match result {
-            tyr_agent_client::CipherAnswer::Cipher(text) => text.as_str(),
+            tyr_agent_client::CipherAnswer::Cipher(text)
+            | tyr_agent_client::CipherAnswer::Compared { cipher: text, .. } => text.as_str(),
             tyr_agent_client::CipherAnswer::Error(error) => panic!("an error result: {error:?}"),
         })
         .collect()
@@ -397,7 +398,7 @@ fn encrypt_group<'a>(
         new_item_key,
         items: values
             .iter()
-            .map(|value| EncryptItemRef { value, totp: false })
+            .map(|value| EncryptItemRef { value, totp: false, same_as: None })
             .collect(),
     }
 }
@@ -775,6 +776,7 @@ mod blocking {
                             .map(|value| EncryptField {
                                 value,
                                 kind: FieldKind::Plain,
+                                same_as: None,
                             })
                             .collect(),
                     },
@@ -783,6 +785,7 @@ mod blocking {
                         fields: vec![EncryptField {
                             value: &fresh,
                             kind: FieldKind::Plain,
+                            same_as: None,
                         }],
                     },
                 ])
@@ -833,7 +836,7 @@ mod blocking {
                 key: EncryptKey::User,
                 fields: fields
                     .iter()
-                    .map(|(value, kind)| EncryptField { value, kind: *kind })
+                    .map(|(value, kind)| EncryptField { value, kind: *kind, same_as: None })
                     .collect(),
             }])
             .unwrap();
@@ -862,6 +865,7 @@ mod blocking {
                 fields: vec![EncryptField {
                     value: &value,
                     kind: FieldKind::TotpSecret,
+                    same_as: None,
                 }],
             }])
             .unwrap();
@@ -878,6 +882,7 @@ mod blocking {
             fields: vec![EncryptField {
                 value: &value,
                 kind: FieldKind::Plain,
+                same_as: None,
             }],
         }];
         // Locked.

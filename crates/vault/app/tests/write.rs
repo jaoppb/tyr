@@ -156,6 +156,7 @@ impl Encryptor for Agent {
             out.push(EncryptedGroup {
                 item_key: None,
                 results,
+                same: Vec::new(),
             });
         }
         Ok(out)

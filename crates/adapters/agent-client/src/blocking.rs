@@ -58,6 +58,12 @@ impl BlockingAgent {
         self.agent.supports_uri_match()
     }
 
+    /// Whether the agent announced `encrypt-compare`, as [`Agent::supports_encrypt_compare`].
+    #[must_use]
+    pub fn supports_encrypt_compare(&self) -> bool {
+        self.agent.supports_encrypt_compare()
+    }
+
     /// Whether the agent announced the `encrypt` capability, as [`Agent::supports_encrypt`].
     #[must_use]
     pub fn supports_encrypt(&self) -> bool {
@@ -329,7 +335,7 @@ fn encrypted_field(
     kind: FieldKind,
 ) -> Result<Result<CipherString, EncryptFieldError>, EncryptError> {
     match answer {
-        CipherAnswer::Cipher(text) => text
+        CipherAnswer::Cipher(text) | CipherAnswer::Compared { cipher: text, .. } => text
             .parse::<CipherString>()
             .map(Ok)
             .map_err(|_| EncryptError::Failed),
@@ -356,18 +362,31 @@ impl Encryptor for BlockingAgent {
                 EncryptKey::User | EncryptKey::New => None,
             })
             .collect();
+        let compared: Vec<Vec<Option<String>>> = groups
+            .iter()
+            .map(|group| {
+                group
+                    .fields
+                    .iter()
+                    .map(|field| field.same_as.map(CipherString::to_wire))
+                    .collect()
+            })
+            .collect();
         let wire: Vec<EncryptGroupRef<'_>> = groups
             .iter()
             .zip(&keys)
-            .map(|(group, key)| EncryptGroupRef {
+            .zip(&compared)
+            .map(|((group, key), compared)| EncryptGroupRef {
                 item_key: key.as_deref(),
                 new_item_key: matches!(group.key, EncryptKey::New),
                 items: group
                     .fields
                     .iter()
-                    .map(|field| EncryptItemRef {
+                    .zip(compared)
+                    .map(|(field, same_as)| EncryptItemRef {
                         value: field.value.expose_bytes(),
                         totp: field.kind == FieldKind::TotpSecret,
+                        same_as: same_as.as_deref(),
                     })
                     .collect(),
             })
@@ -386,13 +405,24 @@ impl Encryptor for BlockingAgent {
                     .map(|text| text.parse::<CipherString>())
                     .transpose()
                     .map_err(|_| EncryptError::Failed)?;
+                let same = answered
+                    .results
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, result)| matches!(result, CipherAnswer::Compared { same: true, .. }))
+                    .map(|(index, _)| index)
+                    .collect();
                 let results = answered
                     .results
                     .into_iter()
                     .zip(&group.fields)
                     .map(|(result, field)| encrypted_field(result, field.kind))
                     .collect::<Result<_, _>>()?;
-                Ok(EncryptedGroup { item_key, results })
+                Ok(EncryptedGroup {
+                    item_key,
+                    results,
+                    same,
+                })
             })
             .collect()
     }
