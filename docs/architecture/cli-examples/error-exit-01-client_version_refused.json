@@ -1,0 +1,1 @@
+{"error": {"code": "client_version_refused", "message": "the server requires a newer client than this tyr. Update tyr, then run: tyr auth login", "exit_code": 1}}

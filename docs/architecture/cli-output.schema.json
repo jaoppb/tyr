@@ -334,7 +334,7 @@
                 "totp_unsupported", "config_unsafe", "config_invalid", "pinentry_unsafe", "pinentry_failed",
                 "state_busy", "organization_item", "not_a_login", "unreadable_format", "item_trashed",
                 "item_not_trashed", "unsupported_encryption", "folder_exists", "write_rejected",
-                "outcome_unknown"
+                "outcome_unknown", "client_version_refused"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
@@ -348,7 +348,7 @@
           },
           "additionalProperties": false,
           "oneOf": [
-            { "properties": { "code": { "enum": ["internal", "unsupported"] }, "exit_code": { "const": 1 } } },
+            { "properties": { "code": { "enum": ["internal", "unsupported", "client_version_refused"] }, "exit_code": { "const": 1 } } },
             { "properties": { "code": { "enum": ["usage", "already_logged_in"] }, "exit_code": { "const": 2 } } },
             { "properties": { "code": { "const": "not_logged_in" }, "exit_code": { "const": 3 } } },
             { "properties": { "code": { "const": "vault_locked" }, "exit_code": { "const": 4 } } },

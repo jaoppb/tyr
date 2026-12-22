@@ -152,10 +152,13 @@ impl ServerAccess for HttpServer {
         )?;
         match answer.status {
             200 => wire::signed_in(&answer.body),
-            400 => Ok(wire::second_factor(&answer.body)
-                .map_or(Err(ServerError::Rejected), |totp_offered| {
-                    Ok(GrantOutcome::SecondFactorRequired { totp_offered })
-                })?),
+            400 => match wire::second_factor(&answer.body) {
+                Some(totp_offered) => Ok(GrantOutcome::SecondFactorRequired { totp_offered }),
+                None if wire::client_version_refused(&answer.body) => {
+                    Err(ServerError::ClientVersionRefused)
+                }
+                None => Err(ServerError::Rejected),
+            },
             other => Err(wire::other_status(other)),
         }
     }
@@ -218,7 +221,9 @@ const fn failure_of(error: ServerError) -> ServerFailure {
         ServerError::RateLimited => ServerFailure::RateLimited,
         ServerError::Unreachable => ServerFailure::Unreachable,
         ServerError::Certificate => ServerFailure::Certificate,
-        ServerError::Rejected | ServerError::NotUnderstood => ServerFailure::NotUnderstood,
+        ServerError::Rejected | ServerError::ClientVersionRefused | ServerError::NotUnderstood => {
+            ServerFailure::NotUnderstood
+        }
     }
 }
 

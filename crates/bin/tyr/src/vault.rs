@@ -40,7 +40,9 @@ const fn failure(error: ServerError) -> ServerFailure {
         ServerError::RateLimited => ServerFailure::RateLimited,
         ServerError::Unreachable => ServerFailure::Unreachable,
         ServerError::Certificate => ServerFailure::Certificate,
-        ServerError::Rejected | ServerError::NotUnderstood => ServerFailure::NotUnderstood,
+        ServerError::Rejected | ServerError::ClientVersionRefused | ServerError::NotUnderstood => {
+            ServerFailure::NotUnderstood
+        }
     }
 }
 

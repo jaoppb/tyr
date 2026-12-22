@@ -311,6 +311,35 @@ fn password_grant_answers() {
 }
 
 #[test]
+fn a_floor_refusal_is_told_from_a_wrong_password_by_the_error_field() {
+    let case = |body: &'static str, code: Option<&str>| {
+        let mock = Mock::start(move |_| Reply::text(400, "application/json", body));
+        grant(&url(&mock), code).unwrap_err()
+    };
+    for code in [None, Some("123456")] {
+        for body in [
+            r#"{"error":"version_header_missing"}"#,
+            r#"{"error":"invalid_client_version","error_description":"x"}"#,
+        ] {
+            assert_eq!(
+                case(body, code),
+                ServerError::ClientVersionRefused,
+                "{body}"
+            );
+        }
+        for body in [
+            // The wrong password of Vaultwarden (empty `error`) and of bitwarden.com.
+            r#"{"error":"","error_description":"invalid_client_version"}"#,
+            r#"{"error":"invalid_grant","error_description":"invalid_username_or_password"}"#,
+            r#"{"message":"invalid_client_version"}"#,
+            r#"{"error":7}"#,
+        ] {
+            assert_eq!(case(body, code), ServerError::Rejected, "{body}");
+        }
+    }
+}
+
+#[test]
 fn a_secret_with_a_json_escape_is_not_understood() {
     let body = format!(r#"{{"access_token":"a\\nb","refresh_token":"r","Key":"{KEY}"}}"#);
     let mock = Mock::start(move |_| Reply::json(200, &body));

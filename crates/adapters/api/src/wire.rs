@@ -106,3 +106,19 @@ pub fn second_factor(body: &[u8]) -> Option<bool> {
         _ => false,
     }))
 }
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: Option<serde_json::Value>,
+}
+
+/// Whether a `400` password-grant answer refuses the client version, told by the `error` string
+/// alone (section 8.1); no text is read.
+pub fn client_version_refused(body: &[u8]) -> bool {
+    serde_json::from_slice::<Refusal>(body).is_ok_and(|answer| {
+        matches!(
+            answer.error.as_ref().and_then(serde_json::Value::as_str),
+            Some("version_header_missing" | "invalid_client_version")
+        )
+    })
+}

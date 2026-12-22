@@ -1190,7 +1190,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | Exit | Class | `code` strings | When |
 | --: | :-- | :-- | :-- |
 | 0 | Success | | |
-| 1 | Internal or unexpected | `internal`, `unsupported` | Unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, an unknown KDF, and an unsafe or unreadable state directory or file |
+| 1 | Internal or unexpected | `internal`, `unsupported`, `client_version_refused` | `auth login` on a server that requires a newer client; unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, an unknown KDF, and an unsafe or unreadable state directory or file |
 | 2 | Usage error | `usage`, `already_logged_in` | Bad flags or arguments |
 | 3 | Not logged in | `not_logged_in` | Any command that needs an account |
 | 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
@@ -1243,6 +1243,7 @@ The cases the issue names:
 | Wrong password | 5 | `tyr: wrong master password. Run the command again.` |
 | TOTP failure | 5 | `tyr: the two-factor code was rejected. Run: tyr auth login` |
 | Other second factor | 5 | `tyr: only TOTP two-factor is supported. Use a TOTP method, then run: tyr auth login` |
+| Client version refused | 1 | `tyr: the server requires a newer client than this tyr. Update tyr, then run: tyr auth login` |
 | Token expiry | 6 | `tyr: the session expired. Run: tyr auth login` |
 | Locked vault, no prompt | 4 | `tyr: the vault is locked and no prompt is possible. Run: tyr vault unlock` |
 | Server offline | 7 | `tyr: cannot reach the server. Check the network, then run: tyr vault sync` |
