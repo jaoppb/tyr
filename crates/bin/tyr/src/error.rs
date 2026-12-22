@@ -19,7 +19,9 @@ use tyr_identity::{
     CustodyError, LockError, PromptError, RefreshError, ServerError, SignInError, SignOutError,
     StateError, UnlockError,
 };
-use tyr_vault::{GetError, ListError, LoadError, SelectError, StoreError, SyncError, TotpError};
+use tyr_vault::{
+    FolderError, GetError, ListError, LoadError, SelectError, StoreError, SyncError, TotpError,
+};
 
 use crate::style::{ERROR, paint};
 
@@ -81,11 +83,17 @@ pub enum ErrorCode {
     PinentryFailed,
     /// Another command holds the state lock.
     StateBusy,
+    /// A write that `tyr` refuses before any request: a folder with that name exists.
+    FolderExists,
+    /// The server answered a write with a JSON `400` or `422`: not applied.
+    WriteRejected,
+    /// A write was sent and got no usable answer: it may have been applied.
+    OutcomeUnknown,
 }
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 30] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -113,6 +121,9 @@ impl ErrorCode {
         Self::PinentryUnsafe,
         Self::PinentryFailed,
         Self::StateBusy,
+        Self::FolderExists,
+        Self::WriteRejected,
+        Self::OutcomeUnknown,
     ];
 
     /// The exit code of `cli-surface.md` section 8; the only place that table exists in code.
@@ -137,6 +148,9 @@ impl ErrorCode {
             Self::ConfigUnsafe | Self::ConfigInvalid => 16,
             Self::PinentryUnsafe | Self::PinentryFailed => 17,
             Self::StateBusy => 18,
+            Self::FolderExists => 19,
+            Self::WriteRejected => 20,
+            Self::OutcomeUnknown => 21,
             Self::Cancelled => 130,
         }
     }
@@ -293,6 +307,18 @@ fixed! {
     pinentry_failed => PinentryFailed, "the pinentry program could not be used. Check it: tyr config get pinentry.program";
     /// Another command holds the state lock past the bound; nothing changed.
     state_busy => StateBusy, "another tyr command is changing the state. Run the command again.";
+    /// A cached folder already has the name.
+    folder_exists => FolderExists, "a folder with that name already exists. Choose another name.";
+    /// The server rejected a write; the ordinary sync that followed succeeded.
+    write_rejected_synced => WriteRejected, "the server rejected the change; the vault was synced. Check the item, then run the command again.";
+    /// The server rejected a write; the ordinary sync that followed failed too.
+    write_rejected => WriteRejected, "the server rejected the change. Run: tyr vault sync, then run the command again.";
+    /// A write that may have been applied.
+    outcome_unknown => OutcomeUnknown, "no answer from the server; the change may have been applied. Run: tyr vault sync, and check before running the command again.";
+    /// The server limited a write; nothing was applied.
+    write_rate_limited => RateLimited, "the server is limiting requests; nothing was changed. Wait a minute, then run the command again.";
+    /// A write could not reach the server; nothing was applied.
+    write_unreachable => ServerUnreachable, "cannot reach the server; nothing was changed. Check the network, then run the command again.";
     /// The account or session changed while a prompt was open.
     account_changed => NotLoggedIn, "the account changed while the prompt was open. Run: tyr auth login";
     /// `config set` or `config unset` cannot rewrite the file.
@@ -472,6 +498,29 @@ pub fn from_config_write_error(error: tyr_config::ConfigError) -> CliError {
     match error {
         tyr_config::ConfigError::Unsafe => CliError::config_unmanaged(),
         other => from_config_error(other),
+    }
+}
+
+/// Map the failure of a folder write. The cause is never forwarded and nothing typed is echoed
+/// (`TM-LEAK-2`).
+#[must_use]
+pub fn from_folder_error(error: FolderError) -> CliError {
+    match error {
+        FolderError::NotSynced => CliError::not_synced(),
+        FolderError::Exists => CliError::folder_exists(),
+        FolderError::Locked => CliError::vault_locked(),
+        FolderError::Unavailable => CliError::agent_unavailable(),
+        FolderError::Unsupported => CliError::agent_version_mismatch(),
+        FolderError::Failed | FolderError::Unreadable => CliError::internal(),
+        FolderError::NotSignedIn => CliError::not_logged_in(),
+        FolderError::SessionExpired => CliError::session_expired(),
+        FolderError::Rejected { synced: true } => CliError::write_rejected_synced(),
+        FolderError::Rejected { synced: false } => CliError::write_rejected(),
+        FolderError::RateLimited => CliError::write_rate_limited(),
+        FolderError::Unreachable => CliError::write_unreachable(),
+        FolderError::Certificate => CliError::certificate_rejected(),
+        FolderError::OutcomeUnknown => CliError::outcome_unknown(),
+        FolderError::State(error) => from_store_error(error),
     }
 }
 

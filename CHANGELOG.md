@@ -31,6 +31,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   having changed nothing, and can be run again unchanged. An unlock whose prompt spanned a logout
   and a login to another account is `not_logged_in` and gives the agent nothing. Readers and
   `tyr vault lock` never take the lock.
+- `tyr folder create <NAME>` creates a folder (the first command that writes to the server). The
+  agent encrypts the name, one request goes to the server, and the new folder is in `tyr folder
+  list` at once, with every other cached entry unchanged. A name a cached folder already has
+  (equal after lower-casing; undecryptable names are not compared) is `folder_exists`, exit `19`,
+  and nothing is sent. The server rejecting the change is `write_rejected`, exit `20`, after one
+  ordinary sync; a request that may have been applied but got no usable answer is
+  `outcome_unknown`, exit `21`, and is never repeated or synced. A write the server accepted
+  whose cache update failed exits `0` with one warning. `--json` prints `{"id": "<uuid>"}`.
 
 ### Changed
 

@@ -214,7 +214,10 @@ the agent. It is defined here once; `cli-surface.md` names it in the commands th
   command waits behind a hung write.
 - **Giving up.** The command fails with `code` `state_busy`, exit `18`, class "State busy"
   (`cli-surface.md` section 8), message `tyr: another tyr command is changing the state. Run the
-  command again.` It changed nothing, on disk or in the agent, and can be run again unchanged. The
+  command again.` It changed nothing on disk and can be run again unchanged. A `tyr auth logout` that
+  gives up may already have locked the agent (it locks before it takes the lock, `cli-surface.md`
+  section 3.2), the safe direction: no key stays where the disk still says the account is logged
+  in. The
   reason for a number of its own: it is the only failure that is safe to run again as it is and is
   neither a server, a usage nor an internal fault, so a script must tell it apart.
 - **Tests only.** The environment variable `TYR_STATE_LOCK_WAIT_MS` shortens the wait bound

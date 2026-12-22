@@ -6,8 +6,8 @@ use std::io::Write;
 use tyr_agent_client::{BlockingAgent, RequestError};
 use tyr_cipher_json::JsonCipherReader;
 use tyr_identity::{
-    CredentialPrompt, CustodyError, KeyCustody, LocalState, StateLock, UnlockError, account_status,
-    unlock,
+    CredentialPrompt, CustodyError, Identity, KeyCustody, LocalState, StateLock, UnlockError,
+    account_status, identity, unlock,
 };
 use tyr_ipc::LockState;
 use tyr_store::StateDir;
@@ -207,6 +207,8 @@ pub struct ReadProbes<'a, E> {
     stderr: &'a mut E,
     snapshot: Option<VaultView>,
     agent: Option<BlockingAgent>,
+    before: Option<Identity>,
+    needs_encrypt: bool,
 }
 
 impl<'a, E: Write> ReadProbes<'a, E> {
@@ -218,6 +220,26 @@ impl<'a, E: Write> ReadProbes<'a, E> {
             stderr,
             snapshot: None,
             agent: None,
+            before: None,
+            needs_encrypt: false,
+        }
+    }
+
+    /// The command encrypts: an agent without the `encrypt` capability is exit 12, before the key
+    /// probe (`cli-surface.md` section 3.18).
+    #[must_use]
+    pub const fn needing_encrypt(mut self) -> Self {
+        self.needs_encrypt = true;
+        self
+    }
+
+    /// The cache, the connected agent and the identity read before any prompt, when every probe
+    /// passed (`local-state.md` section 6, step 1).
+    #[must_use]
+    pub fn finish_for_write(self) -> Option<(VaultView, BlockingAgent, Identity)> {
+        match (self.snapshot, self.agent, self.before) {
+            (Some(snapshot), Some(agent), Some(before)) => Some((snapshot, agent, before)),
+            _ => None,
         }
     }
 
@@ -237,12 +259,17 @@ impl<E: Write> Probes for ReadProbes<'_, E> {
         {
             return Err(CliError::not_logged_in());
         }
+        self.before = identity(self.state).map_err(from_state_error)?;
         self.snapshot = Some(load_view(self.state, &JsonCipherReader).map_err(from_load_error)?);
         Ok(())
     }
 
     fn agent(&mut self) -> Result<(), CliError> {
-        self.agent = Some(connect(self.globals, self.stderr)?);
+        let agent = connect(self.globals, self.stderr)?;
+        if self.needs_encrypt && !agent.supports_encrypt() {
+            return Err(CliError::agent_version_mismatch());
+        }
+        self.agent = Some(agent);
         Ok(())
     }
 

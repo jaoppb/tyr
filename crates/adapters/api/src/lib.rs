@@ -10,6 +10,7 @@ mod client;
 mod form;
 mod sync_wire;
 mod wire;
+mod write;
 
 use std::path::Path;
 
@@ -25,6 +26,7 @@ use zeroize::Zeroizing;
 pub use client::CaFileError;
 use client::{Answer, MAX_SYNC_ANSWER, get, post, read_ca_file};
 use form::Form;
+pub use write::{HttpWriter, JsonFolderReader};
 
 /// The device type of the command-line client class on this platform (`bitwarden-contracts.md`
 /// section 4).

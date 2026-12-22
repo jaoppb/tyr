@@ -7,6 +7,7 @@ pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod folder;
 pub mod globals;
 pub mod item;
 pub mod list;

@@ -260,6 +260,16 @@ fn folder(wire: &FolderWire<'_>) -> Result<Result<Folder, ()>, ServerFailure> {
     })
 }
 
+/// The folder object of a write's answer (`id`, `name`, `revisionDate`): `None` when the body is
+/// not one `tyr` can hold, as `/sync` would drop it.
+pub fn folder_object(body: &[u8]) -> Option<Folder> {
+    let wire: FolderWire<'_> = present(serde_json::from_slice(body))?;
+    match folder(&wire) {
+        Ok(Ok(folder)) => Some(folder),
+        Ok(Err(())) | Err(_) => None,
+    }
+}
+
 /// Whether `raw` is the text of a JSON object.
 fn is_object(raw: &RawValue) -> bool {
     raw.get().trim_start().starts_with('{')

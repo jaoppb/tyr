@@ -36,7 +36,7 @@ use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
 };
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_keyring::{Keyring, WallClock};
+use tyr_keyring::{Keyring, RandomFailure, RandomSource, WallClock};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::{StateDir, StateGuard};
@@ -270,6 +270,19 @@ impl WallClock for FixedWall {
     }
 }
 
+/// The random source of the agent of these tests: the operating system's, read from
+/// `/dev/urandom` (IVs and new item keys of `encrypt`).
+struct UrandomSource;
+
+impl RandomSource for UrandomSource {
+    fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomFailure> {
+        use std::io::Read;
+        fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(buffer))
+            .map_err(|_| RandomFailure)
+    }
+}
+
 /// The real agent, serving on a scratch socket from a thread of this process.
 pub struct RealAgent {
     dir: PathBuf,
@@ -293,7 +306,8 @@ impl RealAgent {
                     IdleTimeout::new(Duration::from_mins(15)).unwrap(),
                     Arc::new(TokioClock),
                 )
-                .with_wall_clock(Arc::new(FixedWall));
+                .with_wall_clock(Arc::new(FixedWall))
+                .with_random_source(Arc::new(UrandomSource));
                 let server = bind(&sock, keyring).await.unwrap();
                 ready_tx.send(()).unwrap();
                 server
@@ -451,7 +465,13 @@ impl StateHome {
     /// Write the account and the session of a `vectors.json` account: its email, KDF and
     /// protected key, so that a real agent can unlock with its password.
     pub fn seed_vector_account(&self, vector: &VectorAccount) {
+        self.seed_vector_account_on(vector, "https://vault.example.test");
+    }
+
+    /// [`Self::seed_vector_account`] with the account on `server`, for a test with a mock.
+    pub fn seed_vector_account_on(&self, vector: &VectorAccount, server: &str) {
         let mut account = account();
+        account.server = ServerUrl::parse(server).unwrap();
         account.email = Email::parse(&vector.email).unwrap();
         let mut session = session(REFRESH_SENTINEL);
         session.kdf = match vector.kdf {

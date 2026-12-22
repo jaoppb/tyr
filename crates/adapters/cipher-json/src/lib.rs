@@ -14,7 +14,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use tyr_cipherstring::CipherString;
-use tyr_vault::{CipherRead, CipherReader};
+use tyr_vault::{CipherIds, CipherRead, CipherReader};
 use tyr_vault_domain::{FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate};
 
 /// A string field: absent or `null`, a string, or something else.
@@ -645,6 +645,25 @@ impl CipherReader for JsonCipherReader {
             Ok(item) => CipherRead::Login(item),
             Err(Unusable::Dropped) => CipherRead::Dropped,
             Err(Unusable::NotUnderstood) => CipherRead::NotUnderstood,
+        }
+    }
+}
+
+/// Only the `id` of a cipher object.
+#[derive(Deserialize)]
+struct IdWire<'a> {
+    #[serde(borrow, default)]
+    id: Text<'a>,
+}
+
+impl CipherIds for JsonCipherReader {
+    fn id(&self, cipher: &RawCipher) -> Option<ItemId> {
+        let Ok(wire) = serde_json::from_str::<IdWire<'_>>(cipher.as_str()) else {
+            return None;
+        };
+        match wire.id {
+            Text::Str(text) => present(ItemId::parse(&text)),
+            Text::Null | Text::Wrong => None,
         }
     }
 }

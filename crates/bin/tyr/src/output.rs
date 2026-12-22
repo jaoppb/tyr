@@ -263,6 +263,42 @@ impl AuthLogout {
     }
 }
 
+/// The `folder_create` document: the new folder's identifier, `null` only for an accepted create
+/// whose answer `tyr` could not read (`cli-surface.md` section 3.24).
+#[derive(Debug, Serialize)]
+pub struct FolderCreate {
+    id: Option<String>,
+}
+
+impl FolderCreate {
+    /// The identifier of the created folder, when known.
+    #[must_use]
+    pub const fn new(id: Option<String>) -> Self {
+        Self { id }
+    }
+
+    /// Write the document, or `created <id>`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            // A struct of an optional string always serializes.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        match &self.id {
+            Some(id) => writeln!(out, "{} {id}", paint(color, GOOD, "created")),
+            None => writeln!(out, "{}", paint(color, GOOD, "created")),
+        }
+    }
+}
+
+/// The warning of an accepted write whose cache could not be brought up to date.
+pub const CACHE_STALE_MESSAGE: &str =
+    "the change was saved, but the local cache could not be updated. Run: tyr vault sync";
+
 /// The `vault_sync` document.
 #[derive(Debug, Serialize)]
 pub struct VaultSync {
