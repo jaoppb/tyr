@@ -16,6 +16,8 @@ on:
       - .github/workflows/live-contract.yml
       - scripts/live-contract-watch.sh
       - tests/live/**
+      - docs/architecture/cli-acceptance.sh
+      - docs/architecture/cli-output.schema.json
       - flake.nix
       - flake.lock
       - .github/actions/nix-devshell/**

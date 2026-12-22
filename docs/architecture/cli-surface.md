@@ -1384,15 +1384,19 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 
 ## 10. Acceptance scenario
 
-`docs/architecture/cli-acceptance.sh` is the pass condition of the `v0.1.0` epic: login, unlock,
-sync, list, get, and the item's TOTP code, scripted. It is `#!/bin/sh`, POSIX, `set -eu`, with
+`docs/architecture/cli-acceptance.sh` is the pass condition of the `v0.1.0` epic (login, unlock,
+sync, list, get, and the item's TOTP code, scripted) and, from `v0.3.0`, of the write commands
+(#43 D12, #140). It is `#!/bin/sh`, POSIX, `set -eu`, with
 the executable bit set. CI runs it (#39) through `tests/live/run.sh` against a throwaway
 vaultwarden, once per account (`just acceptance`).
 
 It uses `jq`, `oathtool(1)`, and `check-jsonschema` (to validate `--json` output against the
-schema). It takes the server URL and the fixture values from documented environment variables,
-starts `tyr-agent` itself on a temporary `TYR_AGENT_SOCK`, and stops it on exit with a `trap`. It
-asserts the exit code after every step, and the `--json` output with `jq` where there is data.
+schema). The write pass also needs another client, `tests/live/other_client.py` (Python, written
+without `tyr-crypto`), named by `TYR_ACC_OTHER_CLIENT`: it signs in on its own, decrypts what
+`tyr` wrote, and changes an item behind `tyr`'s cache. The script takes the server URL and the
+fixture values from documented environment variables, starts `tyr-agent` itself on a temporary
+`TYR_AGENT_SOCK`, and stops it on exit with a `trap`. It asserts the exit code after every step,
+and the `--json` output with `jq` where there is data.
 
 Fixture preconditions (synthetic values only, `TM-LEAK-7`):
 
@@ -1402,13 +1406,15 @@ Fixture preconditions (synthetic values only, `TM-LEAK-7`):
 | Folder | One folder |
 | `unique` | One login item with a unique name, a password, and a TOTP seed, in the folder |
 | `dup-a`, `dup-b` | Two login items with the same name and different usernames, no TOTP seed |
+| `rich` | One login item with custom fields, a password history entry, `favorite` and `reprompt` |
 
 The scenario is run twice: once against a PBKDF2 account and once against an Argon2id account.
 
 Steps, in order:
 
 1. `vault status --json` before the agent starts reports the agent unreachable (exit 0);
-   `auth login` is exit 11.
+   `auth login` is exit 11. Still with no agent and no account, `password generate` gives the
+   requested length, classes (with their minimum counts) and word count.
 2. Start `tyr-agent`. `auth login` with a wrong password is exit 5. `auth login` with the right
    password and code on stdin is exit 0. `auth status` and `vault status` report logged in and
    unlocked.
@@ -1425,12 +1431,33 @@ Steps, in order:
    no trailing newline on a non-terminal unless `--newline` is given).
 8. `item get <missing>` is exit 8; `item get <duplicate>` is exit 9, and with `--username` exit 0;
    `item totp` on the item without a seed is exit 13.
-9. `auth logout`; `item list` is exit 3.
+9. `folder create`, then `folder rename`.
+10. `item create` three times: with the password, TOTP secret and notes on stdin lines, with
+    `--generate`, and with `--stdin-json` and a URI match rule. `item get` of each.
+11. The other client decrypts the three items and the folder to the supplied values; the generated
+    password is the one `item get` printed.
+12. `item edit`: every editable field set once (name, username, folder, an added URI, password,
+    TOTP secret, notes), then `--generate`, the six `--clear-*` flags, and a `--stdin-json` edit
+    that adds a URI with a match rule. The other client decrypts each result.
+13. Round trip: after `item edit` of the rich item's password, the other client finds the custom
+    fields, `favorite`, `reprompt`, the item key and the earlier history entry unchanged byte for
+    byte, the old password's cipherstring moved into the history, and all of them decrypting.
+14. Conflict: the other client renames an item behind `tyr`'s cache; `item edit` of it is exit 20
+    (`write_rejected`), the server's item is untouched, and after `vault sync` the same edit
+    succeeds.
+15. `item delete`, `item list --trash`, `item restore`, then `item delete --permanent` of an item
+    in the vault and of one in the trash. The other client finds the purged items gone.
+16. `folder delete`; the other client finds the folder gone and its item without one.
+17. `auth logout`; `item list` is exit 3.
+18. Nothing written to stderr, by `tyr` or by the agent, holds the master password or an item
+    secret the script supplied or generated.
 
-The script also checks that no step puts the master password on stderr.
+Every `--json` output of a step is validated against the schema.
 
 Not covered by the script, and left to the feature issues: exit 6 (session expired), exit 7
-(server unreachable), exit 12 (version mismatch).
+(server unreachable), exit 12 (version mismatch), and for the writes a rate limit, an unknown
+outcome (exit 21), the refusals of an organization item and of an unsupported TOTP secret, and the
+terminal prompts of the item secrets.
 
 The vaultwarden instance is seeded by `tests/live/seed.py` (#87) and the script runs in the
 `CLI Acceptance` CI job (#39). It takes a per-run `XDG_STATE_HOME`, and its account login code is
