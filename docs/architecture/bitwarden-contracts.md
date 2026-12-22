@@ -1752,8 +1752,9 @@ the key `""` holding the message), `errorModel` (`message`, `object: "error"`), 
 **The discriminator of a stale update.** There is none beyond text: status `400`, content type
 and body shape are the same for a stale update and for the item being gone. Message text is not
 read (section 8.1), so #132 applies the fallback of D13: any `400` of an update, JSON error body,
-is "rejected, sync, and retry once". The retry is safe because a refusal changes nothing and an
-update built from a fresh `/sync` carries the current date. Observed: the sequence stale, resync,
+is "rejected": the command syncs and fails, and the retry is the user's (#132, D4). Running the
+update again is safe because a refusal changes nothing and an update built from a fresh `/sync`
+carries the current date. Observed: the sequence stale, resync,
 update is `400`, then `200`.
 
 Sources: `VW:src/error.rs` (the JSON error and its status), `VW:src/api/core/ciphers.rs`,

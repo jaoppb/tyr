@@ -1,0 +1,1 @@
+{"error": {"code": "outcome_unknown", "message": "no answer from the server; the change may have been applied. Run: tyr vault sync, and check before running the command again.", "exit_code": 21}}

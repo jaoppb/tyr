@@ -1,0 +1,1 @@
+{"error": {"code": "item_not_trashed", "message": "the item is not in the trash. Run: tyr item delete <ID>", "exit_code": 19}}

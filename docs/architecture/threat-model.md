@@ -133,7 +133,11 @@ holds the user key.
   is in the CLI's memory (D15): the CLI sends it, zeroizes it, and never parses it; the agent parses
   it (`bitwarden-contracts.md` section 18) before it encrypts it. A stored seed is still never
   decrypted for, or sent to, the CLI. Such a value crosses the socket as base64 of its bytes, never
-  as a plain JSON string, so that no ordinary string type holds it.
+  as a plain JSON string, so that no ordinary string type holds it. **`--stdin-json` is the weaker
+  path** (#132): the document is read into a zeroizing buffer and each secret string is copied out
+  into a zeroizing value, but the JSON parser makes intermediate copies that `tyr` cannot zeroize.
+  That guarantee is best effort for that path; the line flags are the path with the full one, and
+  `cli-surface.md` section 3.19 says so to the user.
 
 ### Hardening tiers
 
@@ -224,7 +228,8 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   from creation.
 - `TM-DISK-7` (mandatory, `v0.1.0`): `tyr` MUST refuse to read a token or cache file that is
   owned by another user or is readable by group or others. From `v0.3.0` the cache is an input to
-  requests that change the server (a write sends the cipher objects it keeps, #132), so a cache
+  requests that change the server (a write sends the cipher objects it keeps, `cli-surface.md`
+  sections 3.18 to 3.26), so a cache
   that an attacker could edit would be written back. The actor this trusts is the user: a file the
   user's own account can write is as trusted as the user's session (`TM-ACTOR-5` is unchanged,
   and `TM-DISK-7` plus `TM-DISK-5` keep every other user out). `tyr` does not authenticate the
@@ -305,7 +310,10 @@ Three classes. Anything not classified is treated as SECRET.
 - `TM-LEAK-4` (mandatory, `v0.1.0`, widened in `v0.3.0`): The master password, TOTP codes and tokens
   MUST NOT be accepted as a command-line argument or an environment variable, in any command. From
   `v0.3.0` no item secret (a password, a TOTP secret, notes) is accepted in argv or the environment
-  either (a write takes them through a prompt or stdin). The allowed channels are pinentry, a TTY
+  either: a write takes them through a prompt, a line flag on stdin (`--password-stdin`,
+  `--totp-stdin`, `--notes-stdin`) or the `--stdin-json` document on stdin (`cli-surface.md` section
+  3.19; #132 amends D6, which had the non-secret fields as flags and the secrets as prompts or
+  stdin, to three input paths with the same validation). The allowed channels are pinentry, a TTY
   with echo off, or stdin when the user asks for it explicitly. #7 chooses among them. The
   non-secret flags of a write (name, username, URI, folder) are PRIVATE data in argv and in the
   shell history; `tyr` cannot keep them out. A TOTP secret is an item secret under this rule: it is
@@ -414,6 +422,26 @@ and a second one would widen what a local change can trust. The cost is stalenes
 `webpki-roots` README warns that the crate suits applications that can be recompiled and
 redeployed at once, and [RUSTSEC-2026-0381][ra-roots] shows a root being removed after the
 fact. `TM-REL-2` covers the response.
+
+### Risks of the write commands (#132)
+
+These are accepted and documented, not closed; they add no requirement and no row of the table.
+
+- **A concurrent edit is not always refused.** The server refuses a stale update only when the
+  stored revision is 2 seconds or more newer than the one the update names
+  (`bitwarden-contracts.md` section 21.6). An edit made within 2 seconds of another client's write
+  to the same item overwrites it. The cache that `tyr` edits from may also lag the server; a stale
+  update outside the window is refused (`write_rejected`, exit 20).
+- **An unknown outcome on a create can duplicate.** A write that was sent and got no usable answer
+  may have been applied; a repeated create makes a second item (`bitwarden-contracts.md` section
+  21.9). `tyr` does not retry and does not sync then (`outcome_unknown`, exit 21): the person
+  checks first.
+- **A purge by ID needs no key.** `item delete --permanent <id>` of an item in the cache decrypts
+  nothing, so a process of the user that can read the session file can purge, as it can already
+  sync (`TM-ACTOR-5`).
+- **`encrypt-compare`** tells a same-user process whether a value equals the plaintext of a
+  cipherstring it holds; it can already read that plaintext with `decrypt` (`ipc-contract.md`
+  section 8).
 
 ### Server scope of writes
 
