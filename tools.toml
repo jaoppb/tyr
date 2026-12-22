@@ -78,7 +78,7 @@ extends = "builtin:tools"
 
 # Accept the unscheduled Backlog milestone next to the vX.Y.Z releases (jaoppb/tools#236).
 [workflow.params]
-milestone_format = '^(v[0-9]+\.[0-9]+\.[0-9]+|Backlog)$'
+backlog_milestone = "Backlog"
 
 [release]
 tag_prefix = "v"
@@ -95,9 +95,9 @@ verify = ["just check", "just issues-check"]
 file = "CHANGELOG.md"
 
 # The archive of one target (`tools release package`, #40): tyr-<tag>-<target>.tar.gz and its .sha256.
-# static = false until #96 adopts a per-target check (jaoppb/tools#243): the check would also run
-# on the macOS binary, which is never static; the release workflow checks the musl binaries itself
-# (`just release-verify`).
+# static = false until #96 adopts the per-target check (jaoppb/tools#243, available since v0.7.0):
+# the check would also run on the macOS binary, which is never static; the release workflow checks
+# the musl binaries itself (`just release-verify`).
 [release.package]
 name = "tyr"
 binaries = ["target/{target}/release/tyr", "target/{target}/release/tyr-agent"]
@@ -107,7 +107,7 @@ static = false
 # The main ruleset: merge commits only, no force-push or deletion, and the three gates required.
 # Job names are the status check contexts reported by .github/workflows (frozen, see AGENTS.md).
 # `unmanaged = "warn"` because the `v*` tag ruleset (.github/rulesets/tags.json) is applied by
-# hand: tools v0.5.0 cannot declare tag rulesets (jaoppb/tools#242). #96 declares it here and
+# hand: tag rulesets are declarable since tools v0.7.0 (jaoppb/tools#242). #96 declares it here and
 # restores "error".
 [github.rulesets]
 unmanaged = "warn"

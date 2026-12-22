@@ -81,9 +81,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Audit repository configuration
-        uses: jaoppb/tools@f74c98ab398f401916590ea4fc36c94c912cfb51 # v0.5.0
+        uses: jaoppb/tools@5e62774c438a0379d37013fc8e4ae043160cad84 # v0.7.0
         with:
-          version: v0.5.0
+          version: v0.7.0
           check-repo: true
           # GITHUB_TOKEN cannot read ruleset bypass actors (admin-only); see AGENTS.md.
           github-token: ${{ secrets.REPO_AUDIT_TOKEN }}
@@ -100,9 +100,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Audit issues
-        uses: jaoppb/tools@f74c98ab398f401916590ea4fc36c94c912cfb51 # v0.5.0
+        uses: jaoppb/tools@5e62774c438a0379d37013fc8e4ae043160cad84 # v0.7.0
         with:
-          version: v0.5.0
+          version: v0.7.0
           check-issues: true
 
   rust-lint:
