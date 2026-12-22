@@ -4,13 +4,14 @@
 use std::io::Write;
 
 use tyr_agent_client::{BlockingAgent, RequestError};
+use tyr_cipher_json::JsonCipherReader;
 use tyr_identity::{
     CredentialPrompt, CustodyError, KeyCustody, LocalState, UnlockError, account_status, unlock,
 };
 use tyr_ipc::LockState;
 use tyr_store::StateDir;
-use tyr_vault::load_snapshot;
-use tyr_vault_domain::Snapshot;
+use tyr_vault::load_view;
+use tyr_vault_domain::VaultView;
 
 use crate::error::{
     CliError, from_load_error, from_request_error, from_state_error, from_unlock_error,
@@ -192,7 +193,7 @@ pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
 /// The probes of the read commands (`item list`, `folder list`, and the commands of #38).
 ///
 /// The account probe is the local state step: the state, the account and the session, then the
-/// whole cache through [`load_snapshot`], all before any socket use. The agent probe connects
+/// whole cache through [`load_view`], all before any socket use. The agent probe connects
 /// (never starts the agent) and keeps the connection; the key probe is [`ensure_unlocked`] with
 /// the terminal prompt. After a successful [`run`], [`ReadProbes::finish`] yields what the
 /// command works on.
@@ -200,7 +201,7 @@ pub struct ReadProbes<'a, E> {
     state: &'a StateDir,
     globals: Globals,
     stderr: &'a mut E,
-    snapshot: Option<Snapshot>,
+    snapshot: Option<VaultView>,
     agent: Option<BlockingAgent>,
 }
 
@@ -218,7 +219,7 @@ impl<'a, E: Write> ReadProbes<'a, E> {
 
     /// The cache and the connected agent, when every probe passed.
     #[must_use]
-    pub fn finish(self) -> Option<(Snapshot, BlockingAgent)> {
+    pub fn finish(self) -> Option<(VaultView, BlockingAgent)> {
         self.snapshot.zip(self.agent)
     }
 }
@@ -232,7 +233,7 @@ impl<E: Write> Probes for ReadProbes<'_, E> {
         {
             return Err(CliError::not_logged_in());
         }
-        self.snapshot = Some(load_snapshot(self.state).map_err(from_load_error)?);
+        self.snapshot = Some(load_view(self.state, &JsonCipherReader).map_err(from_load_error)?);
         Ok(())
     }
 

@@ -2,7 +2,8 @@
 
 use tyr_cipherstring::CipherString;
 use tyr_vault_domain::{
-    Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
+    Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate, Snapshot, SyncTime,
+    VaultView,
 };
 
 const UUID: &str = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -144,13 +145,22 @@ fn debug_shows_identifiers_and_counts_only() {
             match_rule: None,
         }],
     };
-    let snapshot = Snapshot {
+    let view = VaultView {
         synced_at: SyncTime::from_unix_secs(0).unwrap(),
         folders: vec![folder.clone()],
         items: vec![item.clone()],
+        trashed: Vec::new(),
     };
-    assert_eq!((snapshot.item_count(), snapshot.folder_count()), (1, 1));
-    let text = format!("{folder:?} {item:?} {snapshot:?}");
+    let raw = RawCipher::new(format!(r#"{{"name":"{CIPHER}"}}"#));
+    let snapshot = Snapshot {
+        synced_at: SyncTime::from_unix_secs(0).unwrap(),
+        user_id: None,
+        folders: vec![folder.clone()],
+        ciphers: vec![raw.clone()],
+    };
+    assert_eq!((view.item_count(), view.folder_count()), (1, 1));
+    assert_eq!((snapshot.cipher_count(), snapshot.folder_count()), (1, 1));
+    let text = format!("{folder:?} {item:?} {view:?} {snapshot:?} {raw:?}");
     assert!(text.contains(UUID));
     assert!(text.contains("folders: 1") && text.contains("items: 1"));
     for part in CIPHER.trim_start_matches("2.").split('|') {

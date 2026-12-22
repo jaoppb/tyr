@@ -4,10 +4,13 @@ use std::cell::RefCell;
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    AccessTokenSource, AccountKeyCheck, Clock, FetchError, Fetched, ServerFailure, SnapshotStore,
-    StoreError, SyncError, SyncReport, TokenError, VaultServer, last_sync, sync,
+    AccessTokenSource, AccountKeyCheck, CipherRead, CipherReader, Clock, FetchError, Fetched,
+    ServerFailure, SnapshotStore, StoreError, SyncError, SyncReport, TokenError, VaultServer,
+    last_sync, sync,
 };
-use tyr_vault_domain::{Folder, FolderId, ItemId, LoginItem, RevisionDate, Snapshot, SyncTime};
+use tyr_vault_domain::{
+    Folder, FolderId, ItemId, LoginItem, RawCipher, RevisionDate, Snapshot, SyncTime,
+};
 
 // A synthetic cipherstring (`TM-LEAK-7`).
 const CIPHER: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -43,10 +46,31 @@ fn item() -> LoginItem {
     }
 }
 
+fn raw(text: &str) -> RawCipher {
+    RawCipher::new(text.to_owned())
+}
+
+/// Reads a raw cipher whose text is the tag of what it is.
+struct Tagged;
+
+impl CipherReader for Tagged {
+    fn read(&self, cipher: &RawCipher) -> CipherRead {
+        match cipher.as_str() {
+            "login" => CipherRead::Login(item()),
+            "trashed" => CipherRead::Trashed(item()),
+            "blob" => CipherRead::Blob,
+            "dropped" => CipherRead::Dropped,
+            "odd" => CipherRead::NotUnderstood,
+            _ => CipherRead::Skipped,
+        }
+    }
+}
+
 fn fetched(dropped: u32) -> Fetched {
     Fetched {
         folders: vec![folder()],
-        items: vec![item(), item()],
+        ciphers: vec![raw("login"), raw("login"), raw("trashed")],
+        user_id: None,
         account_key: Some(cipher()),
         dropped,
     }
@@ -147,6 +171,7 @@ fn run(
         tokens,
         server,
         &KeyCheck(key),
+        &Tagged,
         store,
         &FixedClock(1_768_473_000),
     )
@@ -161,13 +186,15 @@ fn success_saves_the_snapshot_with_the_time_of_the_clock() {
     );
     let report = run(&mut tokens, &mut server, Ok(true), &mut store).unwrap();
     assert_eq!((report.items, report.folders, report.dropped), (2, 1, 3));
+    assert_eq!(report.blobs, 0);
     assert_eq!(report.synced_at.to_rfc3339(), "2026-01-15T10:30:00Z");
     assert_eq!((tokens.current_calls, tokens.renew_calls), (1, 0));
     assert_eq!(server.seen, [1]);
     let saved = store.saved.borrow();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].synced_at, report.synced_at);
-    assert_eq!((saved[0].item_count(), saved[0].folder_count()), (2, 1));
+    // Every cipher is kept as it came, the trashed one included.
+    assert_eq!((saved[0].cipher_count(), saved[0].folder_count()), (3, 1));
 }
 
 #[test]
@@ -360,8 +387,9 @@ fn an_error_leaves_the_previous_snapshot_as_it_was() {
 fn snapshot_at(secs: u64) -> Snapshot {
     Snapshot {
         synced_at: SyncTime::from_unix_secs(secs).unwrap(),
+        user_id: None,
         folders: Vec::new(),
-        items: Vec::new(),
+        ciphers: Vec::new(),
     }
 }
 
@@ -399,4 +427,35 @@ fn last_sync_returns_the_stores_error() {
     for error in [StoreError::Unsafe, StoreError::Unreadable, StoreError::Io] {
         assert_eq!(last_sync(&Failing(error)).unwrap_err(), error);
     }
+}
+
+fn fetched_ciphers(tags: &[&str]) -> Fetched {
+    Fetched {
+        ciphers: tags.iter().map(|tag| raw(tag)).collect(),
+        ..fetched(1)
+    }
+}
+
+#[test]
+fn blob_ciphers_are_kept_counted_on_their_own_and_not_dropped() {
+    let (mut tokens, mut store) = (Tokens::default(), Store::default());
+    let mut server = Server::new(vec![Ok(fetched_ciphers(&[
+        "login", "blob", "blob", "dropped",
+    ]))]);
+    let report = run(&mut tokens, &mut server, Ok(true), &mut store).unwrap();
+    // One folder entry the fetch dropped plus one cipher the view dropped; the blobs are apart.
+    assert_eq!((report.items, report.dropped, report.blobs), (1, 2, 2));
+    assert_eq!(store.saved.borrow()[0].cipher_count(), 4);
+}
+
+#[test]
+fn a_cipher_with_a_field_of_the_wrong_type_fails_the_sync_and_keeps_the_cache() {
+    let mut store = Store::default();
+    let mut server = Server::new(vec![Ok(fetched(0))]);
+    run(&mut Tokens::default(), &mut server, Ok(true), &mut store).unwrap();
+    let before = store.load().unwrap();
+    let mut server = Server::new(vec![Ok(fetched_ciphers(&["login", "odd"]))]);
+    let error = run(&mut Tokens::default(), &mut server, Ok(true), &mut store).unwrap_err();
+    assert_eq!(error, SyncError::Failed);
+    assert_eq!(store.load().unwrap(), before);
 }

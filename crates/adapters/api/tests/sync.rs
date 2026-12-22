@@ -80,7 +80,11 @@ fn the_base_body_is_read_as_the_fixture_describes() {
     let vault = fetched(&fixture::document());
     assert_eq!(vault.dropped, 0);
     assert_eq!(vault.folders.len(), fixture::KEPT_FOLDERS);
-    assert_eq!(vault.items.len(), fixture::KEPT_ITEMS);
+    assert_eq!(vault.ciphers.len(), fixture::CIPHERS);
+    assert_eq!(
+        vault.user_id.as_ref().map(tyr_vault_domain::UserId::as_str),
+        Some(fixture::USER_ID)
+    );
     assert_eq!(vault.folders[0].id.as_str(), fixture::FOLDER_ID);
     assert_eq!(
         vault.folders[0].revision_date.as_str(),
@@ -91,32 +95,6 @@ fn the_base_body_is_read_as_the_fixture_describes() {
         vault.account_key.map(|key| key.to_wire()),
         Some(fixture::profile_key())
     );
-    let [first, second] = &vault.items[..] else {
-        panic!("two items")
-    };
-    assert_eq!(first.id.as_str(), fixture::ITEM_WITH_KEY_ID);
-    assert_eq!(
-        first
-            .folder_id
-            .as_ref()
-            .map(tyr_vault_domain::FolderId::as_str),
-        Some(fixture::FOLDER_ID)
-    );
-    assert_eq!(
-        first
-            .item_key
-            .as_ref()
-            .map(tyr_cipherstring::CipherString::to_wire),
-        Some(fixture::item_key())
-    );
-    assert!(first.notes.is_some() && first.username.is_some());
-    assert!(first.password.is_some() && first.totp.is_some());
-    assert_eq!(first.uris.len(), 1);
-    assert_eq!(first.uris[0].match_rule, Some(3));
-    assert_eq!(second.id.as_str(), fixture::ITEM_WITHOUT_KEY_ID);
-    assert!(second.folder_id.is_none() && second.item_key.is_none());
-    assert!(second.notes.is_none() && second.username.is_none());
-    assert!(second.password.is_none() && second.totp.is_none() && second.uris.is_empty());
 }
 
 #[test]
@@ -172,154 +150,6 @@ fn an_answer_that_is_not_the_expected_structure_is_not_understood() {
 }
 
 #[test]
-fn a_known_field_of_the_wrong_type_on_a_kept_entry_is_not_understood() {
-    let item = fixture::login_item(fixture::ITEM_WITH_KEY_ID);
-    for (field, wrong) in [
-        ("id", json!(5)),
-        ("folderId", json!(5)),
-        ("revisionDate", json!(5)),
-        ("key", json!([])),
-        ("name", json!({})),
-        ("notes", json!(true)),
-        ("login", json!("text")),
-    ] {
-        let mut cipher = item.clone();
-        cipher[field] = wrong;
-        assert_eq!(
-            fetch(&fixture::with_cipher(&cipher)).unwrap_err(),
-            FetchError::Failure(ServerFailure::NotUnderstood),
-            "{field}"
-        );
-    }
-    for (field, wrong) in [
-        ("username", json!(1)),
-        ("password", json!(1.5)),
-        ("totp", json!([1])),
-        ("uris", json!("x")),
-        ("uris", json!([5])),
-        ("uris", json!([{"uri": 5}])),
-        ("uris", json!([{"match": "3"}])),
-        ("uris", json!([{"match": true}])),
-        ("uris", json!([{"match": {}}])),
-        ("uris", json!([{"match": [3]}])),
-    ] {
-        let mut cipher = item.clone();
-        cipher["login"][field] = wrong;
-        assert_eq!(
-            fetch(&fixture::with_cipher(&cipher)).unwrap_err(),
-            FetchError::Failure(ServerFailure::NotUnderstood),
-            "login.{field}"
-        );
-    }
-    let mut folder = fixture::folder("f0000000-0000-4000-8000-000000000002");
-    folder["name"] = json!(false);
-    assert_eq!(
-        fetch(&fixture::with_folder(&folder)).unwrap_err(),
-        FetchError::Failure(ServerFailure::NotUnderstood)
-    );
-}
-
-#[test]
-fn skipped_ciphers_are_neither_kept_nor_counted_nor_examined() {
-    // The base body already holds one of each reason, with unusable fields.
-    let vault = fetched(&fixture::document());
-    assert_eq!(vault.dropped, 0);
-    let ids: Vec<&str> = vault.items.iter().map(|item| item.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [fixture::ITEM_WITH_KEY_ID, fixture::ITEM_WITHOUT_KEY_ID]
-    );
-    // A cipher without a `type` is skipped as well.
-    let mut cipher = fixture::login_item("20000000-0000-4000-8000-000000000009");
-    cipher.as_object_mut().unwrap().remove("type");
-    cipher["name"] = json!(5);
-    let vault = fetched(&fixture::with_cipher(&cipher));
-    assert_eq!((vault.items.len(), vault.dropped), (fixture::KEPT_ITEMS, 0));
-    // So is a type that is not the number 1.
-    for kind in [json!("1"), json!(0), json!(null), json!([1]), json!(1.5)] {
-        let mut cipher = fixture::login_item("20000000-0000-4000-8000-000000000009");
-        cipher["type"] = kind;
-        cipher["name"] = json!(5);
-        let vault = fetched(&fixture::with_cipher(&cipher));
-        assert_eq!((vault.items.len(), vault.dropped), (fixture::KEPT_ITEMS, 0));
-    }
-    // Any non-null `organizationId` or `deletedDate` skips, whatever its type.
-    for (field, value) in [
-        ("organizationId", json!("x")),
-        ("organizationId", json!(0)),
-        ("organizationId", json!(false)),
-        ("deletedDate", json!({})),
-        ("deletedDate", json!("")),
-    ] {
-        let mut cipher = fixture::login_item("20000000-0000-4000-8000-000000000009");
-        cipher[field] = value;
-        cipher["name"] = json!(5);
-        let vault = fetched(&fixture::with_cipher(&cipher));
-        assert_eq!((vault.items.len(), vault.dropped), (fixture::KEPT_ITEMS, 0));
-    }
-}
-
-const BAD_CIPHERSTRINGS: [&str; 5] = [
-    "not a cipherstring",
-    "0.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==",
-    "4.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    "2.AAAA|AAAA|AAAA",
-    "",
-];
-
-#[test]
-fn each_cause_that_drops_an_item_is_counted_and_the_others_are_kept() {
-    let valid = fixture::login_item("10000000-0000-4000-8000-0000000000aa");
-    let mut causes: Vec<(String, Value)> = Vec::new();
-    let mut cause = |name: &str, edit: &dyn Fn(&mut Value)| {
-        let mut cipher = valid.clone();
-        edit(&mut cipher);
-        causes.push((name.to_owned(), cipher));
-    };
-    cause("id not a uuid", &|c| c["id"] = json!("not-a-uuid"));
-    cause("id null", &|c| c["id"] = json!(null));
-    cause("id missing", &|c| {
-        c.as_object_mut().unwrap().remove("id");
-    });
-    cause("folderId not a uuid", &|c| c["folderId"] = json!("nope"));
-    cause("name null", &|c| c["name"] = json!(null));
-    cause("name missing", &|c| {
-        c.as_object_mut().unwrap().remove("name");
-    });
-    cause("revisionDate null", &|c| c["revisionDate"] = json!(null));
-    cause("revisionDate empty", &|c| c["revisionDate"] = json!(""));
-    cause("revisionDate long", &|c| {
-        c["revisionDate"] = json!("x".repeat(65));
-    });
-    cause("revisionDate control", &|c| {
-        c["revisionDate"] = json!("a\u{1}b");
-    });
-    for bad in BAD_CIPHERSTRINGS {
-        cause(&format!("key {bad:?}"), &|c| c["key"] = json!(bad));
-        cause(&format!("name {bad:?}"), &|c| c["name"] = json!(bad));
-        cause(&format!("notes {bad:?}"), &|c| c["notes"] = json!(bad));
-        cause(&format!("username {bad:?}"), &|c| {
-            c["login"]["username"] = json!(bad);
-        });
-        cause(&format!("password {bad:?}"), &|c| {
-            c["login"]["password"] = json!(bad);
-        });
-        cause(&format!("totp {bad:?}"), &|c| {
-            c["login"]["totp"] = json!(bad);
-        });
-        cause(&format!("uri {bad:?}"), &|c| {
-            c["login"]["uris"][0]["uri"] = json!(bad);
-        });
-    }
-    for (name, cipher) in causes {
-        let vault = fetched(&fixture::with_cipher(&cipher));
-        assert_eq!(vault.dropped, 1, "{name}");
-        assert_eq!(vault.items.len(), fixture::KEPT_ITEMS, "{name}");
-        assert_eq!(vault.folders.len(), fixture::KEPT_FOLDERS, "{name}");
-    }
-}
-
-#[test]
 fn each_cause_that_drops_a_folder_is_counted_and_the_others_are_kept() {
     let valid = fixture::folder("f0000000-0000-4000-8000-0000000000aa");
     let mut causes: Vec<Value> = Vec::new();
@@ -343,72 +173,8 @@ fn each_cause_that_drops_a_folder_is_counted_and_the_others_are_kept() {
         let vault = fetched(&fixture::with_folder(&folder));
         assert_eq!(vault.dropped, 1, "{folder}");
         assert_eq!(vault.folders.len(), fixture::KEPT_FOLDERS, "{folder}");
-        assert_eq!(vault.items.len(), fixture::KEPT_ITEMS, "{folder}");
+        assert_eq!(vault.ciphers.len(), fixture::CIPHERS, "{folder}");
     }
-}
-
-#[test]
-fn several_dropped_entries_are_all_counted() {
-    let mut body = fixture::document();
-    for index in 0..3 {
-        let mut cipher =
-            fixture::login_item(&format!("10000000-0000-4000-8000-00000000010{index}"));
-        cipher["name"] = json!("bad");
-        body["ciphers"].as_array_mut().unwrap().push(cipher);
-    }
-    body["folders"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "x"}));
-    assert_eq!(fetched(&body).dropped, 4);
-}
-
-#[test]
-fn the_tolerated_shapes_are_kept() {
-    let valid = fixture::login_item("10000000-0000-4000-8000-0000000000bb");
-    let keep = |edit: &dyn Fn(&mut Value)| {
-        let mut cipher = valid.clone();
-        edit(&mut cipher);
-        let vault = fetched(&fixture::with_cipher(&cipher));
-        assert_eq!(vault.dropped, 0, "{cipher}");
-        assert_eq!(vault.items.len(), fixture::KEPT_ITEMS + 1, "{cipher}");
-        vault.items.into_iter().last().unwrap()
-    };
-    let item = keep(&|c| c["login"] = json!(null));
-    assert!(item.username.is_none() && item.uris.is_empty());
-    let item = keep(&|c| {
-        c.as_object_mut().unwrap().remove("login");
-    });
-    assert!(item.password.is_none() && item.uris.is_empty());
-    let item = keep(&|c| c["login"]["uris"] = json!(null));
-    assert!(item.uris.is_empty() && item.username.is_some());
-    let item = keep(&|c| c["login"]["uris"][0]["uri"] = json!(null));
-    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
-    let item = keep(&|c| c["login"]["uris"] = json!([{"match": null}, {}]));
-    assert_eq!(item.uris, [] as [tyr_vault_domain::LoginUri; 0]);
-    let item = keep(&|c| {
-        let object = c.as_object_mut().unwrap();
-        for field in ["key", "notes", "folderId", "favorite", "reprompt"] {
-            object.remove(field);
-        }
-    });
-    assert!(item.item_key.is_none() && item.notes.is_none() && item.folder_id.is_none());
-    // A folder with no items and unknown keys everywhere is fine.
-    let mut body = fixture::document();
-    body["folders"][0]["extra"] = json!({"a": [1, 2, {"b": null}]});
-    body["extra"] = json!(["x"]);
-    assert_eq!(fetched(&body).folders.len(), fixture::KEPT_FOLDERS);
-}
-
-#[test]
-fn an_identifier_in_upper_case_is_kept_lower_case() {
-    let mut cipher = fixture::login_item("10000000-0000-4000-8000-0000000000ab");
-    cipher["id"] = json!("10000000-0000-4000-8000-0000000000AB");
-    let vault = fetched(&fixture::with_cipher(&cipher));
-    assert_eq!(
-        vault.items.last().unwrap().id.as_str(),
-        "10000000-0000-4000-8000-0000000000ab"
-    );
 }
 
 #[test]
@@ -507,39 +273,80 @@ fn a_certificate_from_an_unknown_ca_is_a_certificate_failure_and_the_ca_file_fix
     let file = CaFile::new(path.clone()).unwrap();
     let result = HttpVault::new(https, Some(file)).fetch(&token());
     std::fs::remove_file(&path).ok();
-    assert_eq!(result.unwrap().items.len(), fixture::KEPT_ITEMS);
+    assert_eq!(result.unwrap().ciphers.len(), fixture::CIPHERS);
     assert_eq!(mock.requests().len(), 1);
 }
 
 #[test]
-fn the_rule_of_a_uri_is_kept_as_the_server_sent_it() {
-    let valid = fixture::login_item("10000000-0000-4000-8000-0000000000bb");
-    let uri = valid["login"]["uris"][0]["uri"].clone();
-    let rule_of = |rule: Option<Value>| {
-        let mut cipher = valid.clone();
-        let mut entry = json!({"uri": uri});
-        if let Some(rule) = rule {
-            entry["match"] = rule;
-        }
-        cipher["login"]["uris"] = json!([entry]);
-        let vault = fetched(&fixture::with_cipher(&cipher));
-        (vault.dropped, vault.items.into_iter().last().unwrap().uris)
-    };
-    for (given, kept) in [
-        (None, None),
-        (Some(json!(null)), None),
-        (Some(json!(0)), Some(0)),
-        (Some(json!(5)), Some(5)),
-        (Some(json!(255)), Some(255)),
-    ] {
-        let (dropped, uris) = rule_of(given.clone());
-        assert_eq!(dropped, 0, "{given:?}");
-        assert_eq!(uris.len(), 1, "{given:?}");
-        assert_eq!(uris[0].match_rule, kept, "{given:?}");
+fn a_folder_field_of_the_wrong_type_is_not_understood() {
+    let mut folder = fixture::folder("f0000000-0000-4000-8000-000000000002");
+    folder["name"] = json!(false);
+    assert_eq!(
+        fetch(&fixture::with_folder(&folder)).unwrap_err(),
+        FetchError::Failure(ServerFailure::NotUnderstood)
+    );
+}
+
+#[test]
+fn unknown_keys_and_a_folder_with_no_items_are_tolerated() {
+    let mut body = fixture::document();
+    body["folders"][0]["extra"] = json!({"a": [1, 2, {"b": null}]});
+    body["extra"] = json!(["x"]);
+    assert_eq!(fetched(&body).folders.len(), fixture::KEPT_FOLDERS);
+}
+
+/// The text of a cipher object inside a `/sync` body, with fields `tyr` has never heard of, odd
+/// spacing, a key order the server could choose, unicode escapes and an inner string that looks
+/// like JSON.
+const ODD_CIPHERS: [&str; 3] = [
+    r#"{ "zz":  [1,   2 ],"type":2 ,"id":"20000000-0000-4000-8000-0000000000a1", "future": {"k": "v\u00e9"} }"#,
+    r#"{"data":"{\"format_version\":1}","name":null,"type":1,"id":"20000000-0000-4000-8000-0000000000a2","login":null,"organizationId":null}"#,
+    "{\n\t\"id\":\"20000000-0000-4000-8000-0000000000a3\",\n\t\"type\":5\n}",
+];
+
+fn odd_body() -> String {
+    let base = fixture::body();
+    let at = base.find("\"ciphers\":[").expect("ciphers") + "\"ciphers\":[".len();
+    format!("{}{},{}", &base[..at], ODD_CIPHERS.join(","), &base[at..])
+}
+
+#[test]
+fn every_cipher_is_kept_as_the_exact_text_of_the_body() {
+    let body = odd_body();
+    let vault = fetch_from(&serving(body.clone())).unwrap();
+    assert_eq!(vault.ciphers.len(), fixture::CIPHERS + ODD_CIPHERS.len());
+    // The first ones are the odd ones, byte for byte: key order, spacing and unknown fields.
+    for (kept, sent) in vault.ciphers.iter().zip(ODD_CIPHERS) {
+        assert_eq!(kept.as_str(), sent);
+        assert!(body.contains(kept.as_str()));
     }
-    // A number the cache cannot hold drops the item, and counts it.
-    for given in [json!(256), json!(-1), json!(1.5), json!(3.0)] {
-        let (dropped, _) = rule_of(Some(given.clone()));
-        assert_eq!(dropped, 1, "{given}");
+    // Every other cipher is a slice of the body as well, whatever its type or owner.
+    for kept in &vault.ciphers {
+        assert!(body.contains(kept.as_str()), "{kept:?}");
+    }
+}
+
+#[test]
+fn the_user_id_is_the_profile_id_when_it_is_a_uuid() {
+    for id in [json!(null), json!("not a uuid"), json!(5), json!("")] {
+        let mut body = fixture::document();
+        body["profile"]["id"] = id;
+        assert!(fetched(&body).user_id.is_none());
+    }
+    let mut body = fixture::document();
+    body["profile"]["id"] = json!(fixture::USER_ID.to_ascii_uppercase());
+    assert_eq!(fetched(&body).user_id.unwrap().as_str(), fixture::USER_ID);
+    let mut body = fixture::document();
+    body["profile"].as_object_mut().unwrap().remove("id");
+    assert!(fetched(&body).user_id.is_none());
+}
+
+#[test]
+fn a_cipher_that_is_not_an_object_is_not_understood() {
+    for element in ["7", "null", "\"x\"", "[]", "true"] {
+        let base = fixture::body();
+        let at = base.find("\"ciphers\":[").unwrap() + "\"ciphers\":[".len();
+        let body = format!("{}{element},{}", &base[..at], &base[at..]);
+        not_understood(&body);
     }
 }

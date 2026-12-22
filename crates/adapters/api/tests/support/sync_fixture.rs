@@ -12,6 +12,10 @@ const VECTORS: &str =
 /// The login items and folders the base body keeps.
 pub const KEPT_ITEMS: usize = 2;
 pub const KEPT_FOLDERS: usize = 1;
+/// Every cipher of the base body: the cache keeps them all, whatever they are.
+pub const CIPHERS: usize = 5;
+/// The user of the base body (`profile.id`).
+pub const USER_ID: &str = "40000000-0000-4000-8000-000000000001";
 
 pub const FOLDER_ID: &str = "f0000000-0000-4000-8000-000000000001";
 pub const ITEM_WITH_KEY_ID: &str = "10000000-0000-4000-8000-000000000001";
@@ -184,7 +188,7 @@ pub fn document() -> Value {
         "object": "sync",
         "profile": {
             "object": "profile",
-            "id": "40000000-0000-4000-8000-000000000001",
+            "id": USER_ID,
             "email": "user@example.test",
             "key": profile_key(),
             "privateKey": null,

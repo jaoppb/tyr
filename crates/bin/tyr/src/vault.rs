@@ -8,6 +8,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tyr_api::{HttpServer, HttpVault};
+use tyr_cipher_json::JsonCipherReader;
 use tyr_cipherstring::CipherString;
 use tyr_identity::{
     LocalState, RefreshError, ServerError, SignOutCleanup, StateError, refresh_session,
@@ -16,13 +17,13 @@ use tyr_identity_domain::AccessToken;
 use tyr_store::StateDir;
 use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, Clock, ServerFailure, SnapshotStore, StoreError, SyncError,
-    TokenError, sync,
+    SyncReport, TokenError, sync,
 };
 use tyr_vault_domain::SyncTime;
 
 use crate::error::{CliError, from_state_error, from_sync_error};
 use crate::globals::Globals;
-use crate::output::{VaultSync, dropped_message, warn};
+use crate::output::{VaultSync, blob_message, dropped_message, warn};
 use crate::preflight::{self, Needs, StateProbes};
 
 const fn store_error(error: StateError) -> StoreError {
@@ -162,6 +163,7 @@ fn run_sync(state: &mut StateDir, tokens: &mut Tokens) -> Result<tyr_vault::Sync
         tokens,
         &mut HttpVault::new(account.server, account.ca_file),
         &SessionKey(session.protected_key.to_wire()),
+        &JsonCipherReader,
         state,
         &SystemClock,
     )
@@ -213,6 +215,12 @@ pub fn vault_sync(
     VaultSync::new(report.items, report.folders, report.synced_at.to_rfc3339())
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))?;
+    warn_sync(&report, globals, stderr);
+    Ok(())
+}
+
+/// The warnings of a sync: the entries left out and the blob ciphers, each with its count only.
+pub fn warn_sync(report: &SyncReport, globals: Globals, stderr: &mut impl Write) {
     if report.dropped > 0 {
         warn(
             &dropped_message(report.dropped),
@@ -221,5 +229,12 @@ pub fn vault_sync(
             stderr,
         );
     }
-    Ok(())
+    if report.blobs > 0 {
+        warn(
+            &blob_message(report.blobs),
+            globals.json,
+            globals.colors.err,
+            stderr,
+        );
+    }
 }

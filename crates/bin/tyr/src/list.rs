@@ -10,7 +10,7 @@ use std::io::Write;
 use tyr_agent_client::BlockingAgent;
 use tyr_store::StateDir;
 use tyr_vault::{DefaultMatch, ItemFilter, list_folders, list_items};
-use tyr_vault_domain::Snapshot;
+use tyr_vault_domain::VaultView;
 
 use crate::error::{CliError, from_list_error, from_state_error};
 use crate::globals::Globals;
@@ -23,7 +23,7 @@ use crate::preflight::{self, Needs, ReadProbes};
 /// What a read command works on once every check has passed.
 pub struct Read {
     /// The whole cache, loaded and validated.
-    pub snapshot: Snapshot,
+    pub snapshot: VaultView,
     /// The agent, connected and holding the key.
     pub agent: BlockingAgent,
 }
@@ -63,6 +63,8 @@ pub struct ItemListOptions {
     pub name: Option<String>,
     /// `--uri <URL>`.
     pub uri: Option<String>,
+    /// `--trash`.
+    pub trash: bool,
     /// `cli.default_uri_match`.
     pub default_match: DefaultMatch,
 }
@@ -102,6 +104,7 @@ pub fn item_list(
         folder: options.folder,
         uri: options.uri,
         default_match: options.default_match,
+        trash: options.trash,
     };
     let list = list_items(&snapshot, &mut agent, &filter).map_err(|error| {
         tracing::debug!(%error, "list failed");

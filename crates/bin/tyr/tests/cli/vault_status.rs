@@ -135,8 +135,9 @@ fn plant(home: &StateHome) {
     home.store()
         .save(&Snapshot {
             synced_at: SyncTime::parse(SYNCED).unwrap(),
+            user_id: None,
             folders: Vec::new(),
-            items: Vec::new(),
+            ciphers: Vec::new(),
         })
         .unwrap();
 }

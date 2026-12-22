@@ -10,12 +10,12 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
-use tyr_vault_domain::{FolderId, ItemId, LoginItem, Plaintext, Snapshot};
+use tyr_vault_domain::{FolderId, ItemId, LoginItem, Plaintext, VaultView};
 
 use crate::uri::retain_matching;
 use crate::{
-    DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, SnapshotStore, StoreError,
-    UriMatcher, UriTarget,
+    CipherReader, DecryptError, DecryptGroup, Decryptor, DefaultMatch, FieldError, SnapshotStore,
+    StoreError, UriMatcher, UriTarget, derive_lenient,
 };
 
 /// Why the snapshot could not be had.
@@ -29,16 +29,26 @@ pub enum LoadError {
     Store(StoreError),
 }
 
-/// The whole snapshot, validated by the store.
+/// The whole cache, validated by the store, as the read view derived from its raw ciphers.
 ///
 /// # Errors
 ///
 /// [`LoadError::NotSynced`] when there is none, [`LoadError::Store`] otherwise.
-pub fn load_snapshot(store: &impl SnapshotStore) -> Result<Snapshot, LoadError> {
-    store
+pub fn load_view(
+    store: &impl SnapshotStore,
+    reader: &impl CipherReader,
+) -> Result<VaultView, LoadError> {
+    let snapshot = store
         .load()
         .map_err(LoadError::Store)?
-        .ok_or(LoadError::NotSynced)
+        .ok_or(LoadError::NotSynced)?;
+    let derived = derive_lenient(&snapshot.ciphers, reader);
+    Ok(VaultView {
+        synced_at: snapshot.synced_at,
+        folders: snapshot.folders,
+        items: derived.items,
+        trashed: derived.trashed,
+    })
 }
 
 /// Why a list failed. No variant carries data.
@@ -79,6 +89,8 @@ pub struct ItemFilter {
     pub uri: Option<String>,
     /// The rule of a URI that has none (`cli.default_uri_match`).
     pub default_match: DefaultMatch,
+    /// List the trashed items instead of the untrashed ones (`--trash`).
+    pub trash: bool,
 }
 
 impl fmt::Debug for ItemFilter {
@@ -211,7 +223,7 @@ fn ask(decryptor: &mut impl Decryptor, groups: &[DecryptGroup<'_>]) -> Result<An
 /// The decrypted folder names, in the order of the snapshot, and the answers that follow the
 /// folder group. `answers[0]` is the folder group when there are folders.
 fn folder_names(
-    snapshot: &Snapshot,
+    snapshot: &VaultView,
     first: Option<&Vec<Result<Plaintext, FieldError>>>,
 ) -> Vec<Option<String>> {
     match first {
@@ -220,7 +232,7 @@ fn folder_names(
     }
 }
 
-fn folder_group(snapshot: &Snapshot) -> Option<DecryptGroup<'_>> {
+fn folder_group(snapshot: &VaultView) -> Option<DecryptGroup<'_>> {
     (!snapshot.folders.is_empty()).then(|| DecryptGroup {
         item_key: None,
         fields: snapshot.folders.iter().map(|folder| &folder.name).collect(),
@@ -260,13 +272,14 @@ pub struct Decoded<'a> {
 /// folder with an undecryptable name is counted and its items show no folder. The decryptor is
 /// not called when there is nothing to decrypt.
 pub fn decode<'a>(
-    snapshot: &'a Snapshot,
+    snapshot: &'a VaultView,
+    items: &'a [LoginItem],
     decryptor: &mut impl Decryptor,
 ) -> Result<Decoded<'a>, ListError> {
     let mut groups: Vec<DecryptGroup<'_>> = Vec::new();
     groups.extend(folder_group(snapshot));
     let offset = groups.len();
-    for item in &snapshot.items {
+    for item in items {
         let mut fields: Vec<&CipherString> = vec![&item.name];
         fields.extend(item.username.as_ref());
         groups.push(DecryptGroup {
@@ -286,7 +299,7 @@ pub fn decode<'a>(
 
     let mut rows = Vec::new();
     let mut skipped_ids = Vec::new();
-    for (item, answer) in snapshot.items.iter().zip(answers.iter().skip(offset)) {
+    for (item, answer) in items.iter().zip(answers.iter().skip(offset)) {
         let name = answer.first().and_then(text);
         let username = if item.username.is_some() {
             answer.get(1).and_then(text).map(Some)
@@ -353,11 +366,16 @@ pub fn sort_summaries(items: &mut [ItemSummary]) {
 ///
 /// [`ListError`].
 pub fn list_items(
-    snapshot: &Snapshot,
+    snapshot: &VaultView,
     agent: &mut (impl Decryptor + UriMatcher),
     filter: &ItemFilter,
 ) -> Result<ItemList, ListError> {
-    let decoded = decode(snapshot, agent)?;
+    let items = if filter.trash {
+        &snapshot.trashed
+    } else {
+        &snapshot.items
+    };
+    let decoded = decode(snapshot, items, agent)?;
     let name_filter = filter.name.as_deref().map(str::to_lowercase);
     let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
     let rows: Vec<&Row<'_>> = decoded
@@ -403,7 +421,7 @@ pub fn list_items(
 ///
 /// [`ListError`].
 pub fn list_folders(
-    snapshot: &Snapshot,
+    snapshot: &VaultView,
     decryptor: &mut impl Decryptor,
 ) -> Result<FolderList, ListError> {
     let groups: Vec<DecryptGroup<'_>> = folder_group(snapshot).into_iter().collect();

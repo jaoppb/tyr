@@ -4,7 +4,7 @@ mod support;
 
 use tyr_vault::ItemFilter;
 use tyr_vault::{DecryptError, SelectError, Selector, list_items, select_item};
-use tyr_vault_domain::{ItemId, Snapshot};
+use tyr_vault_domain::{ItemId, VaultView};
 
 use support::{Fake, World, item_id, snapshot, uuid};
 
@@ -22,7 +22,7 @@ fn ids(list: &[ItemId]) -> Vec<&str> {
     list.iter().map(ItemId::as_str).collect()
 }
 
-fn chosen(snap: &Snapshot, w: &World, selector: &Selector) -> Result<String, SelectError> {
+fn chosen(snap: &VaultView, w: &World, selector: &Selector) -> Result<String, SelectError> {
     let mut fake = Fake::new(w);
     select_item(snap, &mut fake, selector).map(|s| s.item.id.as_str().to_owned())
 }
@@ -310,7 +310,7 @@ fn url_sel(item: &str) -> Selector {
 
 /// Two items whose URIs are the URL `https://a.example/x`, one that has another URI, and one named
 /// like the URL.
-fn url_world() -> (World, Snapshot) {
+fn url_world() -> (World, VaultView) {
     let mut w = World::default();
     let mut alpha = w.item(1, "alpha", Some("alice"), None);
     alpha.uris = vec![w.uri(b"https://a.example/x", None)];

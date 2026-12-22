@@ -21,7 +21,7 @@ use crate::output::{
     NewlineFlag, skipped_folders_message, skipped_items_message, unchecked_uris_message, warn,
     write_item_human, write_item_json, write_totp, write_value,
 };
-use tyr_vault_domain::Snapshot;
+use tyr_vault_domain::VaultView;
 
 /// The values that pick an item. All PRIVATE: `Debug` prints none.
 #[derive(Clone)]
@@ -80,7 +80,7 @@ fn warn_skipped(
 
 /// Select the item of `target`, writing the count warnings whatever the outcome.
 fn select<'a>(
-    snapshot: &'a Snapshot,
+    snapshot: &'a VaultView,
     agent: &mut BlockingAgent,
     target: ItemTarget,
     globals: Globals,

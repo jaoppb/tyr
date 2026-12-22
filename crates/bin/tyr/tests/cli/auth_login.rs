@@ -406,6 +406,32 @@ fn the_first_sync_uses_the_grants_access_token_without_a_refresh() {
 }
 
 #[test]
+fn a_cache_of_version_3_left_from_before_the_login_is_replaced_by_the_first_sync() {
+    let world = World::argon2id(Mode::Normal);
+    world.home.ensure_dir();
+    let old = r#"{"version":3,"synced_at":"2020-01-01T00:00:00Z","user_id":null,"folders":[],"ciphers":[{"id":"LEFTOVER-MARKER"}]}"#;
+    fs::write(world.state_file("vault.json"), old).unwrap();
+    let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = fs::read_to_string(world.state_file("vault.json")).unwrap();
+    assert!(
+        !text.contains("LEFTOVER-MARKER"),
+        "the old cache survived the login"
+    );
+    let document: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["version"], 3);
+    assert_eq!(
+        document["ciphers"].as_array().unwrap().len(),
+        fixture::CIPHERS
+    );
+}
+
+#[test]
 fn a_401_on_the_first_sync_refreshes_once_and_retries_once() {
     let world = World::argon2id_syncing(Mode::Normal, Sync::FirstUnauthorized);
     let out = world.login(&["--password-stdin"], &world.password_stdin(false));

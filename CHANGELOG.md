@@ -17,6 +17,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   each, makes a new item key when asked and returns it only wrapped under the user key, and
   checks a value marked as a TOTP secret first. It announces the `encrypt` capability in `hello`;
   the protocol version stays `1`. No command uses it yet.
+- `tyr item list --trash` lists the trashed personal login items (same columns and `--json`
+  document as `item list`; `--folder`, `--name` and `--uri` combine with it). No other read
+  command ever selects a trashed item.
+- `tyr vault sync` warns, with the count only, when the server stores items in a format `tyr`
+  cannot read yet (one encrypted blob, as Vaultwarden 1.38.0 can); they are kept and left out of
+  every read command.
+
+### Changed
+
+- The cache (`vault.json`) is now version 3: it keeps every cipher object of the server's `/sync`
+  answer exactly as the server sent it (every type, organization items and trashed items
+  included), plus the user id, instead of the parsed login items. What the read commands show
+  does not change. **After upgrading, run `tyr vault sync` once**: a version 1 or 2 cache is read
+  as "not synced" (exit 14) until the next sync replaces it.
+- Downgrading: `v0.2.x` cannot read a version 3 cache (`state_unreadable`, exit 1). Run `tyr vault
+  sync` with the older binary, which ignores the cache and writes a version 2 one, or `tyr auth
+  logout` and log in again.
 
 ## [0.2.0] - 2026-12-19
 

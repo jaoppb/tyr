@@ -18,10 +18,10 @@ use crate::error::{
     CliError, from_connect_error, from_sign_in_error, from_sign_out_error, from_state_error,
 };
 use crate::globals::Globals;
-use crate::output::{AuthLogin, AuthLogout, AuthStatus, dropped_message, warn};
+use crate::output::{AuthLogin, AuthLogout, AuthStatus, warn};
 use crate::preflight::{self, Needs, StateProbes};
 use crate::prompter::Prompter;
-use crate::vault::{CacheCleanup, first_sync};
+use crate::vault::{CacheCleanup, first_sync, warn_sync};
 
 fn state_dir() -> Result<StateDir, CliError> {
     StateDir::from_env().map_err(from_state_error)
@@ -199,13 +199,6 @@ pub fn auth_login(
             stdout,
         )
         .map_err(|error| write_failed(&error))?;
-    if report.dropped > 0 {
-        warn(
-            &dropped_message(report.dropped),
-            globals.json,
-            globals.colors.err,
-            stderr,
-        );
-    }
+    warn_sync(&report, globals, stderr);
     Ok(())
 }

@@ -464,9 +464,7 @@ mod cache {
     use tyr_identity::LocalState;
     use tyr_store::StateDir;
     use tyr_vault::{SnapshotStore, StoreError};
-    use tyr_vault_domain::{
-        Folder, FolderId, ItemId, LoginItem, LoginUri, RevisionDate, Snapshot, SyncTime,
-    };
+    use tyr_vault_domain::{Folder, FolderId, RawCipher, RevisionDate, Snapshot, SyncTime, UserId};
 
     use super::{PBKDF2, account, fresh, mode, names, put, session};
 
@@ -485,49 +483,52 @@ mod cache {
         RevisionDate::parse("2026-01-15T10:30:00.123456Z").unwrap()
     }
 
+    // Cipher objects as a server could send them: odd spacing, an unknown key, a key order of its
+    // own, a trashed one, an organization one and a blob (`TM-DISK-1`: kept as sent).
+    fn raw_ciphers() -> Vec<RawCipher> {
+        let login = format!(
+            r#"{{ "unknown":  {{"a": [1,  2]}},"type":1,"id":"10000000-0000-4000-8000-000000000001","name":"{0}", "key":"{1}","login":{{"username":null,"uris":[{{"uri":"{2}","match":4}}]}}, "deletedDate":null }}"#,
+            CIPHERS[1], CIPHERS[0], CIPHERS[2]
+        );
+        let trashed = format!(
+            r#"{{"id":"10000000-0000-4000-8000-000000000002","type":1,"name":"{0}","deletedDate":"2026-01-14T00:00:00Z"}}"#,
+            CIPHERS[2]
+        );
+        let organization = r#"{"id":"10000000-0000-4000-8000-000000000003","type":2,"organizationId":"30000000-0000-4000-8000-000000000001","name":"é\u00e9"}"#.to_owned();
+        let blob = r#"{"id":"10000000-0000-4000-8000-000000000004","type":1,"name":null,"data":"{\"format_version\":1}","login":null}"#.to_owned();
+        [login, trashed, organization, blob]
+            .into_iter()
+            .map(RawCipher::new)
+            .collect()
+    }
+
     fn snapshot() -> Snapshot {
-        let full = LoginItem {
-            id: ItemId::parse("10000000-0000-4000-8000-000000000001").unwrap(),
-            folder_id: Some(FolderId::parse("f0000000-0000-4000-8000-000000000001").unwrap()),
-            revision_date: date(),
-            item_key: Some(cipher(0)),
-            name: cipher(1),
-            notes: Some(cipher(2)),
-            username: Some(cipher(0)),
-            password: Some(cipher(1)),
-            totp: Some(cipher(2)),
-            uris: vec![
-                LoginUri {
-                    uri: cipher(0),
-                    match_rule: None,
-                },
-                LoginUri {
-                    uri: cipher(1),
-                    match_rule: Some(4),
-                },
-            ],
-        };
-        let bare = LoginItem {
-            id: ItemId::parse("10000000-0000-4000-8000-000000000002").unwrap(),
-            folder_id: None,
-            revision_date: date(),
-            item_key: None,
-            name: cipher(2),
-            notes: None,
-            username: None,
-            password: None,
-            totp: None,
-            uris: Vec::new(),
-        };
         Snapshot {
             synced_at: SyncTime::parse("2026-01-15T10:30:00Z").unwrap(),
+            user_id: Some(UserId::parse("40000000-0000-4000-8000-000000000001").unwrap()),
             folders: vec![Folder {
                 id: FolderId::parse("f0000000-0000-4000-8000-000000000001").unwrap(),
                 name: cipher(1),
                 revision_date: date(),
             }],
-            items: vec![full, bare],
+            ciphers: raw_ciphers(),
         }
+    }
+
+    /// The snapshot read back after the test re-wrote the document through `serde_json::Value`,
+    /// which does not keep the text of a cipher: the objects are equal, their text is not.
+    fn assert_same_objects(loaded: Option<Snapshot>) {
+        let (loaded, expected) = (loaded.unwrap(), snapshot());
+        assert_eq!(
+            (loaded.synced_at, &loaded.user_id, &loaded.folders),
+            (expected.synced_at, &expected.user_id, &expected.folders)
+        );
+        let value =
+            |cipher: &RawCipher| -> Value { serde_json::from_str(cipher.as_str()).unwrap() };
+        assert_eq!(
+            loaded.ciphers.iter().map(value).collect::<Vec<_>>(),
+            expected.ciphers.iter().map(value).collect::<Vec<_>>()
+        );
     }
 
     fn document(path: &Path) -> Value {
@@ -574,12 +575,14 @@ mod cache {
     }
 
     #[test]
-    fn every_cipherstring_is_stored_as_the_same_text() {
-        let (parent, _, path) = saved();
+    fn every_cipher_object_is_stored_as_the_exact_text_it_was_given() {
+        let (parent, state, path) = saved();
         let text = fs::read_to_string(path.join("vault.json")).unwrap();
-        for cipher in CIPHERS {
-            assert!(text.contains(cipher), "{cipher}");
+        for raw in raw_ciphers() {
+            assert!(text.contains(raw.as_str()), "{raw:?}");
         }
+        // And read back as the same text, in the same order.
+        assert_eq!(state.load().unwrap().unwrap().ciphers, raw_ciphers());
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -589,34 +592,43 @@ mod cache {
         let document = document(&path);
         assert_eq!(
             sorted_keys(&document),
-            ["folders", "items", "synced_at", "version"]
+            ["ciphers", "folders", "synced_at", "user_id", "version"]
         );
-        assert_eq!(document["version"], 2);
+        assert_eq!(document["version"], 3);
         assert_eq!(document["synced_at"], "2026-01-15T10:30:00Z");
+        assert_eq!(document["user_id"], "40000000-0000-4000-8000-000000000001");
         assert_eq!(
             sorted_keys(&document["folders"][0]),
             ["id", "name", "revision_date"]
         );
-        for item in document["items"].as_array().unwrap() {
-            assert_eq!(
-                sorted_keys(item),
-                [
-                    "folder_id",
-                    "id",
-                    "key",
-                    "name",
-                    "notes",
-                    "password",
-                    "revision_date",
-                    "totp",
-                    "uris",
-                    "username",
-                ]
-            );
-        }
-        // Absent values are written as `null`, not left out.
-        assert_eq!(document["items"][1]["key"], Value::Null);
-        assert_eq!(document["items"][1]["uris"], serde_json::json!([]));
+        assert_eq!(document["ciphers"].as_array().unwrap().len(), 4);
+        // No `items` array and no parsed item: the read view is never stored.
+        assert!(document.get("items").is_none());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn the_version_is_a_number_at_the_top_of_the_file_which_a_v0_2_reader_rejects() {
+        // The downgrade property `local-state.md` section 3 relies on: `v0.2.x` reads the
+        // top-level `version` first and refuses any number but 1 and 2 (`state_unreadable`).
+        let (parent, _, path) = saved();
+        let text = fs::read_to_string(path.join("vault.json")).unwrap();
+        assert!(text.starts_with(r#"{"version":3,"#), "{}", &text[..20]);
+        assert!(document(&path)["version"].is_u64());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn a_user_id_that_is_not_a_uuid_reads_as_none_and_none_is_written_as_null() {
+        let (parent, mut state, path) = saved();
+        let mut value = document(&path);
+        value["user_id"] = "not a uuid".into();
+        put(&path, "vault.json", value.to_string().as_bytes());
+        assert_eq!(state.load().unwrap().unwrap().user_id, None);
+        let mut none = snapshot();
+        none.user_id = None;
+        state.save(&none).unwrap();
+        assert_eq!(document(&path)["user_id"], Value::Null);
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -651,34 +663,28 @@ mod cache {
         fs::remove_dir_all(parent).unwrap();
     }
 
-    #[test]
-    fn the_rule_of_each_uri_is_stored_and_read_back() {
-        let (parent, state, path) = saved();
-        let document = document(&path);
-        assert_eq!(
-            document["items"][0]["uris"][0],
-            serde_json::json!({"uri": CIPHERS[0], "match": null})
-        );
-        assert_eq!(document["items"][0]["uris"][1]["match"], 4);
-        let loaded = state.load().unwrap().unwrap();
-        assert_eq!(loaded.items[0].uris[0].match_rule, None);
-        assert_eq!(loaded.items[0].uris[1].match_rule, Some(4));
-        fs::remove_dir_all(parent).unwrap();
-    }
+    // The files of `v0.1.0` and `v0.2.0`, from fixtures.
+    const VERSION_1: &str = include_str!("fixtures/vault-v1.json");
+    const VERSION_2: &str = include_str!("fixtures/vault-v2.json");
 
     #[test]
-    fn a_cache_of_the_first_format_reads_as_no_cache() {
+    fn a_cache_of_version_1_or_2_reads_as_no_cache_and_the_next_save_replaces_it() {
+        for old in [VERSION_1, VERSION_2] {
+            let (parent, mut state, path) = saved();
+            fs::write(path.join("vault.json"), old).unwrap();
+            assert_eq!(state.load().unwrap(), None);
+            state.save(&snapshot()).unwrap();
+            assert_eq!(state.load().unwrap(), Some(snapshot()));
+            assert_eq!(document(&path)["version"], 3);
+            fs::remove_dir_all(parent).unwrap();
+        }
+        // The version only says "synced before the format changed": a damaged file of an old
+        // version is still unreadable.
         let (parent, state, path) = saved();
-        let old = format!(
-            r#"{{"version":1,"synced_at":"2026-01-15T10:30:00Z","folders":[],"items":[{{"id":"10000000-0000-4000-8000-000000000001","folder_id":null,"revision_date":"x","key":null,"name":"{0}","notes":null,"username":null,"password":null,"totp":null,"uris":["{0}"]}}]}}"#,
-            CIPHERS[0]
-        );
-        fs::write(path.join("vault.json"), old).unwrap();
-        assert_eq!(state.load().unwrap(), None);
-        // Version 1 is only a way to say "synced before the rules were kept": a damaged file of
-        // that version is still unreadable.
-        fs::write(path.join("vault.json"), r#"{"version":1"#).unwrap();
-        assert!(state.load().is_err());
+        for damaged in [r#"{"version":1"#, r#"{"version":2"#] {
+            fs::write(path.join("vault.json"), damaged).unwrap();
+            assert!(state.load().is_err(), "{damaged}");
+        }
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -695,7 +701,7 @@ mod cache {
             ("corrupt".to_owned(), "{ not json".to_owned()),
             ("empty".to_owned(), String::new()),
             ("array".to_owned(), "[]".to_owned()),
-            ("version 3".to_owned(), edit(&|v| v["version"] = 3.into())),
+            ("version 4".to_owned(), edit(&|v| v["version"] = 4.into())),
             ("version 0".to_owned(), edit(&|v| v["version"] = 0.into())),
             (
                 "no version".to_owned(),
@@ -720,55 +726,37 @@ mod cache {
                 edit(&|v| v["folders"][0]["name"] = "plain".into()),
             ),
             (
-                "bad item id".to_owned(),
-                edit(&|v| v["items"][0]["id"] = "x".into()),
+                "cipher is a number".to_owned(),
+                edit(&|v| v["ciphers"][0] = 5.into()),
             ),
             (
-                "bad folder reference".to_owned(),
-                edit(&|v| v["items"][0]["folder_id"] = "x".into()),
+                "cipher is null".to_owned(),
+                edit(&|v| v["ciphers"][1] = Value::Null),
             ),
             (
-                "bad key".to_owned(),
-                edit(&|v| v["items"][0]["key"] = "0.x".into()),
+                "cipher is a string".to_owned(),
+                edit(&|v| v["ciphers"][1] = "x".into()),
             ),
             (
-                "bad name".to_owned(),
-                edit(&|v| v["items"][0]["name"] = Value::Null),
+                "cipher is a list".to_owned(),
+                edit(&|v| v["ciphers"][2] = serde_json::json!([])),
             ),
             (
-                "bad uri".to_owned(),
-                edit(&|v| v["items"][0]["uris"][0] = 5.into()),
-            ),
-            (
-                "uri without a uri".to_owned(),
+                "ciphers missing".to_owned(),
                 edit(&|v| {
-                    v["items"][0]["uris"][0]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("uri");
+                    v.as_object_mut().unwrap().remove("ciphers");
                 }),
             ),
             (
-                "bad match".to_owned(),
-                edit(&|v| v["items"][0]["uris"][0]["match"] = "domain".into()),
+                "ciphers not a list".to_owned(),
+                edit(&|v| v["ciphers"] = "x".into()),
             ),
             (
-                "match out of range".to_owned(),
-                edit(&|v| v["items"][0]["uris"][0]["match"] = 256.into()),
-            ),
-            (
-                "uris missing".to_owned(),
+                "the version 2 items array only".to_owned(),
                 edit(&|v| {
-                    v["items"][1].as_object_mut().unwrap().remove("uris");
+                    v.as_object_mut().unwrap().remove("ciphers");
+                    v["items"] = serde_json::json!([]);
                 }),
-            ),
-            (
-                "bad date".to_owned(),
-                edit(&|v| v["items"][0]["revision_date"] = "".into()),
-            ),
-            (
-                "items not a list".to_owned(),
-                edit(&|v| v["items"] = "x".into()),
             ),
         ];
         for (name, text) in cases {
@@ -783,9 +771,9 @@ mod cache {
         let (parent, state, path) = saved();
         let mut value = document(&path);
         value["future"] = 1.into();
-        value["items"][0]["future"] = serde_json::json!({"a": 1});
+        value["folders"][0]["future"] = serde_json::json!({"a": 1});
         put(&path, "vault.json", value.to_string().as_bytes());
-        assert_eq!(state.load().unwrap(), Some(snapshot()));
+        assert_same_objects(state.load().unwrap());
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -804,7 +792,7 @@ mod cache {
         let mut padded = serde_json::to_string(&document_of(&snapshot())).unwrap();
         padded.push_str(&" ".repeat(100 * 1024));
         put(&path, "vault.json", padded.as_bytes());
-        assert_eq!(state.load().unwrap(), Some(snapshot()));
+        assert_same_objects(state.load().unwrap());
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -824,7 +812,7 @@ mod cache {
         let tmp = path.join(format!(".vault.json.tmp.{}", std::process::id()));
         fs::create_dir(&tmp).unwrap();
         let mut changed = snapshot();
-        changed.items.pop();
+        changed.ciphers.pop();
         assert_eq!(state.save(&changed).unwrap_err(), StoreError::Io);
         assert_eq!(fs::read(path.join("vault.json")).unwrap(), before);
         fs::remove_dir(&tmp).unwrap();
