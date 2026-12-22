@@ -7,9 +7,9 @@ user can do when it ships, not a date: the roadmap is ordered, not scheduled, an
 a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
 `bitwarden/sdk-internal`.
 
-Status: proposed. The milestones are declared in `tools.toml` (`[github.milestones]`) and applied
-with `tools repo sync`. Each later milestone is refined when it starts; until then its epic holds
-only scope and non-goals.
+Status: current through `v0.3.0`. The milestones are declared in `tools.toml`
+(`[github.milestones]`) and applied with `tools repo sync`. Each later milestone is refined when it
+starts; until then its epic holds only scope and non-goals.
 
 ## 2. Milestones at a glance
 
@@ -120,15 +120,26 @@ API-key login, self-hosted official servers, any write, and organizations.
 
 ## 5. `v0.3.0`: write and edit
 
-Epic: #43, refined on 2026-12-19 (decisions D1 to D16 are in its body). Scope: `item create`,
-`item edit`, `item delete` (to the trash, or `--permanent`) and `item restore` for login items, with
-`item list --trash` (the trash is listed, never selected by a name); folder create, rename, and
-delete; a generator of passwords and passphrases (`tyr password generate`, also `--generate` of a
-new item password); encryption behind the agent, with the password comparison (`encrypt-compare`);
-the version 3 cache, which keeps every cipher as the server sent it. The design of the write
-commands is `cli-surface.md` sections 3.18 to 3.26 (#132). A guided dialogue (a wizard) for `item
-create` and `item edit` is the follow-up #157, in `Backlog`.
-Writes are specified and tested on the pinned Vaultwarden only.
+Epic: #43, refined on 2026-12-19 (decisions D1 to D16 are in its body). Everything in its scope
+shipped and nothing moved out: `item create`, `item edit`, `item delete` (to the trash, or
+`--permanent`) and `item restore` for login items, with `item list --trash` (the trash is listed,
+never selected by a name); folder create, rename, and delete; a generator of passwords and
+passphrases (`tyr password generate`, also `--generate` of a new item password); encryption behind
+the agent, with the password comparison (`encrypt-compare`); the version 3 cache, which keeps every
+cipher as the server sent it; one state lock; the opt-in picker and fuzzy matching of `item get` and
+`item totp` (#49). The design of the write commands is `cli-surface.md` sections 3.18 to 3.26
+(#132). A guided dialogue (a wizard) for `item create` and `item edit` is the follow-up #157, in
+`Backlog`. Writes are specified and tested on the pinned Vaultwarden only.
+
+Also shipped, beyond the epic's first scope:
+
+- The pin moved to Vaultwarden `1.38.0` (#149), after sign-in with the client version header
+  (#146) and the test seeder (#147, #161) worked on it.
+- Reading a cipher stored as one encrypted blob (#148, #152), with its acceptance pass (#177).
+  `tyr` never writes one.
+- Its own error codes for a refused client version (#163) and for unsafe or unreadable local state
+  (#160).
+- Maintenance: the upstream drift and live contract alarms (#143, #144) and `tools` `v0.7.0` (#169).
 
 Non-goals: other item types, organization items, custom fields (preserved, never edited),
 attachments, sends, import and export, bulk operations, offline or queued writes, bitwarden.com
@@ -156,7 +167,19 @@ of `cli-surface.md` section 7, which grows only by amending the schema first.
 | #139 | story | Delete and restore login items | #136 |
 | #49 | story | Opt-in interactive picker and fuzzy matching | #48 (shipped), #138, #139 |
 | #140 | task | Write acceptance scenario | #138, #139 |
-| #141 | task | Close out the milestone | #140, #49 |
+| #141 | task | Close out the milestone | #140, #49, #152, #177 |
+| #143 | task | Upstream references drifted | none |
+| #144 | task | Live contract failure on the newest Vaultwarden | none |
+| #146 | fix | Send `Bitwarden-Client-Version` on the password grant | #129 |
+| #147 | task | Register the seeder's accounts on Vaultwarden `1.38.0` | #129 |
+| #148 | spike | Read a cipher stored as one encrypted blob | #129 |
+| #149 | task | Move the Vaultwarden pin to `1.38.0` | #146, #147, #148 |
+| #152 | story | Read a blob cipher | #131, #148 |
+| #160 | fix | `state_unreadable` for an unknown `vault.json` version | #134 |
+| #161 | task | Stop sending `encryptedFor` from the seeder | #149 |
+| #163 | fix | Report a refused client version at sign-in | #146 |
+| #169 | task | Bump `tools` to `v0.7.0` | none |
+| #177 | task | Blob-cipher pass of the acceptance scenario | #140, #152 |
 
 ### Dependency graph
 
@@ -170,7 +193,14 @@ of `cli-surface.md` section 7, which grows only by amending the schema first.
 #136, #135 -> #137 item create -> #138 item edit
 #138, #139 -> #49 picker
 #138, #139 -> #140 acceptance
-#140, #49 -> #141 close-out
+#140, #49, #152, #177 -> #141 close-out
+#129 -> #146, #147, #148
+#146, #147, #148 -> #149 pin 1.38.0
+#131, #148 -> #152 blob read
+#140, #152 -> #177 blob acceptance
+#134 -> #160
+#149 -> #161
+#146 -> #163
 ```
 
 If #130 finds that the pinned server cannot be made to refuse a stale write, #132, #133 and #136
@@ -190,7 +220,7 @@ cache move into the agent; a periodic sync; the server's notification channel.
 
 Non-goals: desktop notifications and SSH.
 
-Children: none yet.
+Children: none yet. A spike on the state store (#150) is in the milestone.
 
 First step: the pin bump, then amend the threat model (`TM-DISK-9`) and relax the rules of
 `crate-layout.md` section 5. Recorded constraints: `TM-DISK-1` to `TM-DISK-7` and `TM-LEAK-*` hold
@@ -215,6 +245,7 @@ Unscheduled items belong to the `Backlog` milestone and have no parent and no bl
 waits on them. They are listed by title; their issues are created once the milestone exists.
 
 - A guided field-by-field dialogue (wizard) for `item create` and `item edit` (#157)
+- Pseudo-terminal tests of the `item edit` secret prompt and Ctrl-C (#182)
 - Support secure notes, cards, identities, and custom fields
 - Support organizations and collections
 - Support attachments
@@ -247,11 +278,10 @@ An item gets a parent epic and a real milestone when it is scheduled.
 
 ## 10. Risks
 
-- **macOS hardening is unproven.** `PT_DENY_ATTACH` is untested on a current macOS;
-  #33 runs the check and may downgrade `TM-MEM-7` to best-effort there.
+- **macOS hardening rests on one tested version.** `PT_DENY_ATTACH` was tested on macOS 26.7.3
+  (`threat-model.md` section 4).
 - **Upstream drift.** Vaultwarden and Bitwarden change without notice; the pinned vectors and the
   scheduled live test (#20) are the alarms.
-- **Item TOTP secret formats are not yet documented.** #38 documents them before implementing.
 - **bitwarden.com is not supported.** Throwaway accounts exist (`docs/live-accounts.md`), but the
   version floor and the V2 account encryption block it (section 4, #121).
 - **The agent shift in `v0.4.0` reopens the disk and socket rules.** It is gated by `TM-DISK-9`.

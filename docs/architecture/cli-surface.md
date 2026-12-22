@@ -5,11 +5,11 @@
 This document defines the `tyr` command-line surface (written for `v0.1.0`, extended by later
 milestones): the grammar, every command and
 flag, the output formats, the exit codes, how the user starts `tyr-agent`, how secrets are
-prompted for, and the scripted acceptance scenario. It is written before any code exists. It
-contains no code; examples use synthetic values only (`TM-LEAK-7`), and nothing is copied from
-`bitwarden/clients`, `vaultwarden`, `bitwarden/sdk-internal`, or `rbw`.
+prompted for, and the scripted acceptance scenario. It contains no code; examples use synthetic
+values only (`TM-LEAK-7`), and nothing is copied from `bitwarden/clients`, `vaultwarden`,
+`bitwarden/sdk-internal`, or `rbw`.
 
-Status: proposed. The JSON output becomes a compatibility contract when `v0.1.0` ships
+Status: current through `v0.3.0`. The JSON output is a compatibility contract since `v0.1.0`
 ([section 7](#7-output)).
 
 `tyr` makes no command-compatibility promise with `rbw` or the Bitwarden CLI. Nothing here
@@ -1230,11 +1230,9 @@ Schema and examples:
   for `_`) and one per exit code (`error-exit-NN-<code>.json`; from `v0.3.0` one per `code` of
   exits 19, 20 and 21 too). Every example validates against
   its `$defs` entry.
-- **Requirement on the `v0.1.0` feature issues:** a contract test validates the real `tyr --json`
-  output against this schema file. A permanent gate that validates the examples in `just check`
-  and CI is asked of #11; this issue adds none, so until then only the one-off run recorded in
-  the PR checks the examples, and they can drift.
-- The schema was written before any code emits JSON. If a feature issue finds a field it cannot
+- A contract test validates the real `tyr --json` output against this schema file, and `just test`
+  (so `just check` and CI) validates the examples against it.
+- The schema was written before any code emitted JSON. If a feature issue finds a field it cannot
   produce, changing the field is a contract change and is made here first.
 
 ## 8. Errors
@@ -1516,7 +1514,7 @@ always one the server has not seen (`TYR_ACC_TOTP_LAST_STEP`).
 
 ## 11. Non-goals and follow-ups
 
-Not in `v0.1.0`. Each is a follow-up for #16:
+Not in `v0.1.0`. Each was a follow-up for #16; what has shipped since says so:
 
 - Pinentry: done after `v0.1.0` (#46), [section 5](#5-prompting-and-non-interactive-use) and
   [`pinentry-protocol.md`](pinentry-protocol.md). Not done: searching `PATH`, a default pinentry,

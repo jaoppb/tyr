@@ -7,7 +7,7 @@ This document defines the contract between the `tyr` CLI and the minimal `tyr-ag
 values only, and nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or
 `vaultwarden`.
 
-Status: proposed, protocol version `1`.
+Status: current through `v0.3.0`, protocol version `1`.
 
 In scope for `v0.1.0`:
 
@@ -56,8 +56,7 @@ from the item's encrypted TOTP secret (`totp`, section 6.7) and the CLI receives
 seed never leaves the agent, and the CLI never links `tyr-crypto` (`TM-CRYPTO-3`).
 
 Planned shift: in `v0.4.0` sync, tokens, and the cache move into the agent and the CLI stops doing
-them. This is a committed change, not merely a possibility; `v0.1.0` stays simple. Epic #1 does not
-record this shift yet.
+them. This is a committed change, not merely a possibility; `v0.1.0` stays simple.
 
 ## 3. Transport
 

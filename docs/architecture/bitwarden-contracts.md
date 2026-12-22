@@ -2,6 +2,8 @@
 
 ## 1. Scope, target server, and non-goals
 
+Status: current through `v0.3.0`.
+
 This document states the Bitwarden wire and cryptography contracts that `tyr` relies on. It has
 two target servers:
 
@@ -46,7 +48,7 @@ Non-goals:
 - Writes on bitwarden.com, organization items, other item types, attachments, sends, and the bulk
   and import endpoints (section 21 leaves them out as well).
 - Notifications, WebSocket and background sync.
-- Implementing remember-device in `v0.1.0` (it is documented in section 7.2 only).
+- Implementing remember-device (it is documented in section 7.2 only).
 - Key lifetime, zeroization, token and device-identifier storage, attacker assumptions (the threat
   model owns these), exit codes, messages and prompting (the CLI surface document owns these).
 
@@ -647,7 +649,7 @@ without an item key exists, and no password-under-the-user-key vector exists. Th
 case therefore uses a folder name. The "no item key" path in section 10.5 follows the reference
 reading but has no official-client vector.
 
-## 14. Write-path constraints for later milestones
+## 14. Write-path constraints
 
 Superseded by [section 21](#21-write-contracts-ciphers-and-folders-vaultwarden), which turns each
 of these constraints into a contract, observed on Vaultwarden `1.37.5`:

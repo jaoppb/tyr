@@ -4,18 +4,18 @@
 
 This document defines the Cargo workspace layout of `tyr` (`v0.1.0`, amended for `v0.3.0`): the
 crate list, which crate may depend on which, the external-dependency rules, and the `arch-lint` rule
-set that checks them. It is written before any crate exists. It commits no `Cargo.toml`, no crate,
-and no `arch-lint.toml`; the rule set below is copied into `arch-lint.toml` by #12. Nothing is
-copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
+set that checks them. It was first written before any crate existed; the rule set below was copied
+into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`,
+or `vaultwarden`.
 
-Status: proposed. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
+Status: current through `v0.3.0`. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
 (`tyr-blob`) and one edge (`tyr-keyring` to it); the sections below carry the result. The contexts
 and the glossary are in [bounded-contexts.md](bounded-contexts.md).
 
-The layout was validated on a stub workspace, not on real code (section 8). The first real compile
-is the walking skeleton (section 10), and the first real `arch-lint` run on real code is #12.
+The layout was first validated on a stub workspace (section 8). The first real compile was the
+walking skeleton (section 10), and the first real `arch-lint` run on real code was #12.
 
 | Definition of Done line                                        | Section              |
 | -------------------------------------------------------------- | -------------------- |
@@ -65,7 +65,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports, among them the random-source port that serves `encrypt` (`ipc-contract.md` section 6.9) |
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`) and the state lock (`local-state.md` section 6); also Identity's device-identifier port and Vault's snapshot store. It writes and reads the raw ciphers of `vault.json` as opaque text and reads no field of one (`serde_json` with its `raw_value` feature) |
-| `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3) now; replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
+| `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3); replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
 | `crates/adapters/random` | `tyr-random` | adapter | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys of `encrypt`), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
 | `crates/adapters/config` | `tyr-config` | adapter | CLI | the user-edited configuration file (`cli-surface.md` section 13): path, the `TM-DISK-10` read rule, the known keys, format-preserving writes; no `tyr-*` dependency |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port and, from `v0.3.0`, Vault's item-secret input port (the password, the TOTP secret and the notes of a write, `cli-surface.md` section 5): terminal, stdin, none and the configured pinentry (`pinentry-protocol.md`), the code shared between the two ports; the only crate that starts a child process, in its `pinentry` module; also the item picker on the controlling terminal (`cli-surface.md` section 6.1, no new edge or dependency) |
