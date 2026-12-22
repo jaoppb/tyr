@@ -116,16 +116,16 @@ fn attempt(
     };
     let mut response = result.map_err(|error| classify(&error))?;
     let status = response.status().as_u16();
-    let json = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("application/json")
-        });
+    let json = response.headers().get("content-type").is_some_and(|value| {
+        // A header that is not text is not JSON.
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
+        value
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("application/json")
+    });
     let mut body = Zeroizing::new(Vec::with_capacity(MAX_ANSWER + 1));
     // The request left: a body that cannot be read is an answer that cannot be used.
     response
@@ -162,7 +162,7 @@ fn send(
 }
 
 /// The classification of an answer by status and structure (`bitwarden-contracts.md` 21.8).
-fn classified(reply: Reply) -> Result<Applied, WriteFailure> {
+fn classified(reply: &Reply) -> Result<Applied, WriteFailure> {
     match reply.status {
         200..=299 => Ok(Applied {
             body: reply.body.to_vec(),
@@ -203,7 +203,7 @@ impl WriteServer<AccessToken> for HttpWriter {
             ca,
         )?;
         tracing::debug!(host = %self.server.as_str(), status = reply.status, "server answered a write");
-        classified(reply)
+        classified(&reply)
     }
 }
 

@@ -20,9 +20,8 @@ use crate::harness::{
 const NEW_ID: &str = "f0000002-4f50-4a61-8b72-93a4b5c6d7e8";
 const TYPED: &str = "Synthetic Typed Folder 7c21";
 
-/// What the mock answers to the create, in order; the last answer repeats.
+/// What the mock answers to `/api/sync`.
 struct Script {
-    posts: Mutex<Vec<Reply>>,
     sync: Reply,
 }
 
@@ -72,17 +71,17 @@ impl World {
                 .to_string(),
             )
         });
-        let script = Arc::new(Script {
-            posts: Mutex::new(Vec::new()),
-            sync,
-        });
+        let script = Arc::new(Script { sync });
         let posts = Arc::new(Mutex::new(posts));
         let handler_script = Arc::clone(&script);
         let refreshes = Mutex::new(0_usize);
         let mock = Mock::start(move |request: &Request| match request.path.as_str() {
             "/identity/connect/token" => {
-                let mut count = refreshes.lock().unwrap();
-                *count += 1;
+                let count = {
+                    let mut held = refreshes.lock().unwrap();
+                    *held += 1;
+                    *held
+                };
                 Reply::json(
                     200,
                     &json!({"access_token": format!("SYNTHETIC-ACCESS-{count}"),

@@ -14,8 +14,8 @@ use tyr_vault_domain::{Folder, FolderId, Plaintext};
 use crate::cache::put_folder;
 use crate::{
     AccessTokenSource, Applied, DecryptError, DecryptGroup, Decryptor, EncryptError, EncryptField,
-    EncryptGroup, EncryptKey, Encryptor, FieldKind, Method, SnapshotStore, StoreError, WriteError,
-    WriteRequest, WriteServer, send_write,
+    EncryptGroup, EncryptKey, Encryptor, FieldError, FieldKind, Method, SnapshotStore, StoreError,
+    WriteError, WriteRequest, WriteServer, send_write,
 };
 
 /// Why a folder write did not complete. No variant carries data.
@@ -125,11 +125,13 @@ pub fn name_is_taken(
         return Err(FolderError::Failed);
     }
     Ok(first.iter().any(|answer| {
-        answer
-            .as_ref()
-            .ok()
-            .and_then(Plaintext::as_utf8)
-            .is_some_and(|held| held.to_lowercase() == wanted)
+        // A name that cannot be decrypted is not compared.
+        match answer {
+            Ok(plain) => plain
+                .as_utf8()
+                .is_some_and(|held| held.to_lowercase() == wanted),
+            Err(FieldError) => false,
+        }
     }))
 }
 

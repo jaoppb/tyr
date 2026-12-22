@@ -60,7 +60,8 @@ pub enum Roots {
     CaFile(Vec<Certificate<'static>>),
 }
 
-pub(crate) fn agent(roots: Roots) -> Agent {
+/// A client with the configuration of `bitwarden-contracts.md` section 8.1 and `roots`.
+pub fn agent(roots: Roots) -> Agent {
     let roots = match roots {
         Roots::Bundled => RootCerts::WebPki,
         Roots::CaFile(certificates) => RootCerts::new_with_certs(&certificates),

@@ -185,7 +185,7 @@ struct Server {
 }
 
 impl Server {
-    fn answering(script: Vec<Result<Applied, WriteFailure>>) -> Self {
+    const fn answering(script: Vec<Result<Applied, WriteFailure>>) -> Self {
         Self {
             script: RefCell::new(script),
             seen: Vec::new(),
@@ -200,10 +200,10 @@ impl WriteServer<u32> for Server {
     }
 }
 
-fn body(text: &str) -> Result<Applied, WriteFailure> {
-    Ok(Applied {
+fn applied(text: &str) -> Applied {
+    Applied {
         body: text.as_bytes().to_vec(),
-    })
+    }
 }
 
 fn answer() -> String {
@@ -232,7 +232,7 @@ fn request() -> WriteRequest {
 #[test]
 fn a_401_renews_the_token_once_and_repeats_the_write_once() {
     let mut tokens = Tokens::default();
-    let mut server = Server::answering(vec![Err(WriteFailure::Unauthorized), body("")]);
+    let mut server = Server::answering(vec![Err(WriteFailure::Unauthorized), Ok(applied(""))]);
     send_write(&mut tokens, &mut server, &request()).unwrap();
     assert_eq!(
         server.seen.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
@@ -281,7 +281,7 @@ fn a_token_that_cannot_be_had_sends_nothing() {
     let mut server = Server::answering(vec![]);
     let error = send_write(&mut tokens, &mut server, &request()).unwrap_err();
     assert_eq!(error, WriteError::SessionExpired);
-    assert!(server.seen.is_empty());
+    assert_eq!(server.seen.len(), 0);
 }
 
 fn run(
@@ -305,7 +305,7 @@ fn a_folder_answer_adds_one_entry_and_nothing_else_moves() {
     let mut store = Store::with(vec![folder(ID_1, A)], ciphers.clone());
     let before = store.snapshot.clone().unwrap();
     let mut agent = Agent::new(vec![(A, Some("Work"))]);
-    let mut server = Server::answering(vec![body(&answer())]);
+    let mut server = Server::answering(vec![Ok(applied(&answer()))]);
     let synced = Cell::new(0);
     let created = run("Home", &mut store, &mut agent, &mut server, &synced, true).unwrap();
     assert_eq!(created.id.unwrap().as_str(), ID_NEW);
@@ -344,13 +344,13 @@ fn a_name_a_cached_folder_has_is_exists_nothing_sent_case_folded_and_unreadable_
         )
         .unwrap_err();
         assert_eq!(error, FolderError::Exists);
-        assert!(server.seen.is_empty());
-        assert!(agent.encrypted.is_empty());
+        assert_eq!(server.seen.len(), 0);
+        assert_eq!(agent.encrypted.len(), 0);
     }
     // No trimming and no substring; a name that cannot be decrypted is not compared.
     let mut store = Store::with(vec![folder(ID_1, A), folder(ID_2, B)], vec![]);
     let mut agent = Agent::new(vec![(A, Some("Work ")), (B, None)]);
-    let mut server = Server::answering(vec![body(&answer())]);
+    let mut server = Server::answering(vec![Ok(applied(&answer()))]);
     run(
         "Work",
         &mut store,
@@ -411,7 +411,7 @@ fn agent_failures_stop_before_the_request() {
         )
         .unwrap_err();
         assert_eq!(error, expected);
-        assert!(server.seen.is_empty());
+        assert_eq!(server.seen.len(), 0);
     }
 }
 
@@ -465,7 +465,7 @@ fn an_unparseable_2xx_is_a_success_that_syncs_and_warns_only_when_the_sync_fails
     for (sync_ok, stale) in [(true, false), (false, true)] {
         let mut store = Store::with(vec![folder(ID_1, A)], vec![]);
         let mut agent = Agent::new(vec![(A, Some("Work"))]);
-        let mut server = Server::answering(vec![body("<html>")]);
+        let mut server = Server::answering(vec![Ok(applied("<html>"))]);
         let synced = Cell::new(0);
         let created = run("x", &mut store, &mut agent, &mut server, &synced, sync_ok).unwrap();
         assert_eq!(created.id, None);
@@ -480,7 +480,7 @@ fn a_failed_patch_after_an_accepted_write_is_a_success_with_a_stale_cache() {
     let mut store = Store::with(vec![folder(ID_1, A)], vec![]);
     store.fail_save = true;
     let mut agent = Agent::new(vec![(A, Some("Work"))]);
-    let mut server = Server::answering(vec![body(&answer())]);
+    let mut server = Server::answering(vec![Ok(applied(&answer()))]);
     let created = run(
         "x",
         &mut store,
@@ -499,7 +499,7 @@ fn a_cipher_answer_replaces_exactly_one_entry_byte_for_byte() {
     let first = raw(ID_1, "");
     let second = raw(ID_2, " \"k\" : [1,  2],");
     let third = raw(ID_NEW, "");
-    let mut store = Store::with(vec![], vec![first.clone(), second.clone()]);
+    let mut store = Store::with(vec![], vec![first.clone(), second]);
     let replacement = RawCipher::new(format!(r#"{{"id":"{ID_2}", "name":"y","new":true}}"#));
     put_cipher(
         &mut store,

@@ -1,8 +1,9 @@
-//! `tyr folder create` (`cli-surface.md` section 3.24): the first write command, and the one the
-//! others follow. The check order is that of section 3.18, which is the sequence of
-//! `local-state.md` section 6: usage, the local state, the agent and its `encrypt` capability,
-//! the unlock, the first check of the name with no lock held, then the state lock, the account
-//! read again and compared, and under that hold `encrypt`, the request and the cache update.
+//! `tyr folder create` (`cli-surface.md` section 3.24): the first write command.
+//!
+//! The check order is that of section 3.18, which is the sequence of `local-state.md` section 6:
+//! usage, the local state, the agent and its `encrypt` capability, the unlock, the first check of
+//! the name with no lock held, then the state lock, the account read again and compared, and under
+//! that hold `encrypt`, the request and the cache update.
 //!
 //! The typed name is never echoed, logged or put in an error (`TM-LEAK-2`); request and answer
 //! bodies are never logged (`TM-LEAK-1`).

@@ -658,9 +658,11 @@ struct IdWire<'a> {
 
 impl CipherIds for JsonCipherReader {
     fn id(&self, cipher: &RawCipher) -> Option<ItemId> {
-        let wire = serde_json::from_str::<IdWire<'_>>(cipher.as_str()).ok()?;
+        let Ok(wire) = serde_json::from_str::<IdWire<'_>>(cipher.as_str()) else {
+            return None;
+        };
         match wire.id {
-            Text::Str(text) => ItemId::parse(&text).ok(),
+            Text::Str(text) => present(ItemId::parse(&text)),
             Text::Null | Text::Wrong => None,
         }
     }
