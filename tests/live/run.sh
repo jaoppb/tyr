@@ -2,7 +2,7 @@
 # The live contract test (#87): start a throwaway Vaultwarden, seed the two-account fixture, and
 # drive the real `tyr` and `tyr-agent` binaries against it.
 #
-# Usage: tests/live/run.sh <image>      for example vaultwarden/server:1.37.5
+# Usage: tests/live/run.sh <image>      for example vaultwarden/server:1.38.0
 #
 # Environment:
 #   CONTAINER_ENGINE  docker (default) or podman, taken from the host PATH

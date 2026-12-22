@@ -250,28 +250,28 @@ pub const SHORT_PROTECTED_KEY: &str = "2.oKGio6SlpqeoqaqrrK2urw==|MrQWZJze0Df9fx
 pub mod totp {
     /// `otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60`, PBKDF2
     /// account, item key.
-    pub const PBKDF2_SHA256: &str = "2.erJtQiW6rTLmsMXvRix4ew==|SF/DARUdp+UIkk+DKesaEFp4xqL5juUCGe45dJBDoY0tIh6Ia0I4TPJo7Cf47epy6GqdEn50MP2TwdB6oDBbe9UKvz5p2enD4tHVwyrivsU=|NEIKKYCzXK3g3VxWrodXop6l+rsuu8pHjd90iTiYJRQ=";
+    pub const PBKDF2_SHA256: &str = "2.erJtQiW6rTLmsMXvRix4ew==|HUuKAWzObq1QS9YJCbtJHPQCFp4tHWU3EzvuvXcg8eWnmRRhYencE0/lD4f7bN1LSXEiLGiV2olvGP4qk8DHo5qjzmyRkDPluXB9oNXaG8s=|hzOjjPHv57ZjhtsxabuvuqIep2Pnf21mt9SOqH5vp/g=";
     /// `otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=7`, PBKDF2 account, item
     /// key.
-    pub const PBKDF2_SHA512: &str = "2.LgYI9/sR7uZLMsan/hGIVg==|YUe63iT600W5EvMNP8P9ulk14sdTUkETAQ1gc2rCTbB44UFoYL9q1lv8XrPpU85D0Bnw+FB9nRL8xFK0YSCHelIHFwOzWs35O7UrcN9ysuI=|0aJ8qO1e6Qbciv6XkbI2OLpJMMUhVk+abHNTmpaBsTY=";
+    pub const PBKDF2_SHA512: &str = "2.LgYI9/sR7uZLMsan/hGIVg==|YRbnfuu8FXGGZC7vvjakglhvciSoRKiACnI8CvBtD7moQYGJbKpBTXluWkOIb4VgYDB7nas0tqcmJDa31gQOO1RNHQ1S8EUpZyywQSCNmK8=|OLEBKExCUrDs0E2OVk16J31DTc3UvUn1Sp7SMiONxzk=";
     /// `steam://JBSWY3DPEHPK3PXP`, PBKDF2 account, item key.
-    pub const PBKDF2_STEAM: &str = "2.GKnzd0C3Yb6ghK5QpO3XbA==|vDVzAl+KwGBx7kQGqp/itYJGnOQoStlQ5CLqPEyWhvs=|DGlM2QM/KiS00LskiiEWEOsEjbGZlMDm17Bj9gr4e5U=";
+    pub const PBKDF2_STEAM: &str = "2.GKnzd0C3Yb6ghK5QpO3XbA==|9TtWSF51I0vJeLIZ9d/6IS/k612Na9IybM9jTPvPuSE=|zWgrFJizFIs3ULtukS5GRmZXy0W8ou6pie9Ay0oTHLA=";
     /// `otpauth://totp/x?secret=...` with the type `hotp`, which `tyr` does not support, PBKDF2
     /// account, item key.
-    pub const PBKDF2_HOTP: &str = "2.YW7vZcvWETexPs0Zpi80MA==|n2Y5hadoYX2EJfV6pJzb5pE5mALRRJ41JZ1e5u+vzym23iNeO9evHutk1a9Lc+IxWMGpfb4UGT9VKvYzqINwgQ==|DT5iJjfsWfpee66eoHIuXDqpD/rmNbU18mbHNfR9XY8=";
+    pub const PBKDF2_HOTP: &str = "2.YW7vZcvWETexPs0Zpi80MA==|kDr3zMsm7aU4xnxMsiY8TL0y7QQn+M61dhImtRSDH/gxKA3MqhTLqnITKCV3CeazGxSzxygZ98QaWev3usyzPA==|aRQHV1o+wtcBQOfksGSQ7OL6u+gTtk1JxR7Fz80eTyI=";
     /// `JBSWY3DPEHPK3PXP`, PBKDF2 account, under the user key (no item key).
-    pub const PBKDF2_USER_KEY: &str = "2.dw/BFItroVRpF9zF/BuSTA==|yYh+M9DO5Bwv4u0n8b3YwG7t4ydUNDLzFUI3xLDttPA=|YyB2XwxbjNv5sXvccNMqStLG8Ve/SAFLo3fG4N+UekM=";
+    pub const PBKDF2_USER_KEY: &str = "2.dw/BFItroVRpF9zF/BuSTA==|ZITm9nPMFgcx2g35YVwPLTVUllGlDko/RwZqipxEHHM=|My3ar5cn8vDDl3RAGFltedFNP8YI7kbGD083QRajjKQ=";
     /// `steam://GEZDGNBVGY3TQOJQ`, Argon2id account, item key.
-    pub const ARGON2ID_STEAM: &str = "2.cGM7zvIg/F1NdWWxmG0oSQ==|fMIkKaMSoaNaMA3D/mNT2wG2G0njEnx0oZxpV6qFES4=|o2ZeN5+MkdF2xlYS8Ct7Q672d4FFGVvsabjc49WFCjo=";
+    pub const ARGON2ID_STEAM: &str = "2.cGM7zvIg/F1NdWWxmG0oSQ==|ulgERzlTmuf3/GWd5r2rIvgo0CAFRiRIe3QDCy7u4+8=|0a0QzHoJBUioMPioa2AhDgHtF5RdeN0EHMkJoCW8n6o=";
     /// `GEZDGNBVGY3TQOJQ`, Argon2id account, under the user key (no item key).
-    pub const ARGON2ID_USER_KEY: &str = "2.+Zh6btnplZUT+4LrZFv2qQ==|Kdc1fMUzabTF/7LVnNfNH69+pFk/gDFgJospNHWY0ZY=|/Ssm5Y+X/bKL6LL/o+pvU/VBh+SOU0pc3UTx1RiD+T4=";
+    pub const ARGON2ID_USER_KEY: &str = "2.+Zh6btnplZUT+4LrZFv2qQ==|eSf8K57EcpDpSK6G3HUA1XPu5VxtC8o6bTv6yodgdtA=|F6CYkRnDXw2yvsDOAVTVstsHfAdPbgHLFAFzpk844/M=";
 }
 
 /// A type 2 cipherstring that unwraps under the PBKDF2 account's user key with a valid MAC and a
 /// 16-byte block whose last byte is 0, so the PKCS#7 padding is invalid. IV `0xc0..=0xcf`. Made
 /// with an independent script (OpenSSL AES-256-CBC without padding and a Python HMAC); the
 /// `tyr-crypto` test `a_valid_mac_with_an_invalid_pkcs7_block_under_the_vector_user_key` proves it.
-pub const BAD_PADDING_UNDER_PBKDF2_USER_KEY: &str = "2.wMHCw8TFxsfIycrLzM3Ozw==|K8C8K+18bzFpmZKuM7Vtiw==|dKCC5bQ2IH8TII3TnSnOd6zybcZPtm5fgd52s8UWT4s=";
+pub const BAD_PADDING_UNDER_PBKDF2_USER_KEY: &str = "2.wMHCw8TFxsfIycrLzM3Ozw==|0zIRE6CaNFi6MiZw1U/O9g==|z4ljAnaxXzuoBJqdeiZT137ayZyS+gUCaQLQzkCvLaI=";
 
 /// A random source that plays a script: every `fill` takes the next byte string, which must have
 /// the length of the buffer. It records the length of every call, and can fail at one call.

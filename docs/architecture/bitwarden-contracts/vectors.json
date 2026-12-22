@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "vaultwarden_version": "1.37.5",
-  "web_vault_version_bundled": "2026.10.1",
+  "vaultwarden_version": "1.38.0",
+  "web_vault_version_bundled": "2026.11.5",
   "encodings": {
     "hex": "binary fields named *_hex are lowercase hex",
     "base64": "fields named *_base64, and all cipherstring parts, are standard base64 with padding"
@@ -50,21 +50,21 @@
     {
       "name": "user_key_unwrap_pbkdf2",
       "inputs": {
-        "protected_user_key": "2.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "protected_user_key": "2.0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5vJ5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "stretched_encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "stretched_mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
       "expected": {
-        "user_encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "user_mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+        "user_encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "user_mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1"
       }
     },
     {
       "name": "field_decrypt_user_key_folder_name_pbkdf2",
       "inputs": {
-        "cipherstring": "2.8Ub1RY+O/1aQYkeZN/V8+g==|E+YX/yl1CnSzZBtBgsAiNQ==|X5ekGp46vVPFTf9ADqzCUvaAQZsDd2WiHq7xZw30Wyo=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+        "cipherstring": "2.L5kcVLa22vHd4vetbZUqRQ==|q8MMZyfwJqx3EmA+4DYKzg==|Mtk5gPKjmQKwDfIjWNM7x8DSNYRky682tl2Ug3Az3Jk=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1"
       },
       "expected": {
         "plaintext_utf8": "Spike Folder"
@@ -73,21 +73,21 @@
     {
       "name": "item_key_unwrap_pbkdf2",
       "inputs": {
-        "cipherstring": "2.ljW4O6RgyDx57abSLA78/Q==|eU9uMWcAi0s8dfTf1aszekcN+nEZWkqQzg+/0i7TAxwt+9xmWcaN5Z2am/L/PzZHU8VAIT9Vx7oq2oK18xe0PegkLN8qwQHdOEUlDOou1S8=|bPigmySgj4g9/r4JWeejEYnE1mCfjhfJky8lQjoIrmI=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+        "cipherstring": "2.i0n4V6YMeBd/EOGxAPqLvw==|HOuYOqI80JIjDnZH0estNKf01N5mM4nB3vYAKx3+ij7qaur/pdlN/da3AKlIpPKHMe6KN+hhG40LjkWK0xzyGFptN4ZAPhEbOrFxRTJYSk4=|2k87G2peoQH2l1LcAEDcz4X5lKH91MMRUGoum2u8mDY=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1"
       },
       "expected": {
-        "item_encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "item_mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "item_encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "item_mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       }
     },
     {
       "name": "field_decrypt_item_key_name_pbkdf2",
       "inputs": {
-        "cipherstring": "2./lo88BFdPUAe9A1ssK9KTQ==|ROj4e6NurmBVT3wmz3bikw==|7cY7hKoNKcqs9ycyhC5Kkx8vAXrmbA5hEuPbIip0G74=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2./aeKB7xp6rIycSLZtm6vfw==|VYR4eH/yTeYtOsgt49LSlg==|svASRqM07IkoNnvXwppnOM0HKA75gzt8NsGQdqrV6I8=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "plaintext_utf8": "pbk Alpha Site"
@@ -96,9 +96,9 @@
     {
       "name": "field_decrypt_item_key_username_pbkdf2",
       "inputs": {
-        "cipherstring": "2.RHju0sNyW7oujsQRSyEg/w==|cirfoFMm4CnAoTGpoJ/RqPcx2gkeB7Or7hO4AlGcuqQ=|Ha5rdIvgCQVMg46TjfpLGpCc8yEv6hA9dLQuBhqm64g=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.qaXFDmxGrnUugok6K0YOlw==|vXA41FUu5Sew/yzrwkZ708yHrRxQ2ErGlORVjhAn+ic=|DWMTWqQybXrYZ3/XyKiQhopsia5tzcokMLF9QQIBHEs=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "plaintext_utf8": "alpha-pbk@example.invalid"
@@ -107,9 +107,9 @@
     {
       "name": "field_decrypt_item_key_password_pbkdf2",
       "inputs": {
-        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|nKI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "plaintext_utf8": "alpha-pbk-S3cret!pw"
@@ -118,9 +118,9 @@
     {
       "name": "field_decrypt_item_key_totp_secret_pbkdf2",
       "inputs": {
-        "cipherstring": "2.QBemcas1yQq01Kz8nWFCUA==|eUPHnvwHugHtfOa4ALO8q+/lBfBQGIzP29eX1/GA1ps=|J5lZo0C44k9YcyEhZOvKFRaHMuETdaCaQzMoQm3GxXQ=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.9h2oQ90f0fEmJUdp8CKOWA==|YkGKW9w82oa7GYtNIe8kQQc+XhT+6iCimmQdEc5o0uU=|DwNwZwJhhaSiV0zEPTdCAcKxWk0QTyl1ctJiffBYXdc=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "plaintext_utf8": "JBSWY3DPEHPK3PXP"
@@ -129,9 +129,9 @@
     {
       "name": "field_decrypt_item_key_uri_pbkdf2",
       "inputs": {
-        "cipherstring": "2./kw+r325zMcYCNBk00C+ug==|6tqn/poLoIcUkMmKk7onFJljuik/2DmpbP8tIne59lpuCoVWBrBpMlUjWh5lz1QU|IjDGOYfjypDBRRvGFTcTIRFOpOL9xCZm5ORIa+UzB2M=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.lEBlWDcYbvfZ9HRhBo2LxA==|lH50NH0p+32Xxo7DqMoX2OoIOsBJQYX/KLywOQbtNhRoHoBuqQibsEGEYuNjMJl/|0UemA3mvZm5wq+rnB6y3wV8DWLgQXYrD8hDUPn9U4Ac=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "plaintext_utf8": "https://alpha-pbk.example.invalid/login"
@@ -140,9 +140,9 @@
     {
       "name": "field_decrypt_item_key_notes_pbkdf2",
       "inputs": {
-        "cipherstring": "2.HZAahqL640zLudCFqRWmVA==|YlI7tNqhW9KAy3ddNI0fuk213jckYp/4545Iezv7nW+GZsckqqbKvpg9t2Mo/jZl|WsLxzeHwOLWEuMn793HI84O/jHuswc3WErVgrgO7/F0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.tq3nYnD9hQJ8GPzGcTWAsQ==|u6DytrE1uOC/G1HJ8RqnDVI6eUSGABIy7wHIH7UIbV3IZr1DYmagws+ZoucYFk3D|o73mOD+pndcapRA66U2spwLxzXFzWxDWH3KmFWMcnFo=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "plaintext_utf8": "Notes for alpha pbk item. Line two."
@@ -151,9 +151,9 @@
     {
       "name": "item_field_under_user_key_rejected_pbkdf2",
       "inputs": {
-        "cipherstring": "2./lo88BFdPUAe9A1ssK9KTQ==|ROj4e6NurmBVT3wmz3bikw==|7cY7hKoNKcqs9ycyhC5Kkx8vAXrmbA5hEuPbIip0G74=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5"
+        "cipherstring": "2./aeKB7xp6rIycSLZtm6vfw==|VYR4eH/yTeYtOsgt49LSlg==|svASRqM07IkoNnvXwppnOM0HKA75gzt8NsGQdqrV6I8=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1"
       },
       "expected": {
         "rejected": true,
@@ -201,21 +201,21 @@
     {
       "name": "user_key_unwrap_argon2id",
       "inputs": {
-        "protected_user_key": "2.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "protected_user_key": "2.UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|msu32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "stretched_encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "stretched_mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
       "expected": {
-        "user_encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "user_mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+        "user_encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "user_mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e"
       }
     },
     {
       "name": "field_decrypt_user_key_folder_name_argon2id",
       "inputs": {
-        "cipherstring": "2.sGeZFQlj6TvsO/z6+Vl3/A==|ifQVzLDaP0r/wYaIp7QnPA==|wpav2kYNFLYfyRAEQL2DkoQ+YkuPaGkg6CBlHgkKyro=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+        "cipherstring": "2.y6uv2atvAPhecyDCVxD//Q==|HBJaglCuGqUpbwqAEDETQg==|eWW4v4RYnuASIAGcemfRvfhJkqvvHP7+1EJNJ1S3sXY=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e"
       },
       "expected": {
         "plaintext_utf8": "Spike Folder"
@@ -224,21 +224,21 @@
     {
       "name": "item_key_unwrap_argon2id",
       "inputs": {
-        "cipherstring": "2.T05EjS7QW9Bm1P22gOWFgQ==|z6Nr4YK9MuGHxDpQM8I+CjiPjx3MbJ3k0dxEVAz3wYAK64E0UiHr/YL0hO5N+kjt92WnNjfM0v+LbL4TGuCr5TdANgsNNdbFLWJ2QuzIGlw=|iwdiieg+w8Itf7PZYPExF60FatRq0m360oebtenC2v0=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+        "cipherstring": "2.0wzO8TdD1E00l+2hnBNQKw==|gJ4okpRDvBXTjPO0u9ccq/6jHc50MFqI3tstbSpEiAyexY+xY0/kZ1PHfFEGaYGWoKIsIh8Pa56ytNsJDxIkh83n37N3ahkq2tx0dFqgziw=|TKKrNdxgLO2CddjQgB0Q+NEvoGY2MbbOnYuGQDAIQUs=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e"
       },
       "expected": {
-        "item_encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "item_mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "item_encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "item_mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       }
     },
     {
       "name": "field_decrypt_item_key_name_argon2id",
       "inputs": {
-        "cipherstring": "2.jRjfcDHS3w0e3g4KVNzWgA==|q9TokEx0UdL6J3OqK5+gXA==|O+7MbF7MuiXp7YzlLoSafIgHLV25rQ+FKsL32Act9P4=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.eUnz5N8rrVpN6slNdyT6zg==|cUw4X01pl+ZrMaYKhIANiQ==|h/zYiU0YipGlPd9MBNAq0bUYpTJA13Xd3JtHRVYq7mE=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "plaintext_utf8": "arg Alpha Site"
@@ -247,9 +247,9 @@
     {
       "name": "field_decrypt_item_key_username_argon2id",
       "inputs": {
-        "cipherstring": "2.IISwTAB6WDby0yA0SMT4lQ==|4fuWszLGL6Q4wBJNjHgP/Y+qfrlnAzMuA9Kp/kEw/HM=|gWE2iYNzoBS2O99tUpotWVd50vYe60VkueZkcfr/vhU=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.kAW+1itdGM6eFBBlrV6Ikg==|E6EpwpwXmx/lxhr6YoSA1YGHyOOVL/Xm30fFf8B5baY=|Tz68UOJnajbllaUd5a/WiEUzZ6wsLKYBMQak3+cHgN8=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "plaintext_utf8": "alpha-arg@example.invalid"
@@ -258,9 +258,9 @@
     {
       "name": "field_decrypt_item_key_password_argon2id",
       "inputs": {
-        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|TkhzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "plaintext_utf8": "alpha-arg-S3cret!pw"
@@ -269,9 +269,9 @@
     {
       "name": "field_decrypt_item_key_totp_secret_argon2id",
       "inputs": {
-        "cipherstring": "2.PF/cYzdfeeajRAUklwLnSw==|AxNhUp10YmM60FB5CCedJknJ7pfhBUDOpiuyLQwcehg=|HMqX3jZTIorhzA7rPXR62O3Klv4Gyhky+kNL6q8qqjA=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.akpirmvJzwdfGgxew2rzbg==|WdfyF9G2kaibSyDmOkxOEl/f08PYVhBeldfVAk2keMY=|E0wghj3Qz8kNKZWbKnt3C/i6jydB1Gh/fgvMm39jLdo=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "plaintext_utf8": "GEZDGNBVGY3TQOJQ"
@@ -280,9 +280,9 @@
     {
       "name": "field_decrypt_item_key_uri_argon2id",
       "inputs": {
-        "cipherstring": "2.cbrpms8FJgyltzqeCDkxBw==|Lcd9Uu61v3nDprqxF1uhArzDS2o7FSb32LHbT+IH2yvy3YiuZxAD+FNRZyJArsky|qgjLRKxeAzO/W+hAHFpf65N6iss52LUkM1H6JanffK4=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.zZC6vnMAzScjW/+5QjoaIg==|p2mWRYwCPyQ4Se4H9uKc3nM1/wqUnXBTT31bp0vWeQP6KVcRkcC0XCTvXgC//5NF|hUv//7K7HTAj6g56mk/Q6r2yFI6z1q1TjfvfSNr7j4Y=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "plaintext_utf8": "https://alpha-arg.example.invalid/login"
@@ -291,9 +291,9 @@
     {
       "name": "field_decrypt_item_key_notes_argon2id",
       "inputs": {
-        "cipherstring": "2.CJhCX5MkXT6lJiA1HGpHyA==|NmgRu01hwEQ+peX9hX6BVwOcMMHV1tAODzGvEfc5niMGS49BJkW0cnlZAhYfwo3T|9Qv8ktFk3WSwMERQBLSjauPo0OOOqXZHWWWhdbBJkxk=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.w0gl0ujc5uag0uzJS7WqSQ==|vXfLzKM3eYZGD5eeTK7tH8Z3GDq7A8XN1Hr4wU+Zp0dOBaN5v7isgcclTz9flbRF|yjxy14s80gMCioNtTNhIuy1zb9qaObKI2WO6O4XFsng=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "plaintext_utf8": "Notes for alpha arg item. Line two."
@@ -302,9 +302,9 @@
     {
       "name": "item_field_under_user_key_rejected_argon2id",
       "inputs": {
-        "cipherstring": "2.jRjfcDHS3w0e3g4KVNzWgA==|q9TokEx0UdL6J3OqK5+gXA==|O+7MbF7MuiXp7YzlLoSafIgHLV25rQ+FKsL32Act9P4=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2"
+        "cipherstring": "2.eUnz5N8rrVpN6slNdyT6zg==|cUw4X01pl+ZrMaYKhIANiQ==|h/zYiU0YipGlPd9MBNAq0bUYpTJA13Xd3JtHRVYq7mE=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e"
       },
       "expected": {
         "rejected": true,
@@ -314,9 +314,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_empty_pbkdf2",
       "inputs": {
-        "cipherstring": "2.EBESExQVFhcYGRobHB0eHw==|gBGT7DO0pbcs2JKuccNFYw==|a5b5AKuiDlouNZDYeBcFljErmcAzroWSIv/rL0kB9CA=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5",
+        "cipherstring": "2.EBESExQVFhcYGRobHB0eHw==|+xKmX1jEnD3jn9Y0mMFCfg==|IOXfKqK+zAOHUluy+1UeZE7HvTLXTnZhto4nK0GZEjU=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1",
         "iv_hex": "101112131415161718191a1b1c1d1e1f",
         "plaintext_bytes": 0
       },
@@ -327,9 +327,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_len15_pbkdf2",
       "inputs": {
-        "cipherstring": "2.ICEiIyQlJicoKSorLC0uLw==|9eEMsaKTEF2jvYB+sw3uXA==|wVchwwIgKEqgyFUqmANB1wBl9oeb7e3WsJYumE5K3iQ=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5",
+        "cipherstring": "2.ICEiIyQlJicoKSorLC0uLw==|6BGez1LwwmOuK7aWtq2cOw==|xjINS+cVlkeVH/A+AQ5q+CCHAsLE9Iep+jfO3SJSW1A=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1",
         "iv_hex": "202122232425262728292a2b2c2d2e2f",
         "plaintext_bytes": 15
       },
@@ -340,9 +340,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_len16_pbkdf2",
       "inputs": {
-        "cipherstring": "2.MDEyMzQ1Njc4OTo7PD0+Pw==|ZGqGFOheCeVpLE/DCvMLAL6Irdf5ieZdEnFpeD6UbN8=|ABm8saGrX25y89GMEjGvz5JJpAQRrGXSz4F20loEZhc=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5",
+        "cipherstring": "2.MDEyMzQ1Njc4OTo7PD0+Pw==|Kcks8TpIpG2tigMexIRTXId/ZaGNDlgKT9Bh3opf4Mk=|hJpoKK5mUFP4ZzJhlZovGygiDxCJUgIc0rodI/RvPh4=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1",
         "iv_hex": "303132333435363738393a3b3c3d3e3f",
         "plaintext_bytes": 16
       },
@@ -353,9 +353,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_len17_pbkdf2",
       "inputs": {
-        "cipherstring": "2.QEFCQ0RFRkdISUpLTE1OTw==|Vn0jllF8CYJ8JT4s3/31zD6ss7cWZR6uPrTgkERZusg=|t5FQ3X2NSFbukIMvG14YvOqnT+Wq5ZSfGGsNM80moQc=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5",
+        "cipherstring": "2.QEFCQ0RFRkdISUpLTE1OTw==|T0SLmeq7xNgNLnkzewZ3pTRZFXwA9EU/e7CJVg6hYPU=|Ir+sq+he7QZLCcosQ1NQLxqzBcb39mEKur6ajqkrbIo=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1",
         "iv_hex": "404142434445464748494a4b4c4d4e4f",
         "plaintext_bytes": 17
       },
@@ -366,9 +366,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_utf8_pbkdf2",
       "inputs": {
-        "cipherstring": "2.UFFSU1RVVldYWVpbXF1eXw==|kW6/O0GU0BiVV4sDiYK3qrULO1czBO+teDXGiBYA6Lk=|xzF0Xpq9UKBRAxMZi+ldK46uZ7+XAyFgdqgeFXj4gMg=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5",
+        "cipherstring": "2.UFFSU1RVVldYWVpbXF1eXw==|5YBW5HGaT/bFJxVU7gihJGfsxNhGXgu3KY2TtSRSODY=|jhY3CwBk/fYI+sVv8H1QBcPcEM6hl2OIMuOU97NnOYo=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1",
         "iv_hex": "505152535455565758595a5b5c5d5e5f",
         "plaintext_bytes": 27
       },
@@ -379,9 +379,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_empty_pbkdf2",
       "inputs": {
-        "cipherstring": "2.YGFiY2RlZmdoaWprbG1ubw==|OpMBPjtX69T9JPtlDWCWlg==|OX81owSEOW9f2mWmCOUw7VUBSDkv1hnRmOq7U7b4Aho=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8",
+        "cipherstring": "2.YGFiY2RlZmdoaWprbG1ubw==|Ts4rOJGMl89q+r+c5wxlOg==|ChTEuhSa0wy5m5TuKHMwRtbVbf5mg4HHHp3vYgNGuhw=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec",
         "iv_hex": "606162636465666768696a6b6c6d6e6f",
         "plaintext_bytes": 0
       },
@@ -392,9 +392,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_len15_pbkdf2",
       "inputs": {
-        "cipherstring": "2.cHFyc3R1dnd4eXp7fH1+fw==|IhK9L9ORUwG+QncpnHVpHQ==|j5YKQQMuI1nRLqI1vqAYUTIRNsE5nhZTkJO6QsIX7do=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8",
+        "cipherstring": "2.cHFyc3R1dnd4eXp7fH1+fw==|cC79mcosrxlV2f3rcSIfWw==|yaeDYeNdd4E5Mgr1mlhSr1eTdrC/gIut0P/OZDxA5T8=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec",
         "iv_hex": "707172737475767778797a7b7c7d7e7f",
         "plaintext_bytes": 15
       },
@@ -405,9 +405,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_len16_pbkdf2",
       "inputs": {
-        "cipherstring": "2.gIGCg4SFhoeIiYqLjI2Ojw==|93KdrrMSSomy2YNfB0jDObFs9p8odE5M7HrAxGWaRdg=|1IxXC9vgkmO83RafG/ZoEEakTwZSRBUnAseZecb8+w4=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8",
+        "cipherstring": "2.gIGCg4SFhoeIiYqLjI2Ojw==|o/1n/EBkKne/b2Lju0jsX08T/X/SYnF0EXz/JFAI73A=|kgRHg5b0zvwGu3788FYBrUBMhptskJXwXE03tNea4Rs=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec",
         "iv_hex": "808182838485868788898a8b8c8d8e8f",
         "plaintext_bytes": 16
       },
@@ -418,9 +418,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_len17_pbkdf2",
       "inputs": {
-        "cipherstring": "2.kJGSk5SVlpeYmZqbnJ2enw==|k2C7dUuylvucLTJP+MvJ1EFk2gnBOV8YfpbSjmEVdY0=|mryJ8mzdkrOS10P3R1NezFx+x6TXRfG23bXzXq3ehmY=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8",
+        "cipherstring": "2.kJGSk5SVlpeYmZqbnJ2enw==|ARmEr4lyOcqvaK1DrjAc8KK6nNkbv2WT05oDICJpaqc=|ybcOcUPa6lC1MbP0tWZxhzNLnNYwhAJShzSaNrNoGrE=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec",
         "iv_hex": "909192939495969798999a9b9c9d9e9f",
         "plaintext_bytes": 17
       },
@@ -431,9 +431,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_utf8_pbkdf2",
       "inputs": {
-        "cipherstring": "2.oKGio6SlpqeoqaqrrK2urw==|JyIvWocKD/3WEioS8GvnjzktP7NNn4qUMd+/TbHdMzE=|qonEGJcq390YO6VZJu2YMaaFkAXevUOTa53/lecQzk4=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8",
+        "cipherstring": "2.oKGio6SlpqeoqaqrrK2urw==|Lw/C8yBSRwAKXzYWrYvR7ugYjE7qC76pytSWdi+836Q=|h4LONSOw6HNYjVlHSXyaIJoYRhpolCsGtIxN1VsEZ+U=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec",
         "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
         "plaintext_bytes": 27
       },
@@ -444,23 +444,23 @@
     {
       "name": "item_key_unwrap_encrypt_fixed_pbkdf2",
       "inputs": {
-        "cipherstring": "2.sLGys7S1tre4ubq7vL2+vw==|dxsDIUOmn1wJ75VJjPNrIRVdDxiHkkZeVUTd6rPQJA3PyHSX+SsNcdDqW/E0L6r4yKPkxgQLOc8ger7xuzrojkN82oxAQcgYKZCXJWmIBOo=|oSwm8SyOynZgKUsGeJr2WL0pUkfZiZmsDiVzmvSwlJo=",
-        "encryption_key_hex": "9d26ba6b1636656669d8b6fd3350c12f47f3e1c0220ea35923ed8f0e86c61743",
-        "mac_key_hex": "aff2db5dc1e111792ba5f022cf2674dce81a4f2935ef4b78c8c9fab9710442d5",
+        "cipherstring": "2.sLGys7S1tre4ubq7vL2+vw==|6mvIf68WZLvQaFbmmWUbLWmWXlXJ9j/F7xiCyCX40gQGk5bQ5qCSIiHCf/wwTyM+JkXPE/9RRtNF2fdPbcReRc/KfC9atozBn53H9T4C95A=|AE/15yyFlNHclDX/KXDyC4o3kkB/mhlTREXXMDAPHQA=",
+        "encryption_key_hex": "53562c83e3a07857f5e87a23f938a78127e31af77721ba7cd9517d4a9670a707",
+        "mac_key_hex": "12a59aa942dddeedaf7d2eb4c33de348c5cde3afc4c77ba58d6ca6667d803cf1",
         "iv_hex": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
         "plaintext_bytes": 64
       },
       "expected": {
-        "item_encryption_key_hex": "2b0a6f0fc02b00e13c435efd7304195363026c881823df178ff7617ff0c8bb1f",
-        "item_mac_key_hex": "413ced324233633e1734faf2af8fbf21e8c564c8267377cc2a69555bc597f60b"
+        "item_encryption_key_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+        "item_mac_key_hex": "e3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bc"
       }
     },
     {
       "name": "field_decrypt_user_key_encrypt_empty_argon2id",
       "inputs": {
-        "cipherstring": "2.wMHCw8TFxsfIycrLzM3Ozw==|pzaAr9u/g6e0HRaNsUfpkQ==|Jpez5sWELTFQG46ijiUOV4JphN2NZiqh24xeVjkv/uw=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2",
+        "cipherstring": "2.wMHCw8TFxsfIycrLzM3Ozw==|jy+86GVkDcMxHM7LnCeCEA==|5K9nepmKfAhhC3Aqn2Ag/67AQ33tKBbc7Y5c4wKCeuY=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e",
         "iv_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
         "plaintext_bytes": 0
       },
@@ -471,9 +471,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_len15_argon2id",
       "inputs": {
-        "cipherstring": "2.0NHS09TV1tfY2drb3N3e3w==|iLwJIYv0CGAy1omp+AZ3RA==|2d1pIVF6CGqCIoq/fFqraqWNc4Du/8B1wZ1ALFv64o8=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2",
+        "cipherstring": "2.0NHS09TV1tfY2drb3N3e3w==|eGDwrcMB72qff43h5CykBA==|VF8O6eHIkgkPKRx6zz7O1qoTNk+kSCNz/+6Lp9JUUqQ=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e",
         "iv_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
         "plaintext_bytes": 15
       },
@@ -484,9 +484,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_len16_argon2id",
       "inputs": {
-        "cipherstring": "2.4OHi4+Tl5ufo6err7O3u7w==|mjnM34Z2HrL/PX5z+wkh62bwzhDL9B2fwB7fP4zqG3I=|4nQQ99pZsJU5TikBEv2zd/XKYUUqrmlUnrkA2CCoaWI=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2",
+        "cipherstring": "2.4OHi4+Tl5ufo6err7O3u7w==|9DIWdCG1bdzmdA7jaEZv8AlHMsMS/x+XwZcikwEEHJg=|jHnSGao1KqwDtP75Qs25nfTiiM8FeuO9zP7FF/M0EB8=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e",
         "iv_hex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeef",
         "plaintext_bytes": 16
       },
@@ -497,9 +497,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_len17_argon2id",
       "inputs": {
-        "cipherstring": "2.8PHy8/T19vf4+fr7/P3+/w==|0hItiAZWJ1Xdi1A7GpZb94yY8fsEVXLewymdfaGO2TM=|B92d/9i8bWsjJBqpidsytHdl3E5M3TjDSwB0fD8CrDE=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2",
+        "cipherstring": "2.8PHy8/T19vf4+fr7/P3+/w==|//lxS/SV5kZ+XTVXkgw4NHT9xtiTowMJzWzakvrn0Ec=|XJ1EfpGDB0WXcVR+B/wROT9XvTu6OakHmfg/bpPMPDA=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e",
         "iv_hex": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
         "plaintext_bytes": 17
       },
@@ -510,9 +510,9 @@
     {
       "name": "field_decrypt_user_key_encrypt_utf8_argon2id",
       "inputs": {
-        "cipherstring": "2.AAECAwQFBgcICQoLDA0ODw==|lRHKrI+H0l4lz1RiJEkEpZ+YZW08Xdea5Gkn7+jXa/c=|N+Pdwy55DNJTbCfy7S+FZ0kL52quVLmePnuE0uyRtLc=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2",
+        "cipherstring": "2.AAECAwQFBgcICQoLDA0ODw==|WuABZP1aS8Q21bmZDXyumqGTSsNvfClvHhBHfmZEQyg=|J5c2l0lOWBKjiOIjfYMHGs8xnfWMG5TkPMVYP2rShw4=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e",
         "iv_hex": "000102030405060708090a0b0c0d0e0f",
         "plaintext_bytes": 27
       },
@@ -523,9 +523,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_empty_argon2id",
       "inputs": {
-        "cipherstring": "2.EBESExQVFhcYGRobHB0eHw==|sZ1tVX4sdsz0OGbZKOt0TQ==|wZv2E+x5cGSw9ZHv+76EzzRpmoSDD4ulMaOxJrG9jC4=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e",
+        "cipherstring": "2.EBESExQVFhcYGRobHB0eHw==|7R22TJo3WPvRSTtwU5WiDg==|RH/og9XbsCVjPmE4xn5G2ktBTkf1e0rcUmqytSyP6y8=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407",
         "iv_hex": "101112131415161718191a1b1c1d1e1f",
         "plaintext_bytes": 0
       },
@@ -536,9 +536,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_len15_argon2id",
       "inputs": {
-        "cipherstring": "2.ICEiIyQlJicoKSorLC0uLw==|FgdFv2RY4F3yFpKHehRhMg==|6rrjVOLBD7wKL+FSupANfGM5IWTXuhUqvDq/U6kWjFc=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e",
+        "cipherstring": "2.ICEiIyQlJicoKSorLC0uLw==|1au+dIMKPMQFwkCtj/cbYg==|6DD1lJCE+qMbOjOE6ISmOio1Blaj0L16aTR24Mvnars=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407",
         "iv_hex": "202122232425262728292a2b2c2d2e2f",
         "plaintext_bytes": 15
       },
@@ -549,9 +549,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_len16_argon2id",
       "inputs": {
-        "cipherstring": "2.MDEyMzQ1Njc4OTo7PD0+Pw==|TzQzmnT0rFgWnWQVKA49sjcWi1UKxk/uj2pn4JYk0ks=|n3fIyqclw8RhBHTshSN3lu84xDfQfa4VdXnNeLKZ4Uc=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e",
+        "cipherstring": "2.MDEyMzQ1Njc4OTo7PD0+Pw==|cF+DkD7qNH0Rai6NrWiCC+Gdl5uHTNCgYbXgoRKzPOI=|kjnWJWVCkaPqF3Oc8oWRNuDsTLZqK5NH2bp4EEbN8fY=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407",
         "iv_hex": "303132333435363738393a3b3c3d3e3f",
         "plaintext_bytes": 16
       },
@@ -562,9 +562,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_len17_argon2id",
       "inputs": {
-        "cipherstring": "2.QEFCQ0RFRkdISUpLTE1OTw==|T+cCOiNB4TyASnC1JyW0CrYCQSZ2hn+VgankvfWPYTI=|3smNBBec2J1zMULwwY7NsSE9xb9NAfeGFYCMTiIbxxI=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e",
+        "cipherstring": "2.QEFCQ0RFRkdISUpLTE1OTw==|Dbj5rFlk48YpYW4PJDI4FO1q59/MmCp33JO7DwhsLuU=|7HAElvyyAKLR1NuvEdIBFP+8mCdVTykVspQMN8DV1bs=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407",
         "iv_hex": "404142434445464748494a4b4c4d4e4f",
         "plaintext_bytes": 17
       },
@@ -575,9 +575,9 @@
     {
       "name": "field_decrypt_item_key_encrypt_utf8_argon2id",
       "inputs": {
-        "cipherstring": "2.UFFSU1RVVldYWVpbXF1eXw==|7CxnokM08Y8OQ+sB++cgCcd2vyAa6uSEjibGJ5hC8Eo=|+skuu6/3SMXcQWLoIQWyakXB77WX+3sxSZMb/TY4lOY=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e",
+        "cipherstring": "2.UFFSU1RVVldYWVpbXF1eXw==|qQhcPMvAyTqZLnoGJUuDCpjRqGpXTLxao2DifZxveak=|nrgH13PAxjjeHUjN5sDUrF8jj9KsO3+kPuWGKNgk1bY=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407",
         "iv_hex": "505152535455565758595a5b5c5d5e5f",
         "plaintext_bytes": 27
       },
@@ -588,21 +588,21 @@
     {
       "name": "item_key_unwrap_encrypt_fixed_argon2id",
       "inputs": {
-        "cipherstring": "2.YGFiY2RlZmdoaWprbG1ubw==|E0/OKHcTctxaTlW+FsLsELYQ+PP0XUU8ij6rQ2D6Jpgz3KXk/hapgUrjWM5Y5g6MkS9LuHmNUyQHq/DNHD14IX1uVgJr0HmcbK5svFLwFsQ=|vz88cLf5/JZjGLnNipXUfFe4rfvnE8p04S8e0Bb/Nhg=",
-        "encryption_key_hex": "25bf01fb1009284cb5aa151124c8196dbe045d786c5873088fc7b4beb4e088e9",
-        "mac_key_hex": "11e98dbc698be48da97dde284aedfe3a277cc38fb0e916b5f9aecbc4b4ac46e2",
+        "cipherstring": "2.YGFiY2RlZmdoaWprbG1ubw==|PurBkzDAP6dOZFWQa0l8v/V+vDGO9orB5s8zFfgU7mnW2YB/fD+COBYKjxuxAXkklq33rDa5q/la3Zc3FRTjqd8NkRs0hetzpu9aamEC7X4=|QZyQpkWvBJWUl/UWCwyNEkUg4Rb5psMDdWJ75pTCT/k=",
+        "encryption_key_hex": "15d97a02a442a77ea523939bdf062f7733fbefd25e5f764e82630617ff8df9ac",
+        "mac_key_hex": "fbf376aa28404f1509bb19811805e83f2de3fe74afbf585b972d704ead5e128e",
         "iv_hex": "606162636465666768696a6b6c6d6e6f",
         "plaintext_bytes": 64
       },
       "expected": {
-        "item_encryption_key_hex": "6864298d1242d50e791d25cb13cb321739b0b989faaa0eedca0edb21e3800c8c",
-        "item_mac_key_hex": "9461d0d2f691f1cd8cf20846c84b76b034b4fe0abac8ba46b6d5a419e16d545d"
+        "item_encryption_key_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc",
+        "item_mac_key_hex": "e3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bc"
       }
     },
     {
       "name": "negative_user_key_pbkdf2_mac_byte_flipped",
       "inputs": {
-        "cipherstring": "2.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PA6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "cipherstring": "2.0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5/J5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -614,7 +614,7 @@
     {
       "name": "negative_user_key_pbkdf2_ciphertext_byte_flipped",
       "inputs": {
-        "cipherstring": "2.xjAdJDfYvAyVWBs2DnynFQ==|gFJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "cipherstring": "2.0AVI/bW5+EJmjGI+/y+81g==|A/f3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5vJ5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -626,7 +626,7 @@
     {
       "name": "negative_user_key_pbkdf2_iv_byte_flipped",
       "inputs": {
-        "cipherstring": "2.xzAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "cipherstring": "2.0QVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5vJ5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -638,7 +638,7 @@
     {
       "name": "negative_user_key_pbkdf2_unauthenticated_type_0",
       "inputs": {
-        "cipherstring": "0.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=",
+        "cipherstring": "0.0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -650,7 +650,7 @@
     {
       "name": "negative_user_key_pbkdf2_removed_type_1",
       "inputs": {
-        "cipherstring": "1.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "cipherstring": "1.0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5vJ5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -662,7 +662,7 @@
     {
       "name": "negative_user_key_pbkdf2_rsa_type_4",
       "inputs": {
-        "cipherstring": "4.gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=",
+        "cipherstring": "4.Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -674,7 +674,7 @@
     {
       "name": "negative_user_key_pbkdf2_unknown_type_99",
       "inputs": {
-        "cipherstring": "99.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "cipherstring": "99.0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5vJ5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -698,7 +698,7 @@
     {
       "name": "negative_user_key_pbkdf2_malformed_missing_part",
       "inputs": {
-        "cipherstring": "2.xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=",
+        "cipherstring": "2.0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -710,7 +710,7 @@
     {
       "name": "negative_user_key_pbkdf2_malformed_no_type",
       "inputs": {
-        "cipherstring": "xjAdJDfYvAyVWBs2DnynFQ==|gVJqpmV8PPhivjRF9pzT5DIx1CApNt8jSdF/faADu0Ym6aoGmzm3gjatv+v0WkoZB7pKISbFHfGXI76SZhCJIhcIkBTa05Haeq1oZltGj4s=|PQ6DD4rGb1Q+n8yPgOkVLe+Z74WGJcymUs2e7iApfdE=",
+        "cipherstring": "0AVI/bW5+EJmjGI+/y+81g==|Avf3SX6zZfEiXEBLQ8zPxP/6n6JfJ5vsOrgwzVmlKed7Ywub4vLXdxWBxP9tdtF6wOXrsuNNvX8nAtv5n2sLggZrv1OSy9Od13t5sIWhPZU=|5vJ5zpCbLzClndbCauOm0v2880JIoSvWl3cjKg+6WNY=",
         "encryption_key_hex": "7ba30caa38d1e4f9d9e418a5562b63e00f550a9fd88ca92307388d6850de2489",
         "mac_key_hex": "81eac1d852c0a8191033c99a20db8218180cd7e0735b0795f7783cc4acda3c6b"
       },
@@ -722,9 +722,9 @@
     {
       "name": "negative_item_field_pbkdf2_mac_byte_flipped",
       "inputs": {
-        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ET2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|naI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -734,9 +734,9 @@
     {
       "name": "negative_item_field_pbkdf2_ciphertext_byte_flipped",
       "inputs": {
-        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VZqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.bgI3ktQ6F6YM3bftYZrfTA==|hYrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|nKI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -746,9 +746,9 @@
     {
       "name": "negative_item_field_pbkdf2_iv_byte_flipped",
       "inputs": {
-        "cipherstring": "2.XL48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.bwI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|nKI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -758,9 +758,9 @@
     {
       "name": "negative_item_field_pbkdf2_unauthenticated_type_0",
       "inputs": {
-        "cipherstring": "0.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "0.bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -770,9 +770,9 @@
     {
       "name": "negative_item_field_pbkdf2_removed_type_1",
       "inputs": {
-        "cipherstring": "1.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "1.bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|nKI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -782,9 +782,9 @@
     {
       "name": "negative_item_field_pbkdf2_rsa_type_4",
       "inputs": {
-        "cipherstring": "4.VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "4.hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -794,9 +794,9 @@
     {
       "name": "negative_item_field_pbkdf2_unknown_type_99",
       "inputs": {
-        "cipherstring": "99.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "99.bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|nKI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -807,8 +807,8 @@
       "name": "negative_item_field_pbkdf2_malformed_not_base64",
       "inputs": {
         "cipherstring": "2.%%%|%%%|%%%",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -818,9 +818,9 @@
     {
       "name": "negative_item_field_pbkdf2_malformed_missing_part",
       "inputs": {
-        "cipherstring": "2.Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "2.bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -830,9 +830,9 @@
     {
       "name": "negative_item_field_pbkdf2_malformed_no_type",
       "inputs": {
-        "cipherstring": "Xb48vxt5VTrq/uDHPMp4rw==|VJqbS/NtZAPPEsqHPA1BgUBdElWg1VZOJC0RsoZxYCw=|ED2iCMvKuYlZWz4kT9UwNhx0NU34xW1uVWUbbKFtlI0=",
-        "encryption_key_hex": "8bbf3e82544193cba212465a6dd651a934dbf914f3d88be8f55de0094ab9e3e7",
-        "mac_key_hex": "d7372c11a5a88e67a5a6a0b0005b4a327e9bdbd380c7777d742738a7a02270b8"
+        "cipherstring": "bgI3ktQ6F6YM3bftYZrfTA==|hIrrCqaDs552bGjftfMKEBj++VK1T8bgodfWStRflF8=|nKI0l+582h1NtL+RQTh06WRQs6qQgW3EBbi+nok1n8Q=",
+        "encryption_key_hex": "093cb22e3ac43b3b43ad975f5ba8bfc57a0953c53296b276590e7100e37cfc22",
+        "mac_key_hex": "9abee767c499683fb6030363bbdb48c606a0875447ad9420ac6cbf1ee0f276ec"
       },
       "expected": {
         "rejected": true,
@@ -842,7 +842,7 @@
     {
       "name": "negative_user_key_argon2id_mac_byte_flipped",
       "inputs": {
-        "cipherstring": "2.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|rkUjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "cipherstring": "2.UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|m8u32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -854,7 +854,7 @@
     {
       "name": "negative_user_key_argon2id_ciphertext_byte_flipped",
       "inputs": {
-        "cipherstring": "2.ojEAm+1bZLIe16eYcBgj7A==|OMz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "cipherstring": "2.UmzeoX32Zux7oLuwp6juUw==|+Itn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|msu32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -866,7 +866,7 @@
     {
       "name": "negative_user_key_argon2id_iv_byte_flipped",
       "inputs": {
-        "cipherstring": "2.ozEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "cipherstring": "2.U2zeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|msu32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -878,7 +878,7 @@
     {
       "name": "negative_user_key_argon2id_unauthenticated_type_0",
       "inputs": {
-        "cipherstring": "0.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=",
+        "cipherstring": "0.UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -890,7 +890,7 @@
     {
       "name": "negative_user_key_argon2id_removed_type_1",
       "inputs": {
-        "cipherstring": "1.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "cipherstring": "1.UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|msu32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -902,7 +902,7 @@
     {
       "name": "negative_user_key_argon2id_rsa_type_4",
       "inputs": {
-        "cipherstring": "4.Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=",
+        "cipherstring": "4.+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -914,7 +914,7 @@
     {
       "name": "negative_user_key_argon2id_unknown_type_99",
       "inputs": {
-        "cipherstring": "99.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "cipherstring": "99.UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|msu32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -938,7 +938,7 @@
     {
       "name": "negative_user_key_argon2id_malformed_missing_part",
       "inputs": {
-        "cipherstring": "2.ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=",
+        "cipherstring": "2.UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -950,7 +950,7 @@
     {
       "name": "negative_user_key_argon2id_malformed_no_type",
       "inputs": {
-        "cipherstring": "ojEAm+1bZLIe16eYcBgj7A==|Ocz0wItulFcehkwKSOsqVhVgVjjozjnLisi1/kPMdiotuLftSpbBUc8mpZosI5rsl03fvXYdzmdr5eJspW+twmuUz7nk/pDr9ckUBghEYf4=|r0UjQJ2vUedG6mRM52AvfTbNe33VPUw59byR02qlWNE=",
+        "cipherstring": "UmzeoX32Zux7oLuwp6juUw==|+Ytn0E2O5c0rJYRbaJeH+/+7p8JbW/vcKSFIz5Bwm0AQQayXMp9mTUV2/O43GQYg8jjkzRDuXpOr54WeY4o3Oj1f/13UajFZ0anVVD2gcds=|msu32k1rF527rv/eO8SK8tzv85yHFjSti8KKJrzHINQ=",
         "encryption_key_hex": "b81afaf6ec19657760123c8ef6326f865125f4e59e1826e00100117e23766af3",
         "mac_key_hex": "2263c96652f433d4a7e481268372b3e9b26776202681bf4726cc5382dd81af20"
       },
@@ -962,9 +962,9 @@
     {
       "name": "negative_item_field_argon2id_mac_byte_flipped",
       "inputs": {
-        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wj8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|T0hzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -974,9 +974,9 @@
     {
       "name": "negative_item_field_argon2id_ciphertext_byte_flipped",
       "inputs": {
-        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xGPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.r8SAmmw4zXBjBPUZJuqw1A==|hLaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|TkhzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -986,9 +986,9 @@
     {
       "name": "negative_item_field_argon2id_iv_byte_flipped",
       "inputs": {
-        "cipherstring": "2.y/cZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.rsSAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|TkhzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -998,9 +998,9 @@
     {
       "name": "negative_item_field_argon2id_unauthenticated_type_0",
       "inputs": {
-        "cipherstring": "0.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "0.r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -1010,9 +1010,9 @@
     {
       "name": "negative_item_field_argon2id_removed_type_1",
       "inputs": {
-        "cipherstring": "1.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "1.r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|TkhzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -1022,9 +1022,9 @@
     {
       "name": "negative_item_field_argon2id_rsa_type_4",
       "inputs": {
-        "cipherstring": "4.xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "4.hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -1034,9 +1034,9 @@
     {
       "name": "negative_item_field_argon2id_unknown_type_99",
       "inputs": {
-        "cipherstring": "99.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "99.r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|TkhzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -1047,8 +1047,8 @@
       "name": "negative_item_field_argon2id_malformed_not_base64",
       "inputs": {
         "cipherstring": "2.%%%|%%%|%%%",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -1058,9 +1058,9 @@
     {
       "name": "negative_item_field_argon2id_malformed_missing_part",
       "inputs": {
-        "cipherstring": "2.yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "2.r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,
@@ -1070,9 +1070,9 @@
     {
       "name": "negative_item_field_argon2id_malformed_no_type",
       "inputs": {
-        "cipherstring": "yvcZKPvRxfZz+XBnmqtPog==|xWPM8AUoddA2S55/3Q7LJ4DSpyQkYxeNdFwApfHa3Cs=|Wz8qvDPm0tna5jCBfOHXPBydkwM/Rq6W5zc9QnTxEXE=",
-        "encryption_key_hex": "cef0e3e5170cdb402548636a436352a0ed44ee483c1e1ffaa05d3f062de8a3e0",
-        "mac_key_hex": "4c90a1ee089f85dcfec8f6908a7c8d4baddd117914e75aba3be6c937a82d7a7e"
+        "cipherstring": "r8SAmmw4zXBjBPUZJuqw1A==|hbaHJ5hzLURDnLxzfMJb9EhklXf+uDWiG73qAiXWPFk=|TkhzlbzpQ4mocpZeQYv7HSaguR+mzcLJdI8zMSHJIpk=",
+        "encryption_key_hex": "0762d6d89568347bc9b21c4930877ea4fb3d2369da6ab0e1730bc8b54f758385",
+        "mac_key_hex": "c67741c5ae685c2608ffd6d89ba89ed41176839f3183063d67740325ff3dd407"
       },
       "expected": {
         "rejected": true,

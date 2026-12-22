@@ -282,7 +282,7 @@ fn the_hex_helper_decodes() {
 /// The cipherstring of `BAD_PADDING_UNDER_PBKDF2_USER_KEY` in
 /// `crates/keyring/app/tests/support/mod.rs`, used there to make an item key fail with an invalid
 /// padding.
-const BAD_PADDING_UNDER_PBKDF2_USER_KEY: &str = "2.wMHCw8TFxsfIycrLzM3Ozw==|K8C8K+18bzFpmZKuM7Vtiw==|dKCC5bQ2IH8TII3TnSnOd6zybcZPtm5fgd52s8UWT4s=";
+const BAD_PADDING_UNDER_PBKDF2_USER_KEY: &str = "2.wMHCw8TFxsfIycrLzM3Ozw==|0zIRE6CaNFi6MiZw1U/O9g==|z4ljAnaxXzuoBJqdeiZT137ayZyS+gUCaQLQzkCvLaI=";
 
 #[test]
 fn a_valid_mac_with_an_invalid_pkcs7_block_under_the_vector_user_key() {
