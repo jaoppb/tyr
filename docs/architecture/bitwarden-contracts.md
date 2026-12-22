@@ -289,7 +289,7 @@ request content.
 | prelogin | `200` with another integer `kdf` | unknown KDF: passed to the agent as such, which answers `unsupported` |
 | password grant | `200` with string `access_token`, `refresh_token` and a `Key` that parses as a type 2 cipherstring | signed in |
 | password grant | `400` whose body has a `TwoFactorProviders` array | second factor required; it holds `"0"` (or the number 0): TOTP; otherwise `unsupported_two_factor` |
-| password grant without a code | any other `400` | `wrong_password` (known gap: this includes `invalid_client_version` and `version_header_missing`, so a server that raises its floor reads as a wrong password until a follow-up gives them their own code) |
+| password grant without a code | any other `400` | `wrong_password` (known gap: this includes `invalid_client_version` and `version_header_missing`, so a server that raises its floor reads as a wrong password until #163 gives them their own code) |
 | password grant with a code | any other `400`, or "second factor required" again | `wrong_totp_code` |
 | refresh | `200` with string `access_token` and `refresh_token` | refreshed |
 | refresh | any `400` | session expired |
