@@ -11,12 +11,15 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 afford to lose. What is protected and what is not yet is in the **Security status** section of
 each release and in [the threat model](docs/architecture/threat-model.md).
 
-Version 0.2.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+Version 0.3.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
 logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
 items (list, get, the item's TOTP code) and folders, selecting an item by ID, name or URL
-(`--uri`). It can ask for the master password through pinentry, reads a user-edited
-configuration file (`tyr config`) and colours human output. Nothing is ever written to the
-vault.
+(`--uri`). It creates, edits, trashes, restores and purges login items, creates, renames and
+deletes folders, and generates passwords and passphrases. It can ask for the master password
+through pinentry, reads a user-edited configuration file (`tyr config`) and colours human output.
+
+Writes are specified and tested on Vaultwarden 1.38.0 only, and reach personal login items and
+folders: organization items, other item types and attachments are never changed.
 
 bitwarden.com is not supported yet: it refuses the version `tyr` reports and its new accounts
 use an encryption `tyr` cannot read. See section 20 of
@@ -65,7 +68,8 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
-Upgrading from 0.1.0: run `tyr vault sync` once; the cache of 0.1.0 reads as not synced (exit 14).
+Upgrading from 0.2.0 or older: restart `tyr-agent`, then run `tyr vault sync` once; the older
+cache reads as not synced (exit 14). See [the changelog](CHANGELOG.md) for the way back.
 
 To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
 plugin can unlock), name a pinentry program by its absolute path:
@@ -76,6 +80,34 @@ tyr config set pinentry.program /usr/bin/pinentry-gnome3
 
 `PATH` is not searched, and the program must be owned by you or root and not be writable by
 others. See [the pinentry protocol](docs/architecture/pinentry-protocol.md).
+
+## Changing the vault
+
+A write needs the server: there is no offline or queued write.
+
+```sh
+tyr item create --name <name> --username <user> --uri https://example.com --generate
+tyr item edit <item> --set-username <user> --password   # asks for the new password
+tyr item delete <item>                                 # to the trash
+tyr item list --trash
+tyr item restore <id>
+tyr item delete <id> --permanent                       # for good, no confirmation
+
+tyr folder create <name>
+tyr folder rename <folder> <new-name>
+tyr folder delete <folder>                             # its items stay, without a folder
+```
+
+Passwords, TOTP secrets and notes are never arguments: they come from a prompt
+(`--password`, `--totp`, `--notes`), from stdin (`--password-stdin`, `--totp-stdin`,
+`--notes-stdin`, or a whole `--stdin-json` document), or from `--generate`.
+
+The generator needs no account and no agent:
+
+```sh
+tyr password generate --length 32
+tyr password generate --passphrase --words 6
+```
 
 ## Picking among matches
 

@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security status
+
+`tyr` is pre-1.0 and has had no security audit. The threat model is
+[docs/architecture/threat-model.md](docs/architecture/threat-model.md).
+
+Protections not delivered yet (`TM-REL-3`):
+
+- `TM-DISK-8`: OS keyring for the refresh token (best-effort, Linux and macOS). The refresh token
+  stays in a state file only the user can read.
+- `TM-SSH-1` to `TM-SSH-4`: SSH agent constraints (mandatory, Linux and macOS), due in `v0.5.0`.
+  There is no SSH agent yet.
+
+Protections absent or best-effort per platform (`TM-MEM-13`):
+
+| Protection | Linux | macOS |
+| :-- | :-- | :-- |
+| `TM-MEM-9` `mlock` on key pages | best-effort: can fail under `RLIMIT_MEMLOCK` | best-effort: can fail under `RLIMIT_MEMLOCK` |
+| `TM-MEM-10` `MADV_DONTDUMP` on key pages | best-effort: `madvise` can fail | absent: macOS has no `MADV_DONTDUMP` |
+
+Other platforms are not supported: they do not build. The `info` line `tyr-agent` logs at start
+states the outcome of `TM-MEM-9` and `TM-MEM-10` on the running system.
+
+### Upgrading from 0.2.0
+
+Stop a running `tyr-agent` and start the new one, then run `tyr vault sync` once: the cache of
+`v0.2.x` reads as not synced (exit 14) until then.
+
+To go back to `v0.2.x`, which cannot read the new cache, run `tyr vault sync` with the older
+binary, or `tyr auth logout` and log in again.
+
 ### Added
 
 - Opt-in picker and fuzzy matching for `tyr item get` and `tyr item totp`. With `cli.picker = true`
@@ -40,21 +70,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The agent serves `encrypt`: it encrypts a batch of values to type 2 cipherstrings with a fresh IV
   each, makes a new item key when asked and returns it only wrapped under the user key, and
   checks a value marked as a TOTP secret first. It announces the `encrypt` capability in `hello`;
-  the protocol version stays `1`. No command uses it yet.
+  the protocol version stays `1`.
 - `tyr item list --trash` lists the trashed personal login items (same columns and `--json`
   document as `item list`; `--folder`, `--name` and `--uri` combine with it). No other read
   command ever selects a trashed item.
 - `tyr vault sync` warns, with the count only, when the server stores items in a format `tyr`
-  cannot read yet (one encrypted blob, as Vaultwarden 1.38.0 can); they are kept and left out of
-  every read command.
-- `tyr vault sync`, `tyr auth login`, `tyr auth logout` and every unlock (`tyr vault unlock`, and
-  the unlock a read command does on a locked vault) take one exclusive state lock (the `lock` file
-  of the state directory), so that two of them cannot undo each other: a logout cannot be undone
-  by a sync or an unlock that was waiting, and a second login cannot overwrite the first. A command
-  waits at most 45 seconds in silence, then fails with the new code `state_busy`, exit `18`,
-  having changed nothing, and can be run again unchanged. An unlock whose prompt spanned a logout
-  and a login to another account is `not_logged_in` and gives the agent nothing. Readers and
-  `tyr vault lock` never take the lock.
+  cannot read yet (an encrypted blob it cannot open); they are kept and left out of every read
+  command.
+- `tyr vault sync`, `tyr auth login`, `tyr auth logout`, every write to the vault and every unlock
+  (`tyr vault unlock`, and the unlock a read or write command does on a locked vault) take one
+  exclusive state lock (the `lock` file of the state directory), so that two of them cannot undo
+  each other: a logout cannot be undone by a sync or an unlock that was waiting, and a second login
+  cannot overwrite the first. A command waits at most 45 seconds in silence, then fails with the new
+  code `state_busy`, exit `18`, having changed nothing, and can be run again unchanged. An unlock
+  whose prompt spanned a logout and a login to another account is `not_logged_in` and gives the
+  agent nothing. Readers and `tyr vault lock` never take the lock.
 - `tyr folder create <NAME>` creates a folder (the first command that writes to the server). The
   agent encrypts the name, one request goes to the server, and the new folder is in `tyr folder
   list` at once, with every other cached entry unchanged. A name a cached folder already has
@@ -104,18 +134,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Sign-in works against Vaultwarden 1.38.0: the password grant now sends
+  `Bitwarden-Client-Version: 2026.10.1`, the version floor of that server (and of bitwarden.com),
+  which Vaultwarden 1.37.5 ignores. No other request carries a client header, and `tyr` sends no
+  client name.
 - A server that refuses `tyr`'s client version at sign-in (Vaultwarden 1.38.0 and its version
   floor) is no longer reported as a wrong password: `tyr auth login` fails with the new code
   `client_version_refused`, exit `1`, and says to update `tyr`.
 
 ## [0.2.0] - 2026-12-19
-
-### Fixed
-
-- Sign-in works against Vaultwarden 1.38.0: the password grant now sends
-  `Bitwarden-Client-Version: 2026.10.1`, the version floor of that server (and of bitwarden.com),
-  which Vaultwarden 1.37.5 ignores. No other request carries a client header, and `tyr` sends no
-  client name.
 
 ### Security status
 
