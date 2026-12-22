@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Opt-in picker and fuzzy matching for `tyr item get` and `tyr item totp`. With `cli.picker = true`
+  several matches open a menu on the terminal (arrows or `j`/`k`, Enter, Esc) instead of exit `9`.
+  With `cli.fuzzy_match = true` as well, a name that matches nothing exactly offers the names that
+  contain its characters in order; such a match is only used once chosen. Neither opens under
+  `--json` or `--no-prompt`, and neither reaches a write command. `config get` and `config list`
+  print the two new keys as booleans.
 - `tyr item delete <ITEM>` moves a login item to the trash, and with `--permanent` deletes it for
   good (by ID or exact name only, never a URL); `tyr item restore <ID>` moves it back. By ID
   neither needs the agent or an unlocked vault. Organization items, items that are not logins and

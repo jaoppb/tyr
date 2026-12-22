@@ -1800,6 +1800,7 @@ dependencies = [
  "anstyle",
  "clap",
  "jsonschema",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror",

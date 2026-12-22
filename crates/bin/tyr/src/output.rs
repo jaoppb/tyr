@@ -1044,12 +1044,14 @@ mod tests {
     }
 }
 
-/// A configuration value as the documents carry it: a string, or an array of strings.
+/// A configuration value as the documents carry it: a string, a boolean or an array of strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ConfigValue {
     /// A string.
     Text(String),
+    /// A boolean.
+    Bool(bool),
     /// An array of strings.
     List(Vec<String>),
 }
@@ -1058,6 +1060,7 @@ impl ConfigValue {
     fn new(value: &tyr_config::Value) -> Self {
         match value {
             tyr_config::Value::Text(text) => Self::Text(text.clone()),
+            tyr_config::Value::Bool(value) => Self::Bool(*value),
             tyr_config::Value::List(items) => Self::List(items.clone()),
         }
     }
@@ -1066,6 +1069,7 @@ impl ConfigValue {
     fn human(&self) -> String {
         match self {
             Self::Text(text) => printable(text),
+            Self::Bool(value) => value.to_string(),
             Self::List(items) => items
                 .iter()
                 .map(|item| printable(item))

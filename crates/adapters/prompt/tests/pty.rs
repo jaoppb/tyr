@@ -292,3 +292,99 @@ fn a_terminal_that_cannot_be_opened_has_no_item_secret() {
         ItemSecretError::Unavailable
     );
 }
+
+/// Open the picker on `rows`, type `keys` once it is up, and return the answer with everything
+/// drawn.
+fn picked(rows: &[&str], keys: &[u8]) -> (Result<usize, PromptError>, String) {
+    let mut pty = Pty::new();
+    let terminal = pty.terminal();
+    let rows: Vec<String> = rows.iter().map(|&row| row.to_owned()).collect();
+    let handle = thread::spawn(move || terminal.pick(&rows));
+    pty.wait_for(|settings| !settings.local_modes.contains(LocalModes::ICANON));
+    pty.send(keys);
+    let mut screen = Vec::new();
+    let start = Instant::now();
+    while !handle.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no answer");
+        screen.extend(pty.output());
+        thread::sleep(Duration::from_millis(5));
+    }
+    let answer = handle.join().unwrap();
+    screen.extend(pty.output());
+    let restored = pty.settings().local_modes;
+    assert!(restored.contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG));
+    (answer, String::from_utf8_lossy(&screen).into_owned())
+}
+
+#[test]
+fn the_picker_moves_with_the_arrows_and_j_k_and_stops_at_the_ends() {
+    let rows = ["one", "two", "three"];
+    assert_eq!(picked(&rows, b"\r").0, Ok(0));
+    assert_eq!(picked(&rows, b"\x1b[B\r").0, Ok(1));
+    assert_eq!(picked(&rows, b"jj\n").0, Ok(2));
+    assert_eq!(picked(&rows, b"jjjjk\r").0, Ok(1));
+    assert_eq!(picked(&rows, b"\x1b[B\x1b[B\x1b[A\r").0, Ok(1));
+    assert_eq!(picked(&rows, b"\x1bOBk\x1b[A\r").0, Ok(0));
+    // Other keys and longer sequences are ignored.
+    assert_eq!(picked(&rows, b"x\x1b[5~\x1a\x1b[1;5B\r").0, Ok(1));
+}
+
+#[test]
+fn esc_q_and_ctrl_c_cancel_the_picker() {
+    for keys in [b"\x1b".as_slice(), b"q", b"\x03", b"\x1c", b"j\x1b"] {
+        assert_eq!(
+            picked(&["one", "two"], keys).0,
+            Err(PromptError::Cancelled),
+            "{keys:?}"
+        );
+    }
+}
+
+#[test]
+fn the_picker_cleans_rows_scrolls_and_erases_itself() {
+    let (_, screen) = picked(&["a\x1b[31mred\nline"], b"\r");
+    assert!(screen.contains("a?[31mred?line"), "{screen:?}");
+    // Cursor hidden and no wrapping, both restored, and the menu erased before the end.
+    assert!(screen.starts_with("\x1b[?25l\x1b[?7l"));
+    assert!(
+        screen.ends_with("\x1b[2A\r\x1b[J\x1b[?7h\x1b[?25h"),
+        "{screen:?}"
+    );
+
+    let rows: Vec<String> = (1..=14).map(|n| format!("row-{n:02}")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let (answer, screen) = picked(&rows, b"\r");
+    assert_eq!(answer, Ok(0));
+    assert!(
+        screen.contains("row-10") && !screen.contains("row-11"),
+        "a window of ten rows"
+    );
+    let (answer, screen) = picked(&rows, &[b"j".repeat(13), b"\r".to_vec()].concat());
+    assert_eq!(answer, Ok(13));
+    assert!(screen.contains("> row-14") && screen.contains("[14/14]"));
+}
+
+#[test]
+fn a_long_row_is_cut_to_the_width() {
+    let long = "x".repeat(200);
+    let (_, screen) = picked(&[&long], b"\r");
+    let shown = screen.matches('x').count();
+    // A pseudo-terminal that says no size is 80 columns: the marker and one spare.
+    assert_eq!(shown, 77, "{screen:?}");
+}
+
+#[test]
+fn the_picker_ignores_what_was_typed_before_it_opened_and_needs_rows() {
+    let mut pty = Pty::new();
+    pty.send(b"\r");
+    let terminal = pty.terminal();
+    let handle = thread::spawn(move || terminal.pick(&["one".to_owned(), "two".to_owned()]));
+    pty.wait_for(|settings| !settings.local_modes.contains(LocalModes::ICANON));
+    pty.send(b"q");
+    assert_eq!(handle.join().unwrap(), Err(PromptError::Cancelled));
+    assert_eq!(pty.terminal().pick(&[]), Err(PromptError::Failed));
+    assert_eq!(
+        Terminal::at("/nonexistent/tty").pick(&["one".to_owned()]),
+        Err(PromptError::Unavailable)
+    );
+}

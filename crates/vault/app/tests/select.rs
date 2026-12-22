@@ -3,7 +3,7 @@
 mod support;
 
 use tyr_vault::ItemFilter;
-use tyr_vault::{DecryptError, SelectError, Selector, list_items, select_item};
+use tyr_vault::{DecryptError, SelectError, Selector, find_candidates, list_items, select_item};
 use tyr_vault_domain::{ItemId, VaultView};
 
 use support::{Fake, World, item_id, snapshot, uuid};
@@ -505,4 +505,85 @@ fn list_uri_keeps_the_items_with_a_matching_uri_and_combines_with_the_other_filt
     let listed = list_items(&snap, &mut fake, &filter).unwrap();
     assert_eq!(listed.items.len(), 1);
     assert_eq!(fake.uri_calls[0].2.len(), 1);
+}
+
+fn offered(snap: &VaultView, w: &World, selector: &Selector) -> (bool, Vec<String>) {
+    let mut fake = Fake::new(w);
+    let candidates = find_candidates(snap, &mut fake, selector, true).unwrap();
+    let names = candidates.summaries().map(|s| s.name.clone()).collect();
+    (candidates.fuzzy, names)
+}
+
+fn named(names: &[&str]) -> (World, VaultView) {
+    let mut w = World::default();
+    let items = names
+        .iter()
+        .zip(1..)
+        .map(|(name, n)| w.item(n, name, None, None))
+        .collect();
+    (w, snapshot(vec![], items))
+}
+
+#[test]
+fn fuzzy_ranks_prefix_then_substring_then_the_tightest_subsequence() {
+    let (w, snap) = named(&[
+        "a g-i-t", "my git", "GitHub", "g i t", "gitea", "tig", "other",
+    ]);
+    let (fuzzy, names) = offered(&snap, &w, &sel("GIT"));
+    assert!(fuzzy);
+    // Ties keep the order of `item list`; "a g-i-t" and "g i t" have the same span.
+    assert_eq!(names, ["gitea", "GitHub", "my git", "a g-i-t", "g i t"]);
+}
+
+#[test]
+fn fuzzy_takes_the_tightest_of_several_subsequences() {
+    let (w, snap) = named(&["a----b--ab-", "a-b", "a--b"]);
+    let (_, names) = offered(&snap, &w, &sel("ab"));
+    assert_eq!(names, ["a----b--ab-", "a-b", "a--b"]);
+    let (_, names) = offered(&snap, &w, &sel("a-b"));
+    assert_eq!(names, ["a-b"]);
+}
+
+#[test]
+fn an_exact_name_wins_and_empty_text_matches_nothing() {
+    let (w, snap) = named(&["git", "GitHub"]);
+    assert_eq!(
+        offered(&snap, &w, &sel("git")),
+        (false, vec!["git".to_owned()])
+    );
+    assert_eq!(offered(&snap, &w, &sel("")), (false, vec![]));
+    assert_eq!(offered(&snap, &w, &sel("zzz")), (false, vec![]));
+}
+
+#[test]
+fn a_fuzzy_match_is_never_used_unattended() {
+    let (w, snap) = named(&["GitHub", "other"]);
+    let mut fake = Fake::new(&w);
+    let candidates = find_candidates(&snap, &mut fake, &sel("ghb"), true).unwrap();
+    assert!(candidates.fuzzy);
+    assert!(matches!(
+        candidates.unattended(),
+        Err(SelectError::NoMatch { .. })
+    ));
+    assert_eq!(candidates.choose(0).unwrap().item.id.as_str(), uuid('1', 1));
+    assert!(candidates.choose(1).is_none());
+    assert!(matches!(
+        chosen(&snap, &w, &sel("ghb")),
+        Err(SelectError::NoMatch { .. })
+    ));
+}
+
+#[test]
+fn fuzzy_candidates_are_narrowed_and_offered_when_narrowing_removed_the_exact_ones() {
+    let mut w = World::default();
+    let exact = w.item(1, "git", Some("alice"), None);
+    let near = w.item(2, "GitHub", Some("bob"), None);
+    let other = w.item(3, "gitea", Some("carol"), None);
+    let snap = snapshot(vec![], vec![exact, near, other]);
+    let mut selector = sel("git");
+    selector.username = Some("BOB".into());
+    assert_eq!(
+        offered(&snap, &w, &selector),
+        (true, vec!["GitHub".to_owned()])
+    );
 }

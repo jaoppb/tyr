@@ -11,7 +11,7 @@ use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
 use crate::error::{CliError, report_color};
 use crate::folder::{folder_create, folder_delete, folder_rename};
-use crate::globals::{Colors, Globals};
+use crate::globals::{Colors, Globals, Picker};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::item_create::item_create;
 use crate::item_delete::{item_delete, item_restore};
@@ -751,6 +751,7 @@ fn load_configuration(
         globals.pinentry = crate::config::pinentry_settings(&loaded)
             .map(|settings| &*Box::leak(Box::new(settings)));
         globals.default_match = crate::config::default_match(&loaded);
+        globals.picker = crate::config::picker(&loaded);
     }
     Ok(())
 }
@@ -942,6 +943,7 @@ pub fn run_with(
         colors,
         pinentry: None,
         default_match: DefaultMatch::default(),
+        picker: Picker::Off,
     };
     let stdout_is_terminal = std::io::stdout().is_terminal();
     // Usage is checked; now the configuration (`cli-surface.md` section 13.4).

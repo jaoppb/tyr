@@ -66,7 +66,10 @@ pub fn unknown_config_key() -> CliError {
 #[must_use]
 pub fn invalid_config_value(key: tyr_config::Key) -> CliError {
     let rule = match key {
-        tyr_config::Key::CliLogLevel | tyr_config::Key::CliDefaultUriMatch => {
+        tyr_config::Key::CliLogLevel
+        | tyr_config::Key::CliDefaultUriMatch
+        | tyr_config::Key::CliFuzzyMatch
+        | tyr_config::Key::CliPicker => {
             format!("the accepted values are: {}", key.accepted().join(", "))
         }
         tyr_config::Key::PinentryProgram => "it must be an absolute path".to_owned(),

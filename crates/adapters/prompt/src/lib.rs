@@ -8,6 +8,7 @@
 //! (`TM-LEAK-5`, `TM-ACTOR-8`). No error carries what was typed.
 
 mod line;
+mod picker;
 mod pinentry;
 mod stdin;
 mod terminal;

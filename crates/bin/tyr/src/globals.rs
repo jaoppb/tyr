@@ -19,6 +19,19 @@ pub struct Globals {
     pub pinentry: Option<&'static PinentrySettings>,
     /// The rule of a URI that has none: `cli.default_uri_match`.
     pub default_match: DefaultMatch,
+    /// `cli.picker` and `cli.fuzzy_match`.
+    pub picker: Picker,
+}
+
+/// What `item get` and `item totp` may offer in the picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    /// `cli.picker` is off: no menu, and `cli.fuzzy_match` has no effect.
+    Off,
+    /// Several exact matches.
+    Exact,
+    /// Several exact matches, or fuzzy ones.
+    Fuzzy,
 }
 
 /// The pinentry program and its fixed arguments from the configuration file. Both are PRIVATE
