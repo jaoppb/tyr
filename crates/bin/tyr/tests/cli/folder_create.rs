@@ -17,8 +17,8 @@ use crate::harness::{
     tyr_stdin, vector_snapshot,
 };
 
-const NEW_ID: &str = "f0000002-4f50-4a61-8b72-93a4b5c6d7e8";
-const TYPED: &str = "Synthetic Typed Folder 7c21";
+pub const NEW_ID: &str = "f0000002-4f50-4a61-8b72-93a4b5c6d7e8";
+pub const TYPED: &str = "Synthetic Typed Folder 7c21";
 
 /// What the mock answers to `/api/sync`.
 struct Script {
@@ -26,17 +26,22 @@ struct Script {
 }
 
 /// An answer that echoes the name that was sent, as the server does.
-fn echo(request: &Request) -> Reply {
+pub fn echo(request: &Request) -> Reply {
     let name = json_of(&request.body)["name"].as_str().unwrap().to_owned();
+    // A create answers with a new ID; a rename answers with the ID of its path.
+    let id = request
+        .path
+        .strip_prefix("/api/folders/")
+        .map_or_else(|| NEW_ID.to_owned(), str::to_owned);
     Reply::json(
         200,
-        &json!({"id": NEW_ID, "name": name, "object": "folder",
+        &json!({"id": id, "name": name, "object": "folder",
                 "revisionDate": "2026-02-01T00:00:00Z"})
         .to_string(),
     )
 }
 
-enum Post {
+pub enum Post {
     Echo,
     Fixed(Reply),
     /// Echo the name, but first damage the cache file at the path set later: the cache update
@@ -44,19 +49,19 @@ enum Post {
     DamageCache(Arc<Mutex<Option<std::path::PathBuf>>>),
 }
 
-struct World {
-    agent: RealAgent,
-    home: StateHome,
-    mock: Mock,
-    account: Account,
+pub struct World {
+    pub agent: RealAgent,
+    pub home: StateHome,
+    pub mock: Mock,
+    pub account: Account,
 }
 
 impl World {
-    fn new(account: Account, posts: Vec<Post>) -> Self {
+    pub fn new(account: Account, posts: Vec<Post>) -> Self {
         Self::build(account, posts, None, true, true)
     }
 
-    fn build(
+    pub fn build(
         account: Account,
         posts: Vec<Post>,
         sync: Option<Reply>,
@@ -90,7 +95,7 @@ impl World {
                     .to_string(),
                 )
             }
-            "/api/folders" => {
+            path if path.starts_with("/api/folders") => {
                 let mut posts = posts.lock().unwrap();
                 let next = if posts.len() > 1 {
                     posts.remove(0)
@@ -136,7 +141,7 @@ impl World {
         world
     }
 
-    fn run_with(&self, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
+    pub fn run_with(&self, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
         tyr_stdin(
             &self.agent.sock(),
             self.home.path(),
@@ -146,7 +151,7 @@ impl World {
         )
     }
 
-    fn create(&self, name: &str) -> Output {
+    pub fn create(&self, name: &str) -> Output {
         self.run_with(
             &["--no-prompt", "--json", "folder", "create", name],
             "",
@@ -154,7 +159,7 @@ impl World {
         )
     }
 
-    fn requests(&self, path: &str) -> Vec<Request> {
+    pub fn requests(&self, path: &str) -> Vec<Request> {
         self.mock
             .requests()
             .into_iter()
@@ -162,21 +167,21 @@ impl World {
             .collect()
     }
 
-    fn cache_text(&self) -> String {
+    pub fn cache_text(&self) -> String {
         fs::read_to_string(self.home.state_dir().join("vault.json")).unwrap()
     }
 
-    fn cache(&self) -> Value {
+    pub fn cache(&self) -> Value {
         serde_json::from_str(&self.cache_text()).unwrap()
     }
 
-    fn list(&self) -> Value {
+    pub fn list(&self) -> Value {
         let out = self.run_with(&["--no-prompt", "folder", "list", "--json"], "", &[]);
         assert_eq!(out.status.code(), Some(0));
         json_of(&out.stdout)
     }
 
-    fn state(&self) -> String {
+    pub fn state(&self) -> String {
         let out = self.run_with(&["vault", "status", "--json"], "", &[]);
         json_of(&out.stdout)["state"].as_str().unwrap().to_owned()
     }
@@ -186,11 +191,11 @@ fn accounts() -> [Account; 2] {
     [vectors::pbkdf2(), vectors::argon2id()]
 }
 
-fn fixed(reply: Reply) -> Vec<Post> {
+pub fn fixed(reply: Reply) -> Vec<Post> {
     vec![Post::Fixed(reply)]
 }
 
-fn html(status: u16) -> Reply {
+pub fn html(status: u16) -> Reply {
     Reply::text(status, "text/html", "<html></html>")
 }
 

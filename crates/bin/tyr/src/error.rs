@@ -20,7 +20,8 @@ use tyr_identity::{
     StateError, UnlockError,
 };
 use tyr_vault::{
-    FolderError, GetError, ListError, LoadError, SelectError, StoreError, SyncError, TotpError,
+    FolderError, FolderSelectError, GetError, ListError, LoadError, SelectError,
+    SelectedWriteError, StoreError, SyncError, TotpError,
 };
 
 use crate::style::{ERROR, paint};
@@ -195,6 +196,7 @@ impl ItemId {
     }
 }
 
+const FOLDER_AMBIGUOUS_TAIL: &str = "Use the ID.";
 const AMBIGUOUS_TAIL: &str = "Narrow with --username, --folder or --uri, or run: tyr item list --name <NAME> or tyr item list --uri <URL>";
 
 /// A failure of a `tyr` command: a [`ErrorCode`], its one-line message and, for an ambiguous
@@ -205,6 +207,8 @@ pub struct CliError {
     code: ErrorCode,
     message: String,
     candidates: Vec<ItemId>,
+    /// Whether the candidates are folders: only the wording of the ambiguity changes.
+    folders: bool,
 }
 
 macro_rules! fixed {
@@ -252,6 +256,8 @@ fixed! {
     agent_unavailable => AgentUnavailable, "the agent is not running. Start it with: tyr-agent";
     /// The agent speaks another protocol version.
     agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it and start it again: tyr-agent";
+    /// No folder matches the selector.
+    no_folder_match => NoMatch, "no folder matches. Run: tyr folder list";
     /// The item has no such field.
     field_absent => FieldAbsent, "the item has no such field. Run: tyr item get <item>";
     /// The server is limiting sign-in attempts.
@@ -331,6 +337,7 @@ impl CliError {
             code,
             message: message.to_owned(),
             candidates: Vec::new(),
+            folders: false,
         }
     }
 
@@ -347,6 +354,7 @@ impl CliError {
             code: ErrorCode::Usage,
             message,
             candidates: Vec::new(),
+            folders: false,
         }
     }
 
@@ -360,6 +368,23 @@ impl CliError {
             code: ErrorCode::AmbiguousMatch,
             message: format!("{} items match. {AMBIGUOUS_TAIL}", candidates.len()),
             candidates,
+            folders: false,
+        }
+    }
+
+    /// More than one folder matches (`cli-surface.md` section 3.18): the folder IDs.
+    #[must_use]
+    pub fn ambiguous_folders(first: ItemId, second: ItemId, rest: Vec<ItemId>) -> Self {
+        let mut candidates = vec![first, second];
+        candidates.extend(rest);
+        Self {
+            code: ErrorCode::AmbiguousMatch,
+            message: format!(
+                "{} folders match. {FOLDER_AMBIGUOUS_TAIL}",
+                candidates.len()
+            ),
+            candidates,
+            folders: true,
         }
     }
 
@@ -397,10 +422,12 @@ impl CliError {
                 .map(ItemId::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            return format!(
-                "tyr: {} items match: {ids}. {AMBIGUOUS_TAIL}",
-                self.candidates.len()
-            );
+            let (noun, tail) = if self.folders {
+                ("folders", FOLDER_AMBIGUOUS_TAIL)
+            } else {
+                ("items", AMBIGUOUS_TAIL)
+            };
+            return format!("tyr: {} {noun} match: {ids}. {tail}", self.candidates.len());
         }
         format!("tyr: {}", self.message)
     }
@@ -521,6 +548,32 @@ pub fn from_folder_error(error: FolderError) -> CliError {
         FolderError::Certificate => CliError::certificate_rejected(),
         FolderError::OutcomeUnknown => CliError::outcome_unknown(),
         FolderError::State(error) => from_store_error(error),
+    }
+}
+
+/// Map the failure of a folder write by selector.
+#[must_use]
+pub fn from_selected_write_error(error: SelectedWriteError) -> CliError {
+    match error {
+        SelectedWriteError::Write(error)
+        | SelectedWriteError::Select(FolderSelectError::Agent(error)) => from_folder_error(error),
+        SelectedWriteError::Select(FolderSelectError::NoMatch) => CliError::no_folder_match(),
+        SelectedWriteError::Select(FolderSelectError::Ambiguous(candidates)) => {
+            let mut ids = Vec::with_capacity(candidates.len());
+            for id in &candidates {
+                match ItemId::parse(id.as_str()) {
+                    Ok(id) => ids.push(id),
+                    Err(InvalidItemId) => return CliError::internal(),
+                }
+            }
+            let mut ids = ids.into_iter();
+            match (ids.next(), ids.next()) {
+                (Some(first), Some(second)) => {
+                    CliError::ambiguous_folders(first, second, ids.collect())
+                }
+                _ => CliError::internal(),
+            }
+        }
     }
 }
 

@@ -295,6 +295,36 @@ impl FolderCreate {
     }
 }
 
+/// The `folder_rename` and `folder_delete` documents: the folder's identifier.
+#[derive(Debug, Serialize)]
+pub struct FolderChanged {
+    id: String,
+    #[serde(skip)]
+    verb: &'static str,
+}
+
+impl FolderChanged {
+    /// A rename (`"renamed"`) or a delete (`"deleted"`) of the folder `id`.
+    #[must_use]
+    pub const fn new(verb: &'static str, id: String) -> Self {
+        Self { id, verb }
+    }
+
+    /// Write the document, or `renamed <id>` / `deleted <id>`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            // A struct of one string always serializes.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(out, "{} {}", paint(color, GOOD, self.verb), self.id)
+    }
+}
+
 /// The warning of an accepted write whose cache could not be brought up to date.
 pub const CACHE_STALE_MESSAGE: &str =
     "the change was saved, but the local cache could not be updated. Run: tyr vault sync";

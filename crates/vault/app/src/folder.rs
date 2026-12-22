@@ -100,6 +100,32 @@ pub trait FolderReader {
     fn folder(&self, body: &[u8]) -> Option<Folder>;
 }
 
+/// The decrypted name of every folder, in order; `None` for a name that cannot be decrypted.
+fn decrypted_names(
+    folders: &[Folder],
+    decryptor: &mut impl Decryptor,
+) -> Result<Vec<Option<String>>, FolderError> {
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let groups = [DecryptGroup {
+        item_key: None,
+        fields: folders.iter().map(|folder| &folder.name).collect(),
+    }];
+    let answers = decryptor.decrypt(&groups)?;
+    let first = answers.first().ok_or(FolderError::Failed)?;
+    if first.len() != folders.len() {
+        return Err(FolderError::Failed);
+    }
+    Ok(first
+        .iter()
+        .map(|answer| match answer {
+            Ok(plain) => plain.as_utf8().map(str::to_lowercase),
+            Err(FieldError) => None,
+        })
+        .collect())
+}
+
 /// Whether a cached folder already has `name`: equal after `str::to_lowercase()`, no trimming, no
 /// substring. A name that cannot be decrypted is not compared (`cli-surface.md` section 3.24).
 ///
@@ -111,28 +137,66 @@ pub fn name_is_taken(
     name: &str,
     decryptor: &mut impl Decryptor,
 ) -> Result<bool, FolderError> {
-    if folders.is_empty() {
-        return Ok(false);
-    }
-    let groups = [DecryptGroup {
-        item_key: None,
-        fields: folders.iter().map(|folder| &folder.name).collect(),
-    }];
-    let answers = decryptor.decrypt(&groups)?;
     let wanted = name.to_lowercase();
-    let first = answers.first().ok_or(FolderError::Failed)?;
-    if first.len() != folders.len() {
-        return Err(FolderError::Failed);
+    Ok(decrypted_names(folders, decryptor)?
+        .iter()
+        .any(|held| held.as_deref() == Some(wanted.as_str())))
+}
+
+/// Why a folder could not be selected.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum FolderSelectError {
+    /// No folder matches.
+    #[error("no folder matches")]
+    NoMatch,
+    /// More than one folder matches; the IDs, at least two.
+    #[error("more than one folder matches")]
+    Ambiguous(Vec<FolderId>),
+    /// The agent could not decrypt the names.
+    #[error(transparent)]
+    Agent(#[from] FolderError),
+}
+
+/// The folder whose ID is `selector`, when `selector` has the shape of a UUID and a folder has
+/// that ID. Needs no agent (`cli-surface.md` section 3.18).
+#[must_use]
+pub fn folder_by_id(folders: &[Folder], selector: &str) -> Option<FolderId> {
+    // Text that is not a UUID is a name, not an ID: no error to report.
+    let Ok(id) = FolderId::parse(selector) else {
+        return None;
+    };
+    folders.iter().any(|folder| folder.id == id).then_some(id)
+}
+
+/// Select a folder by ID or exact name (`cli-surface.md` section 3.18).
+///
+/// A UUID that a folder has is that folder, and only if none has is it tried as a name, equal
+/// after `str::to_lowercase()`. A folder whose name cannot be decrypted is selectable by ID only.
+///
+/// # Errors
+///
+/// [`FolderSelectError`].
+pub fn select_folder(
+    folders: &[Folder],
+    selector: &str,
+    decryptor: &mut impl Decryptor,
+) -> Result<FolderId, FolderSelectError> {
+    if let Some(id) = folder_by_id(folders, selector) {
+        return Ok(id);
     }
-    Ok(first.iter().any(|answer| {
-        // A name that cannot be decrypted is not compared.
-        match answer {
-            Ok(plain) => plain
-                .as_utf8()
-                .is_some_and(|held| held.to_lowercase() == wanted),
-            Err(FieldError) => false,
-        }
-    }))
+    let wanted = selector.to_lowercase();
+    let names = decrypted_names(folders, decryptor)?;
+    let mut matches: Vec<FolderId> = folders
+        .iter()
+        .zip(&names)
+        .filter(|(_, name)| name.as_deref() == Some(wanted.as_str()))
+        .map(|(folder, _)| folder.id.clone())
+        .collect();
+    match matches.len() {
+        0 => Err(FolderSelectError::NoMatch),
+        1 => matches.pop().ok_or(FolderSelectError::NoMatch),
+        _ => Err(FolderSelectError::Ambiguous(matches)),
+    }
 }
 
 /// Encrypt `name` under the user key: one group, one plain value.
@@ -257,5 +321,136 @@ fn settle(
             id: None,
             cache_stale: !resync(),
         },
+    }
+}
+
+/// What a rename or a delete left behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    /// The folder that was changed.
+    pub id: FolderId,
+    /// The server accepted the write but the cache could not be brought up to date.
+    pub cache_stale: bool,
+}
+
+/// Why a folder write by selector did not complete.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SelectedWriteError {
+    /// The folder could not be selected.
+    #[error(transparent)]
+    Select(#[from] FolderSelectError),
+    /// The write failed.
+    #[error(transparent)]
+    Write(#[from] FolderError),
+}
+
+impl From<StoreError> for SelectedWriteError {
+    fn from(error: StoreError) -> Self {
+        Self::Write(FolderError::State(error))
+    }
+}
+
+/// The request of a folder rename.
+#[must_use]
+pub fn rename_request(id: &FolderId, name: &CipherString) -> WriteRequest {
+    WriteRequest {
+        method: Method::Put,
+        path: format!("/api/folders/{}", id.as_str()),
+        body: Some(folder_body(name)),
+    }
+}
+
+/// The request of a folder delete.
+#[must_use]
+pub fn delete_request(id: &FolderId) -> WriteRequest {
+    WriteRequest {
+        method: Method::Delete,
+        path: format!("/api/folders/{}", id.as_str()),
+        body: None,
+    }
+}
+
+/// How the cache catches up after an accepted write: the reader of the answer and the ordinary
+/// sync.
+pub struct After<'a, R, F> {
+    /// Reads the folder object of the answer.
+    pub reader: &'a R,
+    /// Runs the ordinary sync and says whether it succeeded.
+    pub resync: F,
+}
+
+/// Rename the folder `selector` to `name`, under the state lock the caller holds.
+///
+/// The cache is read again here: the selector is resolved again, the new name checked against it
+/// (also when it is the folder's own name), then `encrypt`, the request and the cache update (the
+/// folder entry of that ID is replaced by the answer's object, or `after.resync` runs when the
+/// answer is not one).
+///
+/// # Errors
+///
+/// [`SelectedWriteError`].
+pub fn rename_folder<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encryptor>(
+    selector: &str,
+    name: &str,
+    store: &mut S,
+    agent: &mut A,
+    tokens: &mut T,
+    server: &mut impl WriteServer<T::Token>,
+    after: After<'_, impl FolderReader, impl FnOnce() -> bool>,
+) -> Result<Changed, SelectedWriteError> {
+    let After { reader, resync } = after;
+    let snapshot = store
+        .load()
+        .map_err(FolderError::State)?
+        .ok_or(FolderError::NotSynced)?;
+    let id = select_folder(&snapshot.folders, selector, agent)?;
+    if name_is_taken(&snapshot.folders, name, agent)? {
+        return Err(FolderError::Exists.into());
+    }
+    let encrypted = encrypt_name(name, agent).map_err(SelectedWriteError::Write)?;
+    let applied = match send_write(tokens, server, &rename_request(&id, &encrypted)) {
+        Ok(applied) => applied,
+        Err(WriteError::Rejected) => {
+            return Err(FolderError::Rejected { synced: resync() }.into());
+        }
+        Err(error) => return Err(FolderError::from(error).into()),
+    };
+    let created = settle(&applied, store, reader, resync);
+    Ok(Changed {
+        id,
+        cache_stale: created.cache_stale,
+    })
+}
+
+/// Delete the folder `selector`, under the state lock the caller holds.
+///
+/// A selector that is a cached folder's ID never asks `decryptor`. The cache comes from the
+/// ordinary sync `resync` runs after the server accepted (the items of the folder stay, without
+/// it; no cached object is rewritten locally); a rejection runs it too and fails with
+/// [`FolderError::Rejected`].
+///
+/// # Errors
+///
+/// [`SelectedWriteError`].
+pub fn delete_folder<T: AccessTokenSource>(
+    selector: &str,
+    store: &impl SnapshotStore,
+    decryptor: &mut impl Decryptor,
+    tokens: &mut T,
+    server: &mut impl WriteServer<T::Token>,
+    resync: impl FnOnce() -> bool,
+) -> Result<Changed, SelectedWriteError> {
+    let snapshot = store
+        .load()
+        .map_err(FolderError::State)?
+        .ok_or(FolderError::NotSynced)?;
+    let id = select_folder(&snapshot.folders, selector, decryptor)?;
+    match send_write(tokens, server, &delete_request(&id)) {
+        Ok(_) => Ok(Changed {
+            id,
+            cache_stale: !resync(),
+        }),
+        Err(WriteError::Rejected) => Err(FolderError::Rejected { synced: resync() }.into()),
+        Err(error) => Err(FolderError::from(error).into()),
     }
 }

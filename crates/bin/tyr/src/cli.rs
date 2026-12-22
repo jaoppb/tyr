@@ -10,7 +10,7 @@ use tyr_vault::{DefaultMatch, Field};
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
 use crate::error::{CliError, report_color};
-use crate::folder::folder_create;
+use crate::folder::{folder_create, folder_delete, folder_rename};
 use crate::globals::{Colors, Globals};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::list::{ItemListOptions, folder_list, item_list};
@@ -316,6 +316,41 @@ enum FolderCommand {
     List,
     /// Create a folder.
     Create(FolderCreateArgs),
+    /// Rename a folder.
+    Rename(FolderRenameArgs),
+    /// Delete a folder; its items stay, without a folder.
+    Delete(FolderDeleteArgs),
+}
+
+/// The selector and the new name are PRIVATE: `Debug` prints none.
+#[derive(Args)]
+struct FolderRenameArgs {
+    /// The folder: an ID or an exact name.
+    #[arg(value_name = "FOLDER")]
+    folder: String,
+    /// The new name.
+    #[arg(value_name = "NEW-NAME")]
+    new_name: String,
+}
+
+impl std::fmt::Debug for FolderRenameArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderRenameArgs(..)")
+    }
+}
+
+/// The selector is PRIVATE: `Debug` prints none.
+#[derive(Args)]
+struct FolderDeleteArgs {
+    /// The folder: an ID or an exact name.
+    #[arg(value_name = "FOLDER")]
+    folder: String,
+}
+
+impl std::fmt::Debug for FolderDeleteArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderDeleteArgs(..)")
+    }
 }
 
 /// The name is PRIVATE: `Debug` prints none.
@@ -549,6 +584,23 @@ pub fn run(
     run_with(args, json, Colors::detect(), stdout, stderr)
 }
 
+/// Run one of the `folder` commands.
+fn run_folder(
+    command: FolderCommand,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        FolderCommand::List => folder_list(globals, stdout, stderr),
+        FolderCommand::Create(args) => folder_create(globals, &args.name, stdout, stderr),
+        FolderCommand::Rename(args) => {
+            folder_rename(globals, &args.folder, &args.new_name, stdout, stderr)
+        }
+        FolderCommand::Delete(args) => folder_delete(globals, &args.folder, stdout, stderr),
+    }
+}
+
 /// [`run`] with the colour decision of each stream given: what the tests drive without a
 /// terminal. `--json` turns both off whatever `colors` says.
 pub fn run_with(
@@ -645,12 +697,7 @@ pub fn run_with(
         Command::Item(ItemArgs {
             command: ItemCommand::Totp(args),
         }) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
-        Command::Folder(FolderArgs {
-            command: FolderCommand::List,
-        }) => folder_list(globals, stdout, stderr),
-        Command::Folder(FolderArgs {
-            command: FolderCommand::Create(args),
-        }) => folder_create(globals, &args.name, stdout, stderr),
+        Command::Folder(FolderArgs { command }) => run_folder(command, globals, stdout, stderr),
         Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };
     match result {

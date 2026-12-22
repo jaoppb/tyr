@@ -6,10 +6,12 @@ use std::cell::{Cell, RefCell};
 
 use tyr_cipherstring::CipherString;
 use tyr_vault::{
-    AccessTokenSource, Applied, CipherIds, DecryptError, DecryptGroup, Decryptor, EncryptError,
-    EncryptGroup, EncryptedGroup, Encryptor, FieldError, FolderError, FolderReader, Method,
-    SnapshotStore, StoreError, TokenError, WriteError, WriteFailure, WriteRequest, WriteServer,
-    create_folder, put_cipher, put_folder, remove_cipher, remove_folder, send_write,
+    AccessTokenSource, After, Applied, CipherIds, DecryptError, DecryptGroup, Decryptor,
+    EncryptError, EncryptGroup, EncryptedGroup, Encryptor, FieldError, FolderError, FolderReader,
+    FolderSelectError, Method, SelectedWriteError, SnapshotStore, StoreError, TokenError,
+    WriteError, WriteFailure, WriteRequest, WriteServer, create_folder, delete_folder,
+    folder_by_id, put_cipher, put_folder, remove_cipher, remove_folder, rename_folder,
+    select_folder, send_write,
 };
 use tyr_vault_domain::{
     Folder, FolderId, ItemId, Plaintext, RawCipher, RevisionDate, Snapshot, SyncTime,
@@ -545,4 +547,204 @@ fn a_folder_entry_is_replaced_by_id_or_added_or_removed() {
         store.snapshot.as_ref().unwrap().synced_at,
         SyncTime::parse("2025-12-31T23:59:59Z").unwrap()
     );
+}
+
+fn selecting(
+    selector: &str,
+    names: Vec<(&str, Option<&'static str>)>,
+    folders: &[Folder],
+) -> Result<FolderId, FolderSelectError> {
+    select_folder(folders, selector, &mut Agent::new(names))
+}
+
+#[test]
+fn a_folder_is_selected_by_a_cached_id_first_then_by_exact_name() {
+    let folders = vec![folder(ID_1, A), folder(ID_2, B)];
+    let names = vec![(A, Some("Work")), (B, Some("Home"))];
+    assert_eq!(
+        selecting(ID_2, names.clone(), &folders).unwrap().as_str(),
+        ID_2
+    );
+    // An ID is not a name, and the shape alone selects nothing that is not cached.
+    assert_eq!(folder_by_id(&folders, ID_NEW), None);
+    assert_eq!(
+        selecting(ID_NEW, names.clone(), &folders),
+        Err(FolderSelectError::NoMatch)
+    );
+    assert_eq!(
+        selecting("hOmE", names.clone(), &folders).unwrap().as_str(),
+        ID_2
+    );
+    // No trimming, no substring.
+    for bad in ["Home ", "Hom", ""] {
+        assert_eq!(
+            selecting(bad, names.clone(), &folders),
+            Err(FolderSelectError::NoMatch)
+        );
+    }
+    // An undecryptable name is selectable by ID only.
+    let hidden = vec![(A, Some("Work")), (B, None)];
+    assert_eq!(
+        selecting(ID_2, hidden.clone(), &folders).unwrap().as_str(),
+        ID_2
+    );
+    assert_eq!(
+        selecting("Home", hidden, &folders),
+        Err(FolderSelectError::NoMatch)
+    );
+    // Two folders with one name.
+    let same = vec![(A, Some("Work")), (B, Some("work"))];
+    match selecting("WORK", same, &folders) {
+        Err(FolderSelectError::Ambiguous(ids)) => assert_eq!(ids.len(), 2),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_rename_replaces_the_one_entry_and_refuses_a_taken_name_also_its_own() {
+    let mut store = Store::with(vec![folder(ID_1, A), folder(ID_2, B)], vec![raw(ID_1, "")]);
+    let mut agent = Agent::new(vec![(A, Some("Work")), (B, Some("Home"))]);
+    let mut server = Server::answering(vec![Ok(applied(&answer_for(ID_2)))]);
+    let mut tokens = Tokens::default();
+    let changed = rename_folder(
+        "Home",
+        "Play",
+        &mut store,
+        &mut agent,
+        &mut tokens,
+        &mut server,
+        After {
+            reader: &Reader2,
+            resync: || false,
+        },
+    )
+    .unwrap();
+    assert_eq!(changed.id.as_str(), ID_2);
+    assert!(!changed.cache_stale);
+    let (_, sent) = &server.seen[0];
+    assert_eq!(
+        (sent.method, sent.path.as_str()),
+        (Method::Put, format!("/api/folders/{ID_2}").as_str())
+    );
+    let after = store.snapshot.unwrap();
+    assert_eq!(after.folders[0], folder(ID_1, A));
+    assert_eq!(after.folders[1], folder(ID_2, NEW));
+    assert_eq!(after.ciphers, [raw(ID_1, "")]);
+    // The folder's own name is taken too: nothing is compared away.
+    let mut store = Store::with(vec![folder(ID_1, A)], vec![]);
+    let mut agent = Agent::new(vec![(A, Some("Work"))]);
+    let mut server = Server::answering(vec![]);
+    let error = rename_folder(
+        ID_1,
+        "work",
+        &mut store,
+        &mut agent,
+        &mut Tokens::default(),
+        &mut server,
+        After {
+            reader: &Reader2,
+            resync: || false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, SelectedWriteError::Write(FolderError::Exists));
+    assert_eq!(server.seen.len(), 0);
+}
+
+fn answer_for(id: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","name":"{NEW}","object":"folder","revisionDate":"2026-02-01T00:00:00Z"}}"#
+    )
+}
+
+struct Reader2;
+
+impl FolderReader for Reader2 {
+    fn folder(&self, body: &[u8]) -> Option<Folder> {
+        (body == answer_for(ID_2).as_bytes()).then(|| folder(ID_2, NEW))
+    }
+}
+
+/// A decryptor that must never be asked.
+struct Never;
+
+impl Decryptor for Never {
+    fn decrypt(
+        &mut self,
+        _: &[DecryptGroup<'_>],
+    ) -> Result<Vec<Vec<Result<Plaintext, FieldError>>>, DecryptError> {
+        panic!("a selector that is a cached ID needs no agent");
+    }
+}
+
+#[test]
+fn a_delete_by_id_never_asks_the_agent_syncs_once_and_rewrites_no_cached_object() {
+    let mut store = Store::with(vec![folder(ID_1, A)], vec![raw(ID_1, "")]);
+    let mut server = Server::answering(vec![Ok(applied(""))]);
+    let synced = Cell::new(0);
+    let changed = delete_folder(
+        ID_1,
+        &store,
+        &mut Never,
+        &mut Tokens::default(),
+        &mut server,
+        || {
+            synced.set(synced.get() + 1);
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (changed.id.as_str(), changed.cache_stale, synced.get()),
+        (ID_1, false, 1)
+    );
+    let (_, sent) = &server.seen[0];
+    assert_eq!((sent.method, sent.body.is_none()), (Method::Delete, true));
+    assert_eq!(
+        store.saves, 0,
+        "the cache is the sync's, nothing is patched here"
+    );
+    // A failed sync after the accepted delete is a stale cache, not an error.
+    let mut server = Server::answering(vec![Ok(applied("ignored"))]);
+    let changed = delete_folder(
+        ID_1,
+        &store,
+        &mut Never,
+        &mut Tokens::default(),
+        &mut server,
+        || false,
+    )
+    .unwrap();
+    assert!(changed.cache_stale);
+    let _ = &mut store;
+}
+
+#[test]
+fn a_rejected_delete_syncs_once_and_an_unknown_outcome_syncs_nothing() {
+    let store = Store::with(vec![folder(ID_1, A)], vec![]);
+    for (failure, synced_calls, expected) in [
+        (
+            WriteFailure::Rejected,
+            1,
+            FolderError::Rejected { synced: true },
+        ),
+        (WriteFailure::OutcomeUnknown, 0, FolderError::OutcomeUnknown),
+    ] {
+        let mut server = Server::answering(vec![Err(failure)]);
+        let synced = Cell::new(0);
+        let error = delete_folder(
+            ID_1,
+            &store,
+            &mut Never,
+            &mut Tokens::default(),
+            &mut server,
+            || {
+                synced.set(synced.get() + 1);
+                true
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error, SelectedWriteError::Write(expected));
+        assert_eq!((synced.get(), server.seen.len()), (synced_calls, 1));
+    }
 }
