@@ -154,8 +154,10 @@ fn positions_are_spread_out() {
             &mut source,
         )
         .unwrap();
-        if let Some(at) = value.chars().position(|c| c.is_ascii_digit()) {
-            seen[at] = true;
+        for (at, c) in value.chars().enumerate() {
+            if c.is_ascii_digit() {
+                seen[at] = true;
+            }
         }
     }
     assert!(seen.iter().all(|s| *s));
