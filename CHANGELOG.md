@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.2.0] - 2026-12-19
 
+### Fixed
+
+- Sign-in works against Vaultwarden 1.38.0: the password grant now sends
+  `Bitwarden-Client-Version: 2026.10.1`, the version floor of that server (and of bitwarden.com),
+  which Vaultwarden 1.37.5 ignores. No other request carries a client header, and `tyr` sends no
+  client name.
+
 ### Security status
 
 `tyr` is pre-1.0 and has had no security audit. The threat model is

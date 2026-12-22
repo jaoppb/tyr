@@ -98,6 +98,7 @@ enum Request<'a> {
     /// `POST` with a body.
     Post {
         content_type: &'a str,
+        extra_headers: &'a [(&'a str, &'a str)],
         body: &'a [u8],
     },
     /// `GET` with an `Authorization` header and no body.
@@ -133,10 +134,17 @@ fn attempt(
 ) -> Result<Answer, ServerError> {
     let agent = agent(roots);
     let mut response = match request {
-        Request::Post { content_type, body } => agent
-            .post(url)
-            .header("Content-Type", content_type)
-            .send(body),
+        Request::Post {
+            content_type,
+            extra_headers,
+            body,
+        } => {
+            let mut post = agent.post(url).header("Content-Type", content_type);
+            for (name, value) in extra_headers {
+                post = post.header(*name, *value);
+            }
+            post.send(body)
+        }
         Request::Get { authorization } => {
             agent.get(url).header("Authorization", authorization).call()
         }
@@ -194,10 +202,16 @@ fn send(
 pub fn post(
     url: &str,
     content_type: &str,
+    extra_headers: &[(&str, &str)],
     body: &[u8],
     ca: Option<Vec<Certificate<'static>>>,
 ) -> Result<Answer, ServerError> {
-    send(url, Request::Post { content_type, body }, MAX_ANSWER, ca)
+    let request = Request::Post {
+        content_type,
+        extra_headers,
+        body,
+    };
+    send(url, request, MAX_ANSWER, ca)
 }
 
 /// `GET url` with the `Authorization` header value, the same way, reading up to `max_answer`

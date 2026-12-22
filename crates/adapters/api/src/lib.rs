@@ -36,6 +36,11 @@ const DEVICE_TYPE: &str = if cfg!(target_os = "macos") {
 
 const SCOPE: &str = "api offline_access";
 
+/// The `Bitwarden-Client-Version` of the password grant: a protocol-compatibility claim, not
+/// `tyr`'s own version (`0.x` is below the server's floor). It is the lowest value that clears the
+/// floor of `bitwarden-contracts.md` section 4; raise it only after re-verifying that floor.
+const CLIENT_VERSION: &str = "2026.10.1";
+
 /// Check that `path` is a PEM file with at least one certificate.
 ///
 /// # Errors
@@ -61,6 +66,7 @@ fn call(
     endpoint: &Endpoint<'_>,
     path: &str,
     content_type: &str,
+    extra_headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<Answer, ServerError> {
     let ca = endpoint
@@ -70,7 +76,7 @@ fn call(
         // An unusable CA file is the certificate error of a later command.
         .map_err(|_| ServerError::Certificate)?;
     let url = format!("{}{path}", endpoint.server.as_str());
-    let answer = post(&url, content_type, body, ca)?;
+    let answer = post(&url, content_type, extra_headers, body, ca)?;
     tracing::debug!(host = %endpoint.server.as_str(), path, status = answer.status, "server answered");
     Ok(answer)
 }
@@ -103,6 +109,7 @@ impl ServerAccess for HttpServer {
             endpoint,
             "/identity/accounts/prelogin",
             "application/json",
+            &[],
             &body,
         )?;
         match answer.status {
@@ -138,6 +145,7 @@ impl ServerAccess for HttpServer {
             endpoint,
             "/identity/connect/token",
             "application/x-www-form-urlencoded",
+            &[("Bitwarden-Client-Version", CLIENT_VERSION)],
             form.as_bytes(),
         )?;
         match answer.status {
@@ -164,6 +172,7 @@ impl ServerAccess for HttpServer {
             endpoint,
             "/identity/connect/token",
             "application/x-www-form-urlencoded",
+            &[],
             form.as_bytes(),
         )?;
         match answer.status {
@@ -244,5 +253,20 @@ impl VaultServer<AccessToken> for HttpVault {
             401 => Err(FetchError::Unauthorized),
             other => Err(failure(wire::other_status(other))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CLIENT_VERSION;
+
+    #[test]
+    fn the_client_version_is_a_dotted_number_that_clears_the_floor() {
+        let parts: Vec<u32> = CLIENT_VERSION
+            .split('.')
+            .map(|part| part.parse().expect("a number"))
+            .collect();
+        assert_eq!(parts.len(), 3, "major.minor.patch");
+        assert!(parts >= vec![2026, 10, 1], "at or above the floor");
     }
 }

@@ -66,13 +66,27 @@ fn signed_in_body() -> String {
     )
 }
 
-fn assert_standard_headers(request: &Request) {
+fn assert_common_headers(request: &Request) {
     assert_eq!(request.method, "POST");
     assert_eq!(
         request.header("user-agent"),
         Some(concat!("tyr/", env!("CARGO_PKG_VERSION")))
     );
     assert_eq!(request.header("accept"), Some("application/json"));
+    assert!(request.header("accept-encoding").is_none());
+    assert!(request.header("authorization").is_none());
+    assert!(
+        request
+            .headers
+            .iter()
+            .all(|(name, _)| name != "bitwarden-client-name" && name != "device-type"),
+        "no client name or device type header"
+    );
+}
+
+/// Every request but the password grant carries no `Bitwarden-Client-*` header.
+fn assert_standard_headers(request: &Request) {
+    assert_common_headers(request);
     assert!(
         request
             .headers
@@ -80,8 +94,18 @@ fn assert_standard_headers(request: &Request) {
             .all(|(name, _)| !name.starts_with("bitwarden-client")),
         "no Bitwarden-Client-* header"
     );
-    assert!(request.header("accept-encoding").is_none());
-    assert!(request.header("authorization").is_none());
+}
+
+/// The password grant carries the version header (section 4) and nothing else of that family.
+fn assert_grant_headers(request: &Request) {
+    assert_common_headers(request);
+    let versions: Vec<_> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "bitwarden-client-version")
+        .collect();
+    assert_eq!(versions.len(), 1, "one version header");
+    assert_eq!(versions[0].1, "2026.10.1");
 }
 
 #[test]
@@ -161,7 +185,7 @@ fn the_password_grant_sends_exactly_its_fields() {
         request.header("content-type"),
         Some("application/x-www-form-urlencoded")
     );
-    assert_standard_headers(request);
+    assert_grant_headers(request);
     let device_type = if cfg!(target_os = "macos") {
         "24"
     } else {
@@ -201,6 +225,8 @@ fn the_second_factor_request_repeats_the_first_and_adds_the_code() {
         ]
     );
     assert!(second.iter().all(|(name, _)| name != "twoFactorRemember"));
+    assert_grant_headers(&requests[0]);
+    assert_grant_headers(&requests[1]);
 }
 
 #[test]

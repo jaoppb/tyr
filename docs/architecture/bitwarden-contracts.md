@@ -132,9 +132,27 @@ The device type numbers are the command-line client types of the official client
 (`CL:libs/common/src/enums/device-type.enum.ts`, `VW:src/db/models/device.rs`). Where the
 identifier is stored is out of scope here.
 
-No client name or version HTTP header is needed on Vaultwarden `1.37.5`: token, refresh and
-`/sync` all succeed without any `Bitwarden-Client-*` header. `v0.1.0` sends none; if a future
-server version demands them, they carry `tyr`'s own name and version, never another product's.
+**The version header.** The password grant carries one HTTP header, `Bitwarden-Client-Version`,
+and `tyr` sends the fixed value `2026.10.1` (its own `tyr-api` constant). It is not `tyr`'s
+version: `tyr` is `0.x`, below the floor below, so its own version would be refused. It is a claim
+of protocol compatibility, the lowest value that clears the floor, and it moves only in a pull
+request that re-verifies the floor (section 15.2).
+
+- Vaultwarden `1.37.5` ignores the header (observed: token, refresh and `/sync` all succeed
+  without any `Bitwarden-Client-*` header).
+- Vaultwarden `1.38.0` reads it on every login type, right after the credentials are checked: a
+  header that is absent or not a dotted number answers `400`, `error: version_header_missing`;
+  for an account in the newer key format, a value below `2026.10.1` answers `400`,
+  `error: invalid_client_version`. The floor is `2026.10.2` when the `Device-Type` request header
+  names a desktop client; `tyr` sends no `Device-Type` header (the server then reads an unknown
+  browser), so `2026.10.1` is its floor. A refresh does not run the check (read:
+  `VW:src/api/identity.rs`, `check_client_version` and `client_version_error`;
+  `VW:src/auth.rs`, `ClientHeaders`). bitwarden.com applies the same rule (section 20.2).
+- `tyr` sends the header on the password grant, including the repeat with the second-factor
+  code, and on no other request. It sends no `Bitwarden-Client-Name` header: neither server reads
+  it for the grant, and `tyr` never presents itself as another product's client (the exception
+  above is the version only).
+
 Each of the five form fields above produced a `400` ("cannot be blank") when omitted.
 
 Source of the required-field checks and the scope rule: `VW:src/api/identity.rs` (`login`) and
@@ -271,7 +289,7 @@ request content.
 | prelogin | `200` with another integer `kdf` | unknown KDF: passed to the agent as such, which answers `unsupported` |
 | password grant | `200` with string `access_token`, `refresh_token` and a `Key` that parses as a type 2 cipherstring | signed in |
 | password grant | `400` whose body has a `TwoFactorProviders` array | second factor required; it holds `"0"` (or the number 0): TOTP; otherwise `unsupported_two_factor` |
-| password grant without a code | any other `400` | `wrong_password` |
+| password grant without a code | any other `400` | `wrong_password` (known gap: this includes `invalid_client_version` and `version_header_missing`, so a server that raises its floor reads as a wrong password until a follow-up gives them their own code) |
 | password grant with a code | any other `400`, or "second factor required" again | `wrong_totp_code` |
 | refresh | `200` with string `access_token` and `refresh_token` | refreshed |
 | refresh | any `400` | session expired |
@@ -284,9 +302,9 @@ Rules:
 
 - **No redirect is followed** (`TM-NET-5`): any 3xx answer is "not understood", and the target
   receives no request.
-- **Headers**: `User-Agent: tyr/<version>` and `Accept: application/json`; no `Bitwarden-Client-*`
-  header (section 4). The token request is `application/x-www-form-urlencoded`, the prelogin
-  request `application/json`.
+- **Headers**: `User-Agent: tyr/<version>` and `Accept: application/json`; the password grant
+  alone adds `Bitwarden-Client-Version` (section 4); no `Bitwarden-Client-Name` header anywhere. The token request is
+  `application/x-www-form-urlencoded`, the prelogin request `application/json`.
 - **`twoFactorRemember` is never sent** (section 7.2). The second-factor request repeats the first
   with `twoFactorProvider=0` and `twoFactorToken`, and the same device identifier.
 - **The `Kdf*` fields of the token answer are ignored**: the prelogin values are used, so one
@@ -702,6 +720,8 @@ item is for a follow-up issue the maintainer files:
    floor `2026.10.1` (desktop `2026.10.2`) to an account in the newer key format, as the
    bitwarden.com server does (section 20.2). `tyr` sends no such header, so sign-in fails.
    Section 4 ("no client name or version header is needed") holds on `1.37.5` only.
+   **Answered by #146 (2026-12-21)**: section 4 says it; `tyr` sends `Bitwarden-Client-Version:
+   2026.10.1` on the password grant and no name header.
 2. **Registration.** `register/finish` rejects the seeder's request (`400`, cause not isolated).
    The diff adds checks on the shape and on the minimum length of key strings, and a
    registration of the newer key format with its signature key pair; the PBKDF2 minimum is now
