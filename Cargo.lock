@@ -1824,6 +1824,7 @@ dependencies = [
  "tyr-store",
  "tyr-vault",
  "tyr-vault-domain",
+ "zeroize",
 ]
 
 [[package]]
@@ -1943,6 +1944,8 @@ dependencies = [
  "tracing",
  "tyr-identity",
  "tyr-identity-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
  "zeroize",
 ]
 

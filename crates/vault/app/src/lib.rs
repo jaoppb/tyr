@@ -11,7 +11,9 @@ mod decrypt;
 mod encrypt;
 mod folder;
 mod get;
+mod item_create;
 mod list;
+mod secrets;
 mod select;
 mod totp;
 mod uri;
@@ -30,10 +32,12 @@ pub use folder::{
     name_is_taken, rename_folder, rename_request, select_folder,
 };
 pub use get::{Field, GetError, ItemDetail, Want, get_item};
+pub use item_create::{CipherAnswers, CreateError, CreatedItem, NewItem, NewUri, create_item};
 pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
     list_folders, list_items, load_view,
 };
+pub use secrets::{ItemSecretError, ItemSecretInput};
 pub use select::{SelectError, Selection, Selector, select_item};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, item_totp};
 pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};

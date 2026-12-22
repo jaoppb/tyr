@@ -1,7 +1,7 @@
 //! The encrypt port: how Vault asks for values to be encrypted without holding a key.
 //!
-//! The mirror of the decrypt port. No use case uses it yet; the first caller is the item write
-//! of `v0.3.0` (#136).
+//! The mirror of the decrypt port. Its callers are the writes of `v0.3.0`: the folder writes
+//! (#136) and `item create` (#137).
 
 use thiserror::Error;
 use tyr_cipherstring::CipherString;

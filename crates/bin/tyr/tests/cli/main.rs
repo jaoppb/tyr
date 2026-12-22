@@ -17,6 +17,7 @@ mod folder_rename_delete;
 mod globals;
 mod hardening;
 mod harness;
+mod item_create;
 mod item_get;
 mod item_list;
 mod item_totp;

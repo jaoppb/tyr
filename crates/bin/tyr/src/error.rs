@@ -20,8 +20,8 @@ use tyr_identity::{
     StateError, UnlockError,
 };
 use tyr_vault::{
-    FolderError, FolderSelectError, GetError, ListError, LoadError, SelectError,
-    SelectedWriteError, StoreError, SyncError, TotpError,
+    CreateError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError, LoadError,
+    SelectError, SelectedWriteError, StoreError, SyncError, TotpError,
 };
 
 use crate::style::{ERROR, paint};
@@ -272,6 +272,20 @@ fixed! {
     undecryptable => Internal, "the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock";
     /// The item's TOTP secret is in a format `tyr` does not support.
     totp_unsupported => TotpUnsupported, "the item's TOTP secret is in a format tyr does not support.";
+    /// The agent refused the TOTP secret of a write.
+    totp_unsupported_write => TotpUnsupported, "the TOTP secret is in a format tyr does not support.";
+    /// The notes are over the limit.
+    notes_too_long => Usage, "the notes are too long: at most 7439 bytes.";
+    /// A secret or a field is empty.
+    empty_value => Usage, "a value must not be empty. Run: tyr item create --help";
+    /// A secret is not text.
+    not_text => Usage, "a value is not valid UTF-8. Run: tyr item create --help";
+    /// The `--stdin-json` document is over the limit.
+    document_too_large => Usage, "the --stdin-json document is over 64 KiB. Run: tyr item create --help";
+    /// The `--stdin-json` document is not what `cli-input.schema.json` describes.
+    document_invalid => Usage, "the --stdin-json document is not valid. See cli-input.schema.json. Run: tyr item create --help";
+    /// A field of a document is too long.
+    value_too_long => Usage, "a value is too long.";
     /// A field of the chosen item could not be decrypted.
     item_undecryptable => Internal, "the item could not be decrypted. Run: tyr vault sync";
     /// A line typed or piped is longer than the limit.
@@ -574,6 +588,32 @@ pub fn from_selected_write_error(error: SelectedWriteError) -> CliError {
                 _ => CliError::internal(),
             }
         }
+    }
+}
+
+/// Map the failure of an item create. The cause is never forwarded and nothing typed is echoed
+/// (`TM-LEAK-2`).
+#[must_use]
+pub fn from_create_error(error: CreateError) -> CliError {
+    match error {
+        CreateError::Select(error) => from_selected_write_error(SelectedWriteError::Select(error)),
+        CreateError::TotpUnsupported => CliError::totp_unsupported_write(),
+        CreateError::Write(error) => from_folder_error(error),
+    }
+}
+
+/// Map a failure to get an item secret. What was typed is never forwarded. `notes` is whether
+/// the secret was the notes, which have a limit of their own.
+#[must_use]
+pub fn from_item_secret_error(error: ItemSecretError, notes: bool) -> CliError {
+    match error {
+        ItemSecretError::Unavailable => CliError::prompt_required(),
+        ItemSecretError::Cancelled => CliError::cancelled(),
+        ItemSecretError::TooLong if notes => CliError::notes_too_long(),
+        ItemSecretError::TooLong => CliError::input_too_long(),
+        ItemSecretError::Failed => CliError::internal(),
+        ItemSecretError::PinentryUnsafe => CliError::pinentry_unsafe(),
+        ItemSecretError::PinentryFailed => CliError::pinentry_failed(),
     }
 }
 

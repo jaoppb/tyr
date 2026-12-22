@@ -47,6 +47,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   comes from an ordinary sync run inside the command. A delete by the ID of a cached folder needs
   no agent and no key and works with a locked vault. Both print `{"id": "<uuid>"}` under `--json`
   and follow the failure codes of `folder create`.
+- `tyr item create` creates a personal login item: `--name` (required), `--username`, `--uri`
+  (repeatable), `--folder` (an ID or an exact name; none is exit `8`, several exit `9`), and the
+  secrets, none of which ever takes a value in argv or the environment: the password by `--password`
+  (a prompt, once, no repeat), `--password-stdin` or `--generate` (the defaults of `password
+  generate`, never printed); the TOTP secret by `--totp` or `--totp-stdin`; the notes by `--notes`
+  (one line) or `--notes-stdin` (several lines, at most 7439 bytes). Stdin lines come in the order
+  password, TOTP secret, notes, the notes being the rest of the input. `--stdin-json` reads the
+  whole item from one JSON document (`cli-input.schema.json`), with a match rule per URI. The agent
+  makes the item key and encrypts every field under it; the new item is in `item list` and `item
+  get` at once. A TOTP secret the agent cannot read is `totp_unsupported`, exit `15`, with nothing
+  sent; a prompt flag with `--no-prompt` or no terminal is `prompt_required`, exit `10`; a cancel
+  is exit `130`; an empty value is a usage error. The secrets are asked with no state lock held, so
+  a `vault sync` run meanwhile is not delayed, and a prompt that spans a logout and a login to
+  another account sends nothing. Duplicate names are allowed; `--json` prints `{"id": "<uuid>"}`.
+  A create is never repeated: no usable answer is `outcome_unknown`, exit `21`.
 
 ### Changed
 

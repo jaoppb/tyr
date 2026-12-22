@@ -5,6 +5,8 @@ use std::io::IsTerminal;
 use tyr_identity::{CredentialPrompt, PromptError};
 use tyr_identity_domain::{MasterPassword, TotpCode};
 use tyr_prompt::{Fd0, NoPrompt, Pinentry, Stdin, Terminal};
+use tyr_vault::{ItemSecretError, ItemSecretInput};
+use tyr_vault_domain::Plaintext;
 
 use crate::globals::{Globals, prompt_possible};
 use crate::preflight::UnlockPrompt;
@@ -101,6 +103,35 @@ impl CredentialPrompt for Prompter {
             Self::Terminal { terminal, .. } => terminal.totp_code(),
             Self::Pinentry { pinentry, .. } => pinentry.totp_code(),
             Self::None(prompt) => prompt.totp_code(),
+        }
+    }
+}
+
+impl ItemSecretInput for Prompter {
+    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+        match self {
+            Self::Stdin(prompt) => prompt.password(),
+            Self::Terminal { terminal, .. } => terminal.password(),
+            Self::Pinentry { pinentry, .. } => pinentry.password(),
+            Self::None(prompt) => prompt.password(),
+        }
+    }
+
+    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+        match self {
+            Self::Stdin(prompt) => prompt.totp_secret(),
+            Self::Terminal { terminal, .. } => terminal.totp_secret(),
+            Self::Pinentry { pinentry, .. } => pinentry.totp_secret(),
+            Self::None(prompt) => prompt.totp_secret(),
+        }
+    }
+
+    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+        match self {
+            Self::Stdin(prompt) => prompt.notes(),
+            Self::Terminal { terminal, .. } => terminal.notes(),
+            Self::Pinentry { pinentry, .. } => pinentry.notes(),
+            Self::None(prompt) => prompt.notes(),
         }
     }
 }
