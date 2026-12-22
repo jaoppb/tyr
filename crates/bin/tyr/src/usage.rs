@@ -41,6 +41,21 @@ pub fn empty_folder_name() -> CliError {
     CliError::usage("the folder name must not be empty".to_owned())
 }
 
+/// `item delete --permanent` with a URL or `--uri`: a purge takes an ID or a name only.
+#[must_use]
+pub fn permanent_by_url() -> CliError {
+    CliError::usage(
+        "--permanent takes an ID or a name, not a URL or --uri. Run: tyr item delete --help"
+            .to_owned(),
+    )
+}
+
+/// `item restore` with something that is not an item ID.
+#[must_use]
+pub fn restore_by_id_only() -> CliError {
+    CliError::usage("item restore takes an item ID. Run: tyr item list --trash".to_owned())
+}
+
 /// A configuration key `tyr` does not know.
 #[must_use]
 pub fn unknown_config_key() -> CliError {

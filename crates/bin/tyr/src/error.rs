@@ -21,7 +21,7 @@ use tyr_identity::{
 };
 use tyr_vault::{
     CreateError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError, LoadError,
-    SelectError, SelectedWriteError, StoreError, SyncError, TotpError,
+    SelectError, SelectedWriteError, StoreError, SyncError, TotpError, WriteRefusal,
 };
 
 use crate::style::{ERROR, paint};
@@ -86,6 +86,18 @@ pub enum ErrorCode {
     PinentryFailed,
     /// Another command holds the state lock.
     StateBusy,
+    /// A write refused before any request: the item belongs to an organization.
+    OrganizationItem,
+    /// A write refused before any request: the item is not a login.
+    NotALogin,
+    /// A write refused before any request: the item's format cannot be read.
+    UnreadableFormat,
+    /// A write refused before any request: the item is in the trash.
+    ItemTrashed,
+    /// A write refused before any request: the item is not in the trash.
+    ItemNotTrashed,
+    /// An edit refused before any request: a value in an encryption format `tyr` does not write.
+    UnsupportedEncryption,
     /// A write that `tyr` refuses before any request: a folder with that name exists.
     FolderExists,
     /// The server answered a write with a JSON `400` or `422`: not applied.
@@ -100,7 +112,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in the order of the schema enum.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 39] = [
         Self::Internal,
         Self::Unsupported,
         Self::Usage,
@@ -128,6 +140,12 @@ impl ErrorCode {
         Self::PinentryUnsafe,
         Self::PinentryFailed,
         Self::StateBusy,
+        Self::OrganizationItem,
+        Self::NotALogin,
+        Self::UnreadableFormat,
+        Self::ItemTrashed,
+        Self::ItemNotTrashed,
+        Self::UnsupportedEncryption,
         Self::FolderExists,
         Self::WriteRejected,
         Self::OutcomeUnknown,
@@ -158,7 +176,13 @@ impl ErrorCode {
             Self::ConfigUnsafe | Self::ConfigInvalid => 16,
             Self::PinentryUnsafe | Self::PinentryFailed => 17,
             Self::StateBusy => 18,
-            Self::FolderExists => 19,
+            Self::OrganizationItem
+            | Self::NotALogin
+            | Self::UnreadableFormat
+            | Self::ItemTrashed
+            | Self::ItemNotTrashed
+            | Self::UnsupportedEncryption
+            | Self::FolderExists => 19,
             Self::WriteRejected => 20,
             Self::OutcomeUnknown => 21,
             Self::StateUnsafe | Self::StateUnreadable => 22,
@@ -339,6 +363,20 @@ fixed! {
     pinentry_failed => PinentryFailed, "the pinentry program could not be used. Check it: tyr config get pinentry.program";
     /// Another command holds the state lock past the bound; nothing changed.
     state_busy => StateBusy, "another tyr command is changing the state. Run the command again.";
+    /// The ID is not in the cache: the item may be new on the server.
+    no_match_unsynced => NoMatch, "no item matches. Run: tyr item list. If the item is new, run: tyr vault sync";
+    /// A write on an organization item.
+    organization_item => OrganizationItem, "the item belongs to an organization and tyr does not change those. Use another client.";
+    /// A write on an item that is not a login.
+    not_a_login => NotALogin, "the item is not a login and tyr changes logins only. Use another client.";
+    /// A write on an item stored in a format `tyr` cannot read.
+    unreadable_format => UnreadableFormat, "the item is stored in a format tyr cannot read yet and tyr changes only what it can read. Use another client.";
+    /// A write that wants the item out of the trash.
+    item_trashed => ItemTrashed, "the item is in the trash. Run: tyr item restore <ID>, or delete it for good with: tyr item delete <ID> --permanent";
+    /// A write that wants the item in the trash.
+    item_not_trashed => ItemNotTrashed, "the item is not in the trash. Run: tyr item delete <ID>";
+    /// An edit of an item with a value in an encryption format `tyr` does not write.
+    unsupported_encryption => UnsupportedEncryption, "the item holds a value in an encryption format tyr does not support. Use another client.";
     /// A cached folder already has the name.
     folder_exists => FolderExists, "a folder with that name already exists. Choose another name.";
     /// The server rejected a write; the ordinary sync that followed succeeded.
@@ -574,6 +612,18 @@ pub fn from_folder_error(error: FolderError) -> CliError {
         FolderError::Certificate => CliError::certificate_rejected(),
         FolderError::OutcomeUnknown => CliError::outcome_unknown(),
         FolderError::State(error) => from_store_error(error),
+    }
+}
+
+/// Map the refusal of a write, decided from the cache alone.
+#[must_use]
+pub fn from_refusal(refusal: WriteRefusal) -> CliError {
+    match refusal {
+        WriteRefusal::OrganizationItem => CliError::organization_item(),
+        WriteRefusal::NotALogin => CliError::not_a_login(),
+        WriteRefusal::UnreadableFormat => CliError::unreadable_format(),
+        WriteRefusal::ItemTrashed => CliError::item_trashed(),
+        WriteRefusal::ItemNotTrashed => CliError::item_not_trashed(),
     }
 }
 

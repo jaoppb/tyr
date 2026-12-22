@@ -113,6 +113,13 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::pinentry_unsafe(),
         CliError::pinentry_failed(),
         CliError::state_busy(),
+        CliError::organization_item(),
+        CliError::not_a_login(),
+        CliError::unreadable_format(),
+        CliError::item_trashed(),
+        CliError::item_not_trashed(),
+        CliError::unsupported_encryption(),
+        CliError::no_match_unsynced(),
         CliError::folder_exists(),
         CliError::write_rejected_synced(),
         CliError::outcome_unknown(),
@@ -127,7 +134,7 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::state_unsafe(),
         CliError::state_unreadable(),
     ];
-    assert_eq!(errors.len(), ErrorCode::ALL.len() + 7);
+    assert_eq!(errors.len(), ErrorCode::ALL.len() + 8);
     for error in &errors {
         for json in [false, true] {
             let mut stderr = Vec::new();

@@ -329,6 +329,64 @@ impl FolderChanged {
     }
 }
 
+/// The `item_delete` document.
+#[derive(Debug, Serialize)]
+pub struct ItemDeleted {
+    id: String,
+    permanent: bool,
+}
+
+impl ItemDeleted {
+    /// The item `id`, trashed or, with `permanent`, deleted for good.
+    #[must_use]
+    pub const fn new(id: String, permanent: bool) -> Self {
+        Self { id, permanent }
+    }
+
+    /// Write the document, or `trashed <id>` / `deleted <id>`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            // A struct of a string and a flag always serializes.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        let verb = if self.permanent { "deleted" } else { "trashed" };
+        writeln!(out, "{} {}", paint(color, GOOD, verb), self.id)
+    }
+}
+
+/// The `item_restore` document.
+#[derive(Debug, Serialize)]
+pub struct ItemRestored {
+    id: String,
+}
+
+impl ItemRestored {
+    /// The restored item `id`.
+    #[must_use]
+    pub const fn new(id: String) -> Self {
+        Self { id }
+    }
+
+    /// Write the document, or `restored <id>`, on `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            // A struct of one string always serializes.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        writeln!(out, "{} {}", paint(color, GOOD, "restored"), self.id)
+    }
+}
+
 /// The warning of an accepted write whose cache could not be brought up to date.
 pub const CACHE_STALE_MESSAGE: &str =
     "the change was saved, but the local cache could not be updated. Run: tyr vault sync";

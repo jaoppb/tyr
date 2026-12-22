@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `tyr item delete <ITEM>` moves a login item to the trash, and with `--permanent` deletes it for
+  good (by ID or exact name only, never a URL); `tyr item restore <ID>` moves it back. By ID
+  neither needs the agent or an unlocked vault. Organization items, items that are not logins and
+  items `tyr` cannot read are refused with exit `19`, as is trashing an item already in the trash
+  or restoring one that is not.
 - `tyr password generate` prints a random password (`--length`, default 20, at most 128, with
   `--no-lowercase`, `--no-uppercase`, `--no-digits` and `--no-symbols`) or, with `--passphrase`, a
   passphrase of EFF large list words (`--words`, `--separator`, `--capitalize`,

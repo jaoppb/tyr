@@ -79,7 +79,7 @@ fn warn_skipped(
 }
 
 /// Select the item of `target`, writing the count warnings whatever the outcome.
-fn select<'a>(
+pub(crate) fn select<'a>(
     snapshot: &'a VaultView,
     agent: &mut BlockingAgent,
     target: ItemTarget,
