@@ -306,8 +306,9 @@ Rules:
 - **No redirect is followed** (`TM-NET-5`): any 3xx answer is "not understood", and the target
   receives no request.
 - **Headers**: `User-Agent: tyr/<version>` and `Accept: application/json`; the password grant
-  alone adds `Bitwarden-Client-Version` (section 4); no `Bitwarden-Client-Name` header anywhere. The token request is
-  `application/x-www-form-urlencoded`, the prelogin request `application/json`.
+  alone adds `Bitwarden-Client-Version` (section 4); no `Bitwarden-Client-Name` header anywhere.
+  The token request is `application/x-www-form-urlencoded`, the prelogin request
+  `application/json`.
 - **`twoFactorRemember` is never sent** (section 7.2). The second-factor request repeats the first
   with `twoFactorProvider=0` and `twoFactorToken`, and the same device identifier.
 - **The `Kdf*` fields of the token answer are ignored**: the prelogin values are used, so one
