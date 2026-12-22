@@ -9,6 +9,7 @@
 mod check;
 mod device;
 mod format;
+mod lock;
 mod vault_file;
 
 use std::ffi::{CString, OsStr};
@@ -27,6 +28,7 @@ use zeroize::Zeroizing;
 
 pub use check::{EntryKind, check_entry};
 pub use device::RandomDeviceIds;
+pub use lock::{LOCK_WAIT, StateGuard, StateLocker};
 
 use format::{AccountFile, SessionRead, SessionWrite, VERSION};
 

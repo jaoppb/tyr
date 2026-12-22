@@ -16,8 +16,8 @@ use tyr_vault_domain::{Folder, FolderId, RevisionDate, Snapshot, SyncTime};
 use crate::auth_login::fixture;
 use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::harness::{
-    StateHome, assert_error, assert_valid, error_of, json_of, make_dir, no_socket, stderr_lines,
-    tyr_state, tyr_state_env,
+    LONG_LOCK_WAIT, SHORT_LOCK_WAIT, StateHome, assert_error, assert_valid, error_of, json_of,
+    make_dir, no_socket, released_during, stderr_lines, tyr_state, tyr_state_env,
 };
 
 const ACCESS: &str = "SYNTHETIC-ACCESS-TOKEN";
@@ -272,7 +272,10 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["account.json", "session.json", "vault.json"]);
+    assert_eq!(
+        names,
+        ["account.json", "lock", "session.json", "vault.json"]
+    );
 }
 
 #[test]
@@ -665,4 +668,85 @@ fn a_trashed_cipher_is_kept_and_neither_counted_nor_warned_about() {
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
     assert_eq!(json_of(&out.stdout)["items"], fixture::KEPT_ITEMS);
     assert_eq!(out.stderr, [] as [u8; 0]);
+}
+
+fn sync_with(home: &StateHome, env: &[(&str, &str)]) -> Output {
+    tyr_state_env(no_socket(), home.path(), &["vault", "sync", "--json"], env)
+}
+
+#[test]
+fn a_sync_against_a_held_lock_is_state_busy_and_sends_nothing() {
+    let mock = ok();
+    let home = logged_in(&mock);
+    let planted = plant_cache(&home);
+    let guard = home.hold_lock();
+    let out = sync_with(&home, &SHORT_LOCK_WAIT);
+    assert_eq!(out.status.code(), Some(18), "{:?}", stderr_lines(&out));
+    assert_error(&out, "state_busy");
+    assert!(paths(&mock).is_empty(), "nothing was sent");
+    assert_eq!(cache(&home), Some(planted));
+    assert_eq!(home.stored_refresh_token(), REFRESH_0);
+    drop(guard);
+}
+
+#[test]
+fn a_sync_waits_for_the_lock_and_runs_when_it_is_released() {
+    let mock = ok();
+    let home = logged_in(&mock);
+    let guard = home.hold_lock();
+    let path = home.path().to_owned();
+    let out = released_during(guard, move || {
+        tyr_state_env(
+            no_socket(),
+            &path,
+            &["vault", "sync", "--json"],
+            &LONG_LOCK_WAIT,
+        )
+    });
+    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+    assert_eq!(syncs(&mock), 1);
+    assert!(cache(&home).is_some());
+}
+
+#[test]
+fn a_lock_file_nobody_holds_blocks_nothing_and_a_reader_is_not_blocked_by_a_holder() {
+    let mock = ok();
+    let home = logged_in(&mock);
+    drop(home.hold_lock());
+    assert!(home.state_dir().join("lock").exists());
+    assert_eq!(sync_with(&home, &SHORT_LOCK_WAIT).status.code(), Some(0));
+    let guard = home.hold_lock();
+    for args in [
+        &["vault", "status", "--json"][..],
+        &["auth", "status", "--json"],
+    ] {
+        let out = tyr_state_env(no_socket(), home.path(), args, &SHORT_LOCK_WAIT);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+    drop(guard);
+}
+
+#[test]
+fn a_sync_that_waited_behind_a_logout_is_not_logged_in_and_sends_nothing() {
+    let mock = ok();
+    let home = logged_in(&mock);
+    let guard = home.hold_lock();
+    let path = home.path().to_owned();
+    let waiting = std::thread::spawn(move || {
+        tyr_state_env(
+            no_socket(),
+            &path,
+            &["vault", "sync", "--json"],
+            &LONG_LOCK_WAIT,
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!waiting.is_finished(), "it did not wait for the lock");
+    // The holder is the logout: it deletes the session, then lets go.
+    fs::remove_file(home.state_dir().join("session.json")).unwrap();
+    drop(guard);
+    let out = waiting.join().unwrap();
+    assert_error(&out, "not_logged_in");
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(paths(&mock), [] as [String; 0]);
 }

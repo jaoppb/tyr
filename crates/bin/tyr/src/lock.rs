@@ -17,6 +17,7 @@ use crate::globals::Globals;
 use crate::output::{VaultLock, VaultUnlock, warn};
 use crate::preflight::unlock_with_retries;
 use crate::prompter::Prompter;
+use crate::state_lock::locker;
 
 fn write_failed(error: &std::io::Error) -> CliError {
     tracing::debug!(kind = ?error.kind(), "cannot write stdout");
@@ -64,7 +65,7 @@ pub fn vault_unlock(
     }
     let mut agent = connect(globals, stderr)?;
     let mut prompt = Prompter::choose(globals, password_stdin);
-    unlock_with_retries(&state, &mut agent, &mut prompt).map_err(|error| {
+    unlock_with_retries(&state, &mut agent, &mut prompt, &locker(&state)).map_err(|error| {
         tracing::debug!(%error, "unlock failed");
         from_unlock_error(error)
     })?;

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
-use tyr_identity::{LocalState, StateError};
+use std::time::{Duration, Instant};
+
+use tyr_identity::{LocalState, LockError, StateError};
 use tyr_identity_domain::{
     Account, CaFile, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
 };
@@ -869,4 +871,68 @@ mod cache {
         assert_eq!(fs::read(path.join("vault.json")).unwrap(), before);
         fs::remove_dir_all(parent).unwrap();
     }
+}
+
+const SHORT: Duration = Duration::from_millis(150);
+
+#[test]
+fn the_lock_file_is_created_0600_empty_and_kept_after_release() {
+    let (_, state, dir) = fresh();
+    let guard = state.lock(SHORT).unwrap();
+    assert_eq!(mode(&dir.join("lock")), 0o600);
+    assert_eq!(fs::metadata(dir.join("lock")).unwrap().len(), 0);
+    drop(guard);
+    assert!(dir.join("lock").exists());
+}
+
+#[test]
+fn a_held_lock_is_busy_after_the_bound_and_free_once_released() {
+    let (_, state, _) = fresh();
+    let guard = state.lock(SHORT).unwrap();
+    let started = Instant::now();
+    assert_eq!(state.lock(SHORT).unwrap_err(), LockError::Busy);
+    assert!(started.elapsed() >= SHORT);
+    drop(guard);
+    drop(state.lock(SHORT).unwrap());
+}
+
+#[test]
+fn a_waiter_gets_the_lock_when_the_holder_lets_go() {
+    let (_, state, _) = fresh();
+    let guard = state.lock(SHORT).unwrap();
+    let waiter = state;
+    let handle = std::thread::spawn(move || waiter.lock(Duration::from_secs(10)).map(drop));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(guard);
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_lock_file_left_by_a_dead_process_blocks_nothing() {
+    let (_, state, dir) = fresh();
+    drop(state.lock(SHORT).unwrap());
+    // The file is still there, holding nothing: another process finds it free.
+    assert!(dir.join("lock").exists());
+    drop(state.lock(SHORT).unwrap());
+}
+
+#[test]
+fn a_lock_file_that_is_a_symbolic_link_or_unsafe_is_refused() {
+    let (_, state, dir) = fresh();
+    drop(state.lock(SHORT).unwrap());
+    fs::remove_file(dir.join("lock")).unwrap();
+    let target = dir.join("elsewhere");
+    fs::write(&target, b"").unwrap();
+    symlink(&target, dir.join("lock")).unwrap();
+    assert_eq!(
+        state.lock(SHORT).unwrap_err(),
+        LockError::State(StateError::Unsafe)
+    );
+    fs::remove_file(dir.join("lock")).unwrap();
+    fs::write(dir.join("lock"), b"").unwrap();
+    fs::set_permissions(dir.join("lock"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        state.lock(SHORT).unwrap_err(),
+        LockError::State(StateError::Unsafe)
+    );
 }

@@ -3,13 +3,15 @@
 //! Synthetic values only (`TM-LEAK-7`).
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
+use std::time::Duration;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FakePinentry, RealAgent, StateHome, assert_error, assert_valid, error_of, example, json_of,
-    scratch, tyr_stdin, vector_snapshot,
+    FakePinentry, LONG_LOCK_WAIT, RealAgent, StateHome, assert_error, assert_valid, error_of,
+    example, json_of, scratch, tyr_stdin, vector_snapshot,
 };
 
 struct World {
@@ -196,4 +198,96 @@ fn the_exit_17_example_is_the_document_of_the_default_error() {
     let document = example("error-exit-17-pinentry_failed");
     assert_valid("error", &document);
     assert_eq!(document["error"]["exit_code"], 17);
+}
+
+/// `vault unlock` on another thread, with the pinentry configuration and a long lock wait.
+fn unlock_in_background(world: &World) -> std::thread::JoinHandle<Output> {
+    let sock = world.agent.sock();
+    let home = world.home.path().to_owned();
+    let config = world.pinentry.config_home();
+    std::thread::spawn(move || {
+        tyr_stdin(
+            &sock,
+            &home,
+            &["vault", "unlock", "--json"],
+            &[
+                ("XDG_CONFIG_HOME", &config),
+                (LONG_LOCK_WAIT[0].0, LONG_LOCK_WAIT[0].1),
+            ],
+            b"",
+        )
+    })
+}
+
+fn type_password(fifo: &std::path::Path, password: &str) {
+    let mut pipe = fs::OpenOptions::new().write(true).open(fifo).unwrap();
+    writeln!(pipe, "{password}").unwrap();
+}
+
+#[test]
+fn no_lock_is_held_while_the_prompt_is_open_and_an_unchanged_state_unlocks() {
+    let world = World::new();
+    let fifo = world.pinentry.answer_when_written(1);
+    let unlock = unlock_in_background(&world);
+    world.pinentry.wait_for_prompt(1);
+    // The prompt is open: the lock is free, so a `vault sync` or a logout is not delayed.
+    drop(
+        world
+            .home
+            .store()
+            .lock(Duration::from_millis(300))
+            .expect("the unlock holds no lock while its prompt is open"),
+    );
+    type_password(&fifo, &world.account.password);
+    let out = unlock.join().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
+    assert_eq!(world.state(), "unlocked");
+}
+
+#[test]
+fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_no_unlock() {
+    let world = World::new();
+    let fifo = world.pinentry.answer_when_written(1);
+    let unlock = unlock_in_background(&world);
+    world.pinentry.wait_for_prompt(1);
+    // A logout and a login to another account while the password is being typed.
+    world.home.seed_vector_account(&vectors::argon2id());
+    type_password(&fifo, &world.account.password);
+    let out = unlock.join().unwrap();
+    assert_error(&out, "not_logged_in");
+    assert_eq!(out.status.code(), Some(3));
+    let message = error_of(&out)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        message.contains("the account changed while the prompt was open"),
+        "{message}"
+    );
+    // The agent was never asked to unlock, whatever key it holds for the new account.
+    assert_eq!(world.state(), "locked");
+}
+
+#[test]
+fn an_unlock_against_a_held_lock_is_state_busy_after_the_prompt_and_sends_nothing() {
+    let world = World::new();
+    world.pinentry.answer_always(&world.account.password);
+    let guard = world.home.hold_lock();
+    let config = world.pinentry.config_home();
+    let out = tyr_stdin(
+        &world.agent.sock(),
+        world.home.path(),
+        &["vault", "unlock", "--json"],
+        &[
+            ("XDG_CONFIG_HOME", &config),
+            ("TYR_STATE_LOCK_WAIT_MS", "300"),
+        ],
+        b"",
+    );
+    assert_error(&out, "state_busy");
+    assert_eq!(out.status.code(), Some(18));
+    // It asked first: the lock is taken after the prompt.
+    assert_eq!(world.pinentry.runs(), 1);
+    drop(guard);
+    assert_eq!(world.state(), "locked");
 }

@@ -39,7 +39,7 @@ use tyr_identity_domain::{
 use tyr_keyring::{Keyring, WallClock};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
-use tyr_store::StateDir;
+use tyr_store::{StateDir, StateGuard};
 use tyr_vault::SnapshotStore;
 use tyr_vault_domain::{
     Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate, Snapshot, SyncTime,
@@ -395,6 +395,12 @@ impl StateHome {
     /// The state directory itself.
     pub fn state_dir(&self) -> PathBuf {
         self.dir.join("tyr")
+    }
+
+    /// Take the state lock as another process would, for as long as the guard lives.
+    pub fn hold_lock(&self) -> StateGuard {
+        self.ensure_dir();
+        self.store().lock(Duration::from_secs(10)).unwrap()
     }
 
     /// The store over the state directory, for seeding and for checking.
@@ -828,6 +834,26 @@ impl FakePinentry {
         .unwrap();
     }
 
+    /// Make the answer of run `n` a named pipe: the fake blocks at its `GETPIN`, so the prompt
+    /// stays open, until the test writes a line to the returned path.
+    pub fn answer_when_written(&self, n: usize) -> PathBuf {
+        let path = self.records.join(format!("answer.{n}"));
+        let status = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(status.success());
+        path
+    }
+
+    /// Wait until run `n` of the fake has received its `GETPIN`: the prompt is open.
+    pub fn wait_for_prompt(&self, n: usize) {
+        for _ in 0..500 {
+            if self.record("in", n).contains("GETPIN") {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the prompt did not open");
+    }
+
     /// What the fake answers on every run without its own answer.
     pub fn answer_always(&self, line: &str) {
         fs::write(self.records.join("answer"), format!("{line}\n")).unwrap();
@@ -852,4 +878,22 @@ impl FakePinentry {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// The environment that shortens the wait for the state lock to 300 ms (`TYR_STATE_LOCK_WAIT_MS`).
+pub const SHORT_LOCK_WAIT: [(&str, &str); 1] = [("TYR_STATE_LOCK_WAIT_MS", "300")];
+
+/// The environment that lets a run wait 20 s for the state lock, for the tests that release it.
+pub const LONG_LOCK_WAIT: [(&str, &str); 1] = [("TYR_STATE_LOCK_WAIT_MS", "20000")];
+
+/// Run `run` on another thread, release `guard` after 400 ms and return what `run` returned.
+pub fn released_during<T: Send + 'static>(
+    guard: StateGuard,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let handle = thread::spawn(run);
+    thread::sleep(Duration::from_millis(400));
+    assert!(!handle.is_finished(), "it did not wait for the lock");
+    drop(guard);
+    handle.join().unwrap()
 }

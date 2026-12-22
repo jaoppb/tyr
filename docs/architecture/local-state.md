@@ -217,6 +217,9 @@ the agent. It is defined here once; `cli-surface.md` names it in the commands th
   command again.` It changed nothing, on disk or in the agent, and can be run again unchanged. The
   reason for a number of its own: it is the only failure that is safe to run again as it is and is
   neither a server, a usage nor an internal fault, so a script must tell it apart.
+- **Tests only.** The environment variable `TYR_STATE_LOCK_WAIT_MS` shortens the wait bound
+  (milliseconds, at most 45000; any other value is ignored). It is not in `--help` and is not a
+  user setting.
 
 **Who takes it.** A command that changes the account's state on disk, or gives a key to the agent:
 `tyr vault sync`, the write commands, `tyr auth logout`, `tyr auth login`, and every unlock

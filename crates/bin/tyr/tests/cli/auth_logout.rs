@@ -4,8 +4,9 @@
 use std::fs;
 
 use crate::harness::{
-    OnLock, StateHome, assert_error, assert_valid, example, fake_agent_locking, json_of, make_dir,
-    no_socket, scratch, tyr_state,
+    LONG_LOCK_WAIT, OnLock, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error, assert_valid,
+    example, fake_agent_locking, json_of, make_dir, no_socket, released_during, scratch, tyr_state,
+    tyr_state_env, tyr_stdin,
 };
 
 fn session_exists(home: &StateHome) -> bool {
@@ -172,7 +173,8 @@ fn logout_deletes_the_cache_and_its_leftovers_and_keeps_the_account() {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names, ["account.json"]);
+        // `lock` is the empty state lock file: created on first use, never deleted.
+        assert_eq!(names, ["account.json", "lock"]);
         assert_eq!(
             fs::read(home.state_dir().join("account.json")).unwrap(),
             account
@@ -225,4 +227,98 @@ fn a_cache_that_cannot_be_deleted_keeps_the_session_so_logout_can_run_again() {
     fs::remove_dir_all(&cache).unwrap();
     assert_eq!(logout_json(no_socket(), &home).status.code(), Some(0));
     assert!(!session_exists(&home));
+}
+
+fn logout_env(home: &StateHome, env: &[(&str, &str)]) -> std::process::Output {
+    tyr_state_env(no_socket(), home.path(), &["auth", "logout", "--json"], env)
+}
+
+#[test]
+fn a_logout_against_a_held_lock_is_state_busy_and_deletes_nothing() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    plant_cache(&home);
+    let guard = home.hold_lock();
+    let out = logout_env(&home, &SHORT_LOCK_WAIT);
+    assert_eq!(out.status.code(), Some(18));
+    assert_error(&out, "state_busy");
+    assert!(session_exists(&home));
+    assert!(home.state_dir().join("vault.json").exists());
+    assert!(home.state_dir().join("account.json").exists());
+    drop(guard);
+    // The same command, unchanged, now succeeds.
+    assert_eq!(logout_env(&home, &SHORT_LOCK_WAIT).status.code(), Some(0));
+}
+
+#[test]
+fn a_logout_waits_for_a_holder_and_then_leaves_no_cache_and_no_session() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    plant_cache(&home);
+    let guard = home.hold_lock();
+    let path = home.path().to_owned();
+    let out = released_during(guard, move || {
+        tyr_state_env(
+            no_socket(),
+            &path,
+            &["auth", "logout", "--json"],
+            &LONG_LOCK_WAIT,
+        )
+    });
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!session_exists(&home));
+    assert!(!home.state_dir().join("vault.json").exists());
+}
+
+#[test]
+fn a_logout_that_waited_behind_another_is_not_logged_in() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    let guard = home.hold_lock();
+    let path = home.path().to_owned();
+    let waiting = std::thread::spawn(move || {
+        tyr_state_env(
+            no_socket(),
+            &path,
+            &["auth", "logout", "--json"],
+            &LONG_LOCK_WAIT,
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    fs::remove_file(home.state_dir().join("session.json")).unwrap();
+    drop(guard);
+    let out = waiting.join().unwrap();
+    assert_error(&out, "not_logged_in");
+}
+
+#[test]
+fn a_logout_that_waited_leaves_the_real_agent_locked() {
+    let account = crate::auth_login::vectors::pbkdf2();
+    let home = StateHome::new();
+    home.seed_vector_account(&account);
+    let agent = RealAgent::start();
+    let sock = agent.sock();
+    let unlocked = tyr_stdin(
+        &sock,
+        home.path(),
+        &["vault", "unlock", "--password-stdin"],
+        &[],
+        format!("{}\n", account.password).as_bytes(),
+    );
+    assert_eq!(unlocked.status.code(), Some(0));
+    let guard = home.hold_lock();
+    let path = home.path().to_owned();
+    let sock_for_logout = sock.clone();
+    let out = released_during(guard, move || {
+        tyr_state_env(
+            &sock_for_logout,
+            &path,
+            &["auth", "logout", "--json"],
+            &LONG_LOCK_WAIT,
+        )
+    });
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!session_exists(&home));
+    let status = tyr_state(&sock, home.path(), &["vault", "status", "--json"]);
+    assert_eq!(json_of(&status.stdout)["state"], "locked");
 }

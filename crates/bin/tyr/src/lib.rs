@@ -17,6 +17,7 @@ pub mod panic;
 pub mod password;
 pub mod preflight;
 mod prompter;
+pub mod state_lock;
 pub mod status;
 pub mod style;
 pub mod usage;

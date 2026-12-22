@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
 use tyr_api::HttpServer;
-use tyr_identity::{SignInRequest, account_status, sign_in, sign_out};
+use tyr_identity::{SignInRequest, SignedIn, account_status, sign_in, sign_out};
 use tyr_identity_domain::{CaFile, Email, ServerUrl};
 use tyr_store::{RandomDeviceIds, StateDir};
 
@@ -21,6 +21,7 @@ use crate::globals::Globals;
 use crate::output::{AuthLogin, AuthLogout, AuthStatus, warn};
 use crate::preflight::{self, Needs, StateProbes};
 use crate::prompter::Prompter;
+use crate::state_lock::locker;
 use crate::vault::{CacheCleanup, first_sync, warn_sync};
 
 fn state_dir() -> Result<StateDir, CliError> {
@@ -91,7 +92,8 @@ pub fn auth_logout(
         }
     };
     let mut cleanup = CacheCleanup::new(state.clone());
-    sign_out(&mut state, agent.as_mut(), &mut cleanup).map_err(|error| {
+    let lock = locker(&state);
+    sign_out(&mut state, agent.as_mut(), &mut cleanup, &lock).map_err(|error| {
         tracing::debug!(%error, "sign-out failed");
         from_sign_out_error(error)
     })?;
@@ -177,6 +179,7 @@ pub fn auth_login(
         from_connect_error(&error)
     })?;
     let mut prompt = Prompter::choose(globals, password_stdin);
+    let lock = locker(&state);
     let signed_in = sign_in(
         request,
         &mut state,
@@ -184,20 +187,23 @@ pub fn auth_login(
         &mut agent,
         &mut prompt,
         &mut RandomDeviceIds,
+        &lock,
     )
     .map_err(|error| {
         tracing::debug!(%error, "sign-in failed");
         from_sign_in_error(error)
     })?;
     // From here the login is kept whatever the first sync does (`cli-surface.md` section 3.1).
-    let report = first_sync(&mut state, signed_in.access_token)?;
+    // The lock is held through the first sync, which never takes it again.
+    let SignedIn {
+        guard,
+        email,
+        access_token,
+    } = signed_in;
+    let report = first_sync(&mut state, access_token)?;
+    drop(guard);
     AuthLogin::new(report.items, report.folders, report.synced_at.to_rfc3339())
-        .write(
-            signed_in.email.as_str(),
-            globals.json,
-            globals.colors.out,
-            stdout,
-        )
+        .write(email.as_str(), globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))?;
     warn_sync(&report, globals, stderr);
     Ok(())
