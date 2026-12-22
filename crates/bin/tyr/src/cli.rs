@@ -14,6 +14,7 @@ use crate::folder::{folder_create, folder_delete, folder_rename};
 use crate::globals::{Colors, Globals};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::item_create::item_create;
+use crate::item_delete::{item_delete, item_restore};
 use crate::item_input::{Flags, from_document, from_flags, read_document};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
@@ -185,6 +186,50 @@ enum ItemCommand {
     Totp(ItemTotpArgs),
     /// Create a login item.
     Create(ItemCreateArgs),
+    /// Move a login item to the trash, or delete it for good with --permanent.
+    Delete(ItemDeleteArgs),
+    /// Move an item out of the trash.
+    Restore(ItemRestoreArgs),
+}
+
+#[derive(Args)]
+struct ItemDeleteArgs {
+    /// The item: its ID, a URL that one of its URIs matches, or its exact name (case-insensitive).
+    #[arg(value_name = "ITEM")]
+    item: String,
+    /// Keep the items whose username is this (case-insensitive).
+    #[arg(long, value_name = "NAME")]
+    username: Option<String>,
+    /// Keep the items in the folder with this ID or name (case-insensitive).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// Keep the items with a URI that matches this URL.
+    #[arg(long, value_name = "URL")]
+    uri: Option<String>,
+    /// Delete for good, without the trash. Takes an ID or a name, never a URL.
+    #[arg(long)]
+    permanent: bool,
+}
+
+// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ItemDeleteArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemDeleteArgs(..)")
+    }
+}
+
+#[derive(Args)]
+struct ItemRestoreArgs {
+    /// The item's ID, as `tyr item list --trash` shows it.
+    #[arg(value_name = "ID")]
+    id: String,
+}
+
+// What was typed may be a name (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ItemRestoreArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemRestoreArgs(..)")
+    }
 }
 
 /// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none. No flag takes a secret's value: the
@@ -671,6 +716,47 @@ fn run_item_create(
     item_create(globals, input, stdout, stderr)
 }
 
+/// Run one of the `item` commands.
+fn run_item(
+    command: ItemCommand,
+    globals: Globals,
+    stdout_is_terminal: bool,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        ItemCommand::List(args) => item_list(
+            globals,
+            ItemListOptions {
+                folder: args.folder,
+                name: args.name,
+                uri: args.uri,
+                trash: args.trash,
+                default_match: globals.default_match,
+            },
+            stdout,
+            stderr,
+        ),
+        ItemCommand::Get(args) => run_item_get(args, globals, stdout_is_terminal, stdout, stderr),
+        ItemCommand::Totp(args) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
+        ItemCommand::Create(args) => run_item_create(args, globals, stdout, stderr),
+        ItemCommand::Delete(args) => item_delete(
+            globals,
+            &ItemTarget {
+                item: args.item,
+                username: args.username,
+                folder: args.folder,
+                uri: args.uri,
+                default_match: globals.default_match,
+            },
+            args.permanent,
+            stdout,
+            stderr,
+        ),
+        ItemCommand::Restore(args) => item_restore(globals, &args.id, stdout, stderr),
+    }
+}
+
 /// Run one of the `folder` commands.
 fn run_folder(
     command: FolderCommand,
@@ -764,29 +850,9 @@ pub fn run_with(
         Command::Vault(VaultArgs {
             command: VaultCommand::Sync,
         }) => vault_sync(globals, stdout, stderr),
-        Command::Item(ItemArgs {
-            command: ItemCommand::List(args),
-        }) => item_list(
-            globals,
-            ItemListOptions {
-                folder: args.folder,
-                name: args.name,
-                uri: args.uri,
-                trash: args.trash,
-                default_match: globals.default_match,
-            },
-            stdout,
-            stderr,
-        ),
-        Command::Item(ItemArgs {
-            command: ItemCommand::Get(args),
-        }) => run_item_get(args, globals, stdout_is_terminal, stdout, stderr),
-        Command::Item(ItemArgs {
-            command: ItemCommand::Totp(args),
-        }) => run_item_totp(args, globals, stdout_is_terminal, stdout, stderr),
-        Command::Item(ItemArgs {
-            command: ItemCommand::Create(args),
-        }) => run_item_create(args, globals, stdout, stderr),
+        Command::Item(ItemArgs { command }) => {
+            run_item(command, globals, stdout_is_terminal, stdout, stderr)
+        }
         Command::Folder(FolderArgs { command }) => run_folder(command, globals, stdout, stderr),
         Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };

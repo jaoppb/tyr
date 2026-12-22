@@ -621,11 +621,11 @@ rules below. Each is specified in its own section (3.20 to 3.26); the input of `
   the agent, an unlocked vault and the `encrypt` capability: they encrypt. `item delete`, `item
   restore` and `folder delete` encrypt nothing and need the agent and the key **only when a name
   is used**: when the argument has the shape of a UUID and an object with that ID is in the cache,
-  and no narrowing flag needs a decryption (`--username`, or `--folder` by name), the command never
-  opens the agent socket and works with a locked vault or with no agent running, as `vault sync`
-  does. The exit lists below say which codes this removes. A `locked` answer to an `encrypt` or
-  `decrypt` request (the idle timer fired between the key probe and the request) is exit 4 with no
-  second prompt.
+  and no narrowing flag needs a decryption (`--username`, `--uri`, or `--folder` by name), the
+  command never opens the agent socket and works with a locked vault or with no agent running, as
+  `vault sync` does. The exit lists below say which codes this removes. A `locked` answer to an
+  `encrypt` or `decrypt` request (the idle timer fired between the key probe and the request) is
+  exit 4 with no second prompt.
 - **Item candidate set** (D10, D11). By **name** or **URL**: personal, untrashed, legacy-format
   login items only, by the exact rules of [section 6](#6-item-selection-and-ambiguity), never the
   picker of #49 and never fuzzy matching, even when that is enabled. By **ID**: any stored cipher
@@ -865,9 +865,13 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
   trash moves the server's retention clock (`bitwarden-contracts.md` section 21.13); the hint
   names `--permanent` and `item restore`. A purge of a trashed item by ID is allowed. The type
   guard on cipherstrings does not apply: nothing is encrypted.
+- **Narrowing an ID.** The flags narrow an item named by ID too, a trashed one included: a
+  mismatch is exit 8 and nothing is sent. The refusals of an ID come before the flags and before
+  any unlock. An ID that no cached object has is still tried as a name (section 6); when nothing
+  matches it is exit 8 with the hint to run `tyr vault sync`.
 - **Agent.** By ID with no narrowing flag that needs a decryption, none (3.18). By name, with
-  `--username` or with `--folder` by name, the agent decrypts names as `item get` does and the
-  vault is unlocked. Exit 4, 5, 11, 12, 17 and 130 occur only on those paths.
+  `--username`, with `--uri` or with `--folder` by name, the agent decrypts names as `item get`
+  does and the vault is unlocked. Exit 4, 5, 11, 12, 17 and 130 occur only on those paths.
 - **Cache** (`local-state.md` section 7): the trash is an ordinary sync inside the command; a purge
   removes the entry. A purge repeated is `400` (`bitwarden-contracts.md` section 21.9), so an item
   already gone is `write_rejected` (20) after its sync.

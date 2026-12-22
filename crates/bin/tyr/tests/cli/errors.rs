@@ -50,6 +50,12 @@ fn defaults() -> Vec<CliError> {
         CliError::pinentry_unsafe(),
         CliError::pinentry_failed(),
         CliError::state_busy(),
+        CliError::organization_item(),
+        CliError::not_a_login(),
+        CliError::unreadable_format(),
+        CliError::item_trashed(),
+        CliError::item_not_trashed(),
+        CliError::unsupported_encryption(),
         CliError::folder_exists(),
         CliError::write_rejected_synced(),
         CliError::outcome_unknown(),
@@ -72,7 +78,7 @@ fn document(error: &CliError) -> serde_json::Value {
 fn every_code_renders_a_valid_document_with_its_exit_code() {
     let expected = [
         1, 1, 2, 2, 3, 4, 5, 5, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13, 7, 130, 14, 15, 16, 16, 17, 17,
-        18, 19, 20, 21, 1, 22, 22,
+        18, 19, 19, 19, 19, 19, 19, 19, 20, 21, 1, 22, 22,
     ];
     let all = defaults();
     assert_eq!(all.len(), ErrorCode::ALL.len());
@@ -87,14 +93,7 @@ fn every_code_renders_a_valid_document_with_its_exit_code() {
 
 #[test]
 fn the_default_documents_equal_their_examples() {
-    const NOT_EMITTED_YET: [&str; 6] = [
-        "organization_item",
-        "not_a_login",
-        "unreadable_format",
-        "item_trashed",
-        "item_not_trashed",
-        "unsupported_encryption",
-    ];
+    const NOT_EMITTED_YET: [&str; 1] = ["unsupported_encryption"];
     let files = std::fs::read_dir(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../docs/architecture/cli-examples"),

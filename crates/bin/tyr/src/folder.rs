@@ -261,7 +261,7 @@ fn delete_with(
 
 /// Under the lock: the identity read again and compared with what was read before any prompt,
 /// then the server and the tokens of the write.
-fn under_lock(
+pub(crate) fn under_lock(
     state: &StateDir,
     before: &tyr_identity::Identity,
 ) -> Result<(HttpWriter, Tokens), CliError> {

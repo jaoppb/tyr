@@ -14,7 +14,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use tyr_cipherstring::CipherString;
-use tyr_vault::{CipherAnswers, CipherIds, CipherRead, CipherReader};
+use tyr_vault::{CipherAnswers, CipherIds, CipherRead, CipherReader, CipherTargets, TargetFacts};
 use tyr_vault_domain::{FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate};
 
 /// A string field: absent or `null`, a string, or something else.
@@ -679,5 +679,39 @@ impl CipherIds for JsonCipherReader {
             Text::Str(text) => present(ItemId::parse(&text)),
             Text::Null | Text::Wrong => None,
         }
+    }
+}
+
+/// Only what a write by ID asks of a cipher object: a damaged field elsewhere does not stop a
+/// write that encrypts nothing.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FactsWire<'a> {
+    #[serde(default, rename = "type")]
+    kind: Marker,
+    #[serde(default)]
+    organization_id: Marker,
+    #[serde(default)]
+    deleted_date: Marker,
+    #[serde(borrow, default)]
+    folder_id: Text<'a>,
+    #[serde(borrow, default)]
+    data: Text<'a>,
+}
+
+impl CipherTargets for JsonCipherReader {
+    fn facts(&self, cipher: &RawCipher) -> Option<TargetFacts> {
+        let wire = present(serde_json::from_str::<FactsWire<'_>>(cipher.as_str()))?;
+        let folder_id = match &wire.folder_id {
+            Text::Str(text) => present(FolderId::parse(text)),
+            Text::Null | Text::Wrong => None,
+        };
+        Some(TargetFacts {
+            organization: wire.organization_id.present,
+            login: wire.kind.one,
+            blob: is_blob(&wire.data),
+            trashed: wire.deleted_date.present,
+            folder_id,
+        })
     }
 }
