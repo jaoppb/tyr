@@ -14,6 +14,7 @@ pub mod lock;
 pub mod logging;
 pub mod output;
 pub mod panic;
+pub mod password;
 pub mod preflight;
 mod prompter;
 pub mod status;

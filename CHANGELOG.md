@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `tyr password generate` prints a random password (`--length`, default 20, at most 128, with
+  `--no-lowercase`, `--no-uppercase`, `--no-digits` and `--no-symbols`) or, with `--passphrase`, a
+  passphrase of EFF large list words (`--words`, `--separator`, `--capitalize`,
+  `--include-digit`). It needs no account, no agent and no configuration file, follows the
+  newline rule of `item get --field`, and under `--json` prints `{"password": ...}`.
 - The agent serves `encrypt`: it encrypts a batch of values to type 2 cipherstrings with a fresh IV
   each, makes a new item key when asked and returns it only wrapped under the user key, and
   checks a value marked as a TOTP secret first. It announces the `encrypt` capability in `hello`;

@@ -25,6 +25,10 @@ name = "tyr-uri-match"
 paths = ["crates/kernel/uri-match/**"]
 
 [[scopes]]
+name = "tyr-generator"
+paths = ["crates/kernel/generator/**"]
+
+[[scopes]]
 name = "tyr-identity-domain"
 paths = ["crates/identity/domain/**"]
 
@@ -115,6 +119,11 @@ to = []
 name = "allow-dep:tyr-uri-match"
 
 [[allow-dep]]
+from = "tyr-generator"
+to = []
+name = "allow-dep:tyr-generator"
+
+[[allow-dep]]
 from = "tyr-random"
 to = []
 name = "allow-dep:tyr-random"
@@ -191,7 +200,7 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-config", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-config", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-generator", "tyr-random"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/kernel/cipherstring",
     "crates/kernel/crypto",
+    "crates/kernel/generator",
     "crates/kernel/otp",
     "crates/kernel/uri-match",
     "crates/adapters/random",
@@ -74,6 +75,7 @@ tyr-api = { path = "crates/adapters/api" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
 tyr-config = { path = "crates/adapters/config" }
 tyr-crypto = { path = "crates/kernel/crypto" }
+tyr-generator = { path = "crates/kernel/generator" }
 tyr-hardening = { path = "crates/adapters/hardening" }
 tyr-identity = { path = "crates/identity/app" }
 tyr-identity-domain = { path = "crates/identity/domain" }

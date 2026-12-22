@@ -92,6 +92,25 @@ pub fn newline_without_field() -> CliError {
     CliError::usage("--newline and --no-newline need --field. Run: tyr item get --help".to_owned())
 }
 
+/// A request the generator cannot satisfy; the sentence is `tyr`'s own and names no value.
+#[must_use]
+pub fn generator(error: tyr_generator::GeneratorError) -> CliError {
+    use tyr_generator::GeneratorError;
+    let sentence = match error {
+        GeneratorError::NoClass => {
+            "at least one character class must stay on. Run: tyr password generate --help"
+        }
+        GeneratorError::TooShort => {
+            "the length is below the number of enabled classes: turn a class off with --no-lowercase, --no-uppercase, --no-digits or --no-symbols, or lengthen the value. Run: tyr password generate --help"
+        }
+        GeneratorError::OutOfRange => {
+            "--length is at most 128 and --words is 3 to 20. Run: tyr password generate --help"
+        }
+        GeneratorError::Source(_) => return CliError::internal(),
+    };
+    CliError::usage(sentence.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

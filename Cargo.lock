@@ -1800,6 +1800,7 @@ dependencies = [
  "tyr-api",
  "tyr-cipherstring",
  "tyr-config",
+ "tyr-generator",
  "tyr-hardening",
  "tyr-identity",
  "tyr-identity-domain",
@@ -1807,6 +1808,7 @@ dependencies = [
  "tyr-keyring",
  "tyr-keyring-domain",
  "tyr-prompt",
+ "tyr-random",
  "tyr-store",
  "tyr-vault",
  "tyr-vault-domain",
@@ -1841,6 +1843,15 @@ dependencies = [
  "subtle",
  "thiserror",
  "tyr-cipherstring",
+ "zeroize",
+]
+
+[[package]]
+name = "tyr-generator"
+version = "0.2.0"
+dependencies = [
+ "sha2",
+ "thiserror",
  "zeroize",
 ]
 

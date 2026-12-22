@@ -15,6 +15,7 @@ use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
 use crate::output::NewlineFlag;
+use crate::password::{Mode, password_generate};
 use crate::status::vault_status;
 use crate::style;
 use crate::usage;
@@ -46,6 +47,73 @@ enum Command {
     Folder(FolderArgs),
     /// The configuration file.
     Config(ConfigArgs),
+    /// Generate a password or a passphrase.
+    Password(PasswordArgs),
+}
+
+#[derive(Debug, Args)]
+struct PasswordArgs {
+    #[command(subcommand)]
+    command: PasswordCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum PasswordCommand {
+    /// Print one generated password, or one passphrase with --passphrase.
+    Generate(PasswordGenerateArgs),
+}
+
+#[derive(Args)]
+#[allow(clippy::struct_excessive_bools)]
+struct PasswordGenerateArgs {
+    /// The number of characters, at most 128 (default 20).
+    #[arg(long, value_name = "N", conflicts_with = "passphrase", default_value_t = tyr_generator::DEFAULT_LENGTH)]
+    length: usize,
+    /// No lower-case letters.
+    #[arg(long, conflicts_with = "passphrase")]
+    no_lowercase: bool,
+    /// No upper-case letters.
+    #[arg(long, conflicts_with = "passphrase")]
+    no_uppercase: bool,
+    /// No digits.
+    #[arg(long, conflicts_with = "passphrase")]
+    no_digits: bool,
+    /// No symbols (!@#$%^&*).
+    #[arg(long, conflicts_with = "passphrase")]
+    no_symbols: bool,
+    /// Generate a passphrase of words instead of a password.
+    #[arg(long)]
+    passphrase: bool,
+    /// The number of words, 3 to 20 (default 6).
+    #[arg(long, value_name = "N", requires = "passphrase", default_value_t = tyr_generator::DEFAULT_WORDS)]
+    words: usize,
+    /// Put between the words (default -; may be empty).
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "passphrase",
+        default_value = "-"
+    )]
+    separator: String,
+    /// Upper-case the first letter of each word.
+    #[arg(long, requires = "passphrase")]
+    capitalize: bool,
+    /// Append one random digit to one randomly chosen word.
+    #[arg(long, requires = "passphrase")]
+    include_digit: bool,
+    /// End the value with a newline even when stdout is not a terminal.
+    #[arg(long)]
+    newline: bool,
+    /// Never end the value with a newline.
+    #[arg(long)]
+    no_newline: bool,
+}
+
+// The options reveal nothing, but keep `Debug` short and uniform with the other arguments.
+impl std::fmt::Debug for PasswordGenerateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordGenerateArgs(..)")
+    }
 }
 
 #[derive(Debug, Args)]
@@ -308,6 +376,52 @@ struct UnlockArgs {
     password_stdin: bool,
 }
 
+fn run_config(
+    command: ConfigCommand,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        ConfigCommand::List => config_list(globals, stdout, stderr),
+        ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
+        ConfigCommand::Set(args) => config_set(globals, &args.key, &args.values, stdout, stderr),
+        ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
+        ConfigCommand::Path => config_path(globals, stdout),
+    }
+}
+
+fn run_password_generate(
+    args: PasswordGenerateArgs,
+    globals: Globals,
+    stdout_is_terminal: bool,
+    stdout: &mut impl Write,
+) -> Result<(), CliError> {
+    let flag = newline_flag(args.newline, args.no_newline, globals.json)?;
+    let ending = Ending {
+        flag,
+        stdout_is_terminal,
+    };
+    if args.passphrase {
+        let options = tyr_generator::PassphraseOptions {
+            words: args.words,
+            separator: args.separator,
+            capitalize: args.capitalize,
+            include_digit: args.include_digit,
+        };
+        password_generate(globals, &Mode::Passphrase(options), ending, stdout)
+    } else {
+        let options = tyr_generator::PasswordOptions {
+            length: args.length,
+            lowercase: !args.no_lowercase,
+            uppercase: !args.no_uppercase,
+            digits: !args.no_digits,
+            symbols: !args.no_symbols,
+        };
+        password_generate(globals, &Mode::Password(options), ending, stdout)
+    }
+}
+
 fn run_item_get(
     args: ItemGetArgs,
     globals: Globals,
@@ -379,6 +493,7 @@ fn load_configuration(
         Command::Vault(VaultArgs {
             command: VaultCommand::Lock
         }) | Command::Config(_)
+            | Command::Password(_)
     );
     if loads_configuration {
         let loaded = crate::config::load(globals.json, globals.colors.err, stderr)?;
@@ -456,6 +571,9 @@ pub fn run_with(
         return report_color(&error, cli.json, globals.colors.err, stderr);
     }
     let result: Result<(), CliError> = match cli.command {
+        Command::Password(PasswordArgs {
+            command: PasswordCommand::Generate(args),
+        }) => run_password_generate(args, globals, stdout_is_terminal, stdout),
         Command::Auth(AuthArgs {
             command: AuthCommand::Login(args),
         }) => auth_login(
@@ -509,15 +627,7 @@ pub fn run_with(
         Command::Folder(FolderArgs {
             command: FolderCommand::List,
         }) => folder_list(globals, stdout, stderr),
-        Command::Config(ConfigArgs { command }) => match command {
-            ConfigCommand::List => config_list(globals, stdout, stderr),
-            ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
-            ConfigCommand::Set(args) => {
-                config_set(globals, &args.key, &args.values, stdout, stderr)
-            }
-            ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
-            ConfigCommand::Path => config_path(globals, stdout),
-        },
+        Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
     };
     match result {
         Ok(()) => 0,
