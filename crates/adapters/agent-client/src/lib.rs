@@ -279,6 +279,7 @@ impl Agent {
         let line = encode_request(&Request {
             id: id.clone(),
             kind,
+            profile: None,
         })?;
         Ok((id, line))
     }
@@ -397,7 +398,7 @@ impl Agent {
     /// [`RequestError`].
     pub async fn lock(&mut self) -> Result<(), RequestError> {
         let line = self
-            .encode(RequestKind::Lock)
+            .encode(RequestKind::Lock { all: false })
             .map_err(|_| RequestError::Oversized)?;
         match self.exchange(line, Expect::Empty, TIMEOUT).await? {
             Payload::Empty => Ok(()),
@@ -551,6 +552,7 @@ impl Agent {
             if end == start {
                 answers.push(BlobAnswer::Error(ErrorBody {
                     code: ErrorCode::TooLarge,
+                    detail: None,
                     message: "the blob is too large to send to the agent".to_owned(),
                 }));
                 start += 1;

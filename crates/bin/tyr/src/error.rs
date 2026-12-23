@@ -924,9 +924,8 @@ pub fn from_agent_code(code: tyr_ipc::ErrorCode) -> CliError {
         tyr_ipc::ErrorCode::Locked => CliError::vault_locked(),
         tyr_ipc::ErrorCode::WrongPassword => CliError::wrong_password(),
         tyr_ipc::ErrorCode::Unsupported => CliError::unsupported(),
-        tyr_ipc::ErrorCode::InvalidRequest
-        | tyr_ipc::ErrorCode::TooLarge
-        | tyr_ipc::ErrorCode::Internal => CliError::internal(),
+        // The codes of the use-case requests are answered by no request `tyr` sends yet.
+        _ => CliError::internal(),
     }
 }
 

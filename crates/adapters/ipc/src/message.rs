@@ -37,6 +37,8 @@ pub struct Request {
     pub id: Id,
     /// The request type.
     pub kind: RequestKind,
+    /// The profile the request names, `None` for the default one. Never on `hello`.
+    pub profile: Option<String>,
 }
 
 impl fmt::Debug for Request {
@@ -60,7 +62,21 @@ pub enum RequestKind {
     /// Unlock with the master password.
     Unlock(Unlock),
     /// Drop the keys.
-    Lock,
+    Lock {
+        /// Every profile's key (`ipc-contract.md` section 6.10).
+        all: bool,
+    },
+    /// What `auth status` prints.
+    Account,
+    /// Sign in, or only check that a sign-in would be accepted.
+    SignIn(Box<SignIn>),
+    /// Sign out.
+    SignOut {
+        /// Every signed-in profile (`ipc-contract.md` section 6.8).
+        all: bool,
+    },
+    /// Sync the vault.
+    Sync,
     /// The master password hash.
     PasswordHash(PasswordHash),
     /// Decrypt a batch of cipherstrings.
@@ -85,7 +101,11 @@ impl RequestKind {
             Self::Hello { .. } => "hello",
             Self::Status => "status",
             Self::Unlock(_) => "unlock",
-            Self::Lock => "lock",
+            Self::Lock { .. } => "lock",
+            Self::Account => "account",
+            Self::SignIn(_) => "sign-in",
+            Self::SignOut { .. } => "sign-out",
+            Self::Sync => "sync",
             Self::PasswordHash(_) => "password-hash",
             Self::Decrypt(_) => "decrypt",
             Self::Totp(_) => "totp",
@@ -105,7 +125,11 @@ impl fmt::Debug for RequestKind {
             }
             Self::Status => f.write_str("Status"),
             Self::Unlock(_) => f.write_str("Unlock"),
-            Self::Lock => f.write_str("Lock"),
+            Self::Lock { all } => f.debug_struct("Lock").field("all", all).finish(),
+            Self::Account => f.write_str("Account"),
+            Self::SignIn(_) => f.write_str("SignIn"),
+            Self::SignOut { all } => f.debug_struct("SignOut").field("all", all).finish(),
+            Self::Sync => f.write_str("Sync"),
             Self::PasswordHash(_) => f.write_str("PasswordHash"),
             Self::Decrypt(_) => f.write_str("Decrypt"),
             Self::Totp(_) => f.write_str("Totp"),
@@ -149,6 +173,23 @@ pub struct Unlock {
     pub email: String,
     /// The protected user key, a cipherstring.
     pub protected_key: String,
+}
+
+/// The `sign-in` request (`ipc-contract.md` section 6.7). The server, the email and the path are
+/// PRIVATE, the password and the code SECRET: no `Debug`.
+pub struct SignIn {
+    /// The server as typed on the command line.
+    pub server: Option<String>,
+    /// The email as typed.
+    pub email: Option<String>,
+    /// The CA file path, made absolute by the CLI.
+    pub ca_file: Option<String>,
+    /// The master password; present unless `check`.
+    pub password: Option<SecretBytes>,
+    /// The code of the second factor.
+    pub totp_code: Option<SecretBytes>,
+    /// Only check what needs no password.
+    pub check: bool,
 }
 
 /// The `password-hash` request.
@@ -408,6 +449,8 @@ struct Envelope {
     #[serde(rename = "type")]
     kind: Option<TypeField>,
     protocol: Option<Value>,
+    profile: Option<Value>,
+    all: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -456,6 +499,18 @@ struct PasswordHashWire<'a> {
     password: &'a str,
     kdf: KdfWire,
     email: String,
+}
+
+#[derive(Deserialize)]
+struct SignInWire<'a> {
+    server: Option<String>,
+    email: Option<String>,
+    ca_file: Option<String>,
+    #[serde(borrow)]
+    password: Option<&'a str>,
+    #[serde(borrow)]
+    totp_code: Option<&'a str>,
+    check: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -657,6 +712,114 @@ fn parse_encrypt(line: &[u8], id: &Id) -> Result<Encrypt, InvalidRequest> {
     Ok(Encrypt { groups })
 }
 
+/// Whether `name` is a profile name: 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with
+/// a letter or a digit (`ipc-contract.md` section 6.1).
+fn is_profile_name(name: &str) -> bool {
+    let lead = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.len() <= 32
+        && name.bytes().next().is_some_and(lead)
+        && name
+            .bytes()
+            .all(|byte| lead(byte) || byte == b'-' || byte == b'_')
+}
+
+fn parse_unlock(line: &[u8], id: &Id) -> Result<Unlock, InvalidRequest> {
+    let bad = || InvalidRequest {
+        id: Some(id.clone()),
+        message: BAD_FIELDS,
+    };
+    let wire: UnlockWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
+    Ok(Unlock {
+        password: decode_secret(wire.password).ok_or_else(bad)?,
+        kdf: wire.kdf.into_spec().ok_or_else(bad)?,
+        email: wire.email,
+        protected_key: wire.protected_key,
+    })
+}
+
+fn parse_password_hash(line: &[u8], id: &Id) -> Result<PasswordHash, InvalidRequest> {
+    let bad = || InvalidRequest {
+        id: Some(id.clone()),
+        message: BAD_FIELDS,
+    };
+    let wire: PasswordHashWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
+    Ok(PasswordHash {
+        password: decode_secret(wire.password).ok_or_else(bad)?,
+        kdf: wire.kdf.into_spec().ok_or_else(bad)?,
+        email: wire.email,
+    })
+}
+
+/// The profile the request names: absent or `null` is the default. `hello` has none.
+fn parse_profile(
+    kind: &str,
+    profile: Option<Value>,
+    id: &Id,
+) -> Result<Option<String>, InvalidRequest> {
+    match (kind, profile) {
+        ("hello", _) | (_, None) => Ok(None),
+        (_, Some(Value::String(name))) if is_profile_name(&name) => Ok(Some(name)),
+        (_, Some(_)) => Err(InvalidRequest {
+            id: Some(id.clone()),
+            message: BAD_FIELDS,
+        }),
+    }
+}
+
+/// Read `lock` or `sign-out`: an optional boolean `all`, which a `profile` excludes.
+fn parse_all(
+    kind: &str,
+    all: Option<&Value>,
+    profile: Option<&str>,
+    id: &Id,
+) -> Result<RequestKind, InvalidRequest> {
+    let all = match all {
+        None => false,
+        Some(Value::Bool(all)) if !(*all && profile.is_some()) => *all,
+        Some(_) => {
+            return Err(InvalidRequest {
+                id: Some(id.clone()),
+                message: BAD_FIELDS,
+            });
+        }
+    };
+    Ok(if kind == "lock" {
+        RequestKind::Lock { all }
+    } else {
+        RequestKind::SignOut { all }
+    })
+}
+
+/// Read a `sign-in` request. A check carries no secret; anything else carries the password.
+fn parse_sign_in(line: &[u8], id: &Id) -> Result<SignIn, InvalidRequest> {
+    let bad = || InvalidRequest {
+        id: Some(id.clone()),
+        message: BAD_FIELDS,
+    };
+    let wire: SignInWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
+    let secret = |text: Option<&str>| {
+        text.map(|text| decode_secret(text).ok_or_else(bad))
+            .transpose()
+    };
+    let check = wire.check == Some(true);
+    let password = secret(wire.password)?;
+    let totp_code = secret(wire.totp_code)?;
+    if check && (password.is_some() || totp_code.is_some()) {
+        return Err(bad());
+    }
+    if !check && password.is_none() {
+        return Err(bad());
+    }
+    Ok(SignIn {
+        server: wire.server,
+        email: wire.email,
+        ca_file: wire.ca_file,
+        password,
+        totp_code,
+        check,
+    })
+}
+
 /// Parse one request line (without its newline). Unknown fields are ignored.
 ///
 /// # Errors
@@ -682,6 +845,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         return Err(invalid(Some(id), "`type` is missing or is not a string"));
     };
     let bad = |id: &Id| invalid(Some(id.clone()), BAD_FIELDS);
+    let profile = parse_profile(&kind, envelope.profile, &id)?;
     let kind = match kind.as_str() {
         "hello" => match envelope.protocol.as_ref().and_then(Value::as_i64) {
             Some(protocol) => RequestKind::Hello { protocol },
@@ -693,28 +857,12 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
             }
         },
         "status" => RequestKind::Status,
-        "lock" => RequestKind::Lock,
-        "unlock" => {
-            let wire: UnlockWire<'_> = serde_json::from_slice(line).map_err(|_| bad(&id))?;
-            let password = decode_secret(wire.password).ok_or_else(|| bad(&id))?;
-            let kdf = wire.kdf.into_spec().ok_or_else(|| bad(&id))?;
-            RequestKind::Unlock(Unlock {
-                password,
-                kdf,
-                email: wire.email,
-                protected_key: wire.protected_key,
-            })
-        }
-        "password-hash" => {
-            let wire: PasswordHashWire<'_> = serde_json::from_slice(line).map_err(|_| bad(&id))?;
-            let password = decode_secret(wire.password).ok_or_else(|| bad(&id))?;
-            let kdf = wire.kdf.into_spec().ok_or_else(|| bad(&id))?;
-            RequestKind::PasswordHash(PasswordHash {
-                password,
-                kdf,
-                email: wire.email,
-            })
-        }
+        "account" => RequestKind::Account,
+        "sync" => RequestKind::Sync,
+        "lock" | "sign-out" => parse_all(&kind, envelope.all.as_ref(), profile.as_deref(), &id)?,
+        "sign-in" => RequestKind::SignIn(Box::new(parse_sign_in(line, &id)?)),
+        "unlock" => RequestKind::Unlock(parse_unlock(line, &id)?),
+        "password-hash" => RequestKind::PasswordHash(parse_password_hash(line, &id)?),
         "decrypt" => {
             let wire: DecryptWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
             RequestKind::Decrypt(Decrypt {
@@ -760,7 +908,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "encrypt" => RequestKind::Encrypt(parse_encrypt(line, &id)?),
         other => RequestKind::Other(other.to_owned()),
     };
-    Ok(Request { id, kind })
+    Ok(Request { id, kind, profile })
 }
 
 fn json<W: Write, T: Serialize + ?Sized>(writer: &mut W, value: &T) -> io::Result<()> {
@@ -810,6 +958,7 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
         RequestKind::PasswordHash(hash) => {
             encode_password_hash(&request.id, &hash.password, hash.kdf, &hash.email)
         }
+        RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref()),
         RequestKind::Decrypt(decrypt) => encode_decrypt(&request.id, &decrypt.groups),
         RequestKind::Totp(totp) => encode_totp(&request.id, totp.item_key.as_deref(), &totp.source),
         RequestKind::OpenBlob(open) => encode_open_blob(&request.id, &open.items),
@@ -848,6 +997,16 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
                 json(&mut line, kind.type_name())?;
                 if let RequestKind::Hello { protocol } = kind {
                     write!(line, ",\"protocol\":{protocol}")?;
+                }
+                if matches!(
+                    kind,
+                    RequestKind::Lock { all: true } | RequestKind::SignOut { all: true }
+                ) {
+                    line.write_all(b",\"all\":true")?;
+                }
+                if let Some(profile) = &request.profile {
+                    line.write_all(b",\"profile\":")?;
+                    json(&mut line, profile)?;
                 }
                 line.write_all(b"}")
             })();
@@ -1063,6 +1222,44 @@ pub fn encode_match_uri(
     finish(result, line)
 }
 
+/// Encode a `sign-in` request, borrowing the secrets.
+///
+/// # Errors
+///
+/// [`LineTooLong`] when the line would pass the limit.
+pub fn encode_sign_in(id: &Id, sign_in: &SignIn) -> Result<LineBuffer, LineTooLong> {
+    let mut line = LineBuffer::new();
+    let result = (|| {
+        line.write_all(b"{\"id\":")?;
+        json(&mut line, id)?;
+        line.write_all(b",\"type\":\"sign-in\"")?;
+        for (name, value) in [
+            ("server", &sign_in.server),
+            ("email", &sign_in.email),
+            ("ca_file", &sign_in.ca_file),
+        ] {
+            write!(line, ",\"{name}\":")?;
+            json(&mut line, value)?;
+        }
+        for (name, secret) in [
+            ("password", &sign_in.password),
+            ("totp_code", &sign_in.totp_code),
+        ] {
+            if let Some(secret) = secret {
+                write!(line, ",\"{name}\":\"")?;
+                line.push_base64(secret.expose_bytes())
+                    .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+                line.write_all(b"\"")?;
+            }
+        }
+        if sign_in.check {
+            line.write_all(b",\"check\":true")?;
+        }
+        line.write_all(b"}")
+    })();
+    finish(result, line)
+}
+
 /// Encode an `unlock` request, borrowing the password.
 ///
 /// # Errors
@@ -1253,7 +1450,7 @@ mod tests {
         assert_eq!(request.id, Id::Str("a-1".into()));
         assert!(matches!(request.kind, RequestKind::Status));
         let lock = parse_request(br#"{"id": 4, "type": "lock", "account": "x"}"#).unwrap();
-        assert!(matches!(lock.kind, RequestKind::Lock));
+        assert!(matches!(lock.kind, RequestKind::Lock { all: false }));
         assert_eq!(
             text(&encode_request(&lock).unwrap()),
             r#"{"id":4,"type":"lock"}"#
@@ -1262,8 +1459,8 @@ mod tests {
 
     #[test]
     fn unknown_types_are_well_formed() {
-        let request = parse_request(br#"{"id": 3, "type": "sync", "x": "y"}"#).unwrap();
-        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "sync"));
+        let request = parse_request(br#"{"id": 3, "type": "profiles", "x": "y"}"#).unwrap();
+        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "profiles"));
     }
 
     #[test]
@@ -1483,6 +1680,7 @@ mod tests {
         assert_eq!(totp.item_key, None);
         // The generic encoder gives the same line.
         let again = encode_request(&Request {
+            profile: None,
             id: Id::Int(7),
             kind: RequestKind::Totp(totp),
         })
@@ -1526,6 +1724,7 @@ mod tests {
     #[test]
     fn the_debug_of_a_totp_request_shows_no_cipherstring() {
         let request = Request {
+            profile: None,
             id: Id::Int(1),
             kind: RequestKind::Totp(Totp {
                 item_key: Some("2.item-key-body|x|y".into()),
@@ -1629,6 +1828,7 @@ mod tests {
         let shown = format!(
             "{:?}",
             Request {
+                profile: None,
                 id: Id::Int(1),
                 kind: RequestKind::MatchUri(request)
             }
@@ -1735,5 +1935,78 @@ mod blob_tests {
         ] {
             assert!(line(bad).is_err(), "{bad}");
         }
+    }
+
+    fn parsed(line: &str) -> Result<RequestKind, InvalidRequest> {
+        parse_request(line.as_bytes()).map(|request| request.kind)
+    }
+
+    #[test]
+    fn a_profile_is_a_name_of_the_rule_or_absent() {
+        for line in [
+            r#"{"id":1,"type":"status"}"#,
+            r#"{"id":1,"type":"status","profile":null}"#,
+        ] {
+            assert_eq!(parse_request(line.as_bytes()).unwrap().profile, None);
+        }
+        let named = parse_request(br#"{"id":1,"type":"sync","profile":"work-2_a"}"#).unwrap();
+        assert_eq!(named.profile.as_deref(), Some("work-2_a"));
+        for name in [r#""""#, r#""-a""#, r#""Work""#, "7", r#"["a"]"#] {
+            let line = format!(r#"{{"id":1,"type":"status","profile":{name}}}"#);
+            assert!(parse_request(line.as_bytes()).is_err(), "{name}");
+        }
+        let long = format!(
+            r#"{{"id":1,"type":"status","profile":"{}"}}"#,
+            "a".repeat(33)
+        );
+        assert!(parse_request(long.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn all_is_a_boolean_that_excludes_a_profile() {
+        assert!(matches!(
+            parsed(r#"{"id":1,"type":"sign-out","all":true}"#),
+            Ok(RequestKind::SignOut { all: true })
+        ));
+        assert!(matches!(
+            parsed(r#"{"id":1,"type":"lock","all":false,"profile":"default"}"#),
+            Ok(RequestKind::Lock { all: false })
+        ));
+        assert!(parsed(r#"{"id":1,"type":"lock","all":true,"profile":"default"}"#).is_err());
+        assert!(parsed(r#"{"id":1,"type":"lock","all":"yes"}"#).is_err());
+    }
+
+    #[test]
+    fn a_sign_in_round_trips_and_a_check_carries_no_secret() {
+        let sign_in = SignIn {
+            server: Some("https://vault.example.test".to_owned()),
+            email: None,
+            ca_file: None,
+            password: Some(SecretBytes::new(b"synthetic \"pass\"".to_vec())),
+            totp_code: Some(SecretBytes::new(b"123456".to_vec())),
+            check: false,
+        };
+        let line = encode_sign_in(&Id::Int(1), &sign_in).unwrap();
+        let Ok(RequestKind::SignIn(back)) =
+            parsed(std::str::from_utf8(line.as_bytes()).unwrap().trim_end())
+        else {
+            panic!("not a sign-in")
+        };
+        assert_eq!(back.server.as_deref(), Some("https://vault.example.test"));
+        assert_eq!(back.password.unwrap().expose_bytes(), b"synthetic \"pass\"");
+        assert_eq!(back.totp_code.unwrap().expose_bytes(), b"123456");
+        assert!(!back.check);
+        for refused in [
+            r#"{"id":1,"type":"sign-in","check":true,"password":"eA=="}"#,
+            r#"{"id":1,"type":"sign-in","check":true,"totp_code":"eA=="}"#,
+            r#"{"id":1,"type":"sign-in"}"#,
+            r#"{"id":1,"type":"sign-in","password":"not base64"}"#,
+        ] {
+            assert!(parsed(refused).is_err(), "{refused}");
+        }
+        assert!(matches!(
+            parsed(r#"{"id":1,"type":"sign-in","check":true}"#),
+            Ok(RequestKind::SignIn(check)) if check.check
+        ));
     }
 }

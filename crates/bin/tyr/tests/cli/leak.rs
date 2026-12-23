@@ -73,6 +73,7 @@ fn an_agent_message_is_replaced_by_the_fixed_text() {
         let body = ErrorBody {
             code,
             message: SENTINEL.into(),
+            detail: None,
         };
         let error = tyr_cli::error::from_agent_code(body.code);
         assert!(!error.message().contains(SENTINEL));

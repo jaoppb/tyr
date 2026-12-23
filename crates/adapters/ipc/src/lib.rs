@@ -12,11 +12,11 @@ mod secret;
 mod socket;
 
 pub use answer::{
-    BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptOk, EncryptGroupAnswer,
+    AccountOk, BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptOk, EncryptGroupAnswer,
     EncryptGroupShape, EncryptItemShape, EncryptOk, ErrorBody, ErrorCode, Expect, GroupAnswer,
     HelloOk, ItemAnswer, LockState, MalformedResponse, MatchAnswer, MatchUriOk, OpenBlobOk,
-    Outcome, Payload, Response, StatusOk, TotpOk, decode_response, encode_response,
-    encrypt_answer_len,
+    Outcome, Payload, Response, SignInOk, StatusOk, SyncOk, TotpOk, decode_response,
+    encode_response, encrypt_answer_len,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
@@ -25,11 +25,11 @@ pub use framing::{
 pub use message::{
     BlobItem, Decrypt, DecryptGroup, Encrypt, EncryptGroup, EncryptGroupRef, EncryptItem,
     EncryptItemRef, Id, InvalidRequest, KdfSpec, MatchEntry, MatchGroup, MatchUri, OpenBlob,
-    PROTOCOL_VERSION, PasswordHash, Request, RequestKind, SealedBlob, Totp, TotpSource, Unlock,
-    blob_item_len, decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri,
-    encode_open_blob, encode_password_hash, encode_request, encode_totp, encode_unlock,
-    encrypt_request_len, group_frame_len, item_len, match_group_len, match_overhead_len,
-    open_blob_overhead_len, parse_request,
+    PROTOCOL_VERSION, PasswordHash, Request, RequestKind, SealedBlob, SignIn, Totp, TotpSource,
+    Unlock, blob_item_len, decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri,
+    encode_open_blob, encode_password_hash, encode_request, encode_sign_in, encode_totp,
+    encode_unlock, encrypt_request_len, group_frame_len, item_len, match_group_len,
+    match_overhead_len, open_blob_overhead_len, parse_request,
 };
 pub use secret::{SecretBytes, SecretText};
 pub use socket::{

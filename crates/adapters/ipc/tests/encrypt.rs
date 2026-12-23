@@ -193,6 +193,7 @@ fn a_request_encodes_and_parses_back() {
     );
     // The same line through `encode_request`.
     let again = encode_request(&Request {
+        profile: None,
         id: Id::Str("x".into()),
         kind: RequestKind::Encrypt(parsed),
     })
@@ -310,6 +311,7 @@ fn the_answer_writes_item_key_only_when_present_and_round_trips() {
             EncryptGroupAnswer {
                 item_key: Some("2.k|k|k".into()),
                 results: vec![CipherAnswer::Error(ErrorBody {
+                    detail: None,
                     code: ErrorCode::Unsupported,
                     message: "unsupported TOTP secret".into(),
                 })],

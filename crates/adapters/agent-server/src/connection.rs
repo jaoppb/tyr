@@ -329,6 +329,7 @@ fn item_body(error: ItemError, prefix: &str) -> ErrorBody {
     ErrorBody {
         code: item_code(error),
         message: format!("{prefix}{error}"),
+        detail: None,
     }
 }
 
@@ -458,6 +459,7 @@ fn do_open_blob(id: Option<Id>, request: &tyr_ipc::OpenBlob, shared: &Shared) ->
             Err(error) => BlobAnswer::Error(ErrorBody {
                 code: blob_code(error),
                 message: error.to_string(),
+                detail: None,
             }),
         })
         .collect();
@@ -592,6 +594,7 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
                     Err(error) => CipherAnswer::Error(ErrorBody {
                         code: ErrorCode::Unsupported,
                         message: error.to_string(),
+                        detail: None,
                     }),
                 })
                 .collect(),
@@ -714,7 +717,7 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
             ))
         }
         RequestKind::Unlock(unlock) => do_unlock(id, unlock, shared).await,
-        RequestKind::Lock => {
+        RequestKind::Lock { .. } => {
             shared.with(tyr_keyring::Keyring::lock);
             shared.rearm();
             Answer::reply(Response::ok(id, Payload::Empty))
@@ -725,7 +728,11 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
         RequestKind::OpenBlob(request) => do_open_blob(id, &request, shared),
         RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
-        RequestKind::Other(_) => Answer::reply(Response::error(
+        RequestKind::Account
+        | RequestKind::SignIn(_)
+        | RequestKind::SignOut { .. }
+        | RequestKind::Sync
+        | RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
             "this request is not implemented",

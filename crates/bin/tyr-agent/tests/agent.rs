@@ -68,6 +68,7 @@ impl Session {
         };
         let line = session.next(|id| {
             encode_request(&Request {
+                profile: None,
                 id,
                 kind: RequestKind::Hello { protocol: 1 },
             })
@@ -94,6 +95,7 @@ impl Session {
     fn status(&mut self) -> (LockState, u64) {
         let line = self.next(|id| {
             encode_request(&Request {
+                profile: None,
                 id,
                 kind: RequestKind::Status,
             })
@@ -222,6 +224,7 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
     // The agent announces the capability.
     let hello = session.next(|id| {
         encode_request(&Request {
+            profile: None,
             id,
             kind: RequestKind::Hello { protocol: 1 },
         })
