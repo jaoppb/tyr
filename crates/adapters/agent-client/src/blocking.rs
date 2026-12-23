@@ -3,6 +3,7 @@
 //! URI match and TOTP code ports over the interim requests.
 
 use std::path::Path;
+use std::time::Duration;
 
 use tokio::runtime::{Builder, Runtime};
 use tyr_cipherstring::CipherString;
@@ -54,6 +55,11 @@ impl BlockingAgent {
     /// [`RequestError`], as [`Agent::totp`].
     pub fn totp(&mut self, item_key: Option<&str>, secret: &str) -> Result<TotpCode, RequestError> {
         self.runtime.block_on(self.agent.totp(item_key, secret))
+    }
+
+    /// As [`Agent::on_slow`].
+    pub fn on_slow(&mut self, after: Duration, tell: impl FnOnce() + Send + 'static) {
+        self.agent.on_slow(after, tell);
     }
 
     /// As [`Agent::status`]. It does not restart the agent's idle timer.

@@ -22,7 +22,7 @@ use tyr_vault_domain::SyncTime;
 
 use crate::error::{Answering, CliError, from_request_in};
 use crate::globals::Globals;
-use crate::lock::connect;
+use crate::lock::{connect, say_when_slow};
 use crate::output::{VaultSync, blob_message, dropped_message, warn};
 
 const fn store_error(error: StateError) -> StoreError {
@@ -149,6 +149,7 @@ pub fn vault_sync(
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let mut agent = connect(globals, stderr)?;
+    say_when_slow(&mut agent, globals);
     let report = agent.sync().map_err(|error| {
         tracing::debug!(%error, "sync failed");
         from_request_in(Answering::Sync, &error)

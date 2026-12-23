@@ -94,6 +94,13 @@ impl Colors {
     }
 }
 
+/// Whether `waiting for the server...` may be written (`ipc-contract.md` section 8.2): never
+/// under `--json`, and only when stderr is a terminal.
+#[must_use]
+pub const fn waiting_notice_wanted(json: bool, stderr_is_terminal: bool) -> bool {
+    !json && stderr_is_terminal
+}
+
 /// Whether a prompt is possible (`cli-surface.md` section 5): never under `--no-prompt`,
 /// otherwise when a pinentry is configured or a terminal is available.
 #[must_use]
@@ -142,5 +149,12 @@ mod tests {
         assert!(!prompt_possible(true, false, false));
         assert!(!prompt_possible(true, true, true));
         assert!(!prompt_possible(true, true, false));
+    }
+
+    #[test]
+    fn the_waiting_notice_is_for_a_person_at_a_terminal() {
+        assert!(waiting_notice_wanted(false, true));
+        assert!(!waiting_notice_wanted(true, true));
+        assert!(!waiting_notice_wanted(false, false));
     }
 }

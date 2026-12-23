@@ -16,7 +16,7 @@ use tyr_prompt::CredentialPrompt;
 
 use crate::error::{Answering, CliError, from_agent_error, from_prompt_error, from_request_in};
 use crate::globals::Globals;
-use crate::lock::connect;
+use crate::lock::{connect, say_when_slow};
 use crate::output::{AuthLogin, AuthLogout, AuthStatus};
 use crate::prompter::Prompter;
 use crate::vault::warn_sync;
@@ -169,6 +169,7 @@ pub fn auth_login(
     let password_stdin = options.password_stdin;
     let mut fields = login_fields(options)?;
     let mut agent = connect(globals, stderr)?;
+    say_when_slow(&mut agent, globals);
     let mut prompt = Prompter::choose(globals, password_stdin);
     check(&mut agent, &mut fields, &mut prompt)?;
     let password = SecretBytes::new(

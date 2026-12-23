@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -798,4 +799,35 @@ async fn same_as_is_sent_and_an_answer_without_same_is_a_protocol_error() {
         agent.await.unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// P8 of #192: once per command, only for the network class, and the request goes on.
+#[tokio::test(start_paused = true)]
+async fn a_slow_server_is_told_once_and_the_request_still_answers() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(2).await;
+        for delay in [1, 8, 8] {
+            let request = conn.request().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            conn.send(
+                &json!({"id": request["id"], "ok": {"items": 0, "folders": 0,
+                "synced_at": "2026-01-15T10:30:00Z", "skipped": 0, "unreadable": 0}}),
+            )
+            .await;
+        }
+    });
+    let mut client = connect(&dir).await;
+    let told = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&told);
+    client.on_slow(Duration::from_secs(2), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    client.sync().await.unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 0, "answered in time");
+    client.sync().await.unwrap();
+    client.sync().await.unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 1, "once");
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

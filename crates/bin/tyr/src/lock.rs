@@ -4,12 +4,12 @@
 //! agent and dropped right after it (`TM-MEM-12`); nothing SECRET is logged at any level
 //! (`TM-LEAK-1`).
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
-use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
+use tyr_agent_client::{BlockingAgent, ConnectError, SLOW_AFTER, Unavailable};
 
 use crate::error::{CliError, from_connect_error, from_request_error};
-use crate::globals::Globals;
+use crate::globals::{Globals, waiting_notice_wanted};
 use crate::output::{VaultLock, VaultUnlock, warn};
 use crate::preflight::unlock_with_retries;
 use crate::prompter::Prompter;
@@ -38,6 +38,18 @@ pub(crate) fn connect(
         tracing::debug!(%error, "cannot connect to the agent");
         from_connect_error(&error)
     })
+}
+
+/// Say on stderr that the server is slow, once, when a person is at a terminal and did not ask for
+/// `--json` (`ipc-contract.md` section 8.2).
+pub(crate) fn say_when_slow(agent: &mut BlockingAgent, globals: Globals) {
+    if waiting_notice_wanted(globals.json, std::io::stderr().is_terminal()) {
+        agent.on_slow(SLOW_AFTER, || {
+            // Nothing more can be done when stderr is closed.
+            // arch-lint: allow(no-silent-result-drop)
+            writeln!(std::io::stderr(), "waiting for the server...").ok();
+        });
+    }
 }
 
 /// Run `vault unlock`: the agent, then `status`, then the password, then `unlock`.

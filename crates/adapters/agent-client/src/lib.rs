@@ -11,6 +11,7 @@ mod split;
 
 use std::future::Future;
 use std::path::Path;
+use std::pin::pin;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -131,6 +132,15 @@ pub enum RequestError {
     Oversized,
 }
 
+/// How long a request of the network class goes unanswered before the caller is told.
+pub const SLOW_AFTER: Duration = Duration::from_secs(5);
+
+/// What tells the caller that the server is slow, and after how long.
+struct Notice {
+    after: Duration,
+    tell: Box<dyn FnOnce() + Send>,
+}
+
 /// A connected agent: one connection, `hello` done.
 pub struct Agent {
     reader: LineReader,
@@ -138,6 +148,7 @@ pub struct Agent {
     writer: OwnedWriteHalf,
     next_id: i64,
     broken: bool,
+    notice: Option<Notice>,
 }
 
 /// What can go wrong with one exchange, before it is given the shape of a request or connect
@@ -209,6 +220,7 @@ impl Agent {
             writer,
             next_id: 1,
             broken: false,
+            notice: None,
         };
         let line = agent
             .encode(RequestKind::Hello {
@@ -225,6 +237,15 @@ impl Agent {
             });
         }
         Ok(agent)
+    }
+
+    /// Call `tell` once, when a request of the network class is still unanswered after `after`
+    /// (`ipc-contract.md` section 8.2). The request goes on.
+    pub fn on_slow(&mut self, after: Duration, tell: impl FnOnce() + Send + 'static) {
+        self.notice = Some(Notice {
+            after,
+            tell: Box::new(tell),
+        });
     }
 
     const fn take_id(&mut self) -> Id {
@@ -274,7 +295,28 @@ impl Agent {
         if self.broken {
             return Err(Exchange::Closed);
         }
-        let result = self.exchange_inner(id, line, expect, limit).await;
+        let notice = if limit == NETWORK_TIMEOUT {
+            self.notice.take()
+        } else {
+            None
+        };
+        let (result, unused) = {
+            let mut request = pin!(self.exchange_inner(id, line, expect, limit));
+            match notice {
+                None => (request.await, None),
+                Some(notice) => {
+                    if let Ok(result) = timeout(notice.after, &mut request).await {
+                        (result, Some(notice))
+                    } else {
+                        (notice.tell)();
+                        (request.await, None)
+                    }
+                }
+            }
+        };
+        if unused.is_some() {
+            self.notice = unused;
+        }
         match &result {
             Err(Exchange::Agent(_)) | Ok(_) => {}
             Err(_) => self.broken = true,
