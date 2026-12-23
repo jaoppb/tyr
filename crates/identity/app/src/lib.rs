@@ -1,6 +1,6 @@
 //! Identity use cases and ports: report the account, sign in, refresh the session, sign out.
 //!
-//! Pure: no I/O. Every port is a blocking trait; the adapters (`tyr-store`, `tyr-agent-client`)
+//! Pure: no I/O. Every port is a blocking trait; the adapters (`tyr-store`, `tyr-key-bridge`)
 //! implement them. No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
 use thiserror::Error;

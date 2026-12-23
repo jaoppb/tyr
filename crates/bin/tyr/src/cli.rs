@@ -609,7 +609,7 @@ struct VaultArgs {
 
 #[derive(Debug, Subcommand)]
 enum VaultCommand {
-    /// Report whether the agent is reachable and locked, and the time of the last sync.
+    /// Report the lock state, the idle timeout, the last sync and the background state.
     Status,
     /// Ask for the master password and unlock the vault in the agent.
     Unlock(UnlockArgs),
