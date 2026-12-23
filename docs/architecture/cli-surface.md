@@ -9,8 +9,10 @@ prompted for, and the scripted acceptance scenario. It contains no code; example
 values only (`TM-LEAK-7`), and nothing is copied from `bitwarden/clients`, `vaultwarden`,
 `bitwarden/sdk-internal`, or `rbw`.
 
-Status: current through `v0.3.0`. The JSON output is a compatibility contract since `v0.1.0`
-([section 7](#7-output)).
+Status: current through `v0.3.0`, and designed for `v0.4.0` (#44, #192, #66) before the code: the
+agent runs the use cases and the CLI prompts and prints. What a person or a script notices of that
+is [section 15](#15-what-changes-in-v040-for-a-person-or-a-script). The JSON output is a
+compatibility contract since `v0.1.0` ([section 7](#7-output)).
 
 `tyr` makes no command-compatibility promise with `rbw` or the Bitwarden CLI. Nothing here
 inherits a command shape from them; they are read only as behavioural contrast.
@@ -24,7 +26,8 @@ Companion files, all under `docs/architecture/`:
 | `cli-input.schema.json` | Normative JSON Schema (draft 2020-12) for the `--stdin-json` document of `item create` and `item edit` (`v0.3.0`, section 3.19) |
 | `cli-input-examples/*.json` | Valid synthetic examples of that document |
 | `cli-acceptance.sh` | The acceptance scenario as a POSIX `sh` script |
-| `local-state.md` | The state directory, the account, session and cache files that commands read and write, and the state lock (section 6) |
+| `local-state.md` | The state directory, the account, session and cache files, which the agent alone reads and writes from `v0.4.0`, and what serialises its changes (section 6) |
+| `ipc-contract.md` | Protocol 2: the request each command sends to the agent, its answer, its errors and its time bound |
 | `threat-model.md` | `TM-DISK-10`, the read rule of the configuration file ([section 13](#13-the-configuration-file)), and `TM-ACTOR-8`, how the pinentry program is resolved |
 | `pinentry-protocol.md` | The pinentry program, its check, the Assuan dialogue and its outcomes (section 5) |
 
@@ -39,6 +42,8 @@ Companion files, all under `docs/architecture/`:
 | JSON Schema, one example per command and error class | 7 |
 | How the user starts `tyr-agent`; absent agent and version mismatch | 4, 8 |
 | The write commands of `v0.3.0` (#132): grammar, flags, check order, refusals, answers, cache | 2, 3.18 to 3.26, 5, 6, 7, 8, 9 |
+| The agent move of `v0.4.0` (#192): every command restated, the agent rule, the status, the errors, the network, background sync, the `agent` table, starting the agent | 3, 4, 8, 9, 13, 15 |
+| Profiles (#66) | 3.27, 13.9, 14 |
 
 Where this document decides something the issue did not state, the text says "decided here".
 
@@ -51,7 +56,7 @@ Nouns in `v0.1.0`:
 
 | Noun | What the user thinks about |
 | :-- | :-- |
-| `auth` | The server identity and the tokens: log in, log out, who am I |
+| `auth` | The server identity and the tokens: log in, log out, who am I, which profiles (`list`, #66) |
 | `vault` | The local key and the cache: lock, unlock, sync, state |
 | `item` | A login item (`v0.3.0` adds `create`, `edit`, `delete` and `restore`, section 3.18) |
 | `folder` | A folder (`v0.3.0` adds `create`, `rename` and `delete`) |
@@ -71,49 +76,71 @@ Naming rule for later milestones:
 Binaries: `tyr` is the CLI and `tyr-agent` is the agent (`ipc-contract.md` section 2). Command
 names are lower-case ASCII and stable once released.
 
-Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`.
+Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`, and, from the
+story of #66, `--profile <NAME>` ([section 14](#14-profiles)).
 
 Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ipc-contract.md`
 section 3, which also reads `XDG_RUNTIME_DIR`), `XDG_STATE_HOME` and `HOME` (the state directory
 of `local-state.md`), `XDG_CONFIG_HOME` and `HOME` (the configuration file, [section
 13](#13-the-configuration-file)), `TYR_LOG` (the log level: `error`, `warn`, `info`,
-`debug` or `trace`; default `warn`; logs go to stderr only), `NO_COLOR`, and, only to pass them on
+`debug` or `trace`; default `warn`; logs go to stderr only), `TYR_PROFILE` (the profile, from the
+story of #66, [section 14](#14-profiles)), `NO_COLOR`, and, only to pass them on
 to a configured pinentry, `TERM`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES` and `LANG`
 ([`pinentry-protocol.md`](pinentry-protocol.md)). No other variable
-changes `tyr`'s behaviour. The only configuration file is the one of section 13; `tyr-agent` reads
-none.
+changes `tyr`'s behaviour. From `v0.4.0` `tyr` no longer opens the state directory: `XDG_STATE_HOME`
+and `HOME` name it for `tyr-agent` ([section 4](#4-starting-the-agent)). The only configuration
+file is the one of section 13; from `v0.4.0` `tyr-agent` reads it too, once at start.
 
 ## 3. Command reference
 
 Common to every command below: exit code 0 on success; the error exit codes in
 [section 8](#8-errors); `--json` replaces human output with one JSON document
-([section 7](#7-output)). "Needs the agent" means the command connects to `tyr-agent` and fails
-with exit 11 or 12 when it cannot.
+([section 7](#7-output)).
 
-Check order for commands that need an account (decided here): usage (2), then the configuration
-(16, [section 13](#13-the-configuration-file)), then not logged in (3),
-then the cache (`not_synced`, 14, for the commands that read it), then agent unavailable or
-mismatched (11, 12), then locked (4, or a prompt), then the operation's own errors. The local
-state, the cache included, is read before any socket or network use. The write commands have their
-own, longer order ([section 3.18](#318-the-write-commands-in-common)).
+**The agent rule** (D13 of #44, `v0.4.0`). Every command that touches an account needs a running
+`tyr-agent` and fails with exit 11 when none answers and with exit 12 when it speaks another
+protocol version: the `auth`, `vault`, `item` and `folder` nouns, all of them, `vault sync`,
+`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. Four
+things work alone: `tyr password generate`, the `config` noun, `--help` and `--version`. The CLI
+opens nothing in the state directory and makes no request to the server; it asks the agent
+(`ipc-contract.md` section 6) and prints the answer.
 
-**The state lock** (`local-state.md` section 6, `TM-DISK-11`, `v0.3.0`). A command that changes the
-account's state on disk or gives a key to the agent takes one exclusive advisory lock first
-(`auth login`, `auth logout`, `vault sync`, every unlock, and the write commands), as the sections
-below say; the pure readers and `vault lock` never take it. It is never held while a prompt is
-open. A command that cannot take it within 45 seconds, printing nothing meanwhile, fails with
-exit 18 (`state_busy`) having changed nothing, and can be run again unchanged. Exit 18 is therefore
-possible in every command that takes the lock, and is listed with them.
+**Check order** for the commands that need the agent (decided here, replacing the order of
+`v0.3.0`): usage (2); then the configuration (16, [section 13](#13-the-configuration-file)); then
+the agent (11, 12), before any input is read; then, decided by the agent and in this order, the
+state (22), not logged in (3), the cache (`not_synced`, 14, for the commands that read it), locked
+(4, or a prompt), then the operation's own errors. A command run with no agent therefore answers
+11 where `v0.3.0` answered 3, 14 or 22. The write commands have their own, longer order
+([section 3.18](#318-the-write-commands-in-common)). An unsafe socket location prints the warning
+of section 3.7 and is exit 11.
+
+**Profiles** (#66). Every command of this section acts on one profile, `default` unless
+`--profile` or `TYR_PROFILE` names another ([section 14](#14-profiles)); the text below says "the
+account" for the account of that profile.
+
+**No state lock in the CLI.** The state lock of `v0.3.0` (`TM-DISK-11`) is the agent's business
+from `v0.4.0` (`local-state.md` section 6). What is left of it at the command line is exit 18
+(`state_busy`), and only for `vault sync` and the write commands: the agent runs the syncs and the
+writes of one profile one at a time, and one that waited 45 seconds behind another gives up having
+changed nothing. `auth login`, `auth logout`, every unlock and every read no longer answer 18.
+
+**Waiting.** A command that makes the agent use the network (`auth login`, `vault sync`, the write
+commands) prints nothing for 5 seconds; after that, once, `waiting for the server...` on stderr,
+only when stderr is a terminal and never under `--json`. The agent bounds the work and answers
+with a real outcome (`ipc-contract.md` section 8.2). When the CLI loses the agent instead (the
+agent exited, or 300 seconds passed), a write command whose request was already sent is exit 21
+(`outcome_unknown`) and every other command is exit 11.
 
 | Command | Purpose | Flags and arguments |
 | :-- | :-- | :-- |
 | `tyr auth login` | Log in, unlock, and run the first sync | `--server <URL>`, `--email <ADDR>`, `--ca-file <PATH>`, `--password-stdin` |
-| `tyr auth logout` | Lock, delete the refresh token and the cache; keep server, email, device identifier | none |
+| `tyr auth logout` | Lock, delete the refresh token and the cache; keep server, email, device identifier | `--all` |
 | `tyr auth status` | Show whether an account is logged in, with server and email | none |
+| `tyr auth list` | List the profiles ([section 3.27](#327-tyr-auth-list)) | none |
 | `tyr vault unlock` | Give the master password to the agent | `--password-stdin` |
-| `tyr vault lock` | Drop the key in the agent | none |
-| `tyr vault sync` | Fetch the vault and replace the cache | none |
-| `tyr vault status` | Show agent reachability, locked or unlocked, idle timeout, last sync | none |
+| `tyr vault lock` | Drop the key in the agent | `--all` |
+| `tyr vault sync` | Have the agent fetch the vault and replace the cache | none |
+| `tyr vault status` | Show locked or unlocked, the idle timeout, the last sync, the background sync and the notification channel | none |
 | `tyr item list` | List login items | `--folder <NAME or ID>`, `--name <NAME>`, `--uri <URL>`, `--trash` |
 | `tyr item get <item>` | Show one item | `--field <FIELD>`, `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--newline`, `--no-newline` |
 | `tyr item totp <item>` | Print the item's current TOTP code | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--newline`, `--no-newline` |
@@ -131,7 +158,7 @@ possible in every command that takes the lock, and is listed with them.
 | `tyr config unset <key>` | Remove one key from the configuration file | none |
 | `tyr config path` | Print the path of the configuration file | none |
 | `tyr password generate` | Print a generated password or passphrase | `--length <N>`, `--no-lowercase`, `--no-uppercase`, `--no-digits`, `--no-symbols`; `--passphrase`, `--words <N>`, `--separator <TEXT>`, `--capitalize`, `--include-digit`; `--newline`, `--no-newline` |
-| `tyr-agent` | Run the agent in the foreground | `--idle-timeout <DURATION>` |
+| `tyr-agent` | Run the agent in the foreground | none ([section 4](#4-starting-the-agent)) |
 
 ### 3.1 `tyr auth login`
 
@@ -141,8 +168,9 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   master password once, and for the second-factor code when the server asks for one.
   The document is `{"logged_in": true, "state": "unlocked", "items": N, "folders": N,
   "synced_at": "..."}` and the human line is `logged in as <email>, 3 items, 1 folder`.
-- Needs the agent: every KDF run happens there (`ipc-contract.md` section 2). An absent agent is
-  exit 11 and the message names `tyr-agent` as the command to run.
+- The CLI prompts; the agent signs in: it talks to the server, runs every KDF, writes the session
+  and holds the key (`ipc-contract.md` section 6.7, D4 of #44). An absent agent is exit 11 and the
+  message names `tyr-agent` as the command to run.
 - `--server` and `--email` are required on the first login. The server has no default, because
   `v0.1.0` supports vaultwarden only. Both are stored, and `TM-DISK-3` allows them as plaintext
   metadata. They are reused, so a login after `auth logout` needs neither flag.
@@ -155,24 +183,27 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   localhost only). Run: tyr auth login --help`.
 - `--email` must be a plausible address, otherwise exit 2. No typed value is echoed.
 - `--ca-file <PATH>` names a PEM file with at least one certificate to trust in addition to the
-  bundled roots (`TM-NET-4`), for a server behind a private CA. The path is made absolute and
-  stored with the account. A missing or unusable file is exit 2 with `--ca-file must be a PEM file
-  with at least one certificate. Run: tyr auth login --help`; a later command that finds the stored
-  file unusable reports the certificate error of [section 8](#8-errors).
+  bundled roots (`TM-NET-4`), for a server behind a private CA. The CLI makes the path absolute;
+  the agent reads the file and stores the path with the account. A missing or unusable file is
+  exit 2 with `--ca-file must be a PEM file with at least one certificate. Run: tyr auth login
+  --help`; a later command that finds the stored file unusable reports the certificate error of
+  [section 8](#8-errors). The agent reads it with its own working directory and environment, which
+  is why the path crosses absolute.
 - **Reuse.** The stored server, email and CA file are reused when the flag is absent. When the
   command line names a server, the CA file is exactly what the command line says (none if absent),
   so a new server never inherits the old one's CA; without `--server`, `--ca-file` replaces the
-  stored one, and an absent flag keeps it.
-- **Check order** after usage: the flags above are validated (exit 2); then the local state (an
-  unsafe or unreadable state is exit 22; a session that exists is `already_logged_in`; no server from
-  the flag or the state is exit 2 with `--server is required on the first login. Run: tyr auth login
-  --help`); then the agent (exit 11 or 12, before any input is read and before any network use);
-  then the sign-in, then the state lock, taken after the prompt and the server sign-in (below).
-- **State lock.** Under it, `auth login` checks again that no session exists (`already_logged_in`
-  otherwise, so two logins at once cannot overwrite each other) and holds it from before the key
-  reaches the agent until `session.json` is written and the first sync has ended; that sync runs
-  under this lock and never takes it a second time. When the 45 seconds pass without the lock, or
-  the check fails, nothing was given to the agent and nothing is written: exit 18 or exit 2.
+  stored one, and an absent flag keeps it. The agent applies this rule.
+- **Check order** after usage and the configuration: the agent (exit 11 or 12, before any input
+  is read); then one `sign-in` request with `check` and no password, in which the agent decides,
+  in this order: the state (22); a session that exists (`already_logged_in`); the profile limit;
+  the server (exit 2 with `--server is required on the first login. Run: tyr auth login --help`,
+  or the `https` message); the email (a missing one is then asked on the terminal, or is exit 10,
+  and the check is sent again); the CA file. Then the password prompt; then `sign-in`; then, when
+  the server wants a second factor, the code prompt and a second `sign-in` with the password and
+  the code (the agent keeps nothing in between, so the KDF runs once more); then the first sync,
+  inside that request.
+- Two logins at once cannot overwrite each other: the agent checks again that no session exists
+  when it writes one, and the second login is `already_logged_in` (`local-state.md` section 6).
 - The sign-in is all or nothing: nothing is written until the agent holds the key, and any failure
   before that leaves the disk as it was. The first sync comes after and can fail on its own. Any
   cache left from before the login is deleted first. A failed first sync **keeps the login**:
@@ -185,7 +216,7 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   Under it nothing is ever asked on the terminal, so an email that is needed and not given is
   exit 10.
 - Second factors other than TOTP fail with `unsupported_two_factor` (decided in #2).
-- Exit codes: 2, 5, 7, 10, 11, 12, 17, 18, 22, 130, 1.
+- Exit codes: 2, 5, 7, 10, 11, 12, 17, 22, 130, 1.
 - JSON: `auth_login`.
 
 ```console
@@ -197,94 +228,98 @@ logged in as user@example.test, 3 items, 1 folder
 
 ### 3.2 `tyr auth logout`
 
+Synopsis: `tyr auth logout [--all]`.
+
 - Local only: no server call (whether the server is told is #15's question). It follows `TM-MEM-4`:
   lock, delete the refresh token file and the cached vault, drop the access token, keep the
   server URL, the email, and the device identifier.
-- It does not need the agent to succeed (decided here): when no agent answers, no key is in memory
-  and the local deletion still proceeds. When the agent answers, it is told to lock first.
+- **It needs the agent** (D13 of #44; until `v0.3.0` it did not): the agent is the only process
+  that opens the state directory. With no agent it is exit 11 and nothing is deleted; a person
+  whose agent cannot start logs out by starting one, or by removing the state directory.
 - Logging out when not logged in is exit 3.
-- Order (decided in #78, with the state lock of `v0.3.0`): read the state (no session is exit 3),
-  then connect to the agent, then `lock`, then take the state lock (exit 18 after 45 seconds,
-  nothing deleted, the disk as it was), then `lock` the agent again under it (the one that counts:
-  an unlock that was waiting for the state lock cannot hand the key back after the logout, so a
-  write in flight can never recreate a cache after a logout and no key of the account stays in the
-  agent), then delete the cache, then delete the session file. The lock is held until the session
-  is deleted.
-  - No socket, connection refused, or a socket location that fails the safety check (with the
-    same warning line as `vault status`): no key is in memory, so it continues without locking.
-  - A protocol version mismatch is exit 12, and a timeout, a closed connection or a protocol error
-    while connecting is exit 11 or 1; in all of these nothing is deleted.
-  - A failed `lock` maps to its error and nothing is deleted, because the agent may still hold the
-    key.
-- The cache (`vault.json`) is deleted after the lock and before the session file, so the session
-  file goes last: an error at any step stops there, nothing later is deleted, and the logout can be
-  run again.
-- Exit codes: 3, 11, 12, 18, 22, 1. JSON: `auth_logout`.
+- One `sign-out` request (`ipc-contract.md` section 6.8). The agent drops the key at once, stops
+  the background sync and the notification connection of the profile, forgets the tokens, deletes
+  the cache and deletes the session file last (`local-state.md`, #193). **It never waits**: a sync
+  or a write in flight sends nothing more and writes nothing more, and its own command ends as
+  `not_logged_in`, or as `outcome_unknown` when its change was already on its way to the server
+  ([section 8](#8-errors)). It is never exit 18.
+- An error while deleting stops there: the agent holds no key, the disk may still say "logged
+  in", the command is exit 1 and can be run again.
+- `--all` logs out every profile that is logged in ([section 14](#14-profiles)); exit 3 when none
+  is. It is exclusive with `--profile` (exit 2).
+- Exit codes: 2, 3, 11, 12, 22, 1. JSON: `auth_logout`.
 
 ### 3.3 `tyr auth status`
 
-- Reads local state only; no agent and no network. Prints whether an account is logged in, with
-  the server and email. After `auth logout` it reports `logged_in` false and still shows the kept
-  server and email; before the first login they are null.
-- Exit 0 whenever it can read the local state. An unsafe or unreadable state (`local-state.md`
-  section 5) is exit 22. JSON: `auth_status`.
+- Asks the agent (`account`, `ipc-contract.md` section 6.5); no network. Prints whether an account
+  is logged in, with the server and email. After `auth logout` it reports `logged_in` false and
+  still shows the kept server and email; before the first login they are null.
+- Exit 0 whenever the agent can read the state. An unsafe or unreadable state (`local-state.md`
+  section 5) is exit 22; no agent is exit 11. JSON: `auth_status`.
+- Exit codes: 11, 12, 22, 1.
 
 ### 3.4 `tyr vault unlock`
 
-- Sends the master password to the agent, which runs the KDF and holds the user key. Prompts
-  through the configured pinentry, else on the terminal, or reads line 1 of stdin under
-  `--password-stdin`.
+- Sends the master password to the agent, which reads the session, runs the KDF and holds the
+  user key. Prompts through the configured pinentry, else on the terminal, or reads line 1 of
+  stdin under `--password-stdin`.
 - It always asks and sends, also when the agent is already unlocked: the agent verifies the
-  password, replaces the key and restarts the idle timer (`ipc-contract.md` section 6.3). A wrong
+  password, replaces the key and restarts the idle timer (`ipc-contract.md` section 6.9). A wrong
   password on an unlocked agent is exit 5 and the agent keeps the old key.
-- Check order after usage: the local state (unsafe or unreadable is exit 22; no session, or an
-  account without a session, is `not_logged_in`); then the agent (exit 11 or 12, before any input
-  is read; an unsafe socket location prints the warning of section 3.7, then exit 11); then the
-  password; then, for each attempt, the state lock and `unlock`, up to 3 attempts in total when a
-  wrong password is asked again ([section 5](#5-prompting-and-non-interactive-use)). `tyr` never
-  starts the agent.
-- **State lock.** It is taken after the prompt, never while it is open, and held for the `unlock`
-  request only; each attempt of the retry loop takes it anew. Under it the command reads the
-  account and the session again and sends `unlock` only if the email, the KDF and the protected key
-  are what it read before the prompt. Otherwise it is `not_logged_in` (exit 3) with the message
-  `tyr: the account changed while the prompt was open. Run: tyr auth login`, and nothing reaches the
-  agent. After the password was typed, an unlock may wait up to 45 seconds behind a write, with no
-  output, and then fail with exit 18. This holds for the unlock of a read command too (sections
-  3.8 to 3.11 and 5).
-- It sends the password with the email, KDF parameters and protected key read from `account.json`
-  and `session.json`: it works offline and writes nothing to disk.
-- Exit codes: 2, 3, 5, 10, 11, 12, 17, 18, 22, 130, 1. JSON: `vault_unlock`.
+- Check order after usage and the configuration: the agent (exit 11 or 12, before any input is
+  read); then one `status` request: an unsafe or unreadable state is exit 22 and no session is
+  `not_logged_in`; it also gives the account stamp; then the password; then, for each attempt, one
+  `unlock` request with the password and the stamp, up to 3 attempts in total when a wrong
+  password is asked again ([section 5](#5-prompting-and-non-interactive-use)). `tyr` never starts
+  the agent.
+- **The account stamp.** The agent refuses an `unlock` whose stamp is not the account's current
+  one, before it tries the password: `not_logged_in` (exit 3) with the message `tyr: the account
+  changed while the prompt was open. Run: tyr auth login`. A prompt that spanned a logout, or a
+  logout and a login to another account, therefore hands over nothing. This holds for the unlock
+  of a read and of a write command too.
+- The agent uses the email, the KDF parameters and the protected key of its own session: the
+  command works offline and writes nothing to disk. It never waits behind a sync or a write.
+- Exit codes: 2, 3, 5, 10, 11, 12, 17, 22, 130, 1. JSON: `vault_unlock`.
 
 ### 3.5 `tyr vault lock`
 
-- Drops the key in the agent (`TM-MEM-3`). It succeeds when already locked.
-- Needs the agent: no agent is exit 11, unlike `auth logout`, because a lock that reported success
-  without reaching an agent could hide a wrong `TYR_AGENT_SOCK`. An unsafe socket location prints
-  the warning of section 3.7, then exit 11.
-- It never reads the state directory, so it works logged out and with an unsafe or unreadable
-  state: nothing on disk can prevent locking.
-- Exit codes: 11, 12, 1. JSON: `vault_lock`.
+Synopsis: `tyr vault lock [--all]`.
+
+- Drops the key in the agent (`TM-MEM-3`). It succeeds when already locked. The account stays
+  logged in and its background sync goes on: locked means no key, not no traffic
+  ([section 9](#9-network-and-cache-behaviour)).
+- Needs the agent: no agent is exit 11, because a lock that reported success without reaching an
+  agent could hide a wrong `TYR_AGENT_SOCK`. An unsafe socket location prints the warning of
+  section 3.7, then exit 11.
+- Nothing can delay or prevent it: the agent reads no state for it and never queues it behind a
+  network or a disk operation (`TM-MEM-14`), so it works logged out and with an unsafe or
+  unreadable state. A command in flight that still needs the key ends with exit 4.
+- `--all` drops the key of every profile in one request ([section 14](#14-profiles)). It is
+  exclusive with `--profile` (exit 2). A screen-lock or suspend hook should run `tyr vault lock
+  --all`.
+- It loads no configuration file ([section 13.4](#134-which-commands-load-it)).
+- Exit codes: 2, 11, 12, 1. JSON: `vault_lock`.
 
 ### 3.6 `tyr vault sync`
 
-- Fetches the vault and replaces the cache. It needs the network and the stored account, not the
-  user key and not the agent (decided here: in `v0.1.0` the CLI does sync and holds the cache,
-  `ipc-contract.md` section 2, and the cache is ciphertext).
-- It refreshes the access token silently. A rejected refresh token is exit 6. A failed sync leaves
-  the previous cache untouched.
-- **Check order** after usage: the local state (unsafe or unreadable is exit 22; no session is
-  `not_logged_in`, exit 3, before any network use); then the state lock (exit 18 after 45
-  seconds, with nothing changed); then the session and the cache are read again under it and the
-  sync runs, holding the lock until the rename of `vault.json`. A sync that waited behind a logout
-  finds no session and stops with `not_logged_in`. A sync run inside a command that already holds
-  the lock (the first sync of `auth login`, the follow-up sync of a write) runs under that lock and
-  never takes it twice. The command never opens the agent socket and works with no agent running.
-- Every run starts with one token refresh (the access token is never on disk), which rotates the
-  stored refresh token. A `401` on `/sync` refreshes once more and retries once; a second `401` is
-  `sync_failed`.
+- Asks the agent to fetch the vault and replace the cache (`sync`, `ipc-contract.md` section
+  6.11). It needs the network and the stored account, not the user key: it works on a locked
+  vault. It reports as in `v0.3.0`.
+- It is the same sync the agent runs on its timer and on a notification (D6 of #44): one code path
+  and one cache rule.
+- **A sync already running** (P4 of #192): when the agent is syncing this profile, in the
+  background or for another command, the command joins that run and reports its result. It does
+  not start a second download; the run may have fetched just before a change made elsewhere, and
+  running the command again fetches anew.
+- **Behind a write**: the command waits for the write to end. When it has waited 45 seconds it is
+  exit 18 with nothing changed.
+- The agent refreshes the access token silently. A rejected refresh token is exit 6. A failed sync
+  leaves the previous cache untouched. A `401` on `/sync` refreshes once more and retries once; a
+  second `401` is `sync_failed`.
 - The sync is accepted only when the server's `profile.key` equals the session's protected key
   (compared as wire text). A different, missing or unparsable key is `session_expired`, exit 6;
-  the session file and the cache are kept.
+  the session file and the cache are kept, and the background sync stops until the next login.
+- A logout while the sync runs ends it with `not_logged_in`, exit 3.
 - Output: `synced 3 items, 1 folder` (singular and plural); `{"items": N, "folders": N,
   "synced_at": "..."}` under `--json`, counting what was written.
 - When entries could not be held (`bitwarden-contracts.md` section 9.1) the command still exits
@@ -295,40 +330,66 @@ logged in as user@example.test, 3 items, 1 folder
   count: `1 item is stored in a format tyr cannot read yet and was left out` or `N items are stored
   in a format tyr cannot read yet and were left out`. `items` counts the personal untrashed login
   items of the read view.
-- Exit codes: 3, 6, 7, 18, 22, 1. JSON: `vault_sync`.
+- Exit codes: 3, 6, 7, 11, 12, 18, 22, 1. JSON: `vault_sync`.
 
 ### 3.7 `tyr vault status`
 
-- Reports the agent as `reachable`, `unreachable` (no answer), or `incompatible` (protocol version
-  differs), the lock state and idle timeout when reachable, and the last sync time.
-- `last_sync` is the `synced_at` of the cache, RFC 3339 UTC, or `null` when there is no cache. The
-  local state is read first: an unsafe or unreadable state directory or cache is exit 22 and the
-  agent is not contacted. It never reads `account.json` or `session.json`.
-- Exit 0 whenever it can report, including when the agent is unreachable or incompatible: that
-  state is part of the output. It does not restart the idle timer (`ipc-contract.md` section 6.2).
+- Asks the agent (`status`, `ipc-contract.md` section 6.4) and reports, for the profile: locked or
+  unlocked, the idle timeout, the last sync, the background sync and the notification channel
+  (D8 of #44). It needs no key and no network, and works logged out.
+- **It needs the agent** (D13): with none it is exit 11, and with one of another protocol version
+  exit 12, where `v0.3.0` printed `unreachable` and `incompatible` with exit 0. The `agent` field
+  of the document is gone (P7 of #192): a reachable agent is the only case left to print.
+- `last_sync` is the time of the last successful sync of any kind (the `synced_at` of the cache),
+  RFC 3339 UTC, or `null` when there is no cache.
+- `background_sync` has `state`, `last_success` and `last_failure`:
+  - `state` is `on`, `off` (`agent.sync.enabled` is `false`, or nobody is logged in) or `stopped`
+    (the server rejected the session; it stays stopped until the next `tyr auth login`);
+  - `last_success` is the time of the last successful background sync, or `null`;
+  - `last_failure` is `null`, or the time (`at`) and the `kind` of the last failed one. `kind` is
+    the `code` the same failure gives `tyr vault sync`: `server_unreachable`, `rate_limited`,
+    `sync_failed`, `session_expired`, `state_unsafe`, `state_unreadable` or `internal`.
+  - Both times are kept in the agent's memory: `null` after the agent restarts and after a login.
+    A failure stays reported after a later success; compare the two times.
+- `notifications` is `off` (`agent.notifications.enabled` is `false`, or nobody is logged in),
+  `connecting`, `connected` or `unavailable` (the last attempt failed and the agent is retrying;
+  the periodic sync keeps the vault fresh meanwhile).
+- This is the only place a background failure shows: the read commands stay silent and serve the
+  cache ([section 9](#9-network-and-cache-behaviour)).
+- Human output, one `label: value` line each, in this order: `state`, `idle timeout` (as a
+  duration, `15m`), `last sync` (the time, or `never`), `background sync` (`on`, `off` or
+  `stopped`, then `, last failure <time> (<kind>)` when there is one) and `notifications`.
+- An unsafe or unreadable state is exit 22. It does not restart the idle timer.
 - When the socket directory or file fails the safety check (`TM-SOCK-9`), `tyr` does not connect,
-  reports the agent as `unreachable` and prints one warning line on stderr that names the
-  directory. A missing directory or socket file is plain `unreachable` with no warning.
-- JSON: `vault_status`.
+  prints one warning line on stderr that names the directory, and is exit 11. A missing directory
+  or socket file is exit 11 with no warning.
+- Exit codes: 11, 12, 22, 1. JSON: `vault_status`.
+
+```console
+$ tyr vault status
+state: unlocked
+idle timeout: 15m
+last sync: 2026-01-15T10:30:00Z
+background sync: on, last failure 2026-01-15T09:30:04Z (server_unreachable)
+notifications: connected
+```
 
 ### 3.8 `tyr item list`
 
-- Lists login items from the cache: ID, name, username, folder. The cache holds the server's own
-  cipher objects; the items listed are the read view derived from them on every read
-  (`local-state.md` section 3): the personal, untrashed login items. Needs the agent to decrypt
-  names and usernames. Nothing else is decrypted: no password, TOTP seed, notes or URI is sent to
-  the agent for this command.
-- Check order, after usage: (1) the local state, before any socket use: an unsafe or unreadable
-  state is exit 22, no session is `not_logged_in` (3), no `vault.json`, or one of version 1 or 2,
-  is `not_synced` (14); (2) the
-  agent: 11 or 12 (never started by `tyr`); (3) the key: one `status` request; when the vault is
-  locked and a prompt is possible ([section 5](#5-prompting-and-non-interactive-use)) the master
-  password is asked and the vault is unlocked (up to 3 attempts, each under the state lock of
-  3.4, so exit 18 is possible after the prompt), otherwise exit 4
-  and no `unlock` or `decrypt` request is sent; (4) the decrypt and the output. These steps run
-  also when the cache holds nothing to decrypt, so the exit code never depends on the content of
-  the vault. A `locked` answer to the `decrypt` request itself (the idle timer fired in between)
-  is exit 4 with no second prompt.
+- Lists login items from the agent's cache: ID, name, username, folder. The cache holds the
+  server's own cipher objects; the items listed are the read view derived from them
+  (`local-state.md` section 3): the personal, untrashed login items. The agent selects, decrypts
+  names and usernames and answers the rows (`item-list`, `ipc-contract.md` section 6.12). Nothing
+  else is decrypted: no password, TOTP seed or notes, and a URI only under `--uri`.
+- Check order, after usage and the configuration: (1) the agent: 11 or 12 (never started by
+  `tyr`); (2) the `item-list` request, in which the agent decides, in this order: an unsafe or
+  unreadable state is exit 22, no session is `not_logged_in` (3), no cache, or one of version 1 or
+  2, is `not_synced` (14), a locked vault is `locked`; (3) on `locked`, when a prompt is possible
+  ([section 5](#5-prompting-and-non-interactive-use)), the master password is asked, the vault is
+  unlocked (up to 3 attempts, section 3.4) and the request is sent again; otherwise exit 4; (4)
+  the output. These steps run also when the cache holds nothing to decrypt, so the exit code never
+  depends on the content of the vault. A `locked` answer to the request sent after the unlock (the
+  idle timer fired in between) is exit 4 with no second prompt.
 - Fields: `username` is `null` when the item has none; `folder` is the folder's name, `null` when
   the item has no folder, when its folder's name could not be decrypted, or when the folder is not
   in the cache.
@@ -345,12 +406,10 @@ logged in as user@example.test, 3 items, 1 folder
   same: no new field, and no deletion date. Given at most once.
 - `--uri <URL>` keeps the items with a URI that matches the URL, by the rules of
   [section 6](#6-item-selection-and-ambiguity) (`bitwarden-contracts.md` section 19), and combines
-  with the two flags above. It is the only flag that makes `item list` decrypt URIs, and it does
-  so in the agent: one more request (`match-uri`, `ipc-contract.md` section 6.8) with the URIs of
-  the items left by the other flags. An agent that does not announce the `uri-match` capability is
-  exit 12, before any `decrypt` request, and only when `--uri` is given. An empty value matches
-  nothing and sends nothing. URIs that could not be decrypted are not matched and are counted in
-  one warning on stderr: `N URIs could not be decrypted and were not checked`.
+  with the two flags above. It is the only flag that makes `item list` decrypt URIs. The CLI sends
+  the value and its `cli.default_uri_match` in the request, since the agent does not read the
+  `cli` table. An empty value matches nothing. URIs that could not be decrypted are not matched
+  and are counted in one warning on stderr: `N URIs could not be decrypted and were not checked`.
 - Order: by lower-cased name, then the name as stored, then username (none first), then ID.
 - Damaged entries: an item whose item key, name or username cannot be decrypted is left out; a
   folder whose name cannot be decrypted is not named (its items stay listed with `folder: null`
@@ -359,11 +418,14 @@ logged in as user@example.test, 3 items, 1 folder
   decrypted and were left out`. The counts are of the whole cache, before the filters. When
   nothing could be decrypted at all (typically the agent holds another account's key) the
   command is exit 1 `internal` with an empty stdout.
+- **A large vault** is listed completely: the agent answers in several lines of at most 1 MiB and
+  the CLI prints nothing until the last arrived (`ipc-contract.md` section 4.1), so the output is
+  whole or absent. The vault is read once: a sync that lands meanwhile shows in the next command.
 - An empty result is exit 0: `[]` and a newline under `--json`, nothing at all in human mode.
 - Human output: one line per item, no header, no padding, columns separated by two
   spaces: `<id>  <name>  <username>  <folder>`; a missing username or folder is an empty column.
   Every control character of a value is printed as `?`.
-- Exit codes: 3, 4, 5, 11, 12, 14, 17, 18, 22, 130, 2, 1. JSON: `item_list`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 17, 22, 130, 2, 1. JSON: `item_list`.
 
 ```console
 $ tyr item list --folder example-folder
@@ -387,34 +449,34 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
 - Usage errors (exit 2): `--field` with `--json`; `--newline` with `--no-newline`; either of them
   with `--json`; either of them without `--field`; a `--field` value that is not listed below.
 
-- Check order, after usage: (1) the one of [section 3.8](#38-tyr-item-list) (local state,
-  `not_synced`, the agent, the key and the prompt); (2) the selection: one `decrypt` request for the
-  names and usernames exactly as `item list`, then, when `<item>` contains `://` or `--uri` is
-  given, the `match-uri` requests of section 6 (the agent must announce `uri-match`, otherwise exit
-  12 before any `decrypt` request), then the warnings for skipped entries and unchecked URIs, then
-  exit 8 or 9; (3) the absent check, from the cache alone with no request (exit 13); (4) a second
-  `decrypt` request for the chosen item only, then the output. A `locked` answer after step 1 is
-  exit 4 with no second prompt. The command never uses the network and never syncs.
+- Check order, after usage and the configuration: (1) the agent (11, 12); (2) one `item-get`
+  request (`ipc-contract.md` section 6.14) with the selector, the view and
+  `cli.default_uri_match`, in which the agent decides, in this order: the state, the session, the
+  cache and the key as in [section 3.8](#38-tyr-item-list) (with the same prompt and resend on
+  `locked`); the selection (exit 8 or 9, or the picker's candidates); the absent check (exit 13),
+  before anything of the item is decrypted; the decryption of what the view prints; (3) the
+  warnings for skipped entries and unchecked URIs, written whatever the outcome; (4) the output.
+  When the picker opens, the chosen item is asked for in a second request by its ID. The command
+  never uses the network and never syncs.
 
-- What is decrypted for the chosen item, by mode (`item get` never sends the TOTP secret to the
-  agent; `has_totp` and the password mask are read from the cache):
+- What the agent decrypts and answers for the chosen item, by mode (`TM-LEAK-6`: a command gets
+  only what it prints; `item get` never has the TOTP secret decrypted, and `has_totp` and the
+  password mask come from the stored object):
 
-  | Mode | Second `decrypt` request | Output |
+  | Mode | Decrypted for the answer | Output |
   | :-- | :-- | :-- |
-  | human | every URI and the notes | the labelled view below |
-  | `--json` | the password, every URI and the notes | `item_get` |
-  | `--field password`, `--field notes` | that field | the value |
+  | human | the name, the username, the folder, every URI and the notes | the labelled view below |
+  | `--json` | those and the password | `item_get` |
+  | `--field password`, `--field notes`, `--field name`, `--field username`, `--field folder` | that field | the value |
   | `--field uri` | the first URI only | the value |
-  | `--field id`, `name`, `username`, `folder` | none | the value from the selection |
-
-  The request is not sent when there is nothing to decrypt.
+  | `--field id` | nothing | the value |
 
 - Human output: `label: value` lines in this order, a line only for what the item has: `id`,
   `name`, `username`, `password: ********` (eight asterisks, whatever the length), `uri` (one line
   per URI), `folder`, `totp: yes` or `totp: no` (always), `notes`. Control characters print as
   `?`; in notes a line break starts a new line indented by two spaces. Only the labels may be
   painted (see the output rules, "Colour"). Always ends with a newline. The password is not
-  decrypted in this mode.
+  decrypted in this mode and does not cross the socket.
 
 - `--field <FIELD>` prints that one value and nothing else: its exact bytes, never sanitized and
   never masked, then the newline rule below. Fields: `id`, `name`, `username`, `password`, `uri`
@@ -423,9 +485,9 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
 
 - `--field` is exit 13 when the item has none: `username`, `password` or `notes` absent; `uri`
   with no URI; `folder` when the folder is `null` (no folder, a folder missing from the cache, or
-  a folder whose name could not be decrypted). It is decided before the second request.
+  a folder whose name could not be decrypted).
 
-- Damaged: when a field of the second request cannot be decrypted or is not UTF-8, the command is
+- Damaged: when a field of the answer cannot be decrypted or is not UTF-8, the command is
   exit 1 `internal` (`item_undecryptable`, [section 8](#8-errors)) and stdout is empty. No partial
   item is printed, so `null` always means that the item has none.
 
@@ -439,7 +501,8 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
   and `--no-newline` never does. JSON documents and the human view of `item get` always end with
   a newline.
 
-- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 17, 18, 22, 130, 2, 1. JSON: `item_get`, secrets unmasked.
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 17, 22, 130, 2, 1. JSON: `item_get`, secrets
+  unmasked.
 
 ### 3.10 `tyr item totp <item>`
 
@@ -448,44 +511,46 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [
 ```
 
 - Prints the current code. The code follows RFC 6238; the agent computes it from the item's TOTP
-  secret (`ipc-contract.md` section 2), so the secret never reaches the `tyr` process. Only the
+  secret (`ipc-contract.md` section 6.15), so the secret never reaches the `tyr` process. Only the
   code, the period and the remaining seconds cross the socket.
 - The supported secret forms are those of `bitwarden-contracts.md`: a bare Base32 key, and
   `otpauth://totp/` with SHA1, SHA256 or SHA512, 6 to 8 digits and a period of 1 s or more, and
   `steam://` (5 characters of the Steam alphabet). Strict: a bad or out-of-range parameter is
   exit 15, never a silent default.
-- Check order, after usage (`--newline` with `--no-newline`, or either with `--json`, is exit 2):
-  (1) the one of [section 3.8](#38-tyr-item-list); (2) the agent must announce the `totp`
-  capability, otherwise exit 12 with the usual message, before any `decrypt` request; (3) the
-  selection of `item get` (the `uri-match` capability and the warning for unchecked URIs
-  included); (4) an item with no TOTP secret is exit 13, with no
-  request; (5) one `totp` request with the item's TOTP cipherstring and its wrapped item key.
-- Mapping of the answer: `ok` is the output; `locked` is exit 4; `unsupported` is
-  `totp_unsupported`, exit 15; `invalid_request` is exit 1 `internal` (`item_undecryptable`);
-  `too_large` and `internal` are exit 1; a timeout or closed connection is exit 11.
+- Check order, after usage (`--newline` with `--no-newline`, or either with `--json`, is exit 2)
+  and the configuration: (1) the agent; (2) one `item-totp` request, in which the agent decides
+  as in [section 3.9](#39-tyr-item-get-item): the state, the session, the cache, the key, the
+  selection (the picker's candidates and the warning for unchecked URIs included); then an item
+  with no TOTP secret is exit 13; then the code.
+- Mapping of the answer: `ok` is the output; `locked` is the prompt of 3.8, or exit 4;
+  `totp_unsupported` is exit 15; `internal` with the detail `item_undecryptable` is exit 1 with
+  that message; a timeout or closed connection is exit 11.
 - Output: the code and the newline rule of [3.9](#39-tyr-item-get-item). Under `--json` the
   `item_totp` document and a newline. `remaining_secs` runs from `period` down to 1. `code` is 6
   to 8 digits, or 5 characters of the Steam alphabet for a `steam://` secret. The code is SECRET:
   never logged, never on stderr.
-- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 17, 18, 22, 130, 2, 1. JSON: `item_totp` (`code`,
+- Exit codes: 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 17, 22, 130, 2, 1. JSON: `item_totp` (`code`,
   `period`, `remaining_secs`).
 
 ### 3.11 `tyr folder list`
 
-- Lists folders: ID and name. Needs the agent to decrypt names. The check order is the one of
-  [section 3.8](#38-tyr-item-list), and it runs also when there are no folders.
+- Lists folders: ID and name. The agent decrypts the names (`folder-list`, `ipc-contract.md`
+  section 6.16). The check order is the one of [section 3.8](#38-tyr-item-list), and it runs also
+  when there are no folders. A long list is delivered as in 3.8.
 - Order: by lower-cased name, then the name as stored, then ID. Folders are listed even when they
   hold no item. A folder whose name cannot be decrypted is left out with the warning of 3.8; when
   nothing could be decrypted the command is exit 1 `internal`.
 - Human output: `<id>  <name>`, one line per folder, control characters printed as `?`. An empty
   result is `[]` under `--json` and nothing in human mode.
-- Exit codes: 3, 4, 5, 11, 12, 14, 17, 18, 22, 130, 2, 1. JSON: `folder_list`.
+- Exit codes: 3, 4, 5, 11, 12, 14, 17, 22, 130, 2, 1. JSON: `folder_list`.
 
 ### 3.12 `tyr config list`
 
-- Lists every known key with its effective value and its source (`default`, `file` or `env`,
-  [section 13](#13-the-configuration-file)). It reads the configuration file only: no agent, no
-  network, no state directory, no account.
+- Lists every known key with its effective value and its source (`default`, `file`, `env`, or
+  `profile` from the story of #66, [section 13](#13-the-configuration-file)). It reads the
+  configuration file only: no agent, no network, no state directory, no account. The keys of the
+  `agent` table are listed from #197; their values are the file's and the defaults, not what a
+  running agent uses ([section 13.8](#138-the-agent-and-the-file)).
 - Human output: one line per key, ordered by key, no header: `<key>  <value>  <source>`, two
   spaces; an array value is printed space-joined and an unset `pinentry.program` as an empty
   value. `--json`: `config_list`, an array ordered by key.
@@ -493,6 +558,16 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [
 
 ```console
 $ tyr config list
+agent.idle_timeout  15m  default
+agent.notifications.debounce  2s  default
+agent.notifications.enabled  true  default
+agent.notifications.min_gap  30s  default
+agent.notifications.retry.max  5m  default
+agent.notifications.retry.min  5s  default
+agent.sync.enabled  true  default
+agent.sync.interval  1h  default
+agent.sync.retry.max  1h  default
+agent.sync.retry.min  1m  default
 cli.default_uri_match  domain  default
 cli.fuzzy_match  false  default
 cli.log_level  warn  default
@@ -518,7 +593,10 @@ pinentry.program    default
   <list>` (the list is `tyr`'s own, never the typed text). Then it writes the file ([section
   13.6](#136-writing)).
 - Human output: `set <key>`. When the key has an environment variable and it is set, one warning
-  `<VARIABLE> is set and overrides the configuration file`. `--json`: `config_set`, `{key, value}`,
+  `<VARIABLE> is set and overrides the configuration file`. When the key is one the agent reads
+  (`agent.*`, `profile.<name>.agent.*`), one warning `restart tyr-agent for this to take effect`
+  ([section 13.8](#138-the-agent-and-the-file)); `config unset` warns the same way. A duration
+  out of its bounds is exit 2 like any value outside its set. `--json`: `config_set`, `{key, value}`,
   the value written (an array of strings for an array key).
 - A file `tyr` must not rewrite is exit 16: `config_unsafe` (a symbolic link, another owner, a
   group or other write bit) or `config_invalid` (the file is not valid, section 13.3).
@@ -551,7 +629,8 @@ tyr password generate --passphrase [--words <N>] [--separator <TEXT>] [--capital
 ```
 
 - Prints one generated value, the `v0.3.0` generator (D7). It needs no account, no agent and no
-  network, and loads no configuration file ([section 13.4](#134-which-commands-load-it)). It reads
+  network (it is one of the four things that work without an agent, section 3), and loads no
+  configuration file ([section 13.4](#134-which-commands-load-it)). It reads
   and writes no state. The random bytes come from the OS, through `tyr-random`, into
   `tyr-generator` (`crate-layout.md` section 3).
 - **Password mode** (the default). `--length <N>`: the number of characters, default 20, no fixed
@@ -587,50 +666,57 @@ Example-Words-Here-Only
 
 ### 3.18 The write commands, in common
 
-`v0.3.0` (#43, designed in #132). Seven commands change the vault on the server: `tyr folder
-create`, `tyr folder rename`, `tyr folder delete`, `tyr item create`, `tyr item edit`, `tyr item
-delete` and `tyr item restore`. They follow the one sequence of `local-state.md` section 6 and the
-rules below. Each is specified in its own section (3.20 to 3.26); the input of `item create` and
-`item edit` is in 3.19. They are written and tested on the pinned Vaultwarden only
-(`threat-model.md` section 9, "Server scope of writes").
+`v0.3.0` (#43, designed in #132); run by the agent from `v0.4.0` (D3 of #44, #196). Seven commands
+change the vault on the server: `tyr folder create`, `tyr folder rename`, `tyr folder delete`,
+`tyr item create`, `tyr item edit`, `tyr item delete` and `tyr item restore`. The CLI validates
+its command line, asks the secrets and generates a password when asked; the agent selects, applies
+the refusals, encrypts, sends the request and updates the cache (`ipc-contract.md` sections 6.17
+to 6.22, `local-state.md` section 7). Each command is specified in its own section (3.20 to
+3.26); the input of `item create` and `item edit` is in 3.19. They are written and tested on the
+pinned Vaultwarden only (`threat-model.md` section 9, "Server scope of writes").
 
-- **Every write uses the network and none works offline** (section 9). None asks for a
-  confirmation (D8): `item delete` without `--permanent` moves to the trash, and `--permanent`,
-  `folder delete` and the others do what they say. Under `--json` the document of section 7 is the
-  only output; a human line names an ID and never a name or a secret.
-- **Check order** (decided here; it is the sequence of `local-state.md` section 6, written out). A
-  failure stops the command at its step and later steps do not run:
+- **Every write uses the network and none works offline** (section 9): there is no queued write.
+  None asks for a confirmation (D8): `item delete` without `--permanent` moves to the trash, and
+  `--permanent`, `folder delete` and the others do what they say. Under `--json` the document of
+  section 7 is the only output; a human line names an ID and never a name or a secret.
+- **Check order** (decided here, replacing the ten steps of `v0.3.0`). A failure stops the command
+  at its step and later steps do not run:
   1. usage (2);
   2. the configuration (16, [section 13](#13-the-configuration-file));
-  3. the local state before any socket or network use: unsafe or unreadable is 22, no session is
-     `not_logged_in` (3), no cache, a cache of version 1 or 2, and for `item create` a cache whose
-     `user_id` is `null` (`encryptedFor`, `bitwarden-contracts.md` section 21.10), is `not_synced`
-     (14);
-  4. **when the agent is needed** (the next point): the agent (11, 12, and the capability the
-     command needs: `encrypt`, and `encrypt-compare` for the password comparison, both 12); then
-     the unlock of a locked vault, by a prompt (section 5) or exit 4 when none is possible, each
-     attempt under the state lock as in 3.4 (so 18 is possible here);
-  5. a first resolution of the selector and of the refusals (8, 9, 19) against the cache just read,
-     with no lock held, so that a command that is going to be refused asks no secret;
-  6. the item secrets (10, 130, 17, 2), in the order of section 5, with no lock held;
-  7. the state lock, once (18);
-  8. the account, the session and the cache are read again; the email, the KDF and the protected
-     key must equal what was read before the prompts, else `not_logged_in` (3) with the message
-     `tyr: the account changed while the prompt was open. Run: tyr auth login`, and nothing was
-     sent;
-  9. the selector and the refusals are resolved again against that cache (a stale first answer
-     changes here at worst into 8, 9 or 19);
-  10. `encrypt` (when the command encrypts), the request, the cache update of
-      `local-state.md` section 7, a follow-up sync included, and the release of the lock.
-- **Agent and key.** `item create`, `item edit`, `folder create` and `folder rename` always need
-  the agent, an unlocked vault and the `encrypt` capability: they encrypt. `item delete`, `item
-  restore` and `folder delete` encrypt nothing and need the agent and the key **only when a name
-  is used**: when the argument has the shape of a UUID and an object with that ID is in the cache,
-  and no narrowing flag needs a decryption (`--username`, `--uri`, or `--folder` by name), the
-  command never opens the agent socket and works with a locked vault or with no agent running, as
-  `vault sync` does. The exit lists below say which codes this removes. A `locked` answer to an
-  `encrypt` or `decrypt` request (the idle timer fired between the key probe and the request) is
-  exit 4 with no second prompt.
+  3. the agent (11, 12), before any input is read;
+  4. the `--stdin-json` document, when given: it is read whole and validated (2);
+  5. **the check**: one request with the selector and the non-secret fields, and no secret
+     (`ipc-contract.md` section 6.17). The agent decides, in this order: the state (22); no
+     session (`not_logged_in`, 3); no cache, a cache of version 1 or 2, and for `item create` a
+     cache whose `user_id` is `null` (`not_synced`, 14); for a write that needs the key (the next
+     point), a locked vault; the selector and the refusals (8, 9, 19); the fields the model
+     refuses (2). It sends nothing to the server. So a command that is going to be refused asks
+     no secret;
+  6. on a locked vault: the unlock by a prompt (section 5) or exit 4 when none is possible, then
+     the check again;
+  7. the item secrets (10, 130, 17, 2), in the order of section 5;
+  8. **the write**: one request with the fields, the secrets and the account stamp the check
+     answered. The agent refuses a stamp that is not the account's current one: `not_logged_in`
+     (3) with the message `tyr: the account changed while the prompt was open. Run: tyr auth
+     login`, and nothing was sent;
+  9. in the agent: the write waits its turn behind a sync or another write of the profile (18
+     after 45 seconds, nothing sent); the selector and the refusals are resolved again against
+     the cache as it is then (a stale first answer changes here at worst into 8, 9 or 19); the
+     encryption; the request to the server; the cache update of `local-state.md` section 7, a
+     follow-up sync included.
+- **Key.** `item create`, `item edit`, `folder create` and `folder rename` always need an unlocked
+  vault: they encrypt. `item delete`, `item restore` and `folder delete` encrypt nothing and need
+  the key **only when a name is used**: when the argument has the shape of a UUID and an object
+  with that ID is in the cache, and no narrowing flag needs a decryption (`--username`, `--uri`,
+  or `--folder` by name), the command works with a locked vault. It still needs the agent, which
+  holds the session and the cache (D13 of #44): the `v0.3.0` case "no agent running" is gone. The
+  exit lists below say which codes this removes. A vault that locks between the check and the
+  write (the idle timer fired) is exit 4 with no second prompt; a lock after the agent encrypted
+  does not stop the write.
+- **Interrupted.** A logout while the write waits or runs ends it: `not_logged_in` when nothing
+  was sent, `outcome_unknown` (21) when the request was already on its way. A CLI that is killed,
+  or loses the agent, after it sent the write: the agent completes the write and updates the
+  cache, and the command, if it still runs, is exit 21 ([section 8](#8-errors)).
 - **Item candidate set** (D10, D11). By **name** or **URL**: personal, untrashed login items only, a
   blob cipher `tyr` reads included (`bitwarden-contracts.md` section 22.7), by the exact rules of
   [section 6](#6-item-selection-and-ambiguity), never the picker of #49 and never fuzzy matching,
@@ -650,7 +736,7 @@ rules below. Each is specified in its own section (3.20 to 3.26); the input of `
   selectable by ID only. Two folders may have the same name on the server (made elsewhere), so
   exit 9 stays possible.
 - **The exit lists** below follow the convention of 3.1 to 3.11: 16 is possible in every command
-  and is not repeated. Exit 18 is in each list, and 130 where a prompt can open.
+  and is not repeated. Exit 11, 12 and 18 are in each list, and 130 where a prompt can open.
 
 ### 3.19 Input of `item create` and `item edit`
 
@@ -666,7 +752,8 @@ carried it.
    final newline dropped, so they can be several lines. Each is read straight into a zeroizing
    buffer of fixed capacity (`TM-MEM-12`). End of input before a wanted line is exit 10. A write
    never reads the master password from stdin: a locked vault is unlocked by a prompt or is exit 4
-   (section 5).
+   (section 5). From `v0.4.0` the lines are read after the check of 3.18, so a command that is
+   refused leaves stdin unread.
 3. **`--stdin-json`**: one JSON document on stdin for the whole item (`item create`) or the whole
    edit (`item edit`), described by `cli-input.schema.json` (`item_create_input`,
    `item_edit_input`) and `cli-input-examples/`. It is exclusive with every field flag, every secret
@@ -698,7 +785,8 @@ carried it.
   generate ... | tyr item ... --password-stdin`. The generated value is never printed by the write
   command.
 - **Trimming and limits.** A TOTP secret is trimmed of ASCII white space at both ends by the CLI
-  before `encrypt`; a password is never trimmed. A prompt answer or a stdin line (password, TOTP
+  before it is sent to the agent; a password is never trimmed. A prompt answer or a stdin line
+  (password, TOTP
   secret) holds at most 1024 bytes: exit 2 `the input line is too long`, as today. The notes from
   stdin or from JSON hold at most 7439 bytes, the largest plaintext whose type 2 cipherstring fits
   the server's 10,000 characters (`bitwarden-contracts.md` section 21.2): exit 2 beyond. A password
@@ -750,18 +838,18 @@ Stored entries are never changed, decrypted or reordered: they go back to the se
 
 **Password history** (D14, `bitwarden-contracts.md` section 21.11), on `item edit` only:
 
-- When the edit sets a password on an item that has a stored password, the CLI sends the stored
-  cipherstring as `same_as` in the `encrypt` entry of the new password (`ipc-contract.md` section
-  6.9), and the agent answers `same`. **Equal** (`same: true`): the new cipherstring is discarded;
-  `login.password`, `passwordHistory` and `login.passwordRevisionDate` are untouched. **Different**
-  (`same: false`), and also `--clear-password`: the old cipherstring goes, byte for byte, in front
-  of `passwordHistory` as `{"password": <old>, "lastUsedDate": <now>}`, the list is cut to 5 (the
-  oldest are dropped), and `login.passwordRevisionDate` is set to the same time (RFC 3339 UTC, the
-  CLI's clock). No stored password and a new one: no history entry, and the revision date is set.
-- Nothing of the old password reaches the CLI. The agent side (`same_as`, `same`, the capability
-  `encrypt-compare`, in `tyr-keyring`, `tyr-ipc`, `tyr-agent-server` and `tyr-agent-client`) is
-  implemented by #138. An agent without `encrypt-compare` is exit 12 on an edit that sets a
-  password over a stored one, and only there.
+- When the edit sets a password on an item that has a stored password, the agent decrypts the
+  stored one, compares the two in constant time and zeroizes the old value at once
+  (`ipc-contract.md` section 6.19). **Equal**: the new value is discarded; `login.password`,
+  `passwordHistory` and `login.passwordRevisionDate` are untouched. **Different**, and also
+  `--clear-password`: the old cipherstring goes, byte for byte, in front of `passwordHistory` as
+  `{"password": <old>, "lastUsedDate": <now>}`, the list is cut to 5 (the oldest are dropped), and
+  `login.passwordRevisionDate` is set to the same time (RFC 3339 UTC, the agent's clock; until
+  `v0.3.0` the CLI's). No stored password and a new one: no history entry, and the revision date
+  is set.
+- Nothing of the old password reaches the CLI, and from `v0.4.0` no request compares a value the
+  caller supplies with a ciphertext: the `same_as` field and the `encrypt-compare` capability of
+  `v0.3.0` (#138) left the socket with #196 (`TM-SOCK-10`).
 
 A guided field-by-field dialogue (a wizard) for `item create` and `item edit` is not in `v0.3.0`;
 it is the follow-up #157 (section 11).
@@ -778,10 +866,10 @@ tyr item create --stdin-json
 - Creates one login item. Input is 3.19; the common rules and the check order are 3.18.
   Duplicate item names are allowed: nothing is compared with the cache.
 
-- **Request.** One `encrypt` group with `new_item_key: true` (the item gets its own key, so the
-  item is created in the format the server's own clients write): the name, the username, the
-  password, the TOTP secret (entry kind `totp`), the notes and each URI are the entries. The body
-  is that of `bitwarden-contracts.md` section 21.2 with `type` 1, `key` the wrapped item key,
+- **Request.** The agent makes a fresh item key (the item gets its own key, so the item is
+  created in the format the server's own clients write) and encrypts under it the name, the
+  username, the password, the TOTP secret, the notes and each URI. The body is that of
+  `bitwarden-contracts.md` section 21.2 with `type` 1, `key` the wrapped item key,
   `encryptedFor` the cache's `user_id`, `login` (`username`, `password`, `totp`, `uris`), `notes`,
   `folderId`, `organizationId` `null`, `favorite` `false`, `reprompt` 0, and no
   `lastKnownRevisionDate`. The exact body (#137), against 21.2:
@@ -795,10 +883,9 @@ tyr item create --stdin-json
   ```
 
   Every `<2.>` is a type 2 cipherstring under the item key. An absent secret, username or note is
-  `null` and is not an entry of the `encrypt` group; `uris` is `[]` when there is none, and a URI
-  has no `uriChecksum`. The entries of the one group are, in order, the name, the username, the
-  password, the TOTP secret, the notes and each URI. The plaintext buffers are wiped as soon as
-  `encrypt` has answered. The answer's cipher object (21.7) is added to the cache byte for byte.
+  `null`; `uris` is `[]` when there is none, and a URI has no `uriChecksum`. The CLI wipes its
+  buffers as soon as the request is sent and the agent its own as soon as it has encrypted
+  (`TM-MEM-12`). The answer's cipher object (21.7) is added to the cache byte for byte.
 
 - **Checks.** A cache with no `user_id` is `not_synced` (14). A `--folder` that matches no folder
   is 8 and several is 9. A TOTP secret the agent refuses (`unsupported`) is `totp_unsupported`
@@ -831,7 +918,7 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
 
 - Changes fields of one login item. `<item>` is an ID, a URL or a name, selected as in 3.18 with
   the narrowing flags of [section 6](#6-item-selection-and-ambiguity). The input is 3.19; with no
-  edit at all it is exit 2. Always needs the agent, an unlocked vault and `encrypt`.
+  edit at all it is exit 2. Always needs an unlocked vault.
 - **Body.** The update body of `bitwarden-contracts.md` section 21.4, built from the cached object
   with only the edited fields replaced. `lastKnownRevisionDate` is the cached `revisionDate` text,
   unchanged (21.6); `encryptedFor` is the cache's `user_id`; the edited fields are encrypted under
@@ -853,7 +940,8 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
   the stored object, at any depth and unmodelled ones included, that has the shape of a
   cipherstring and is not type 2. An item is never edited in a format `tyr` cannot write back.
 - **Stale revisions.** An edit sent over a revision the server has moved on from is refused by the
-  server like any other rejection (section 8: `write_rejected`, 20). The command syncs and fails;
+  server like any other rejection (section 8: `write_rejected`, 20). The agent syncs and the
+  command fails;
   the retry is the user's (`bitwarden-contracts.md` section 21.8, D4).
 - **Output.** `item_edit`: `{"id": "<uuid>", "changed": true}`. Human: `edited <id>`, or
   `unchanged <id>` when `changed` is false.
@@ -885,10 +973,11 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
   mismatch is exit 8 and nothing is sent. The refusals of an ID come before the flags and before
   any unlock. An ID that no cached object has is still tried as a name (section 6); when nothing
   matches it is exit 8 with the hint to run `tyr vault sync`.
-- **Agent.** By ID with no narrowing flag that needs a decryption, none (3.18). By name, with
-  `--username`, with `--uri` or with `--folder` by name, the agent decrypts names as `item get`
-  does and the vault is unlocked. Exit 4, 5, 11, 12, 17 and 130 occur only on those paths.
-- **Cache** (`local-state.md` section 7): the trash is an ordinary sync inside the command; a purge
+- **Key.** By ID with no narrowing flag that needs a decryption, no key: the command works on a
+  locked vault (3.18). By name, with `--username`, with `--uri` or with `--folder` by name, the
+  agent decrypts names as for `item get` and the vault is unlocked. Exit 4, 5, 17 and 130 occur
+  only on those paths; 11 and 12 on every path.
+- **Cache** (`local-state.md` section 7): the trash is an ordinary sync inside the write; a purge
   removes the entry. A purge repeated is `400` (`bitwarden-contracts.md` section 21.9), so an item
   already gone is `write_rejected` (20) after its sync.
 - **Output.** `item_delete`: `{"id": "<uuid>", "permanent": false}`. Human: `trashed <id>`, or
@@ -899,22 +988,22 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 ### 3.23 `tyr item restore <id>`
 
 - Moves one item out of the trash. The argument is an **ID only**: anything that is not a UUID is
-  exit 2, and no narrowing flag exists. It never needs the agent, a key or a prompt: it works with
-  a locked vault and with no agent running, as `vault sync` does.
+  exit 2, and no narrowing flag exists. It never needs a key or a prompt: it works with a locked
+  vault, as `vault sync` does. It needs the agent (D13 of #44).
 - An ID that is not in the cache is exit 8. **Refusals** (exit 19): an organization item, a
   non-login, and an item that is not in the trash (`item_not_trashed`). A blob cipher, readable or
   not, is restored like any login: no cipher body is sent.
 - **Cache.** The server answers with the full cipher object (`bitwarden-contracts.md` section
   21.7) and the entry of that ID is replaced by its bytes.
 - **Output.** `item_restore`: `{"id": "<uuid>"}`. Human: `restored <id>`.
-- Exit codes: 2, 3, 6, 7, 8, 14, 18, 19, 20, 21, 22, 1. JSON: `item_restore`.
+- Exit codes: 2, 3, 6, 7, 8, 11, 12, 14, 18, 19, 20, 21, 22, 1. JSON: `item_restore`.
 
 ### 3.24 `tyr folder create <name>`
 
-- Creates a folder. The name is encrypted by the agent (`encrypt`, one group under the user key)
-  and sent. An empty name is exit 2. A name that a cached folder already has (equal after
-  lower-casing; undecryptable names are not compared) is `folder_exists`, exit 19, nothing sent,
-  and checked again under the lock. Always needs the agent, an unlocked vault and `encrypt`.
+- Creates a folder. The agent encrypts the name under the user key and sends it. An empty name is
+  exit 2. A name that a cached folder already has (equal after lower-casing; undecryptable names
+  are not compared) is `folder_exists`, exit 19, nothing sent, decided at the check and again when
+  the write runs. Always needs an unlocked vault.
 - **Cache.** The folder object of the answer is added to the folder list.
 - **Output.** `folder_create`: `{"id": "<uuid>"}`, `id` `null` only for an unreadable `2xx`. Human:
   `created <id>`.
@@ -924,7 +1013,7 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 
 - Renames a folder. `<folder>` is selected as in 3.18; `<new-name>` is checked as in 3.24
   (`folder_exists` also when the name is the folder's own: nothing is compared away). Always needs
-  the agent, an unlocked vault and `encrypt`.
+  an unlocked vault.
 - **Cache.** The folder entry of that ID is replaced by the folder object of the answer.
 - **Output.** `folder_rename`: `{"id": "<uuid>"}`. Human: `renamed <id>`.
 - Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 19, 20, 21, 22, 130, 1. JSON:
@@ -934,41 +1023,94 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 
 - Deletes a folder, whatever it holds: the items stay, without a folder
   (`bitwarden-contracts.md` section 21.12). No count is printed, and no confirmation (D8).
-  `<folder>` by ID with the folder in the cache needs no agent and no key (3.18); by name it does.
-- **Cache.** An ordinary sync inside the command, which also shows the items without a folder.
+  `<folder>` by ID with the folder in the cache needs no key (3.18); by name it does.
+- **Cache.** An ordinary sync inside the write, which also shows the items without a folder.
   A folder already gone is `400` on the server, so it is `write_rejected` (20) after that sync.
 - **Output.** `folder_delete`: `{"id": "<uuid>"}`. Human: `deleted <id>`.
 - Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 20, 21, 22, 130, 1. JSON:
   `folder_delete`.
 
+### 3.27 `tyr auth list`
+
+Added by #66 (M10); delivered by its story, after #198.
+
+- Lists every profile the agent knows, ordered by name: its name, whether it is logged in, the
+  server, the email, and locked or unlocked (`profiles`, `ipc-contract.md` section 6.6). It needs
+  the agent, no key and no network, and ignores `--profile` and `TYR_PROFILE`.
+- A profile that logged out stays listed, as its server and email are kept. A profile whose state
+  is unsafe or unreadable is listed with `error` set to `state_unsafe` or `state_unreadable` and
+  the other fields `null`; the command still exits 0. Before the first login the list is empty:
+  `[]` under `--json`, nothing in human mode.
+- Human output: one line per profile, no header, two spaces between columns: `<profile>  <logged
+  in or logged out>  <locked or unlocked>  <email>  <server>`.
+- A profile name, like the email, is PRIVATE: printed here because the command exists to print
+  it, never in an error or a warning.
+- Exit codes: 11, 12, 1. JSON: `auth_list`.
+
+```console
+$ tyr auth list
+default  logged in  unlocked  user@example.test  https://vault.example.test
+work  logged out  locked  work@example.test  https://vault.example.test
+```
+
 ## 4. Starting the agent
 
-The user starts the agent by running `tyr-agent [--idle-timeout <DURATION>]`. It stays in the
-foreground, logs to stderr (level from `TYR_LOG`, default `info`), and exits on `SIGTERM`
-(`TM-MEM-5`: exit zeroizes like lock). The CLI never spawns it (`ipc-contract.md` section 8), and
-`tyr` has no start or stop command. The agent starts locked.
+The user starts the agent by running `tyr-agent`. It stays in the foreground, logs to stderr
+(level from `TYR_LOG`, default `info`), and exits on `SIGTERM` (`TM-MEM-5`: exit zeroizes like
+lock, and waits for no network or disk operation, `TM-MEM-14`). The CLI never spawns it
+(`ipc-contract.md` section 8.1, #59), and `tyr` has no start or stop command. Every profile starts
+locked; one that is logged in starts its background sync at once
+([section 9](#9-network-and-cache-behaviour)).
 
-The agent hardens itself first thing at start: it sets `RLIMIT_CORE` to 0 and makes the process
-non-dumpable (Linux) or denies debugger attach (macOS), and it refuses to start when either fails
-(`TM-MEM-6`, `TM-MEM-7`). It prints `tyr-agent: cannot disable core dumps` or `tyr-agent: cannot
-deny debugger attach` on stderr and exits 1, before it touches the socket. No flag or variable
-turns this off. `tyr` does the first step too and fails with the `internal` error of
-[section 8](#8-errors) when it cannot (`TM-MEM-11`).
+**Flags.** `tyr-agent` takes `--help` and `--version` and nothing else. The flag `--idle-timeout
+<DURATION>` of `v0.1.0` to `v0.3.0` is **removed** (P5 of #192): the idle timeout is the key
+`agent.idle_timeout` of the configuration file ([section 13.2](#132-keys)). An agent started with
+the old flag prints the usage error of an unknown argument and exits 2, so a unit file that
+passes it must be edited.
 
-- `--idle-timeout` is the name of the idle timeout setting that `TM-MEM-2` leaves to this issue.
-  The default is 15 minutes (`TM-MEM-2`). The value is an integer with a unit `s`, `m`, or `h`,
-  for example `15m` (decided here). The timer restarts on each successful use (`ipc-contract.md`
-  section 8).
+**Environment.** `TYR_AGENT_SOCK` and `XDG_RUNTIME_DIR` (the socket, `ipc-contract.md` section 3),
+`XDG_STATE_HOME` and `HOME` (the state directory), `XDG_CONFIG_HOME` and `HOME` (the configuration
+file), and `TYR_LOG`. It reads no `TYR_PROFILE`: a request names its profile. A service unit gives
+the agent its own environment: when `XDG_CONFIG_HOME` or `HOME` differ from the person's shell the
+agent reads another configuration file than `tyr config path` prints.
 
-- `auth login` needs the agent, so first use takes two steps: run `tyr-agent`, then
-  `tyr auth login`. Exit 11 and its message are the guide:
+**What it does at start**, in this order, and what stops it. Each failure is one line on stderr,
+`tyr-agent: <message>`, with no path and no value from a file (`TM-LEAK-2`), and nothing is
+served:
 
-  ```text
-  tyr: the agent is not running. Start it with: tyr-agent
-  ```
+| Step | Failure | Message | Exit |
+| :-- | :-- | :-- | --: |
+| Harden the process (`TM-MEM-6`, `TM-MEM-7`) | core dumps cannot be disabled, or debugger attach cannot be denied | `cannot disable core dumps` or `cannot deny debugger attach` | 1 |
+| Read `config.toml`, once (`TM-DISK-10`, [section 13.8](#138-the-agent-and-the-file)) | the file or its directory is unsafe | `the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path` | 16 |
+| | the file is unreadable, over 64 KiB, not UTF-8 or not TOML, or a key the agent uses has the wrong type or is out of bounds | `the configuration file is not valid. Fix it. Its path: tyr config path` | 16 |
+| Take the state directory (`local-state.md` section 6, S2 of #193) | its lock is held by another `tyr-agent`, or by a `tyr` of `v0.3.0` that is running a command | `another tyr-agent, or an older tyr command, is using the state directory. Stop it, then start tyr-agent again.` | 1 |
+| Bind the socket (`TM-SOCK-1`, `TM-SOCK-5`) | the socket directory is unsafe, or a live agent answers on the socket | as in `v0.3.0` | 1 |
 
-- A protocol version mismatch is exit 12 with the message to stop the agent and start it again
-  (`ipc-contract.md` section 5).
+- Exit 16 is the number the CLI uses for the same fault (P14 of #192); no new exit number exists.
+  There is no fallback to the defaults. An absent file is not an error. An unknown key of a table
+  the agent reads is one warning in its log, with the key name, and is ignored.
+- An unsafe or unreadable **state** does not stop the agent (S4 of #193): it starts, answers every
+  command that needs the state with exit 22, syncs nothing for that profile, and looks at the
+  state again at each such request, so a repaired directory needs no restart.
+- `tyr` hardens itself too and fails with the `internal` error of [section 8](#8-errors) when it
+  cannot (`TM-MEM-11`).
+- A changed configuration value takes effect at the next start: there is no reload (D7 of #44).
+
+**Restart after an upgrade.** The CLI and the agent of `v0.4.0` speak protocol `2` and those of
+`v0.3.0` protocol `1` (`ipc-contract.md` section 5). An agent left running across an upgrade
+answers every command with exit 12 until it is stopped and started again; so does a new agent to
+an old `tyr`. Upgrade both binaries, then restart the agent:
+
+```text
+tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent
+```
+
+`auth login` needs the agent, so first use takes two steps: run `tyr-agent`, then
+`tyr auth login`. Exit 11 and its message are the guide:
+
+```text
+tyr: the agent is not running. Start it with: tyr-agent
+```
 
 The units below are documentation examples, not shipped files. A systemd user unit, for
 `systemd.service(5)`, saved as `~/.config/systemd/user/tyr-agent.service`:
@@ -978,12 +1120,16 @@ The units below are documentation examples, not shipped files. A systemd user un
 Description=tyr agent
 
 [Service]
-ExecStart=/usr/local/bin/tyr-agent --idle-timeout 15m
+ExecStart=/usr/local/bin/tyr-agent
 Restart=on-failure
+RestartPreventExitStatus=2 16
 
 [Install]
 WantedBy=default.target
 ```
+
+`RestartPreventExitStatus` keeps systemd from starting again an agent that refused its arguments
+or its configuration file. After an upgrade: `systemctl --user restart tyr-agent`.
 
 A launchd agent, for `launchd.plist(5)`, saved as `~/Library/LaunchAgents/example.tyr-agent.plist`:
 
@@ -997,13 +1143,13 @@ A launchd agent, for `launchd.plist(5)`, saved as `~/Library/LaunchAgents/exampl
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/tyr-agent</string>
-    <string>--idle-timeout</string>
-    <string>15m</string>
   </array>
   <key>RunAtLoad</key><true/>
 </dict>
 </plist>
 ```
+
+After an upgrade: `launchctl kickstart -k gui/$(id -u)/example.tyr-agent`.
 
 Shipped units, socket activation, and a `tyr` command that starts or stops the agent are
 non-goals ([section 11](#11-non-goals-and-follow-ups)).
@@ -1013,6 +1159,11 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
 - By default `tyr` prompts on the controlling terminal with echo off. Prompt text goes to the
   terminal, never to stdout, so `tyr item get x --field password | cmd` can still prompt. This
   follows the prompting guidance of the Command Line Interface Guidelines (<https://clig.dev>).
+- **Who asks.** Only the CLI prompts. The agent asks nobody and starts no child process
+  (`TM-LEAK-5`): the CLI asks first and the value travels in the request, base64 and zeroized on
+  both ends (`ipc-contract.md` section 6.2). A dialogue that takes several requests (a login with
+  a second factor, an unlock retry, a write) keeps nothing in the agent between them
+  (`ipc-contract.md` section 6.23).
 - **Pinentry is opt-in.** When `pinentry.program` is set ([section 13.2](#132-keys)) the master
   password and the TOTP code are asked through that program, always, with or without a terminal,
   and there is no fallback to the terminal. The email is not a secret and is never asked through
@@ -1030,33 +1181,35 @@ non-goals ([section 11](#11-non-goals-and-follow-ups)).
 - **Item secrets** (`v0.3.0`, #132): the password, the TOTP secret and the notes of `item create`
   and `item edit`. Nothing is asked unless a flag asks for it (`--password`, `--totp`, `--notes`;
   the line flags `--password-stdin`, `--totp-stdin`, `--notes-stdin`; `--generate`; or the
-  `--stdin-json` document), as 3.19 says. The order is the unlock of a locked vault first (its own
-  hold of the state lock, section 3.4), then the password, the TOTP secret and the notes, asked
-  once each, never twice. The source is chosen once for the command, as below, but on a write the
+  `--stdin-json` document), as 3.19 says. The order is the check of 3.18 and the unlock of a
+  locked vault first, then the password, the TOTP secret and the notes, asked once each, never
+  twice. The source is chosen once for the command, as below, but on a write the
   stdin flags are for item secrets only: the unlock **never reads stdin**, so a locked vault is
   unlocked by pinentry or the terminal, or is exit 4 under `--no-prompt` or with no prompt
   possible. A prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt`, or with neither a
   terminal nor a pinentry, is exit 10 (`prompt_required`) before any prompt or request. End of
   input before a wanted stdin line is exit 10, Ctrl-C or a cancel at any prompt is exit 130 with
   nothing sent and the cache untouched, and an over-long line is exit 2. The item-secret dialogues
-  are those of `pinentry-protocol.md` section 5.3 and a port of the Vault context
-  (`crate-layout.md` section 4). The `--stdin-json` document is read whole, once, before any prompt.
+  are those of `pinentry-protocol.md` section 5.3, unchanged in `v0.4.0`; the CLI asks them through
+  `tyr-prompt` and sends the values in the write request (`crate-layout.md` section 4). The
+  `--stdin-json` document is read whole, once, before the check and any prompt.
 - The source of the secrets is chosen once per command: `--password-stdin`, then `--no-prompt`
   (nothing is asked), then the configured pinentry, then the terminal.
 - A prompt is possible when `--no-prompt` is absent and either a pinentry is configured or a
   controlling terminal can be opened.
 - A read command (`item list`, `item get`, `item totp`, `folder list`) on a locked vault prompts for
   the master password, unlocks, and continues when a prompt is possible. Otherwise it fails with
-  exit 4. The prompt comes after the state, cache and agent checks, and fails like `vault unlock`:
-  a wrong password is exit 5, Ctrl-C is 130 and an over-long line is 2. As in `vault unlock`, every
-  attempt takes the state lock after the prompt (section 3.4): the command may wait up to 45 seconds
-  behind a write, with no output, and then fail with exit 18. Read commands have no
-  `--password-stdin`. `folder list` is covered here too (decided
+  exit 4. The prompt comes after the agent answered `locked`, so after its state, session and cache
+  checks, and fails like `vault unlock`: a wrong password is exit 5, Ctrl-C is 130 and an over-long
+  line is 2. The unlock carries the account stamp of that answer (section 3.4) and never waits
+  behind a sync or a write. Read commands have no `--password-stdin`. `folder list` is covered
+  here too (decided
   here), because it decrypts folder names.
 - A command that needs input it cannot get (`auth login` or `vault unlock` without a terminal and
   without `--password-stdin`, or `--email` on a first login) fails with exit 10.
 - Wrong password or wrong code: one attempt, no retry loop, on `auth login` and under
-  `--password-stdin`.
+  `--password-stdin`. The code is asked only after the server required a second factor; the CLI
+  keeps the master password in its zeroizing buffer meanwhile and sends both again (section 3.1).
 - At unlock (`vault unlock` and the unlock of a read command) a wrong master password is asked
   again, 3 attempts in total, then exit 5. Pinentry always asks again, and its dialog reopens with
   `Wrong master password (attempt N of 3)`. The terminal asks again only when stdin is a
@@ -1089,9 +1242,10 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
 - A URI matches a URL by the rule stored with it, or by the default rule when it has none
   (`bitwarden-contracts.md` section 19): base domain, host, starts with, exact, regular
   expression or never. The default rule is `cli.default_uri_match` ([section
-  13.2](#132-keys)), base domain unless changed. The agent decrypts the URIs and compares them;
-  `tyr` only learns which items matched, so no URI reaches its memory. Equivalent domains are not
-  applied (#104).
+  13.2](#132-keys)), base domain unless changed, sent by the CLI in the request. The agent decrypts
+  the URIs and compares them; `tyr` only learns which items matched, so no URI reaches its memory
+  for the selection (`item get` then prints the URIs of the one chosen item). Equivalent domains
+  are not applied (#104).
 - `--username` and `--folder` narrow the match, always, also after a match by ID. `--username`
   keeps candidates whose username equals the value after lower-casing (an item without a username
   never matches; an empty value matches nothing). `--folder` is the rule of
@@ -1103,10 +1257,10 @@ launchers and editor plugins can unlock once a graphical pinentry is configured.
 - Items whose item key, name or username cannot be decrypted are not candidates, and the count
   warnings of `item list` are written on stderr whatever the outcome. A URI that cannot be
   decrypted does not match; the number of them is one more warning, `N URIs could not be
-  decrypted and were not checked`, also whatever the outcome. The agent must announce the
-  `uri-match` capability when `<item>` contains `://` or `--uri` is given, otherwise the command is
-  exit 12 before any `decrypt` request. When something was sent and
-  nothing was usable the command is exit 1 `internal` (`undecryptable`), with no warning. An ID
+  decrypted and were not checked`, also whatever the outcome. From `v0.4.0` the whole selection
+  runs in the agent (`ipc-contract.md` section 6.13) and no capability is read. When the cache
+  held something to decrypt and nothing was usable the command is exit 1 `internal`
+  (`undecryptable`), with no warning. An ID
   whose item is in the cache but was skipped is not "no match": it is exit 1 `internal`
   (`item_undecryptable`), with no fallback to a name.
 - Zero matches is exit 8. More than one match is exit 9; `tyr` never picks one (the person can,
@@ -1154,9 +1308,16 @@ say. With both off, selection is exactly the rules above.
   move, Enter chooses, Esc, `q`, Ctrl-C and Ctrl-\ end the command with `cancelled`, exit 130.
   Input typed before the menu appeared is discarded. The menu is erased and the terminal restored
   when it closes. It decrypts nothing that selection does not already decrypt.
+- **Where it runs** (`v0.4.0`, P11 of #192). Matching, fuzzy matching and the order are the
+  agent's. Only when the picker can open does the CLI ask for candidates, sending `cli.fuzzy_match`
+  with the request; the agent then answers the rows of the menu (the ID, the name, the username
+  and the folder of each) in place of exit 9 or 8, and the chosen ID goes in a second request. The
+  agent keeps nothing in between. With the picker off or unable to open, no candidate row ever
+  crosses the socket.
 - `item totp` offers the same items as `item get`; choosing one with no TOTP secret is exit 13.
-- The warnings for skipped entries and unchecked URIs are written before the menu. No lock is held
-  and nothing is sent to the server while it is open. If the agent locks meanwhile, the next
+- The warnings for skipped entries and unchecked URIs are written before the menu. Nothing is held
+  in the agent and nothing is sent to the server while it is open. If the agent locks meanwhile, the
+  next
   request is exit 4.
 
 ## 7. Output
@@ -1173,7 +1334,8 @@ say. With both off, selection is exactly the rules above.
   | `auth status` | `auth_status`: `logged_in`, `server`, `email` |
   | `vault unlock`, `vault lock` | `vault_unlock`, `vault_lock`: `state` |
   | `vault sync` | `vault_sync`: `items`, `folders`, `synced_at` |
-  | `vault status` | `vault_status`: `agent`, `state`, `idle_timeout_secs`, `last_sync` |
+  | `vault status` | `vault_status`: `state`, `idle_timeout_secs`, `last_sync`, `background_sync` (`state`, `last_success`, `last_failure` with `at` and `kind`), `notifications`. Until `v0.3.0` it also had `agent`, removed in `v0.4.0` (below) |
+  | `auth list` (#66) | `auth_list`: array of `profile`, `logged_in`, `server`, `email`, `state`, and `error` for a profile whose state cannot be read |
   | `item list` (also with `--trash`) | `item_list`: array of `id`, `name`, `username`, `folder` |
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
   | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` (`code` is 6 to 8 digits, or 5 characters for a Steam secret) |
@@ -1184,7 +1346,7 @@ say. With both off, selection is exactly the rules above.
   | `item restore` | `item_restore`: `id` |
   | `folder create` | `folder_create`: `id` (`null` only for an unreadable `2xx`) |
   | `folder rename`, `folder delete` | `folder_rename`, `folder_delete`: `id` |
-  | `config list` | `config_list`: array of `key`, `value`, `source` |
+  | `config list` | `config_list`: array of `key`, `value`, `source` (`default`, `file`, `env`; `profile` from #66) |
   | `config get` | `config_get`: `key`, `value`, `source` |
   | `config set` | `config_set`: `key`, `value` (a string or an array of strings, as the key) |
   | `config unset` | `config_unset`: `key` |
@@ -1221,19 +1383,42 @@ say. With both off, selection is exactly the rules above.
   changes are additive only (new optional fields, new documents), and a breaking change is called
   out in `CHANGELOG.md`.
 
+- **The one breaking change of `v0.4.0`** (P7 of #192): `vault_status` loses `agent`. With D13 the
+  command is exit 11 without an agent and exit 12 with one of another version, so the field could
+  only say `reachable`. A script that read `.agent` reads the exit code instead. The fields
+  `background_sync` and `notifications` are new; `state` and `idle_timeout_secs` are never `null`
+  any more. A duration of the `agent` table is a string in `config_get`, `config_list` and
+  `config_set` (`"15m"`).
+
 Schema and examples:
 
 - `cli-output.schema.json` is hand-written, JSON Schema draft 2020-12, and is the source of truth
   (design first). It is not generated from Rust types. Each document is a `$defs` entry; the root
   accepts any of them.
+
 - `cli-examples/` has one synthetic example per command (named after the `$defs` entry, with `-`
   for `_`) and one per exit code (`error-exit-NN-<code>.json`; from `v0.3.0` one per `code` of
   exits 19, 20 and 21 too). Every example validates against
   its `$defs` entry.
+
 - A contract test validates the real `tyr --json` output against this schema file, and `just test`
   (so `just check` and CI) validates the examples against it.
+
 - The schema was written before any code emitted JSON. If a feature issue finds a field it cannot
   produce, changing the field is a contract change and is made here first.
+
+- **Documents designed ahead of the code** (`v0.4.0`, #192). Three examples are pinned by a test
+  to what `tyr` prints today, so the document of `v0.4.0` is a second file beside each, named
+  `v0.4.0-<name>.json`, and the story that changes the code moves it over the old file:
+
+  | Today's file, pinned | The `v0.4.0` document | Moved by |
+  | :-- | :-- | :-- |
+  | `vault-status.json` | `v0.4.0-vault-status.json` | #194, which also removes the branch `vault_status_v0_3` from the schema (until then `vault_status` accepts both shapes) |
+  | `error-exit-18-state_busy.json` | `v0.4.0-error-exit-18-state_busy.json` (the new message) | #194 |
+  | `config-list.json` | `v0.4.0-config-list.json` (with the `agent` keys) | #197 |
+
+  `auth-list.json` is new with #66 and has no older file. No error `code` is added or removed in
+  `v0.4.0`, so no other error example changes.
 
 ## 8. Errors
 
@@ -1246,49 +1431,62 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 1 | Internal or unexpected | `internal`, `unsupported`, `client_version_refused` | `auth login` on a server that requires a newer client; unexpected failure; includes agent errors `internal`, `invalid_request`, `too_large`, an unknown KDF |
 | 2 | Usage error | `usage`, `already_logged_in` | Bad flags or arguments |
 | 3 | Not logged in | `not_logged_in` | Any command that needs an account |
-| 4 | Vault locked | `vault_locked` | A read needs the key and no prompt is possible |
+| 4 | Vault locked | `vault_locked` | A read or a write needs the key and no prompt is possible; the vault locked again between the unlock and the request |
 | 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
 | 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
 | 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync`, and every write command before its request was sent or when the server limits it (the table of the server's answers below) |
 | 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, a folder selector (3.18) |
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp`, `item edit`, `item delete`, a folder selector (3.18); `candidates` are item IDs, or folder IDs for a folder |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt`; on a write, an item-secret prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt` or with no prompt possible, or end of input before a wanted stdin line (3.19) |
-| 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
-| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The message says to restart the agent; also an agent without the `uri-match` capability, when a URL or `--uri` is used, and an agent without `encrypt` (every write that encrypts) or without `encrypt-compare` (`item edit` that sets a password over a stored one) |
+| 11 | Agent not answering | `agent_unavailable` | Every command that touches an account, when no agent answers (D13 of #44; section 3). The message prints `tyr-agent` as the command to run. Also an agent that stopped answering during a command, except a write already sent (21) |
+| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The agent speaks another protocol version than `2`, typically one left running across an upgrade; also an agent that answers a request of protocol 2 with `unsupported`. The message says to restart the agent. The capability cases of `v0.3.0` (`uri-match`, `encrypt`, `encrypt-compare`) are gone: protocol 2 has no capability |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
 | 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent, or is of version 1 (`v0.1.0`) or 2 (`v0.2.0`; the cache of `v0.3.0` is version 3): sync again |
 | 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support; `item create` and `item edit` with a TOTP secret the agent refuses |
-| 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite |
+| 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite. `tyr-agent` exits with the same number when it refuses the file at start ([section 4](#4-starting-the-agent)) |
 | 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list`, and the write commands that unlock or ask an item secret ([`pinentry-protocol.md`](pinentry-protocol.md)) |
-| 18 | State busy | `state_busy` | Any command that takes the state lock (`auth login`, `auth logout`, `vault sync`, every unlock, the write commands) and could not within 45 seconds: another `tyr` command is changing the state. It changed nothing and is safe to run again unchanged (`local-state.md` section 6) |
+| 18 | State busy | `state_busy` | `vault sync` and the write commands, when the agent kept the request waiting 45 seconds behind another sync or write of the same profile. It changed nothing and is safe to run again unchanged (`local-state.md` section 6, `ipc-contract.md` section 8.3). From `v0.4.0` no other command answers it: a login, a logout, an unlock, a lock and the reads never wait |
 | 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | A write that `tyr` refuses before any request (below). Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
 | 20 | Write rejected | `write_rejected` | The server answered a write with a JSON `400` or `422`: not applied; the command synced and failed. Reason: the one failure where "run it again" is right after a sync, unlike 19 and 21 |
-| 21 | Outcome unknown | `outcome_unknown` | A write whose request was sent and got no usable answer, or a `3xx`, a `5xx` or an answer over 1 MiB: the change may have been applied. Reason: the only failure that must not be repeated blindly, a create would duplicate |
-| 22 | State unusable | `state_unsafe`, `state_unreadable` | Any command that reads or writes the state directory, when it or a file in it fails the ownership and mode rules (`state_unsafe`) or cannot be read (`state_unreadable`, `local-state.md` section 5). Reason for a number of its own (#43 D13): the user has to act on the state directory; it is neither a `tyr` bug, as `internal` suggests, nor something to run again |
+| 21 | Outcome unknown | `outcome_unknown` | A write whose request was sent and got no usable answer, or a `3xx`, a `5xx` or an answer over 1 MiB: the change may have been applied. From `v0.4.0` also a write that a logout interrupted after it was sent, and a write command that lost the agent after it sent its request. Reason: the only failure that must not be repeated blindly, a create would duplicate |
+| 22 | State unusable | `state_unsafe`, `state_unreadable` | Any command that needs the state, when the agent finds that the state directory or a file in it fails the ownership and mode rules (`state_unsafe`) or cannot be read (`state_unreadable`, `local-state.md` section 5). Reason for a number of its own (#43 D13): the user has to act on the state directory; it is neither a `tyr` bug, as `internal` suggests, nor something to run again |
 | 130 | Cancelled | `cancelled` | Ctrl-C at a prompt (the shell's convention for SIGINT, 128 + 2) |
 
 The schema binds each `code` to its exit code.
 
-Mapping of the agent error codes (`ipc-contract.md` section 7) to this table:
+**What changes, appears or goes in `v0.4.0`** (#192). No exit number and no `code` is added or
+removed (P14): every case the agent move creates fits an existing class.
 
-| Agent code | Exit | `code` |
+| Exit | Change |
+| --: | :-- |
+| 1 | `internal` now also covers a protocol fault between the CLI and the agent (`invalid_request`, `too_large`). The agent's own `unsupported` splits: a stored KDF it does not support stays `unsupported`, a request it does not know is 12 |
+| 3, 14, 22 | Decided by the agent, so only after it answered: with no agent the command is 11 |
+| 4 | Also from a write |
+| 11 | Every command that touches an account (D13), `vault status`, `vault sync`, `auth status`, `auth logout` and the writes by ID included |
+| 12 | The capability cases are gone; `vault status` answers it instead of printing `incompatible` |
+| 16 | Also the exit code of `tyr-agent` itself on a refused configuration file |
+| 18 | Narrowed to `vault sync` and the writes; a new message |
+| 21 | Two new cases: interrupted by a logout, and a lost agent |
+| 2 | A ninth profile (#66) is `usage` |
+
+Mapping of the agent's answers (`ipc-contract.md` section 7) to this table. **The classification
+is by the `code` and the `detail` of the answer, and for the server by status and structure
+(`bitwarden-contracts.md` sections 8.1, 9.1 and 21.8): never by a message text.** The CLI prints
+its own wording; the agent's message is never shown.
+
+| Agent `code` | Exit | CLI `code` |
 | :-- | --: | :-- |
-| `locked` | 4 | `vault_locked`, after the prompt path of section 5 fails or is not possible; also from `decrypt` after the key probe (no second prompt) |
-| `wrong_password` | 5 | `wrong_password` |
-| `unsupported` (unknown KDF) | 1 | `unsupported` |
-| `unsupported` (from `totp`: the secret's format or cipherstring type) | 15 | `totp_unsupported` |
-| `unsupported` (from `encrypt`, a `totp` entry: the secret's format; `item create`, `item edit`) | 15 | `totp_unsupported`, the write message below; nothing is sent to the server |
-| `unsupported` (request level, from `encrypt`: an agent built before it, which the capability check catches first) | 12 | `agent_version_mismatch` |
-| `unsupported` (per item, from `encrypt`: an item key that cannot be unwrapped) | 1 | `internal` |
-| `locked` (from `encrypt`) | 4 | `vault_locked`, with no second prompt |
-| `invalid_request`, `too_large`, `internal` (from `encrypt`) | 1 | `internal` |
-| `invalid_request` | 1 | `internal` |
-| `invalid_request` (from `totp`: the secret or its key could not be decrypted) | 1 | `internal`, the `item_undecryptable` message |
-| `too_large` | 1 | `internal` |
-| `internal` | 1 | `internal` |
+| a `code` of the table above (`not_logged_in`, `not_synced`, `wrong_password`, `session_expired`, `state_busy`, `write_rejected`, the refusals of exit 19 and the others) | its own | the same `code`; a `detail` only picks the message |
+| `locked` | 4 | the prompt path of section 5 first; `vault_locked` when no prompt is possible, when the unlock attempts are used up as exit 5, or when the request sent after an unlock is `locked` again (no second prompt) |
+| `usage` | 2 | `usage`, the message of its `detail` |
+| `unsupported` (a stored KDF or key type) | 1 | `unsupported` |
+| `unsupported` (the request itself) | 12 | `agent_version_mismatch` |
+| `invalid_request`, `too_large` | 1 | `internal` |
+| `internal` | 1 | `internal`; with the detail `undecryptable` or `item_undecryptable`, the message of that case |
+| a closed connection or no answer in time | 11 | `agent_unavailable`; 21 `outcome_unknown` for a write request already sent |
 
-Agent connection outcomes: no answer (connection refused, no such file, or a dead socket file) is
-exit 11; a `hello` with a different protocol version is exit 12.
+Agent connection outcomes: no answer (connection refused, no such file, a dead socket file, or a
+failed safety check) is exit 11; a `hello` with a different protocol version is exit 12.
 
 The cases the issue names:
 
@@ -1311,7 +1509,11 @@ The cases the issue names:
 | First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
 | Sync failed | 7 | `tyr: the sync failed; the previous cache is kept. Run: tyr vault sync` |
 | Vault not synced | 14 | `tyr: the vault has not been synced. Run: tyr vault sync` |
-| State busy | 18 | `tyr: another tyr command is changing the state. Run the command again.` |
+| State busy | 18 | `tyr: the agent is busy with another sync or change of this vault. Run the command again.` (until `v0.3.0`: `another tyr command is changing the state`) |
+| Waiting, not an error | | `waiting for the server...` on stderr after 5 seconds, on a terminal only (section 3) |
+| Too many profiles (#66) | 2 | `tyr: this agent already holds 8 profiles. Log in under an existing one.` |
+| Write interrupted by a logout, after it was sent | 21 | `tyr: the account was logged out while the change was being sent; it may have been applied. Log in, then check before running the command again.` |
+| Agent lost during a write | 21 | `tyr: no answer from the agent; the change may have been applied. Start tyr-agent, run: tyr vault sync, and check before running the command again.` |
 | Account changed during a prompt | 3 | `tyr: the account changed while the prompt was open. Run: tyr auth login` |
 | TOTP secret not supported | 15 | `tyr: the item's TOTP secret is in a format tyr does not support.` |
 | TOTP secret not supported, on a write | 15 | `tyr: the TOTP secret is in a format tyr does not support.` |
@@ -1338,8 +1540,9 @@ Three messages are exit 16 (no path, no value; the path is `tyr config path`):
 | Invalid configuration | `config_invalid` | `tyr: the configuration file is not valid. Fix it. Its path: tyr config path` |
 | Not rewritable | `config_unsafe` | `tyr: the configuration file is managed outside tyr and was not changed. Edit it where it is managed.` |
 
-The eight refusals of exit 19 (`v0.3.0`, #132; `read_only_format` of #152). Each is decided from the
-cache alone, before any prompt and any request, and checked again under the state lock. Each message
+The eight refusals of exit 19 (`v0.3.0`, #132; `read_only_format` of #152). Each is decided by the
+agent from the cache alone, at the check before any prompt, with nothing sent to the server, and
+again when the write runs (section 3.18). Each message
 is one line, says what to do, and names no item, no folder and no ID beyond the one the user typed.
 When several apply the order is: organization, not a login, unreadable or read-only format, trashed
 or not trashed, unsupported encryption.
@@ -1365,18 +1568,20 @@ is the user's to repeat. The cache effect of each success is in `local-state.md`
 | `200` with the expected body | success; the cache update of `local-state.md` section 7 |
 | `200` or any `2xx` whose body is not what the write expects | **success**: the write was applied (21.9). The follow-up sync runs; a create's `id` is `null`; the warning below only when that sync fails |
 | `401`, HTML | refresh the token once and repeat the write once (no write was applied, 21.8), then `session_expired`, exit 6 |
-| `400` or `422` with a JSON error body, on any write | `write_rejected`, exit 20: **not applied**. The command runs one ordinary sync under the lock it already holds, then fails with `tyr: the server rejected the change; the vault was synced. Check the item, then run the command again.`; when that sync fails the message is `tyr: the server rejected the change. Run: tyr vault sync, then run the command again.` Nothing is retried. This is the D13 fallback: a stale revision, an item or a folder that is gone, a dangling folder and the others are not told apart, and no message text is read. The "sync, and retry once" of 21.8 is the user's retry |
+| `400` or `422` with a JSON error body, on any write | `write_rejected`, exit 20: **not applied**. The agent runs one ordinary sync in the same turn of its queue, then the command fails with `tyr: the server rejected the change; the vault was synced. Check the item, then run the command again.`; when that sync fails the message is `tyr: the server rejected the change. Run: tyr vault sync, then run the command again.` Nothing is retried. This is the D13 fallback: a stale revision, an item or a folder that is gone, a dangling folder and the others are not told apart, and no message text is read. The "sync, and retry once" of 21.8 is the user's retry |
 | `422` or `400`, HTML (the server could not read the body) | `internal`, exit 1, not applied: a `tyr` bug |
 | `429` | exit 7 `rate_limited`, nothing applied: `tyr: the server is limiting requests; nothing was changed. Wait a minute, then run the command again.` |
 | DNS or connection failure before the request left | exit 7 `server_unreachable`, nothing applied: `tyr: cannot reach the server; nothing was changed. Check the network, then run the command again.` |
 | TLS or certificate failure | exit 7 `server_unreachable`, nothing applied: the certificate message above |
-| a timeout or a dropped connection after the request was sent; a `3xx`; a `5xx`; a body over 1 MiB | `outcome_unknown`, exit 21: `tyr: no answer from the server; the change may have been applied. Run: tyr vault sync, and check before running the command again.` **No sync is attempted**: a second request of up to 30 seconds would outlast the 45-second bound of the state lock |
+| a timeout or a dropped connection after the request was sent; a `3xx`; a `5xx`; a body over 1 MiB | `outcome_unknown`, exit 21: `tyr: no answer from the server; the change may have been applied. Run: tyr vault sync, and check before running the command again.` **No sync is attempted**: the outcome is the person's to check, and a sync would keep the queue of the profile busy past the 45-second bound of those waiting |
 
 A write the server accepted whose cache update or follow-up sync then failed is **exit 0**, the
 document of section 7, and one warning on stderr: `the change was saved, but the local cache could
 not be updated. Run: tyr vault sync`.
 
-The two messages of the local state (`local-state.md`) are exit 22:
+The two messages of the local state (`local-state.md`) are exit 22. From `v0.4.0` the agent finds
+the fault and every command that needs the state reports it; the agent itself keeps running and
+looks again at the next request (S4 and S5 of #193), so a repaired directory needs no restart:
 
 | Case | Code | Message (human mode) |
 | :-- | :-- | :-- |
@@ -1407,23 +1612,117 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 
 ## 9. Network and cache behaviour
 
-- `auth login`, `vault sync` and the write commands (`item create`, `item edit`, `item delete`,
-  `item restore`, `folder create`, `folder rename`, `folder delete`) use the network. A write needs
-  it, never works offline, and holds the state lock across its request and its cache update
-  (section 3.18).
-- The read commands (`item list`, `item get`, `item totp`, `folder list`) read the local cache,
-  never sync on their own, and work offline. There is no staleness check: whatever the cache holds
-  is listed. No cache is exit 14. A write never reads the cache stale on purpose either: it resolves
-  its selector against the cache and lets the server refuse a stale change (`write_rejected`).
-- `vault sync` refreshes the access token silently. A rejected refresh token is exit 6, and the
-  cache stays readable until `auth logout`.
-- A failed sync leaves the previous cache untouched: the cache is replaced by one atomic rename
-  as the last step.
+Rewritten for `v0.4.0` (#44, #192).
+
+### 9.1 Who uses the network
+
+- **Only the agent.** The CLI makes no request to the server and opens no state file
+  (`TM-DISK-9`). `tyr password generate` and the `config` noun use neither the agent nor the
+  network.
+- The agent uses the network **for a command**: `auth login`, `vault sync` and the write commands
+  (`item create`, `item edit`, `item delete`, `item restore`, `folder create`, `folder rename`,
+  `folder delete`). A write needs it and never works offline; there is no queued write.
+- The agent uses the network **on its own**, for every profile that is logged in: the background
+  sync and the notification channel (9.3, 9.4). It does so from its start, while the vault is
+  locked and across the idle timeout (D5 of #44): **locked means no key, not no traffic.** What
+  stops it is 9.5.
 - Offline (exit 7) never prevents reading, locking, or unlocking.
-- The cache (`vault.json`, version 3) holds the server's own cipher objects; the commands that read
-  it derive the personal login items from them on every read (`local-state.md` section 3). Commands
-  that change the state take the state lock and wait at most 45 seconds for it (section 3). What a
-  write does to the cache, per kind of write, is `local-state.md` section 7.
+
+### 9.2 The cache and the reads
+
+- The read commands (`item list`, `item get`, `item totp`, `folder list`) read the agent's cache,
+  **never sync on their own**, and work offline. **There is still no staleness check**: whatever
+  the cache holds is listed, with no hint, however old it is (D8 of #44). `tyr vault status` is
+  where the age of the cache and a failing background sync show. No cache is exit 14.
+- A write never reads the cache stale on purpose either: it resolves its selector against the
+  cache and lets the server refuse a stale change (`write_rejected`).
+- The cache (`vault.json`, version 3) holds the server's own cipher objects; the agent keeps it
+  parsed in memory, writes it through, and derives the personal login items from it
+  (`local-state.md` section 3, `state-store.md`). What a write does to the cache, per kind of
+  write, is `local-state.md` section 7.
+- A failed sync leaves the previous cache untouched: the cache is replaced as the last step. A
+  read never waits for a sync or a write: it sees the cache before it or after it.
+- Syncs and writes of one profile run one at a time in the agent; one that waited 45 seconds is
+  exit 18 (`state_busy`). A `vault sync` joins a sync that is already running
+  ([section 3.6](#36-tyr-vault-sync)).
+
+### 9.3 The periodic sync
+
+D5 and D6 of #44; the timing policy is pure code of `tyr-vault` (`crate-layout.md` section 4),
+and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.2](#132-keys)):
+
+- **One sync, three triggers.** The timer, a notification and `tyr vault sync` run the same sync
+  with the same cache rule. There is no fetch or patch of one object.
+- **At start and after a login.** A profile with a session syncs when the agent starts; `auth
+  login` runs the first sync itself.
+- **The interval.** The next periodic sync is due `agent.sync.interval` (default `1h`, at least
+  `5m`, at most `24h`) after the end of the last successful sync of any trigger: a `tyr vault
+  sync` or a notification sync moves the timer.
+- **After a failure** the sync is tried again after `agent.sync.retry.min` (default `1m`), then
+  twice that, doubling up to `agent.sync.retry.max` (default `1h`), and stays there until one
+  succeeds. A success, of any trigger, resets the backoff. A rate limit (`429`) counts as a
+  failure. A retry never comes sooner than the backoff says, so an agent that is offline for
+  hours does not spin.
+- **Jitter.** Every wait of the timer and of the backoff is lengthened by a random 0 to 10 per
+  cent, fixed and not configurable, so that agents do not sync in step.
+- **A tick that finds a sync running or waiting** for its profile is dropped: that sync is the
+  sync. A tick that cannot start within 45 seconds behind a write is skipped and the timer goes
+  on; it is not a failure.
+- **It runs locked.** A sync needs the session, not the key, and never restarts the idle timer.
+- `agent.sync.enabled = false` turns the timer off, the sync at start included. `tyr vault sync`
+  and the syncs of the write commands still run, and so does the notification channel.
+- **A failure is logged and kept** (D8): the agent logs the kind, at `warn`, with no SECRET or
+  PRIVATE value, and keeps the time and the kind of the last one for `tyr vault status`. No
+  command fails or warns because a background sync failed.
+
+### 9.4 The sync on a notification
+
+D6 and D11 of #44, `TM-NET-8`; the wire contract of the channel is `bitwarden-contracts.md`'s
+(#190) and #198 implements this. Per profile, with the keys of `agent.notifications`.
+
+**Provisional.** The four timing values below were fixed before the spike #190 merged. They are
+marked provisional in [section 13.2](#132-keys) and #198 confirms or changes them from the
+measurements of #190; the rules are not provisional.
+
+- **The connection** is opened when the agent starts with a session and after a login, and is
+  held while the vault is locked.
+- **A notification that says the vault changed schedules one ordinary sync.** Nothing of its
+  payload is used beyond its type: it never selects what is fetched, changed, deleted or shown
+  (`TM-NET-8`). Notifications `tyr` does not use are ignored.
+- **Debounce.** The sync starts `agent.notifications.debounce` (default `2s`) after the first
+  notification of a burst; those that arrive before it starts are absorbed into it.
+- **The minimum gap.** Two syncs started by notifications are at least
+  `agent.notifications.min_gap` (default `30s`) apart, start to start. Notifications that arrive
+  while a sync runs, or inside the gap, schedule exactly one more sync, at the end of the gap.
+  The server therefore cannot make the agent sync more often than once per gap.
+- **A logout pushed by the server** only schedules a sync (P15 of #192). The session ends when the
+  token refresh of that sync is rejected (9.5), never on the word of a notification.
+- **`tyr`'s own writes.** A notification caused by a write of this agent is treated like any
+  other: one debounced sync. If #190 shows a way to tell it apart by structure, #198 may drop it;
+  that is the only behaviour this section leaves to #198.
+- **The channel is optional** (D11). When it cannot connect (disabled on the server, a proxy that
+  refuses the upgrade) or drops, the periodic sync goes on, no command fails, and the agent tries
+  again after `agent.notifications.retry.min` (default `5s`), doubling up to
+  `agent.notifications.retry.max` (default `5m`), with the jitter of 9.3. A connection that held
+  resets the backoff. `tyr vault status` shows `unavailable` meanwhile.
+- **Nothing missed is replayed** after a reconnect (#190): the agent runs one sync when the
+  channel connects again after a drop, within the minimum gap.
+- `agent.notifications.enabled = false` turns the channel off; the timer is not affected. With
+  both switches off the agent uses the network for commands only.
+
+### 9.5 What stops the background work
+
+| Event | Background sync | Notification channel | Commands |
+| :-- | :-- | :-- | :-- |
+| `tyr vault lock`, the idle timeout | goes on | stays open | reads and writes need an unlock |
+| `tyr auth logout` | stops | closes | `not_logged_in` |
+| A rejected refresh token, or a `profile.key` that no longer matches the session | **stops until the next login** (`stopped` in `tyr vault status`) | closes | the reads keep serving the cache; `tyr vault sync` and the writes are exit 6 (`session_expired`); `tyr auth logout`, then `tyr auth login` |
+| An unsafe state, or an unreadable account or session (S4 of #193) | syncs nothing until a request finds the state healthy again | closes | exit 22 |
+| The switch of its table is `false` | off (the timer) | off | unchanged |
+| The agent exits | stops | closes | exit 11 |
+
+A network failure, a rate limit and a server error stop nothing: they are retried with the
+backoff.
 
 ## 10. Acceptance scenario
 
@@ -1503,6 +1802,17 @@ Steps, in order:
 
 Every `--json` output of a step is validated against the schema.
 
+The steps above are the script as it is at `v0.3.0`. What the stories of `v0.4.0` change in it
+(#192 edits no script):
+
+- #194: step 1, `vault status --json` with no agent is exit 11 with an empty stdout, not a
+  document with `.agent == "unreachable"`; step 2, the assertion on `.agent == "reachable"` goes
+  (the document has no `agent`), and `vault status --json` must show `background_sync` and
+  `notifications`; `auth status` and `auth logout` run while the agent is up, and step 17 stays
+  before the agent is stopped. `tests/e2e/walking-skeleton.sh` asserts the same two `agent`
+  values and changes the same way.
+- #197 and #198: the background-sync pass is the scenario of #199.
+
 Not covered by the script, and left to the feature issues: exit 6 (session expired), exit 7
 (server unreachable), exit 12 (version mismatch), and for the writes a rate limit, an unknown
 outcome (exit 21), the refusals of an organization item and of an unsupported TOTP secret, and the
@@ -1528,9 +1838,14 @@ Not in `v0.1.0`. Each was a follow-up for #16; what has shipped since says so:
 - A `config` noun and a user-edited configuration file: done after `v0.1.0` (#48), [section
   13](#13-the-configuration-file).
 - Shipped systemd or launchd units, socket activation, and a `tyr` command that starts or stops
-  the agent.
+  the agent (#59).
+- Not in `v0.4.0` (#44): a staleness warning or a sync on read; a reload of the configuration
+  without a restart; events pushed from the agent to a CLI connection (`ipc-contract.md` section
+  9); offline or queued writes; fetching one object on a notification; desktop notifications; a
+  command that removes a profile.
 - Shell completions, man pages, clipboard support, command aliases, a pager.
-- Custom fields on items, multi-account, Windows.
+- Custom fields on items, Windows. Several accounts: designed in `v0.4.0` as profiles (#66,
+  [section 14](#14-profiles)).
 - Done in `v0.3.0`: the write commands (#132, sections 3.18 to 3.26). Not in `v0.3.0` and left as
   follow-ups: a guided field-by-field dialogue (a wizard) for `item create` and `item edit`
   (#157, Backlog); removing or changing one stored URI; a per-URI match-rule flag and `regex` on
@@ -1550,9 +1865,9 @@ Risks:
 - The schema precedes the code, so the first feature issue may find a field it cannot produce.
 - A write the server accepted can be followed by a failed cache update (a warning, exit 0), and a
   write with no usable answer can have been applied (`outcome_unknown`, exit 21): a repeated
-  create then duplicates. A rejected write holds the state lock across two requests (the write and
-  its sync), so a waiting command can meet `state_busy`. The three input paths of `item create`
-  and `item edit` must keep one validation (3.19).
+  create then duplicates. A rejected write keeps the queue of its profile across two requests (the
+  write and its sync), so a waiting sync or write can meet `state_busy`. The three input paths of
+  `item create` and `item edit` must keep one validation (3.19).
 - One attempt at `auth login` and under `--password-stdin` means a typo in the master password
   fails the whole command.
 
@@ -1560,7 +1875,9 @@ Risks:
 
 | Topic | Owner |
 | :-- | :-- |
-| Socket path, framing, request set, agent lifecycle | #5 (`ipc-contract.md`) |
+| Socket path, framing, request set, agent lifecycle | #5, and #192 for protocol 2 (`ipc-contract.md`) |
+| What serialises changes of the state, the account stamp, the upgrade of a `v0.3.0` state directory | #193 (`local-state.md`) |
+| The wire contract of the notification channel | #190 (`bitwarden-contracts.md`) |
 | Redaction classes, secret channels, file permissions, default idle timeout | #6 (`threat-model.md`) |
 | Crate names and where the CLI code lives | #14 |
 | Endpoints, KDF parameters, TOTP parameter parsing, whether logout calls the server | #15 |
@@ -1586,7 +1903,7 @@ No glossary row changes in this PR.
 
 References:
 
-- `docs/architecture/ipc-contract.md`, sections 2, 3, 5, 7, 8.
+- `docs/architecture/ipc-contract.md`, sections 2 to 9.
 - `docs/architecture/threat-model.md`: `TM-MEM-2`, `TM-MEM-3`, `TM-MEM-4`, `TM-MEM-5`,
   `TM-DISK-3`, `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-4`, `TM-LEAK-5`, `TM-LEAK-6`, `TM-LEAK-7`,
   `TM-ACTOR-8`, and section 12.
@@ -1615,9 +1932,13 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   and macOS alike. An empty or relative variable counts as unset. No flag and no `TYR_*` variable
   moves it.
 - TOML, UTF-8, at most 64 KiB. Keys are `snake_case` inside tables; on the command line a key is
-  written dotted (`cli.log_level`).
-- Only `tyr` reads it. `tyr-agent` never does and does not depend on the crate that does.
-- The writers are the person and `tyr config set` / `tyr config unset`.
+  written dotted (`cli.log_level`, `agent.sync.interval`).
+- **Two readers** from `v0.4.0` (D7 of #44, replacing the rule of #48 that only `tyr` reads it).
+  `tyr` reads it on every command that loads it (13.4) and uses the `cli` and `pinentry` tables.
+  `tyr-agent` reads it **once, at start**, and uses the `agent` table and the `agent` tables of the
+  profiles only ([13.8](#138-the-agent-and-the-file)). The code that knows the `cli` and
+  `pinentry` keys is not linked into the agent (`crate-layout.md` section 5).
+- The writers are the person and `tyr config set` / `tyr config unset`. The agent never writes it.
 - An absent directory or file is not an error: every key has its default.
 - It holds no secret. The path is PRIVATE like the state paths (`TM-LEAK-2`): `tyr config path`
   prints it, it is logged at debug level only, and no error or warning carries it. Values read
@@ -1627,6 +1948,16 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 
 | Key | Type | Values | Default | Environment |
 | :-- | :-- | :-- | :-- | :-- |
+| `agent.idle_timeout` | duration | at least `1s` | `15m` | none |
+| `agent.notifications.debounce` | duration | `1s` to `1m` | `2s` (provisional) | none |
+| `agent.notifications.enabled` | boolean | `true`, `false` | `true` | none |
+| `agent.notifications.min_gap` | duration | `10s` to `1h` | `30s` (provisional) | none |
+| `agent.notifications.retry.max` | duration | at most `1h`, and not below `retry.min` | `5m` (provisional) | none |
+| `agent.notifications.retry.min` | duration | at least `1s` | `5s` (provisional) | none |
+| `agent.sync.enabled` | boolean | `true`, `false` | `true` | none |
+| `agent.sync.interval` | duration | `5m` to `24h` | `1h` | none |
+| `agent.sync.retry.max` | duration | at most `24h`, and not below `retry.min` | `1h` | none |
+| `agent.sync.retry.min` | duration | at least `10s` | `1m` | none |
 | `cli.default_uri_match` | string | `domain`, `host`, `starts_with`, `exact`, `never` | `domain` | none |
 | `cli.fuzzy_match` | boolean | `true`, `false` | `false` | none |
 | `cli.log_level` | string | `error`, `warn`, `info`, `debug`, `trace` | `warn` | `TYR_LOG` |
@@ -1634,17 +1965,73 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | `pinentry.args` | array of strings | at most 32 strings, none with a NUL byte | `[]` | none |
 | `pinentry.program` | string | an absolute path: starts with `/`, no NUL byte | unset (no pinentry) | none |
 
+- **The `agent` table** (D7 of #44, P5 and P6 of #192) holds the settings of `tyr-agent`:
+  durations and switches only. No key of it names a program, a file path, a host or a URL
+  (`TM-DISK-10`). In the file the keys are nested tables:
+
+  ```toml
+  [agent]
+  idle_timeout = "15m"
+
+  [agent.sync]
+  enabled = true
+  interval = "1h"
+
+  [agent.sync.retry]
+  min = "1m"
+  max = "1h"
+
+  [agent.notifications]
+  enabled = true
+  debounce = "2s"
+  min_gap = "30s"
+
+  [agent.notifications.retry]
+  min = "5s"
+  max = "5m"
+  ```
+
+- **A duration** is a TOML string: an integer with a unit `s`, `m` or `h`, such as `"90s"` or
+  `"15m"`, with no sign, no fraction, no space and no second unit; zero is refused everywhere.
+  The same text is the value of `config set` and of the JSON documents. A TOML integer or any
+  other string is `config_invalid`. Durations are compared as lengths of time: `"60m"` and `"1h"`
+  are equal.
+
+- **`agent.idle_timeout`** is the idle timeout of `TM-MEM-2`: the key is dropped after that long
+  without a successful use (`ipc-contract.md` section 8.4). Decided in #192 (P5): **the key is the
+  only place it is set.** The flag `--idle-timeout` of `tyr-agent` is removed
+  ([section 4](#4-starting-the-agent)); there is no precedence to remember. It has no upper bound:
+  a long value is the person's choice, as it was with the flag.
+
+- **`agent.sync.*`** are the periodic sync of [section 9.3](#93-the-periodic-sync) and
+  **`agent.notifications.*`** the channel of [section 9.4](#94-the-sync-on-a-notification). The
+  bounds are floors of `TM-NET-8`: the file cannot make the agent sync more often than every
+  `5m` on its timer or every `10s` on notifications. `retry.min` above `retry.max` is refused.
+  The four timings of `agent.notifications` are **provisional** until #190 merges; #198 confirms
+  their defaults and bounds.
+
+- **Out of bounds** is refused by both readers: `tyr config set` with exit 2 and the list of
+  what is accepted, `tyr` with `config_invalid` on every command that loads the file, and
+  `tyr-agent` by not starting (exit 16).
+
 - `cli.default_uri_match` is the rule of a URI that has none of its own ([section
   6](#6-item-selection-and-ambiguity)); it has no environment variable and no `regex` value, because
-  a pattern needs a URI to be the pattern.
-- Precedence: the environment variable, then the file, then the default. `TYR_LOG` behaves as in
-  `v0.1.0` in every other respect: a set but invalid value gives the default of the file or the
-  built-in one, and one warning.
-- The `cli` table is for settings of the `tyr` binary, so that a later `agent` table is
-  unambiguous.
+  a pattern needs a URI to be the pattern. The CLI sends it to the agent in each request that
+  matches a URI, since the agent does not read the `cli` table.
+
+- Precedence: the environment variable, then the table of the profile
+  ([13.9](#139-tables-of-a-profile)), then the file's own table, then the default. `TYR_LOG`
+  behaves as in `v0.1.0` in every other respect: a set but invalid value gives the default of the
+  file or the built-in one, and one warning. `tyr-agent` takes its own log level from `TYR_LOG`
+  alone, default `info`: `cli.log_level` is not its key.
+
+- The `cli` table is for settings of the `tyr` binary and the `agent` table for those of
+  `tyr-agent`.
+
 - `cli.picker` and `cli.fuzzy_match` ([section 6.1](#61-picker-and-fuzzy-matching)) are TOML
   booleans in the file (a string is `config_invalid`), `true` or `false` in `config set`, and JSON
   booleans under `--json`.
+
 - `pinentry.program` is the program that asks for the master password and the TOTP code. It is
   used as written: no `PATH` search, no bare name, no environment override. When it is unset
   `tyr` prompts on the terminal. `pinentry.args` are fixed arguments appended after it and are
@@ -1653,6 +2040,7 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   it ([`pinentry-protocol.md`](pinentry-protocol.md) section 3). A value of the wrong type, a
   `pinentry.program` that is not an absolute path, or `pinentry.args` that is not an array of at
   most 32 strings is `config_invalid`.
+
 - `config set pinentry.program` rejects a value that is not an absolute path (exit 2) and does not
   look for the file.
 
@@ -1711,6 +2099,162 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 
 ### 13.7 Non-goals
 
-`tyr-agent` reading the file; an `agent` table; a `--config` flag or `TYR_CONFIG`; a system-wide
-file; includes; profiles; `config edit`, `config reset`; moving the account settings out of
-`account.json`; a `version` field.
+A reload of the file by a running agent (a changed value takes effect at the next start); a
+per-profile `cli.log_level` or pinentry setting; one configuration file per profile; a `--config`
+flag or `TYR_CONFIG`; a system-wide file; includes; `config edit`, `config reset`; moving the
+account settings out of `account.json`; a `version` field. Until `v0.3.0` this list also held
+"`tyr-agent` reading the file" and "an `agent` table": D7 of #44 removed both.
+
+### 13.8 The agent and the file
+
+D7 of #44, R2 and R3 of #191, `TM-DISK-10`. #197 implements it (or #194, which may take the read).
+
+- **Once, at start.** `tyr-agent` reads the file after it hardened itself and before it touches
+  the state or the socket. A changed value takes effect at the next start; there is no reload and
+  no signal that causes one.
+- **By the read rule of 13.3**, the same code as the CLI's (`tyr-config-file`): the same path
+  rule, the same checks of the directory, the file and a followed link, the same 64 KiB.
+- **It uses** the `agent` table and the `agent` table of each profile (13.9), and nothing else.
+  It never uses, type-checks or keeps the `cli` and `pinentry` tables or the `cli` table of a
+  profile: the key that names a program does not reach the process that holds the user key.
+- **What stops it** ([section 4](#4-starting-the-agent), exit 16): a file that is unsafe;
+  unreadable, over 64 KiB, not UTF-8 or not TOML; `agent`, `agent.sync`, `agent.sync.retry`,
+  `agent.notifications`, `agent.notifications.retry` or a profile's `agent` that is not a table;
+  a known key of them of the wrong type or out of bounds; a `retry.min` above its `retry.max`;
+  `profile` that is not a table, a profile name that is not valid (13.9), or more than 8
+  profiles with an `agent` table. No usable `XDG_CONFIG_HOME` and `HOME` is the same failure.
+- **What does not stop it**: an absent file or directory; an unknown key or table (one warning in
+  its log per key, with the key name, at `warn`); anything in the `cli` and `pinentry` tables. The
+  agent can therefore start on a file that every `tyr` command refuses with `config_invalid`; the
+  CLI tells the person.
+- **`tyr config set` and `tyr config unset` of a key the agent reads** (`agent.*`, and
+  `profile.<name>.agent.*`) write the file as for any key and add one warning on stderr: `restart
+  tyr-agent for this to take effect`. The CLI does not ask the agent whether it runs and never
+  restarts it.
+- `tyr config list` and `tyr config get` report the file and the defaults, not the running agent:
+  after an edit without a restart they differ from what the agent uses. `tyr vault status` reports
+  the idle timeout in effect.
+
+### 13.9 Tables of a profile
+
+Added by #66 (M6); delivered by its story, after #198. The file stays one file. A profile may
+override some keys in tables of its own:
+
+```toml
+[profile.work.agent]
+idle_timeout = "5m"
+
+[profile.work.agent.sync]
+interval = "15m"
+
+[profile.work.cli]
+default_uri_match = "host"
+```
+
+- `[profile.<name>.agent]` may set every key of the `agent` table, with the same types and
+  bounds, nested the same way. `[profile.<name>.cli]` may set `default_uri_match`, `picker` and
+  `fuzzy_match`. **Never** `cli.log_level` and never a key of `pinentry`: `log_level` or any other
+  key in a profile's `cli` table, and a `pinentry` table in a profile, are unknown keys (a
+  warning, ignored).
+- `<name>` is a profile name ([section 14](#14-profiles)), `default` included. A name of another
+  shape is `config_invalid`. A table for a profile that never logged in is allowed and is
+  validated like the others.
+- **Lookup**, per key: the environment variable where the key has one, then the table of the
+  selected profile, then the file's own table, then the default. A profile's `retry.min` and
+  `retry.max` are checked against each other after the lookup.
+- On the command line the key is written in full: `tyr config set profile.work.agent.idle_timeout
+  5m`, `tyr config unset profile.work.cli.picker`. `config set` and `unset` write the key they
+  are given and ignore `--profile`.
+- `tyr config get <key>` and `tyr config list` report the effective value **for the selected
+  profile** (`--profile`, `TYR_PROFILE`, else `default`), with the source `profile` when it comes
+  from that profile's table. `config list` lists the base keys only, one line each; an override
+  key may also be asked by its full name, and then reports what the file holds for it.
+- The agent validates every `profile.<name>.agent` table at start, also for a profile that is not
+  logged in, and a wrong one stops it (13.8).
+
+## 14. Profiles
+
+Added by #66 (M1 to M11): several accounts in one agent. Designed here with protocol 2; **the
+stories #194 to #198 implement the `default` profile only**, and the story filed from #66 delivers
+what this section marks as new. Until then `tyr` has no `--profile` flag and ignores `TYR_PROFILE`.
+
+- **A profile is one account under a name.** The account of `v0.1.0` to `v0.3.0` is the profile
+  `default`; its files stay where they are, so an upgrade needs no migration and no new login
+  (`local-state.md`). A script that never names a profile behaves as before.
+- **Selection** (M2), new: the global flag `--profile <NAME>`, else the variable `TYR_PROFILE`
+  when set and not empty, else `default`. There is no stored current profile and no command that
+  switches one: two terminals can use two profiles at once. An invalid name is exit 2.
+- **A name** (M3) is 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or a
+  digit. It is PRIVATE (`TM-LEAK-2`): in argv and the environment by the person's choice, printed
+  by `tyr auth list`, never in an error or a warning.
+- **Creating one**, new: `tyr auth login --profile <NAME>` creates the profile when it does not
+  exist. One agent holds at most 8; a ninth login is exit 2 with `tyr: this agent already holds 8
+  profiles. Log in under an existing one.` The same account may be logged in under two profiles;
+  each has its own device identifier. A logout keeps the profile, its server and its email, as
+  today; there is no command that removes one.
+- **All live at once** (M1, M4). Every profile that is logged in has its own session, cache, key,
+  idle timer, background sync and notification channel, and is locked or unlocked on its own. A
+  command never disturbs another profile, and a slow sync of one never delays another.
+- **No selector means `default`** (M5). When `default` is logged out the command is
+  `not_logged_in` (exit 3), also when another profile is logged in: `tyr` never picks one. No new
+  error code.
+- **Commands that reach every profile**, new: `tyr vault lock --all`, `tyr auth logout --all` and
+  `tyr auth list` (sections 3.5, 3.2 and 3.27). Each of the first two is exclusive with
+  `--profile` (exit 2); with `TYR_PROFILE` set, `--all` wins.
+- **Configuration** (M6): one file, with the tables of [section 13.9](#139-tables-of-a-profile).
+- **Commands without a profile**: `tyr password generate`, `tyr config path`, `tyr config set`
+  and `tyr config unset` ignore the selection. `tyr config get` and `tyr config list` use it for
+  the lookup only.
+- A second agent on another socket (`TYR_AGENT_SOCK`), with a state directory of its own, stays
+  possible and is unrelated to profiles.
+
+Risks: a screen-lock hook that runs plain `tyr vault lock` locks only `default` once a second
+profile exists, so it must say `--all`; with only a named profile logged in, every command without
+a selector is exit 3; and one agent holds up to 8 keys (`threat-model.md`, amended for #66).
+
+## 15. What changes in `v0.4.0` for a person or a script
+
+Every change a user or a script can notice, in one place, for the upgrade notes of the close-out
+(#200). "Story" is the issue that delivers it.
+
+**Breaking.**
+
+| Change | Before (`v0.3.0`) | From `v0.4.0` | Story |
+| :-- | :-- | :-- | :-- |
+| The agent and the CLI are upgraded together, and the agent is restarted | protocol `1` | protocol `2`; exit 12 on every command until the agent is restarted ([section 4](#4-starting-the-agent)) | #194 |
+| `tyr-agent --idle-timeout` | sets the idle timeout | removed: the agent exits 2. Use `tyr config set agent.idle_timeout <DURATION>` and edit the unit file | #197 (#194 if it takes the configuration read) |
+| `tyr vault status` with no agent | exit 0, `"agent": "unreachable"` | exit 11 | #194 |
+| `tyr vault status` with an agent of another version | exit 0, `"agent": "incompatible"` | exit 12 | #194 |
+| The `vault_status` document | has `agent` | `agent` is gone; `background_sync` and `notifications` are added ([section 7](#7-output)) | #194 |
+| `tyr vault sync`, `tyr auth status`, `tyr auth logout` with no agent | work | exit 11 | #194 |
+| `tyr item delete <id>`, `tyr item restore <id>`, `tyr folder delete <id>` with no agent | work | exit 11 | #196 |
+| Logging out with a broken agent | `tyr auth logout` works | start an agent, or remove the state directory | #194 |
+| A second `tyr-agent` on the same state directory | starts | refuses to start, exit 1 | #196 |
+| A configuration file that is unsafe or invalid in a table the agent reads | the agent starts | the agent exits 16 | #197 |
+
+**Behaviour.**
+
+| Change | Before | From `v0.4.0` | Story |
+| :-- | :-- | :-- | :-- |
+| The agent uses the network on its own | never | a sync at start and every hour, and a held notification connection, also while locked | #197, #198 |
+| The agent reads `config.toml` | never | once at start; `tyr config set` of an `agent` key warns that a restart is needed | #197 |
+| Order of the checks | state (22), not logged in (3), not synced (14) before the agent | the agent first: with none, exit 11 replaces 3, 14 and 22 | #194, #195, #196 |
+| Exit 18 (`state_busy`) | any command that took the state lock, a login, a logout, an unlock and a read with a prompt included | `vault sync` and the write commands only; a new message | #194, #196 |
+| `tyr auth logout` | waits up to 45 seconds behind a sync or a write | never waits; the interrupted command ends as exit 3, or 21 when its change was on its way | #194 |
+| `tyr vault sync` while a sync runs | waits, then syncs again | joins the running sync and reports it | #194, #197 |
+| A slow command | silent | `waiting for the server...` on stderr after 5 seconds, on a terminal only | #194 |
+| A write command killed after it sent its request | the write stops with the command | the agent completes the write and the cache update | #196 |
+| A lost agent during a write | exit 11 | exit 21 (`outcome_unknown`) when the request had been sent | #196 |
+| `tyr auth login` without a second factor | the KDF runs twice | once (twice with a second factor) | #194 |
+| `--ca-file` | read by `tyr` | read by the agent, from the absolute path | #194 |
+| `TYR_STATE_LOCK_WAIT_MS` (tests only) | read by `tyr` | read by `tyr-agent` | #196 |
+| A stale cache | only as old as the last `vault sync` | refreshed in the background; `tyr vault status` shows a failing refresh, the reads never do | #197 |
+
+**New, additive.** The keys of the `agent` table (13.2); the fields `background_sync` and
+`notifications` of `vault_status`; and, with the story of #66: `--profile`, `TYR_PROFILE`, `tyr
+auth list`, `tyr vault lock --all`, `tyr auth logout --all`, the tables of a profile, the source
+`profile` in `config_get` and `config_list`, and the document `auth_list`.
+
+**Unchanged.** Every other command, flag, output, `--json` document, error `code` and exit
+number; the prompts and the pinentry dialogues (`pinentry-protocol.md`); the state files, so an
+upgrade needs no new login and no new sync (`local-state.md`, #193). No exit number is added.

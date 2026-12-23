@@ -7,6 +7,7 @@
     { "$ref": "#/$defs/auth_login" },
     { "$ref": "#/$defs/auth_logout" },
     { "$ref": "#/$defs/auth_status" },
+    { "$ref": "#/$defs/auth_list" },
     { "$ref": "#/$defs/vault_unlock" },
     { "$ref": "#/$defs/vault_lock" },
     { "$ref": "#/$defs/vault_sync" },
@@ -103,7 +104,53 @@
       "additionalProperties": false
     },
     "vault_status": {
-      "description": "tyr vault status. state and idle_timeout_secs are null unless the agent is reachable; last_sync is null when the cache was never synced.",
+      "description": "tyr vault status. From v0.4.0 the document is vault_status_v0_4: the agent field is gone (cli-surface.md section 7), because the command is exit 11 or 12 without a usable agent. The shape of v0.3.0 is accepted until #194 changes the code and removes that branch.",
+      "oneOf": [
+        { "$ref": "#/$defs/vault_status_v0_4" },
+        { "$ref": "#/$defs/vault_status_v0_3" }
+      ]
+    },
+    "sync_failure_kind": {
+      "description": "The kind of a failed background sync: the code the same failure gives tyr vault sync.",
+      "enum": ["server_unreachable", "rate_limited", "sync_failed", "session_expired", "state_unsafe", "state_unreadable", "internal"]
+    },
+    "vault_status_v0_4": {
+      "description": "tyr vault status from v0.4.0, for the selected profile. last_sync is null when the cache was never synced. background_sync.state is on, off (the timer is switched off, or nobody is logged in) or stopped (the session was rejected, until the next login); last_success and last_failure are null when there was none since the agent started or since the last login. notifications is off (switched off, or nobody is logged in), connecting, connected or unavailable.",
+      "type": "object",
+      "required": ["state", "idle_timeout_secs", "last_sync", "background_sync", "notifications"],
+      "properties": {
+        "state": { "$ref": "#/$defs/lock_state" },
+        "idle_timeout_secs": { "type": "integer", "minimum": 1 },
+        "last_sync": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "background_sync": {
+          "type": "object",
+          "required": ["state", "last_success", "last_failure"],
+          "properties": {
+            "state": { "enum": ["on", "off", "stopped"] },
+            "last_success": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+            "last_failure": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["at", "kind"],
+                  "properties": {
+                    "at": { "$ref": "#/$defs/timestamp" },
+                    "kind": { "$ref": "#/$defs/sync_failure_kind" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "notifications": { "enum": ["off", "connecting", "connected", "unavailable"] }
+      },
+      "additionalProperties": false
+    },
+    "vault_status_v0_3": {
+      "description": "tyr vault status until v0.3.0. state and idle_timeout_secs are null unless the agent is reachable; last_sync is null when the cache was never synced. Removed by #194.",
       "type": "object",
       "required": ["agent", "state", "idle_timeout_secs", "last_sync"],
       "properties": {
@@ -122,6 +169,44 @@
       },
       "else": {
         "properties": { "state": { "type": "null" }, "idle_timeout_secs": { "type": "null" } }
+      }
+    },
+    "profile_name": {
+      "description": "A profile name (cli-surface.md section 14, #66).",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+    },
+    "auth_list": {
+      "description": "tyr auth list (#66): every profile the agent knows, ordered by name. A profile whose state cannot be read has error set and null for the other fields.",
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["profile", "logged_in", "server", "email", "state"],
+        "properties": {
+          "profile": { "$ref": "#/$defs/profile_name" },
+          "logged_in": { "type": ["boolean", "null"] },
+          "server": { "type": ["string", "null"], "minLength": 1 },
+          "email": { "type": ["string", "null"], "minLength": 1 },
+          "state": { "oneOf": [{ "$ref": "#/$defs/lock_state" }, { "type": "null" }] },
+          "error": { "enum": ["state_unsafe", "state_unreadable"] }
+        },
+        "additionalProperties": false,
+        "if": { "required": ["error"] },
+        "then": {
+          "properties": {
+            "logged_in": { "type": "null" },
+            "server": { "type": "null" },
+            "email": { "type": "null" },
+            "state": { "type": "null" }
+          }
+        },
+        "else": {
+          "properties": {
+            "logged_in": { "type": "boolean" },
+            "state": { "$ref": "#/$defs/lock_state" }
+          }
+        }
       }
     },
     "item_summary": {
@@ -246,13 +331,13 @@
       "additionalProperties": false
     },
     "config_value": {
-      "description": "The value of a configuration key: a string for cli.default_uri_match, cli.log_level and pinentry.program (the empty string when pinentry.program is unset), a boolean for cli.picker and cli.fuzzy_match, an array of strings for pinentry.args. The types are open so that later keys add no contract change.",
+      "description": "The value of a configuration key: a string for cli.default_uri_match, cli.log_level and pinentry.program (the empty string when pinentry.program is unset), a boolean for cli.picker and cli.fuzzy_match, an array of strings for pinentry.args. From v0.4.0: a string for a duration of the agent table (15m) and a boolean for its switches. The types are open so that later keys add no contract change.",
       "type": ["string", "boolean", "integer", "array"],
       "items": { "type": "string" }
     },
     "config_source": {
-      "description": "Where the effective value of a key comes from.",
-      "enum": ["default", "file", "env"]
+      "description": "Where the effective value of a key comes from. profile (#66): the table of the selected profile.",
+      "enum": ["default", "file", "env", "profile"]
     },
     "config_list": {
       "description": "tyr config list: every known key, ordered by key.",
