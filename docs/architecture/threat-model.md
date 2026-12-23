@@ -356,8 +356,8 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   absent file is not an error. The `agent` table, and each `profile.<name>.agent` table, MUST hold
   durations and switches only: no key of it may name a program, a file path, a host or a URL. This
   replaces the rule of #48 that `tyr-agent` never reads the file and never links the crate that
-  does; the source of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent starts no child
-  process.
+  does; the source of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent
+  starts no child process.
 - `TM-DISK-11` (mandatory, `v0.3.0`, restated in `v0.4.0`): Three outcomes MUST hold whatever runs
   at the same time: a logout is never undone by a write, a sync or a token refresh in flight; two
   logins never overwrite each other; and an unlock, or a write, whose prompt spanned a logout and a
