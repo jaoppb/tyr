@@ -1415,7 +1415,7 @@ Schema and examples:
   | :-- | :-- | :-- |
   | `vault-status.json` | `v0.4.0-vault-status.json` | #194, which also removes the branch `vault_status_v0_3` from the schema (until then `vault_status` accepts both shapes) |
   | `error-exit-18-state_busy.json` | `v0.4.0-error-exit-18-state_busy.json` (the new message) | #194 |
-  
+
   `auth-list.json` is new with #66 and has no older file. No error `code` is added or removed in
   `v0.4.0`, so no other error example changes.
 
@@ -2018,6 +2018,7 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 
 - **A retry pair** is checked on the values in effect: `tyr config set` and `unset` that would
   leave a `retry.max` below its `retry.min` are exit 2 and write nothing.
+
 - **Out of bounds** is refused by both readers: `tyr config set` with exit 2 and the list of
   what is accepted, `tyr` with `config_invalid` on every command that loads the file, and
   `tyr-agent` by not starting (exit 16).
