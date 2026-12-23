@@ -45,6 +45,13 @@ or a crate layout; section 12 lists who owns those.
 | Cached vault, with the user id | Disk: the server's own cipher objects, unchanged, and the user's UUID. From `v0.4.0` also agent memory: the same objects, parsed once and held (`state-store.md`), ciphertext only | Until logout. The copy in memory survives lock and the idle timeout and is dropped at logout and at agent exit |
 | Device identifier | Disk; agent memory | Kept across logout |
 
+**Profiles (#66, M1 to M11).** Every row above is per profile: an agent holds up to 8 profiles
+(`default` and named ones), each with its own master-key material in flight, user key, tokens,
+cached vault and device identifier, locked, unlocked and signed out on its own. A command names one
+profile and never reads or changes another. The lifetimes are the same, per profile; `lock --all`
+and `auth logout --all` end every one. The state files of a named profile are in its own directory
+(`local-state.md` section 2.1), under the same rules as the default one.
+
 - `TM-ASSET-1` (mandatory, `v0.1.0`): The assets above MUST live only where the table allows
   and MUST NOT outlive the lifetime in the table.
 - `TM-ASSET-2` (mandatory, `v0.1.0`): The device identifier MUST be a random UUID generated
@@ -144,6 +151,11 @@ allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child pro
   for days and are not on the locked pages of `TM-MEM-9`, so they can reach swap. The refresh
   token is on disk already (`TM-DISK-4`), so someone who obtains the disk gains nothing new from
   it; the access token is short-lived.
+- **Several profiles in one process (#66).** Up to 8 user keys, 8 token pairs, 8 caches and 8
+  connections live in the one process, so one compromise of the agent reaches every signed-in
+  account, not one. The profiles share no state and no key; the process is the boundary, as it is
+  for one account. A screen-lock hook that runs plain `tyr vault lock` locks `default` only: the
+  hook must say `--all`.
 - **A locked agent is on the network.** A person who locks the vault has not stopped the traffic,
   and the server keeps seeing the device. Stopping it takes `tyr auth logout`, the switches of
   the `agent` table (`cli-surface.md` section 13, #192), or stopping the agent.
@@ -235,7 +247,10 @@ holds the user key.
 
 "The pages that hold key material" of `TM-MEM-9` and `TM-MEM-10` are the pages of the **resident
 slot**: the `Keyring` value (it contains `Custody`, which contains the user key) inside the shared
-state of `tyr-agent-server`; from the story that creates `tyr-key-bridge` (#194) the slot is that
+state of `tyr-agent-server`; with several profiles (#66) there is one slot per profile, up to 8, each
+protected the same way when its profile is created, and each one's address does not change while
+the agent runs (the story of #66 checks what `RLIMIT_MEMLOCK` allows for 8 on the release targets
+and records the result); from the story that creates `tyr-key-bridge` (#194) the slot is that
 crate's (`crate-layout.md` section 4), with the same rule. Its address does not change while the
 agent runs. The agent protects it once, at start, after it binds the socket and before it serves,
 while it is still locked (`tyr-hardening`, `protect_pages`). The range is the bytes of the value
@@ -329,17 +344,20 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   `TM-DISK-3` (it is not state written by `tyr` about the account); `cli-surface.md` section 13
   defines it. **The agent and the file (`v0.4.0`, D7 of #44, #191).** `tyr-agent` reads the file
   once, at start, under this rule, and a changed value takes effect at the next start. It MUST use
-  the `agent` table only. It MUST NOT use, type-check or keep the `cli` or `pinentry` tables, and
+  the `agent` table and, from the story of #66, the override tables `profile.<name>.agent` (M6), and
+  it validates every one of them at start, also for a profile that is not signed in. It MUST NOT
+  use, type-check or keep the `cli` or `pinentry` tables or any `profile.<name>.cli` table, and
   the code that knows their keys MUST NOT be linked into it (`crate-layout.md` section 5), so that
   the key which names a program does not reach the process that holds the user key. It MUST refuse
   to start when the file is unsafe by this rule, unreadable, too large, not UTF-8 or not TOML, or
-  when a key of the `agent` table has the wrong type or is out of bounds; there is no fallback to
-  the defaults. A defect of the `cli` or `pinentry` tables does not stop it: the CLI reports that
-  one on every command. An absent file is not an error. The `agent` table MUST hold durations and
-  switches only: no key of it may name a program, a file path, a host or a URL. This replaces the
-  rule of #48 that `tyr-agent` never reads the file and never links the crate that does; the source
-  of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent starts no child
-  process.
+  when a key of the `agent` table or of a `profile.<name>.agent` table has the wrong type or is out
+  of bounds; there is no fallback to the defaults. A defect of the `cli`, `pinentry` or
+  `profile.<name>.cli` tables does not stop it: the CLI reports that one on every command. An
+  absent file is not an error. The `agent` table, and each `profile.<name>.agent` table, MUST hold
+  durations and switches only: no key of it may name a program, a file path, a host or a URL. This
+  replaces the rule of #48 that `tyr-agent` never reads the file and never links the crate that
+  does; the source of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent
+  starts no child process.
 - `TM-DISK-11` (mandatory, `v0.3.0`, restated in `v0.4.0`): Three outcomes MUST hold whatever runs
   at the same time: a logout is never undone by a write, a sync or a token refresh in flight; two
   logins never overwrite each other; and an unlock, or a write, whose prompt spanned a logout and a
@@ -423,7 +441,10 @@ of the user, so such a process can send whatever the CLI can. With protocol vers
   refresh its token, and a logout, which ends the session. It can try to unlock, at one key
   derivation per attempt and with no limit on attempts, as it could since `v0.1.0`; it can also
   read the state files and guess offline. With no session it can sign in to an account of its
-  own choice, and the person would then be working in that account.
+  own choice, and the person would then be working in that account. With profiles (#66) it can name
+  any profile in a request (`--profile` is a field of the request, not a secret) and can create a
+  named profile by signing in under a new name, up to 8; the answers and the limits are those of
+  the profile it names.
 - **What it can no longer ask:** to decrypt a ciphertext that is not an item of the account, to
   turn a plaintext of its choice into a cipherstring without writing it to the server, to
   compare a value with a ciphertext, to match a URI against patterns of its choice, or to have a
@@ -440,7 +461,7 @@ Three classes. Anything not classified is treated as SECRET.
 | Class | Data | Rule |
 | :-- | :-- | :-- |
 | SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes (the code of the second factor included), decrypted field values, cipherstring bodies, a raw cipher object (it holds cipherstring bodies), item plaintext on its way to the agent (a password, a TOTP secret, notes), generated passwords and passphrases, HTTP `Authorization` headers, HTTP request and response bodies, a line of the agent socket as a whole (a use-case request or its answer), the frames and the payload of a notification as received | Never in a log at any level, an error message, a panic message, or `Debug` output |
-| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder) | Only in logs at debug level. Never in an error shown by default |
+| PRIVATE | Email, the name of a profile (#66), item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder) | Only in logs at debug level. Never in an error shown by default |
 | PUBLIC | Server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory, the name of a use-case request and the size of a line, the settings of the `agent` table in effect (durations and switches, after validation), the outcome of a background sync (its trigger, the time of the last success, the time and the kind of the last failure), the state of the notification channel and the time it changed, the type number of a notification | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
