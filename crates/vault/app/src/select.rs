@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 use tyr_vault_domain::{ItemId, LoginItem, VaultView};
+use zeroize::Zeroizing;
 
 use crate::list::{ItemSummary, ListError, Row, decode, in_folder, lower, sort_summaries};
 use crate::uri::retain_matching;
@@ -219,8 +220,8 @@ fn fuzzy_rank(name: &str, wanted: &str) -> Option<(u8, usize)> {
     if name.contains(wanted) {
         return Some((1, 0));
     }
-    let name: Vec<char> = name.chars().collect();
-    let wanted: Vec<char> = wanted.chars().collect();
+    let name: Zeroizing<Vec<char>> = Zeroizing::new(name.chars().collect());
+    let wanted: Zeroizing<Vec<char>> = Zeroizing::new(wanted.chars().collect());
     (0..name.len())
         .filter(|&start| name[start] == wanted[0])
         .filter_map(|start| {
