@@ -8,6 +8,9 @@
 pub mod fixture;
 #[path = "../../../../adapters/api/tests/support/mock.rs"]
 pub mod mock;
+// arch-lint: allow(allow-dep) reason="test-only"
+#[path = "../../../../adapters/api/tests/support/tls.rs"]
+pub mod tls;
 #[path = "../../../../keyring/app/tests/support/mod.rs"]
 pub mod vectors;
 
@@ -20,8 +23,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::harness::{
-    LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error, assert_valid, error_of,
-    example, fake_agent, json_of, no_socket, scratch, tyr_stdin,
+    LONG_LOCK_WAIT, RealAgent, StateHome, assert_error, assert_valid, error_of, example,
+    fake_agent, json_of, no_socket, scratch, tyr_stdin,
 };
 use mock::{Mock, Reply, Request};
 use serde_json::{Value, json};
@@ -203,9 +206,22 @@ impl World {
     }
 
     fn with(account: Account, mock: Mock) -> Self {
+        Self::waiting(account, mock, tyr_store::LOCK_WAIT)
+    }
+
+    /// The Argon2id account with 300 ms as the agent's bound of the state lock.
+    fn impatient() -> Self {
+        let account = vectors::argon2id();
+        let other = vectors::pbkdf2().protected_key;
+        let mock = server_syncing(&account, &other, false, Mode::Normal, Sync::Normal);
+        Self::waiting(account, mock, std::time::Duration::from_millis(300))
+    }
+
+    fn waiting(account: Account, mock: Mock, wait: std::time::Duration) -> Self {
+        let home = StateHome::new();
         Self {
-            agent: RealAgent::start(),
-            home: StateHome::new(),
+            agent: RealAgent::start_waiting(&home, wait),
+            home,
             mock,
             account,
         }
@@ -279,20 +295,22 @@ fn a_totp_account_logs_in_with_the_password_and_the_code_on_stdin() {
     let session = fs::read_to_string(world.state_file("session.json")).unwrap();
     assert!(session.contains(REFRESH));
     assert!(!session.contains(ACCESS), "no access token on disk");
-    // The two requests of the grant carry the same device, and the second the code.
+    // The grant without a code, then, once the code is known, the whole sign-in again: the grant
+    // without a code and the grant with it, the two with the same device (contracts section 10).
     let grants: Vec<Request> = world
         .mock
         .requests()
         .into_iter()
         .filter(|request| request.path == "/identity/connect/token")
         .collect();
-    assert_eq!(grants.len(), 2);
+    assert_eq!(grants.len(), 3);
     assert_eq!(
-        grants[0].form_value("deviceIdentifier"),
-        grants[1].form_value("deviceIdentifier")
+        grants[1].form_value("deviceIdentifier"),
+        grants[2].form_value("deviceIdentifier")
     );
+    assert_eq!(grants[1].form_value("twoFactorToken"), None);
     assert_eq!(
-        grants[1].form_value("twoFactorToken").as_deref(),
+        grants[2].form_value("twoFactorToken").as_deref(),
         Some(CODE)
     );
 }
@@ -649,7 +667,7 @@ fn no_agent_is_exit_11_before_any_input_or_network() {
 fn an_agent_of_another_version_is_exit_12() {
     let world = World::argon2id(Mode::Normal);
     let dir = scratch();
-    let fake = fake_agent(&dir, 2);
+    let fake = fake_agent(&dir, 1);
     let url = world.mock.http_url();
     let out = tyr_stdin(
         &dir.join("agent.sock"),
@@ -686,9 +704,9 @@ fn already_logged_in_is_exit_2() {
 #[test]
 fn a_first_login_needs_a_server_and_the_server_must_be_acceptable() {
     let world = World::argon2id(Mode::Normal);
-    // Without --server, with the agent absent: the usage error comes before the agent.
+    // Without --server: the agent decides it, before any password is asked.
     let out = tyr_stdin(
-        no_socket(),
+        &world.agent.sock(),
         world.home.path(),
         &[
             "auth",
@@ -1024,9 +1042,9 @@ impl World {
 
 #[test]
 fn a_login_that_meets_a_held_lock_gives_the_agent_nothing_and_writes_nothing() {
-    let world = World::argon2id(Mode::Normal);
+    let world = World::impatient();
     let guard = world.home.hold_lock();
-    let out = world.login_owned(false, &SHORT_LOCK_WAIT)();
+    let out = world.login_owned(false, &LONG_LOCK_WAIT)();
     assert_eq!(out.status.code(), Some(18));
     assert_error(&out, "state_busy");
     assert!(!world.session_exists());
@@ -1035,7 +1053,7 @@ fn a_login_that_meets_a_held_lock_gives_the_agent_nothing_and_writes_nothing() {
     assert_eq!(count_of(&world, "/api/sync"), 0);
     drop(guard);
     // Run again, unchanged: it now logs in.
-    let out = world.login_owned(false, &SHORT_LOCK_WAIT)();
+    let out = world.login_owned(false, &LONG_LOCK_WAIT)();
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -1079,8 +1097,8 @@ fn a_second_login_that_waited_behind_a_first_is_already_logged_in_and_changes_no
 #[test]
 fn a_normal_login_does_not_wait_on_its_own_lock_for_the_first_sync() {
     // A bound of 300 ms: a first sync that took the lock again would be exit 18.
-    let world = World::argon2id(Mode::Normal);
-    let out = world.login_owned(false, &SHORT_LOCK_WAIT)();
+    let world = World::impatient();
+    let out = world.login_owned(false, &LONG_LOCK_WAIT)();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1090,4 +1108,164 @@ fn a_normal_login_does_not_wait_on_its_own_lock_for_the_first_sync() {
     assert_eq!(count_of(&world, "/api/sync"), 1);
     // And the lock is free once the command ended.
     drop(world.home.hold_lock());
+}
+
+#[test]
+fn a_code_for_an_account_that_wants_none_is_ignored() {
+    let world = World::argon2id(Mode::Normal);
+    let out = world.login(&["--password-stdin"], &world.password_stdin(true));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let grants: Vec<Request> = world
+        .mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/identity/connect/token")
+        .collect();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].form_value("twoFactorToken"), None);
+}
+
+/// The check the CLI sends first: a login that is going to be refused reads no password, which an
+/// empty stdin would turn into `prompt_required`.
+#[test]
+fn a_login_that_will_be_refused_asks_no_password() {
+    let world = World::argon2id(Mode::Normal);
+    let out = world.run(&["auth", "login", "--json", "--password-stdin"], &[], "");
+    assert_error(&out, "usage");
+    world.home.seed_logged_in();
+    let out = world.login(&["--password-stdin"], "");
+    assert_error(&out, "already_logged_in");
+    assert!(world.mock.requests().is_empty());
+}
+
+#[test]
+fn two_logins_at_once_give_one_session_written_once() {
+    let world = World::argon2id(Mode::Normal);
+    let first = std::thread::spawn(world.login_owned(false, &LONG_LOCK_WAIT));
+    let second = world.login_owned(false, &LONG_LOCK_WAIT)();
+    let outputs = [first.join().unwrap(), second];
+    let succeeded = outputs.iter().filter(|out| out.status.success()).count();
+    assert_eq!(succeeded, 1, "{outputs:?}");
+    let refused = outputs.iter().find(|out| !out.status.success()).unwrap();
+    assert_error(refused, "already_logged_in");
+    assert!(world.session_exists());
+}
+
+#[test]
+fn the_cli_needs_no_state_directory_of_its_own() {
+    let world = World::argon2id(Mode::Normal);
+    let url = world.mock.http_url();
+    let elsewhere = world.home.path().join("nowhere");
+    let run = |args: &[&str], stdin: &str| {
+        tyr_stdin(&world.agent.sock(), &elsewhere, args, &[], stdin.as_bytes())
+    };
+    let login = run(
+        &[
+            "auth",
+            "login",
+            "--server",
+            &url,
+            "--email",
+            &world.account.email,
+            "--password-stdin",
+        ],
+        &world.password_stdin(false),
+    );
+    assert_eq!(
+        login.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    assert_eq!(run(&["vault", "sync"], "").status.code(), Some(0));
+    assert!(!elsewhere.exists(), "tyr created nothing");
+}
+
+#[test]
+fn the_stamp_changes_at_every_sign_in_and_sign_out() {
+    let world = World::argon2id(Mode::Normal);
+    let stamp = || {
+        let mut agent = tyr_agent_client::BlockingAgent::connect(&world.agent.sock()).unwrap();
+        agent.status().unwrap().stamp
+    };
+    let login = || {
+        let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+        assert_eq!(out.status.code(), Some(0));
+    };
+    assert_eq!(stamp(), None);
+    login();
+    let first = stamp().expect("a stamp");
+    assert_eq!(
+        world.run(&["auth", "logout"], &[], "").status.code(),
+        Some(0)
+    );
+    assert_eq!(stamp(), None);
+    login();
+    assert_ne!(stamp().expect("a stamp"), first);
+}
+
+/// `TM-NET-4`: the CA file of the login is what the agent trusts; without it the server is not.
+#[test]
+fn a_private_ca_is_trusted_only_with_its_file() {
+    let account = vectors::argon2id();
+    let ca = tls::Ca::new();
+    let kdf = kdf_json(&account);
+    let hash = account.hash_base64.clone();
+    let key = account.protected_key.clone();
+    let body = fixture::body_with_profile_key(Some(&account.protected_key));
+    let mock = Mock::start_with(
+        tls::wrap(ca.server_config(&["127.0.0.1"])),
+        move |request: &Request| match request.path.as_str() {
+            "/identity/accounts/prelogin" => Reply::json(200, &kdf),
+            "/identity/connect/token" => token(request, &hash, &key, false, Mode::Normal),
+            path if path.starts_with("/api/sync") => Reply::json(200, &body),
+            _ => Reply::json(404, "{}"),
+        },
+    );
+    let url = format!("https://127.0.0.1:{}", mock.addr.port());
+    let world = World::with(account, mock);
+    let dir = scratch();
+    let pem = dir.join("ca.pem");
+    fs::write(&pem, ca.pem()).unwrap();
+    let mut args = vec![
+        "auth",
+        "login",
+        "--json",
+        "--password-stdin",
+        "--server",
+        &url,
+        "--email",
+        &world.account.email,
+    ];
+    let password = world.password_stdin(false);
+    let out = world.run(&args, &[], &password);
+    assert_error(&out, "server_unreachable");
+    assert!(!world.session_exists());
+    args.extend(["--ca-file", pem.to_str().unwrap()]);
+    let out = world.run(&args, &[], &password);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::remove_dir_all(dir).ok();
+}
+
+/// `TM-NET-3`: a redirect is not followed.
+#[test]
+fn a_redirect_is_not_followed() {
+    let account = vectors::argon2id();
+    let elsewhere = Mock::start(|_: &Request| Reply::json(200, "{}"));
+    let target = format!("{}/identity/accounts/prelogin", elsewhere.http_url());
+    let mock = Mock::start(move |_: &Request| Reply::redirect(302, &target));
+    let world = World::with(account, mock);
+    let out = world.login(&["--password-stdin"], &world.password_stdin(false));
+    assert_error(&out, "server_unreachable");
+    assert_eq!(elsewhere.connections(), 0);
 }

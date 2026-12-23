@@ -7,17 +7,19 @@
 //! (`TM-LEAK-4`). The only child process is the configured pinentry, in the `pinentry` module
 //! (`TM-LEAK-5`, `TM-ACTOR-8`). No error carries what was typed.
 
+mod api;
 mod line;
 mod picker;
 mod pinentry;
 mod stdin;
 mod terminal;
 
+pub use api::{Code, CredentialPrompt, Password, PromptError};
 pub use pinentry::{Options as PinentryOptions, Pinentry};
 pub use stdin::{Fd0, NoPrompt, Stdin};
 pub use terminal::Terminal;
 
-/// The longest line accepted, in bytes. A longer one is [`tyr_identity::PromptError::TooLong`].
+/// The longest line accepted, in bytes. A longer one is [`PromptError::TooLong`].
 pub const MAX_LINE: usize = 1024;
 
 /// The most bytes of notes read from standard input: the largest plaintext whose type 2

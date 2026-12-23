@@ -2239,8 +2239,8 @@ Every change a user or a script can notice, in one place, for the upgrade notes 
 | The agent uses the network on its own | never | a sync at start and every hour, and a held notification connection, also while locked | #197, #198 |
 | The agent reads `config.toml` | never | once at start; `tyr config set` of an `agent` key warns that a restart is needed | #197 |
 | Order of the checks | state (22), not logged in (3), not synced (14) before the agent | the agent first: with none, exit 11 replaces 3, 14 and 22 | #194, #195, #196 |
-| Exit 18 (`state_busy`) | any command that took the state lock, a login, a logout, an unlock and a read with a prompt included | `vault sync` and the write commands only; a new message | #194, #196 |
-| `tyr auth logout` | waits up to 45 seconds behind a sync or a write | never waits; the interrupted command ends as exit 3, or 21 when its change was on its way | #194 |
+| Exit 18 (`state_busy`) | any command that took the state lock, a login, a logout, an unlock and a read with a prompt included | `vault sync` and the write commands only; a new message | #196 |
+| `tyr auth logout` | waits up to 45 seconds behind a sync or a write | never waits; the interrupted command ends as exit 3, or 21 when its change was on its way | #196 |
 | `tyr vault sync` while a sync runs | waits, then syncs again | joins the running sync and reports it | #194, #197 |
 | A slow command | silent | `waiting for the server...` on stderr after 5 seconds, on a terminal only | #194 |
 | A write command killed after it sent its request | the write stops with the command | the agent completes the write and the cache update | #196 |

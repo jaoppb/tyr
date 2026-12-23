@@ -1,4 +1,4 @@
-//! The ports of signing in: the server, the password hash, the prompt and the device identifier.
+//! The ports of signing in: the server, the password hash and the device identifier.
 //!
 //! No error carries data (`TM-LEAK-1`, `TM-LEAK-2`).
 
@@ -63,6 +63,10 @@ pub enum GrantOutcome {
 
 /// The Bitwarden server, for sign-in and token refresh.
 pub trait ServerAccess {
+    /// Whether the CA file can be used: it exists, is readable and holds certificates
+    /// (`TM-NET-4`). No server is contacted.
+    fn ca_file_usable(&self, ca_file: &CaFile) -> bool;
+
     /// The KDF of the account.
     ///
     /// # Errors
@@ -110,53 +114,6 @@ pub trait PasswordHasher {
         email: &Email,
         kdf: &Kdf,
     ) -> Result<MasterPasswordHash, CustodyError>;
-}
-
-/// Why a value could not be asked for. Carries no data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum PromptError {
-    /// There is nothing to ask on: no terminal, no input, or prompting is off.
-    #[error("no prompt is possible")]
-    Unavailable,
-    /// The user cancelled (Ctrl-C).
-    #[error("cancelled")]
-    Cancelled,
-    /// The line was longer than the limit.
-    #[error("the input line is too long")]
-    TooLong,
-    /// Any other failure.
-    #[error("the prompt failed")]
-    Failed,
-    /// The configured pinentry program or its directory has unsafe ownership or permissions.
-    #[error("the pinentry program is unsafe")]
-    PinentryUnsafe,
-    /// The configured pinentry program could not be used.
-    #[error("the pinentry program could not be used")]
-    PinentryFailed,
-}
-
-/// Asking the user for the credentials of a login.
-pub trait CredentialPrompt {
-    /// The email address.
-    ///
-    /// # Errors
-    ///
-    /// [`PromptError`].
-    fn email(&mut self) -> Result<String, PromptError>;
-
-    /// The master password.
-    ///
-    /// # Errors
-    ///
-    /// [`PromptError`].
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError>;
-
-    /// The two-factor code.
-    ///
-    /// # Errors
-    ///
-    /// [`PromptError`].
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError>;
 }
 
 /// New device identifiers (`TM-ASSET-2`).

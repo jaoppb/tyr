@@ -1,5 +1,6 @@
-//! Client side of the agent protocol: connect, `hello`, and the requests `status`, `unlock`,
-//! `lock`, `password-hash`, `decrypt`, `totp`, `match-uri`, `open-blob` and `encrypt`.
+//! Client side of the agent protocol: connect, `hello`, the account requests `status`, `account`,
+//! `sign-in`, `sign-out`, `unlock`, `lock` and `sync`, and the interim requests of the read and
+//! write commands: `decrypt`, `totp`, `match-uri`, `open-blob` and `encrypt`.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
@@ -10,6 +11,7 @@ mod split;
 
 use std::future::Future;
 use std::path::Path;
+use std::pin::pin;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -18,52 +20,55 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
-    BlobItem, EncryptGroupShape, EncryptItemShape, ErrorCode, Expect, Id, KdfSpec, LineBuffer,
-    LineReader, LineTooLong, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request,
-    RequestKind, Response, SafetyError, Step, TotpSource, blob_item_len, check_socket_dir,
-    check_socket_file, decode_response, encode_decrypt, encode_encrypt, encode_match_uri,
-    encode_open_blob, encode_password_hash, encode_request, encode_totp, encode_unlock,
-    encrypt_answer_len, encrypt_request_len, match_group_len, match_overhead_len,
-    open_blob_overhead_len, socket_dir,
+    BlobItem, EncryptGroupShape, EncryptItemShape, Expect, Id, LineBuffer, LineReader, LineTooLong,
+    MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind, Response,
+    SafetyError, SignIn, Step, TotpSource, blob_item_len, check_socket_dir, check_socket_file,
+    decode_response, encode_decrypt, encode_encrypt, encode_match_uri, encode_open_blob,
+    encode_request, encode_sign_in, encode_totp, encode_unlock, encrypt_answer_len,
+    encrypt_request_len, match_group_len, match_overhead_len, open_blob_overhead_len, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
 pub use tyr_ipc::{
-    BlobAnswer, BlobContent, BlobItem as OpenBlobItem, BlobUri, CipherAnswer, DecryptGroup,
-    EncryptGroupAnswer, EncryptGroupRef, EncryptItemRef, EncryptOk, ErrorBody, ItemAnswer,
-    LockState, MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup, SealedBlob, SecretBytes,
-    SecretText, TotpOk as TotpCode,
+    AccountOk, BackgroundState, BackgroundSync, BlobAnswer, BlobContent, BlobItem as OpenBlobItem,
+    BlobUri, CipherAnswer, DecryptGroup, EncryptGroupAnswer, EncryptGroupRef, EncryptItemRef,
+    EncryptOk, ErrorBody, ErrorCode, ItemAnswer, LockState, MatchAnswer as UriMatchAnswer,
+    MatchEntry, MatchGroup, NotificationState, SealedBlob, SecretBytes, SecretText, SignInOk,
+    StatusOk, SyncFailure, SyncOk, TotpOk as TotpCode,
 };
 
-/// The capability that announces the `totp` request (`ipc-contract.md` sections 5 and 6.7).
-pub const TOTP_CAPABILITY: &str = "totp";
-
-/// The capability that announces the `match-uri` request.
-pub const URI_MATCH_CAPABILITY: &str = "uri-match";
-
-/// The capability that announces `open-blob`, and `blob` in `totp` and `match-uri`
-/// (`ipc-contract.md` sections 5 and 6.10).
-pub const BLOB_CAPABILITY: &str = "blob";
-
-/// The capability that announces the `encrypt` request (`ipc-contract.md` sections 5 and 6.9).
-pub const ENCRYPT_CAPABILITY: &str = "encrypt";
-
-/// The capability that announces `same_as` in `encrypt` (`ipc-contract.md` section 6.9).
-pub const ENCRYPT_COMPARE_CAPABILITY: &str = "encrypt-compare";
-
-/// Time allowed to connect, and for each response.
+/// Time allowed to connect, and for each response of a quick request and of the interim ones
+/// (`ipc-contract.md` section 8.2).
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Time allowed for the response to `unlock` and `password-hash`, which run a KDF.
+/// Time allowed for a local request: `sign-out` and the checks.
+pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Time allowed for `unlock`, which runs a KDF.
 pub const KDF_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Time allowed for a request that uses the network: `sign-in` and `sync`.
+pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// The agent's answer to `status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentStatus {
-    /// Whether the agent is locked.
-    pub state: LockState,
-    /// The idle timeout in seconds.
-    pub idle_timeout_secs: u64,
+pub type AgentStatus = StatusOk;
+
+/// The plain fields of a `sign-in` (`ipc-contract.md` section 6.7), as typed. They are PRIVATE:
+/// `Debug` shows none.
+#[derive(Clone, Default)]
+pub struct SignInFields {
+    /// `--server`.
+    pub server: Option<String>,
+    /// `--email`, or what the person typed at the prompt.
+    pub email: Option<String>,
+    /// `--ca-file`, made absolute.
+    pub ca_file: Option<String>,
+}
+
+impl std::fmt::Debug for SignInFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignInFields(..)")
+    }
 }
 
 /// Why there is no usable agent.
@@ -117,6 +122,8 @@ pub enum RequestError {
     Agent {
         /// The stable error code.
         code: ErrorCode,
+        /// What tells the cases of one code apart.
+        detail: Option<String>,
         /// The agent's message.
         message: String,
     },
@@ -125,8 +132,14 @@ pub enum RequestError {
     Oversized,
 }
 
-/// The KDF of an account, as the agent takes it.
-pub type Kdf = KdfSpec;
+/// How long a request of the network class goes unanswered before the caller is told.
+pub const SLOW_AFTER: Duration = Duration::from_secs(5);
+
+/// What tells the caller that the server is slow, and after how long.
+struct Notice {
+    after: Duration,
+    tell: Box<dyn FnOnce() + Send>,
+}
 
 /// A connected agent: one connection, `hello` done.
 pub struct Agent {
@@ -135,7 +148,7 @@ pub struct Agent {
     writer: OwnedWriteHalf,
     next_id: i64,
     broken: bool,
-    capabilities: Vec<String>,
+    notice: Option<Notice>,
 }
 
 /// What can go wrong with one exchange, before it is given the shape of a request or connect
@@ -155,6 +168,7 @@ impl From<Exchange> for RequestError {
             Exchange::Protocol(reason) => Self::Protocol(reason),
             Exchange::Agent(body) => Self::Agent {
                 code: body.code,
+                detail: body.detail,
                 message: body.message,
             },
         }
@@ -206,7 +220,7 @@ impl Agent {
             writer,
             next_id: 1,
             broken: false,
-            capabilities: Vec::new(),
+            notice: None,
         };
         let line = agent
             .encode(RequestKind::Hello {
@@ -222,50 +236,16 @@ impl Agent {
                 agent_protocol: hello.protocol,
             });
         }
-        agent.capabilities = hello.capabilities;
         Ok(agent)
     }
 
-    /// The capabilities the agent announced in its `hello`.
-    #[must_use]
-    pub fn capabilities(&self) -> &[String] {
-        &self.capabilities
-    }
-
-    /// Whether the agent announced `totp`. An agent built before the request answers it with
-    /// `unsupported`; a caller checks this first to tell that agent from a failing one.
-    #[must_use]
-    pub fn supports_totp(&self) -> bool {
-        self.capabilities
-            .iter()
-            .any(|capability| capability == TOTP_CAPABILITY)
-    }
-
-    /// Whether the agent announced `uri-match`. An agent built before the request answers it with
-    /// `unsupported`; a caller checks this first to tell that agent from a failing one.
-    #[must_use]
-    pub fn supports_uri_match(&self) -> bool {
-        self.capabilities
-            .iter()
-            .any(|capability| capability == URI_MATCH_CAPABILITY)
-    }
-
-    /// Whether the agent announced `blob`. An agent built before it answers `open-blob` with
-    /// `unsupported`; a caller checks this first to tell that agent from a failing one.
-    #[must_use]
-    pub fn supports_blob(&self) -> bool {
-        self.capabilities
-            .iter()
-            .any(|capability| capability == BLOB_CAPABILITY)
-    }
-
-    /// Whether the agent announced `encrypt`. An agent built before the request answers it with
-    /// `unsupported`; [`Agent::encrypt`] does not send it to such an agent.
-    #[must_use]
-    pub fn supports_encrypt(&self) -> bool {
-        self.capabilities
-            .iter()
-            .any(|capability| capability == ENCRYPT_CAPABILITY)
+    /// Call `tell` once, when a request of the network class is still unanswered after `after`
+    /// (`ipc-contract.md` section 8.2). The request goes on.
+    pub fn on_slow(&mut self, after: Duration, tell: impl FnOnce() + Send + 'static) {
+        self.notice = Some(Notice {
+            after,
+            tell: Box::new(tell),
+        });
     }
 
     const fn take_id(&mut self) -> Id {
@@ -279,6 +259,7 @@ impl Agent {
         let line = encode_request(&Request {
             id: id.clone(),
             kind,
+            profile: None,
         })?;
         Ok((id, line))
     }
@@ -314,7 +295,28 @@ impl Agent {
         if self.broken {
             return Err(Exchange::Closed);
         }
-        let result = self.exchange_inner(id, line, expect, limit).await;
+        let notice = if limit == NETWORK_TIMEOUT {
+            self.notice.take()
+        } else {
+            None
+        };
+        let (result, unused) = {
+            let mut request = pin!(self.exchange_inner(id, line, expect, limit));
+            match notice {
+                None => (request.await, None),
+                Some(notice) => {
+                    if let Ok(result) = timeout(notice.after, &mut request).await {
+                        (result, Some(notice))
+                    } else {
+                        (notice.tell)();
+                        (request.await, None)
+                    }
+                }
+            }
+        };
+        if unused.is_some() {
+            self.notice = unused;
+        }
         match &result {
             Err(Exchange::Agent(_)) | Ok(_) => {}
             Err(_) => self.broken = true,
@@ -348,7 +350,7 @@ impl Agent {
         }
     }
 
-    /// Ask for the lock state and the idle timeout.
+    /// Ask for the state of the profile.
     ///
     /// # Errors
     ///
@@ -358,15 +360,109 @@ impl Agent {
             .encode(RequestKind::Status)
             .map_err(|_| RequestError::Oversized)?;
         match self.exchange(line, Expect::Status, TIMEOUT).await? {
-            Payload::Status(status) => Ok(AgentStatus {
-                state: status.state,
-                idle_timeout_secs: status.idle_timeout_secs,
-            }),
+            Payload::Status(status) => Ok(status),
             _ => Err(RequestError::Protocol("unexpected `status` payload")),
         }
     }
 
-    /// Unlock the agent. The password is borrowed; the caller owns it and drops it.
+    /// The account the agent keeps: what `auth status` prints.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn account(&mut self) -> Result<AccountOk, RequestError> {
+        let line = self
+            .encode(RequestKind::Account)
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Account, TIMEOUT).await? {
+            Payload::Account(account) => Ok(account),
+            _ => Err(RequestError::Protocol("unexpected `account` payload")),
+        }
+    }
+
+    fn sign_in_line(
+        &mut self,
+        fields: &SignInFields,
+        password: Option<&SecretBytes>,
+        code: Option<&SecretBytes>,
+    ) -> Result<(Id, LineBuffer), RequestError> {
+        let copy = |secret: &SecretBytes| SecretBytes::new(secret.expose_bytes().to_vec());
+        let id = self.take_id();
+        let request = SignIn {
+            server: fields.server.clone(),
+            email: fields.email.clone(),
+            ca_file: fields.ca_file.clone(),
+            password: password.map(copy),
+            totp_code: code.map(copy),
+            check: password.is_none(),
+        };
+        let line = encode_sign_in(&id, &request).map_err(|_| RequestError::Oversized)?;
+        Ok((id, line))
+    }
+
+    /// Ask whether a sign-in with these fields would be accepted, before any secret is asked.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`]; a refusal arrives as [`RequestError::Agent`].
+    pub async fn check_sign_in(&mut self, fields: &SignInFields) -> Result<(), RequestError> {
+        let line = self.sign_in_line(fields, None, None)?;
+        match self.exchange(line, Expect::Empty, LOCAL_TIMEOUT).await? {
+            Payload::Empty => Ok(()),
+            _ => Err(RequestError::Protocol("unexpected `sign-in` payload")),
+        }
+    }
+
+    /// Sign in. The secrets are borrowed; the caller owns them and drops them.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn sign_in(
+        &mut self,
+        fields: &SignInFields,
+        password: &SecretBytes,
+        code: Option<&SecretBytes>,
+    ) -> Result<SignInOk, RequestError> {
+        let line = self.sign_in_line(fields, Some(password), code)?;
+        match self.exchange(line, Expect::SignIn, NETWORK_TIMEOUT).await? {
+            Payload::SignIn(answer) => Ok(*answer),
+            _ => Err(RequestError::Protocol("unexpected `sign-in` payload")),
+        }
+    }
+
+    /// Sign out.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn sign_out(&mut self) -> Result<(), RequestError> {
+        let line = self
+            .encode(RequestKind::SignOut { all: false })
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Empty, LOCAL_TIMEOUT).await? {
+            Payload::Empty => Ok(()),
+            _ => Err(RequestError::Protocol("unexpected `sign-out` payload")),
+        }
+    }
+
+    /// Sync the vault.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn sync(&mut self) -> Result<SyncOk, RequestError> {
+        let line = self
+            .encode(RequestKind::Sync)
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Sync, NETWORK_TIMEOUT).await? {
+            Payload::Sync(sync) => Ok(sync),
+            _ => Err(RequestError::Protocol("unexpected `sync` payload")),
+        }
+    }
+
+    /// Unlock the agent. The password is borrowed; the caller owns it and drops it. `stamp` is
+    /// the one of the `status` that made the caller ask for it.
     ///
     /// # Errors
     ///
@@ -374,13 +470,10 @@ impl Agent {
     pub async fn unlock(
         &mut self,
         password: &SecretBytes,
-        kdf: Kdf,
-        email: &str,
-        protected_key: &str,
+        stamp: Option<&str>,
     ) -> Result<(), RequestError> {
         let id = self.take_id();
-        let line = encode_unlock(&id, password, kdf, email, protected_key)
-            .map_err(|_| RequestError::Oversized)?;
+        let line = encode_unlock(&id, password, stamp).map_err(|_| RequestError::Oversized)?;
         match self
             .exchange((id, line), Expect::Empty, KDF_TIMEOUT)
             .await?
@@ -397,7 +490,7 @@ impl Agent {
     /// [`RequestError`].
     pub async fn lock(&mut self) -> Result<(), RequestError> {
         let line = self
-            .encode(RequestKind::Lock)
+            .encode(RequestKind::Lock { all: false })
             .map_err(|_| RequestError::Oversized)?;
         match self.exchange(line, Expect::Empty, TIMEOUT).await? {
             Payload::Empty => Ok(()),
@@ -405,32 +498,9 @@ impl Agent {
         }
     }
 
-    /// The master password hash used for login. The password is borrowed.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError`].
-    pub async fn password_hash(
-        &mut self,
-        password: &SecretBytes,
-        kdf: Kdf,
-        email: &str,
-    ) -> Result<SecretText, RequestError> {
-        let id = self.take_id();
-        let line =
-            encode_password_hash(&id, password, kdf, email).map_err(|_| RequestError::Oversized)?;
-        match self
-            .exchange((id, line), Expect::PasswordHash, KDF_TIMEOUT)
-            .await?
-        {
-            Payload::PasswordHash(hash) => Ok(hash),
-            _ => Err(RequestError::Protocol("unexpected `password-hash` payload")),
-        }
-    }
-
     /// The current code of an item's TOTP secret, computed by the agent from the item's TOTP
     /// cipherstring and its wrapped item key (`None`: the user key). The seed never leaves the
-    /// agent. A caller that must tell an old agent apart checks [`Agent::supports_totp`] first.
+    /// agent.
     ///
     /// # Errors
     ///
@@ -445,8 +515,7 @@ impl Agent {
             .await
     }
 
-    /// As [`Agent::totp`], with the secret inside a blob cipher. A caller checks
-    /// [`Agent::supports_blob`] first.
+    /// As [`Agent::totp`], with the secret inside a blob cipher.
     ///
     /// # Errors
     ///
@@ -551,6 +620,7 @@ impl Agent {
             if end == start {
                 answers.push(BlobAnswer::Error(ErrorBody {
                     code: ErrorCode::TooLarge,
+                    detail: None,
                     message: "the blob is too large to send to the agent".to_owned(),
                 }));
                 start += 1;
@@ -615,23 +685,11 @@ impl Agent {
         Ok(results)
     }
 
-    /// Whether the agent announced `encrypt-compare`. `same_as` is never sent to an agent that
-    /// did not: it would ignore the field and answer no `same`.
-    #[must_use]
-    pub fn supports_encrypt_compare(&self) -> bool {
-        self.capabilities
-            .iter()
-            .any(|capability| capability == ENCRYPT_COMPARE_CAPABILITY)
-    }
-
     /// Encrypt the groups in one request: the agent makes the IVs and any new item key, and the
     /// answer has the shape of `groups`. The batch is never split. Before anything is written
     /// the exact length of the request line and of the answer line are computed; when either
     /// passes the 1 MiB limit nothing is sent. The request line is wiped after it was written
     /// and the plaintext is only ever borrowed.
-    ///
-    /// An agent that did not announce [`ENCRYPT_CAPABILITY`] is not sent the request: the call
-    /// fails as if the agent had answered `unsupported`.
     ///
     /// # Errors
     ///
@@ -642,21 +700,6 @@ impl Agent {
         &mut self,
         groups: &[EncryptGroupRef<'_>],
     ) -> Result<EncryptOk, RequestError> {
-        if !self.supports_encrypt() {
-            return Err(RequestError::Agent {
-                code: ErrorCode::Unsupported,
-                message: "the agent does not announce `encrypt`".to_owned(),
-            });
-        }
-        let compares = groups
-            .iter()
-            .any(|group| group.items.iter().any(|item| item.same_as.is_some()));
-        if compares && !self.supports_encrypt_compare() {
-            return Err(RequestError::Agent {
-                code: ErrorCode::Unsupported,
-                message: "the agent does not announce `encrypt-compare`".to_owned(),
-            });
-        }
         let id = Id::Int(self.next_id);
         if encrypt_request_len(&id, groups) > MAX_LINE_BYTES {
             return Err(RequestError::Oversized);

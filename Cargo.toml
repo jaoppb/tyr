@@ -12,6 +12,7 @@ members = [
     "crates/adapters/ipc",
     "crates/adapters/agent-server",
     "crates/adapters/agent-client",
+    "crates/adapters/key-bridge",
     "crates/identity/domain",
     "crates/identity/app",
     "crates/vault/domain",
@@ -85,6 +86,7 @@ tyr-hardening = { path = "crates/adapters/hardening" }
 tyr-identity = { path = "crates/identity/app" }
 tyr-identity-domain = { path = "crates/identity/domain" }
 tyr-ipc = { path = "crates/adapters/ipc" }
+tyr-key-bridge = { path = "crates/adapters/key-bridge" }
 tyr-keyring = { path = "crates/keyring/app" }
 tyr-keyring-domain = { path = "crates/keyring/domain" }
 tyr-otp = { path = "crates/kernel/otp" }

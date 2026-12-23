@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -16,7 +17,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tyr_agent_client::{
     Agent, ConnectError, DecryptGroup, EncryptGroupRef, EncryptItemRef, ItemAnswer, KDF_TIMEOUT,
-    Kdf, LockState, RequestError, SecretBytes, TIMEOUT, Unavailable,
+    LOCAL_TIMEOUT, LockState, NETWORK_TIMEOUT, RequestError, SecretBytes, SignInFields, SignInOk,
+    TIMEOUT, Unavailable,
 };
 use tyr_ipc::{ErrorCode, MAX_LINE_BYTES};
 
@@ -99,19 +101,18 @@ fn password(text: &str) -> SecretBytes {
     SecretBytes::new(text.as_bytes().to_vec())
 }
 
-const PBKDF2: Kdf = Kdf::Pbkdf2 {
-    iterations: 600_000,
-};
-
 #[tokio::test]
 async fn reports_the_status_of_a_healthy_agent() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         let request = conn.request().await.unwrap();
         assert_eq!(request["type"], "status");
         conn.send(&json!({"id": request["id"], "ok": {
-            "state": "locked", "idle_timeout_secs": 900}}))
+            "logged_in": false, "stamp": null, "state": "locked", "idle_timeout_secs": 900,
+            "last_sync": null,
+            "background_sync": {"state": "off", "last_success": null, "last_failure": null},
+            "notifications": "off"}}))
             .await;
     });
     let status = connect(&dir).await.status().await.unwrap();
@@ -161,10 +162,10 @@ async fn a_dead_socket_file_is_unavailable() {
 #[tokio::test]
 async fn another_protocol_is_a_version_mismatch() {
     let dir = scratch();
-    let agent = fake(&dir, |mut conn| async move { conn.hello(2).await });
+    let agent = fake(&dir, |mut conn| async move { conn.hello(1).await });
     let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
-        matches!(error, ConnectError::VersionMismatch { agent_protocol: 2 }),
+        matches!(error, ConnectError::VersionMismatch { agent_protocol: 1 }),
         "{error}"
     );
     agent.await.unwrap();
@@ -207,7 +208,7 @@ async fn a_closed_connection_is_unavailable() {
 #[tokio::test]
 async fn an_unsafe_directory_is_never_connected_to() {
     let dir = scratch();
-    let agent = fake(&dir, |mut conn| async move { conn.hello(1).await });
+    let agent = fake(&dir, |mut conn| async move { conn.hello(2).await });
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     let error = Agent::connect(&dir.join("agent.sock")).await.err().unwrap();
     assert!(
@@ -226,19 +227,14 @@ async fn an_unsafe_directory_is_never_connected_to() {
 async fn unlock_sends_the_contract_fields_and_reports_the_agent_errors() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         let request = conn.request().await.unwrap();
         assert_eq!(request["type"], "unlock");
         assert_eq!(
             request["password"],
             Base64::encode_string(b"example-password")
         );
-        assert_eq!(
-            request["kdf"],
-            json!({"kind": "pbkdf2", "params": {"iterations": 600_000}})
-        );
-        assert_eq!(request["email"], "user@example.com");
-        assert_eq!(request["protected_key"], "2.a|b|c");
+        assert_eq!(request["stamp"], "c3RhbXA");
         conn.send(&json!({"id": request["id"], "ok": {}})).await;
         let request = conn.request().await.unwrap();
         conn.send(&json!({"id": request["id"], "error": {
@@ -251,14 +247,8 @@ async fn unlock_sends_the_contract_fields_and_reports_the_agent_errors() {
     });
     let mut client = connect(&dir).await;
     let secret = password("example-password");
-    client
-        .unlock(&secret, PBKDF2, "user@example.com", "2.a|b|c")
-        .await
-        .unwrap();
-    let error = client
-        .unlock(&secret, PBKDF2, "user@example.com", "2.a|b|c")
-        .await
-        .unwrap_err();
+    client.unlock(&secret, Some("c3RhbXA")).await.unwrap();
+    let error = client.unlock(&secret, Some("c3RhbXA")).await.unwrap_err();
     assert!(
         matches!(
             error,
@@ -275,27 +265,6 @@ async fn unlock_sends_the_contract_fields_and_reports_the_agent_errors() {
 }
 
 #[tokio::test]
-async fn password_hash_returns_the_hash() {
-    let dir = scratch();
-    let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
-        let request = conn.request().await.unwrap();
-        assert_eq!(request["type"], "password-hash");
-        assert!(request.get("protected_key").is_none());
-        conn.send(&json!({"id": request["id"], "ok": {"hash": "ZXhhbXBsZS1oYXNo"}}))
-            .await;
-    });
-    let mut client = connect(&dir).await;
-    let hash = client
-        .password_hash(&password("pw"), PBKDF2, "user@example.com")
-        .await
-        .unwrap();
-    assert_eq!(hash.expose_str(), "ZXhhbXBsZS1oYXNo");
-    agent.await.unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test]
 async fn every_agent_error_code_is_reported_with_its_message() {
     let dir = scratch();
     let codes = [
@@ -307,7 +276,7 @@ async fn every_agent_error_code_is_reported_with_its_message() {
         ("internal", ErrorCode::Internal),
     ];
     let agent = fake(&dir, move |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         for (code, _) in codes {
             let request = conn.request().await.unwrap();
             conn.send(&json!({"id": request["id"], "error": {"code": code, "message": "m"}}))
@@ -317,7 +286,7 @@ async fn every_agent_error_code_is_reported_with_its_message() {
     let mut client = connect(&dir).await;
     for (_, expected) in codes {
         let error = client.status().await.unwrap_err();
-        let RequestError::Agent { code, message } = error else {
+        let RequestError::Agent { code, message, .. } = error else {
             panic!("not an agent error")
         };
         assert_eq!(code, expected);
@@ -337,7 +306,7 @@ async fn a_wrong_id_or_a_malformed_answer_is_a_protocol_error_and_breaks_the_han
     ] {
         let dir = scratch();
         let agent = fake(&dir, move |mut conn| async move {
-            conn.hello(1).await;
+            conn.hello(2).await;
             let _ = conn.request().await;
             conn.send(&answer).await;
             let _ = conn.request().await;
@@ -357,7 +326,7 @@ async fn a_wrong_id_or_a_malformed_answer_is_a_protocol_error_and_breaks_the_han
 async fn a_closed_connection_mid_session_is_closed() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         let _ = conn.request().await;
     });
     let mut client = connect(&dir).await;
@@ -371,7 +340,7 @@ async fn a_closed_connection_mid_session_is_closed() {
 async fn a_request_times_out_after_two_seconds_and_the_handle_is_then_closed() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         let _ = conn.request().await;
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
@@ -387,36 +356,75 @@ async fn a_request_times_out_after_two_seconds_and_the_handle_is_then_closed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unlock_and_password_hash_wait_sixty_seconds() {
-    for hash in [false, true] {
+async fn each_class_of_request_has_its_time_bound() {
+    for (class, limit) in [
+        ("quick", TIMEOUT),
+        ("local", LOCAL_TIMEOUT),
+        ("kdf", KDF_TIMEOUT),
+        ("network", NETWORK_TIMEOUT),
+    ] {
         let dir = scratch();
         let agent = fake(&dir, |mut conn| async move {
-            conn.hello(1).await;
+            conn.hello(2).await;
             let _ = conn.request().await;
             tokio::time::sleep(Duration::from_secs(3600)).await;
         });
         let mut client = connect(&dir).await;
-        let secret = password("pw");
         let started = Instant::now();
-        let error = if hash {
-            client
-                .password_hash(&secret, PBKDF2, "a@b.c")
-                .await
-                .err()
-                .unwrap()
-        } else {
-            client
-                .unlock(&secret, PBKDF2, "a@b.c", "2.a|b|c")
-                .await
-                .unwrap_err()
-        };
+        let error = match class {
+            "quick" => client.account().await.err(),
+            "local" => client.sign_out().await.err(),
+            "kdf" => client.unlock(&password("pw"), None).await.err(),
+            _ => client.sync().await.err(),
+        }
+        .unwrap();
         assert!(matches!(error, RequestError::Timeout), "{error}");
-        assert_eq!(started.elapsed(), KDF_TIMEOUT);
+        assert_eq!(started.elapsed(), limit, "{class}");
         agent.abort();
         fs::remove_dir_all(dir).unwrap();
     }
 }
 
+#[tokio::test]
+async fn a_sign_in_carries_the_fields_and_a_check_carries_no_secret() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(2).await;
+        let check = conn.request().await.unwrap();
+        assert_eq!(check["type"], "sign-in");
+        assert_eq!(check["check"], true);
+        assert!(check.get("password").is_none() && check.get("totp_code").is_none());
+        conn.send(
+            &json!({"id": check["id"], "error": {"code": "usage", "detail":
+            "email_required", "message": "m"}}),
+        )
+        .await;
+        let request = conn.request().await.unwrap();
+        assert_eq!(request["server"], "https://vault.example.test");
+        assert_eq!(request["email"], Value::Null);
+        assert_eq!(request["password"], Base64::encode_string(b"pw"));
+        assert_eq!(request["totp_code"], Base64::encode_string(b"123456"));
+        conn.send(&json!({"id": request["id"], "ok": {"outcome": "two_factor_required"}}))
+            .await;
+    });
+    let mut client = connect(&dir).await;
+    let fields = SignInFields {
+        server: Some("https://vault.example.test".to_owned()),
+        ..SignInFields::default()
+    };
+    let error = client.check_sign_in(&fields).await.unwrap_err();
+    assert!(
+        matches!(&error, RequestError::Agent { detail: Some(detail), .. } if detail == "email_required"),
+        "{error}"
+    );
+    let answer = client
+        .sign_in(&fields, &password("pw"), Some(&password("123456")))
+        .await
+        .unwrap();
+    assert_eq!(answer, SignInOk::TwoFactorRequired);
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
 fn big_group(key: Option<&str>, items: usize, len: usize, tag: &str) -> DecryptGroup {
     DecryptGroup {
         item_key: key.map(str::to_owned),
@@ -437,7 +445,7 @@ fn echo_agent(dir: &Path) -> JoinHandle<Vec<Shape>> {
             reader: BufReader::new(read),
             writer,
         };
-        conn.hello(1).await;
+        conn.hello(2).await;
         let mut shapes = Vec::new();
         while let Some(request) = conn.request().await {
             assert_eq!(request["type"], "decrypt");
@@ -566,7 +574,7 @@ async fn one_cipherstring_that_cannot_fit_is_oversized_and_nothing_is_sent() {
 async fn a_request_level_failure_of_any_chunk_fails_the_whole_call() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         let request = conn.request().await.unwrap();
         let items = request["groups"][0]["items"].as_array().unwrap().len();
         conn.send(&json!({"id": request["id"], "ok": {"groups": [
@@ -597,7 +605,7 @@ async fn a_request_level_failure_of_any_chunk_fails_the_whole_call() {
 async fn an_answer_with_the_wrong_shape_is_a_protocol_error() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
+        conn.hello(2).await;
         let request = conn.request().await.unwrap();
         conn.send(&json!({"id": request["id"], "ok": {"groups": [
             {"results": [{"value": "YQ=="}]}]}}))
@@ -636,7 +644,7 @@ const CIPHER: &str = "2.EBESExQVFhcYGRobHB0eHw==|gBGT7DO0pbcs2JKuccNFYw==|a5b5AK
 async fn encrypt_sends_the_values_as_base64_and_reads_the_answer() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello_with(1, &["encrypt"]).await;
+        conn.hello(2).await;
         let request = conn.request().await.unwrap();
         assert_eq!(request["type"], "encrypt");
         assert_eq!(
@@ -651,7 +659,6 @@ async fn encrypt_sends_the_values_as_base64_and_reads_the_answer() {
             .await;
     });
     let mut agent_handle = connect(&dir).await;
-    assert!(agent_handle.supports_encrypt());
     let group = EncryptGroupRef {
         item_key: None,
         new_item_key: true,
@@ -676,42 +683,10 @@ async fn encrypt_sends_the_values_as_base64_and_reads_the_answer() {
 }
 
 #[tokio::test]
-async fn an_agent_without_the_capability_is_not_sent_the_request() {
-    let dir = scratch();
-    let agent = fake(&dir, |mut conn| async move {
-        conn.hello(1).await;
-        assert!(
-            conn.request().await.is_none(),
-            "nothing was sent; the client hung up"
-        );
-    });
-    let mut handle = connect(&dir).await;
-    assert!(!handle.supports_encrypt());
-    let values: [&[u8]; 1] = [b"a"];
-    let error = handle
-        .encrypt(&[encrypt_group(false, &values, false)])
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            RequestError::Agent {
-                code: ErrorCode::Unsupported,
-                ..
-            }
-        ),
-        "{error}"
-    );
-    drop(handle);
-    agent.await.unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test]
 async fn a_request_level_unsupported_answer_is_an_agent_error() {
     let dir = scratch();
     let agent = fake(&dir, |mut conn| async move {
-        conn.hello_with(1, &["encrypt"]).await;
+        conn.hello(2).await;
         let request = conn.request().await.unwrap();
         conn.send(&json!({"id": request["id"], "error": {
             "code": "unsupported", "message": "this request is not implemented"}}))
@@ -747,7 +722,7 @@ async fn an_answer_of_the_wrong_shape_is_a_protocol_error() {
     ] {
         let dir = scratch();
         let agent = fake(&dir, move |mut conn| async move {
-            conn.hello_with(1, &["encrypt"]).await;
+            conn.hello(2).await;
             let request = conn.request().await.unwrap();
             conn.send(&json!({"id": request["id"], "ok": answer})).await;
         });
@@ -778,7 +753,7 @@ async fn a_batch_over_one_mib_by_request_or_by_answer_writes_nothing() {
     ] {
         let dir = scratch();
         let agent = fake(&dir, |mut conn| async move {
-            conn.hello_with(1, &["encrypt"]).await;
+            conn.hello(2).await;
             assert!(conn.request().await.is_none(), "nothing was written");
         });
         let mut handle = connect(&dir).await;
@@ -804,34 +779,6 @@ fn comparing(value: &'static [u8]) -> EncryptGroupRef<'static> {
 
 /// `same_as` never reaches an agent that would ignore it.
 #[tokio::test]
-async fn an_agent_without_encrypt_compare_is_not_sent_same_as() {
-    let dir = scratch();
-    let agent = fake(&dir, |mut conn| async move {
-        conn.hello_with(1, &["encrypt"]).await;
-        assert!(
-            conn.request().await.is_none(),
-            "nothing was sent; the client hung up"
-        );
-    });
-    let mut handle = connect(&dir).await;
-    assert!(!handle.supports_encrypt_compare());
-    let error = handle.encrypt(&[comparing(b"a")]).await.unwrap_err();
-    assert!(
-        matches!(
-            error,
-            RequestError::Agent {
-                code: ErrorCode::Unsupported,
-                ..
-            }
-        ),
-        "{error}"
-    );
-    drop(handle);
-    agent.await.unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test]
 async fn same_as_is_sent_and_an_answer_without_same_is_a_protocol_error() {
     for (result, good) in [
         (json!({"cipher": CIPHER, "same": true}), true),
@@ -839,7 +786,7 @@ async fn same_as_is_sent_and_an_answer_without_same_is_a_protocol_error() {
     ] {
         let dir = scratch();
         let agent = fake(&dir, |mut conn| async move {
-            conn.hello_with(1, &["encrypt", "encrypt-compare"]).await;
+            conn.hello(2).await;
             let request = conn.request().await.unwrap();
             assert_eq!(request["groups"][0]["items"][0]["same_as"], CIPHER);
             conn.send(&json!({"id": request["id"],
@@ -847,10 +794,40 @@ async fn same_as_is_sent_and_an_answer_without_same_is_a_protocol_error() {
                 .await;
         });
         let mut handle = connect(&dir).await;
-        assert!(handle.supports_encrypt_compare());
         let answer = handle.encrypt(&[comparing(b"a")]).await;
         assert_eq!(answer.is_ok(), good);
         agent.await.unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// P8 of #192: once per command, only for the network class, and the request goes on.
+#[tokio::test(start_paused = true)]
+async fn a_slow_server_is_told_once_and_the_request_still_answers() {
+    let dir = scratch();
+    let agent = fake(&dir, |mut conn| async move {
+        conn.hello(2).await;
+        for delay in [1, 8, 8] {
+            let request = conn.request().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            conn.send(
+                &json!({"id": request["id"], "ok": {"items": 0, "folders": 0,
+                "synced_at": "2026-01-15T10:30:00Z", "skipped": 0, "unreadable": 0}}),
+            )
+            .await;
+        }
+    });
+    let mut client = connect(&dir).await;
+    let told = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&told);
+    client.on_slow(Duration::from_secs(2), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    client.sync().await.unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 0, "answered in time");
+    client.sync().await.unwrap();
+    client.sync().await.unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 1, "once");
+    agent.await.unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

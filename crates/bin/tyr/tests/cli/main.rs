@@ -26,6 +26,7 @@ mod item_list;
 mod item_totp;
 mod item_uri;
 mod leak;
+mod no_agent;
 mod password_generate;
 #[cfg(target_os = "linux")]
 mod picker;

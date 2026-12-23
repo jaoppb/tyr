@@ -35,7 +35,7 @@ impl World {
         home.seed_vector_account(&account);
         home.seed_snapshot(snapshot);
         let world = Self {
-            agent: RealAgent::start(),
+            agent: RealAgent::start(&home),
             home,
             account,
         };
@@ -330,7 +330,7 @@ fn agent_failures_are_exit_11_and_12_and_an_unsafe_socket_warns() {
     assert_error(&out, "agent_unavailable");
 
     let dir = scratch();
-    let agent = fake_agent(&dir, 2);
+    let agent = fake_agent(&dir, 1);
     let out = tyr_stdin(&dir.join("agent.sock"), home.path(), &args, &[], b"");
     assert_eq!(out.status.code(), Some(12));
     assert_error(&out, "agent_version_mismatch");

@@ -1,5 +1,4 @@
-//! `BlockingAgent` as Identity's key-handover port, against a scripted fake agent on a real
-//! socket. Synthetic values only (`TM-LEAK-7`).
+//! `BlockingAgent` against a scripted fake agent on a real socket. Synthetic values only (`TM-LEAK-7`).
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -10,9 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
-use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
-use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
-use tyr_identity_domain::{Email, Kdf, KdfParams, MasterPassword};
+use tyr_agent_client::{BlockingAgent, ConnectError, ErrorCode, RequestError, Unavailable};
 
 fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -65,7 +62,7 @@ fn fake(dir: &std::path::Path, protocol: u32, on_lock: OnLock) -> JoinHandle<()>
 #[test]
 fn lock_succeeds_when_the_agent_confirms() {
     let dir = scratch();
-    let agent = fake(&dir, 1, OnLock::Ok);
+    let agent = fake(&dir, 2, OnLock::Ok);
     let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
     blocking.lock().unwrap();
     agent.join().unwrap();
@@ -73,30 +70,30 @@ fn lock_succeeds_when_the_agent_confirms() {
 }
 
 #[test]
-fn agent_errors_map_to_custody_errors() {
+fn an_agent_error_is_reported_with_its_code() {
     for (code, expected) in [
-        ("wrong_password", CustodyError::WrongPassword),
-        ("unsupported", CustodyError::Unsupported),
-        ("internal", CustodyError::Failed),
-        ("invalid_request", CustodyError::Failed),
-        ("too_large", CustodyError::Failed),
-        ("locked", CustodyError::Failed),
+        ("internal", ErrorCode::Internal),
+        ("state_busy", ErrorCode::StateBusy),
     ] {
         let dir = scratch();
-        let agent = fake(&dir, 1, OnLock::Error(code));
+        let agent = fake(&dir, 2, OnLock::Error(code));
         let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
-        assert_eq!(blocking.lock().unwrap_err(), expected, "{code}");
+        let error = blocking.lock().unwrap_err();
+        assert!(
+            matches!(error, RequestError::Agent { code, .. } if code == expected),
+            "{error}"
+        );
         agent.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 }
 
 #[test]
-fn a_closed_connection_is_unavailable() {
+fn a_closed_connection_is_closed() {
     let dir = scratch();
-    let agent = fake(&dir, 1, OnLock::Close);
+    let agent = fake(&dir, 2, OnLock::Close);
     let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
-    assert_eq!(blocking.lock().unwrap_err(), CustodyError::Unavailable);
+    assert!(matches!(blocking.lock().unwrap_err(), RequestError::Closed));
     agent.join().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
@@ -112,12 +109,12 @@ fn connect_reports_a_missing_agent_and_a_version_mismatch() {
         "{error}"
     );
 
-    let agent = fake(&dir, 2, OnLock::Ok);
+    let agent = fake(&dir, 1, OnLock::Ok);
     let error = BlockingAgent::connect(&dir.join("agent.sock"))
         .err()
         .unwrap();
     assert!(
-        matches!(error, ConnectError::VersionMismatch { agent_protocol: 2 }),
+        matches!(error, ConnectError::VersionMismatch { agent_protocol: 1 }),
         "{error}"
     );
     agent.join().unwrap();
@@ -136,7 +133,7 @@ fn recording(dir: &std::path::Path, answers: Vec<Value>) -> JoinHandle<Vec<Value
         reader.read_line(&mut line).unwrap();
         let hello: Value = serde_json::from_str(&line).unwrap();
         let answer = json!({"id": hello["id"], "ok": {
-            "protocol": 1, "build": "0.0.0", "capabilities": []}});
+            "protocol": 2, "build": "0.0.0", "capabilities": []}});
         writeln!(writer, "{answer}").unwrap();
         let mut seen = Vec::new();
         for mut answer in answers {
@@ -149,61 +146,6 @@ fn recording(dir: &std::path::Path, answers: Vec<Value>) -> JoinHandle<Vec<Value
         }
         seen
     })
-}
-
-#[test]
-fn the_hash_and_the_unlock_carry_the_password_the_kdf_and_the_key() {
-    let dir = scratch();
-    let agent = recording(
-        &dir,
-        vec![
-            json!({"ok": {"hash": "aGFzaA=="}}),
-            json!({"ok": {}}),
-            json!({"error": {"code": "unsupported", "message": "m"}}),
-        ],
-    );
-    let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
-    let password = MasterPassword::new(b"synthetic-password".to_vec());
-    let email = Email::parse("user@example.test").unwrap();
-    let pbkdf2 = KdfParams::Pbkdf2 {
-        iterations: 600_000,
-    };
-    let hash = blocking
-        .password_hash(&password, &email, &Kdf::Known(pbkdf2))
-        .unwrap();
-    assert_eq!(hash.expose_str(), "aGFzaA==");
-    let key = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    let argon = KdfParams::Argon2id {
-        iterations: 3,
-        memory_mib: 64,
-        parallelism: 4,
-    };
-    blocking
-        .unlock(&password, &email, &argon, &key.parse().unwrap())
-        .unwrap();
-    // An unknown KDF goes to the agent as `unknown`, which answers `unsupported`.
-    assert_eq!(
-        blocking
-            .password_hash(&password, &email, &Kdf::Unknown)
-            .unwrap_err(),
-        CustodyError::Unsupported
-    );
-    let seen = agent.join().unwrap();
-    assert_eq!(seen[0]["type"], "password-hash");
-    assert_eq!(seen[0]["password"], "c3ludGhldGljLXBhc3N3b3Jk");
-    assert_eq!(seen[0]["email"], "user@example.test");
-    assert_eq!(
-        seen[0]["kdf"],
-        json!({"kind": "pbkdf2", "params": {"iterations": 600_000}})
-    );
-    assert_eq!(seen[1]["type"], "unlock");
-    assert_eq!(seen[1]["protected_key"], key);
-    assert_eq!(
-        seen[1]["kdf"],
-        json!({"kind": "argon2id", "params": {"iterations": 3, "memory_mib": 64, "parallelism": 4}})
-    );
-    assert_eq!(seen[2]["kdf"], json!({"kind": "unknown", "params": {}}));
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -252,12 +194,8 @@ fn decrypt_sends_the_wire_text_and_maps_the_agents_answers() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A fake that announces `capabilities`, then answers one request with `answer`.
-fn announcing(
-    dir: &std::path::Path,
-    capabilities: Value,
-    answer: Option<Value>,
-) -> JoinHandle<Option<Value>> {
+/// A fake that answers one request with `answer`.
+fn answering(dir: &std::path::Path, answer: Option<Value>) -> JoinHandle<Option<Value>> {
     let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
     thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -267,7 +205,7 @@ fn announcing(
         reader.read_line(&mut line).unwrap();
         let hello: Value = serde_json::from_str(&line).unwrap();
         let hello_answer = json!({"id": hello["id"], "ok": {
-            "protocol": 1, "build": "0.0.0", "capabilities": capabilities}});
+            "protocol": 2, "build": "0.0.0", "capabilities": []}});
         writeln!(writer, "{hello_answer}").unwrap();
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -282,29 +220,10 @@ fn announcing(
 }
 
 #[test]
-fn the_totp_capability_is_reported_and_absent_from_an_older_agent() {
-    for (capabilities, expected) in [
-        (json!([]), false),
-        (json!(["sync"]), false),
-        (json!(["totp"]), true),
-        (json!(["sync", "totp"]), true),
-    ] {
-        let dir = scratch();
-        let agent = announcing(&dir, capabilities.clone(), None);
-        let blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
-        assert_eq!(blocking.supports_totp(), expected, "{capabilities}");
-        drop(blocking);
-        agent.join().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-#[test]
 fn totp_sends_the_secret_and_the_item_key_and_returns_the_answer() {
     let dir = scratch();
-    let agent = announcing(
+    let agent = answering(
         &dir,
-        json!(["totp"]),
         Some(json!({"ok": {"code": "123456", "period": 30, "remaining_secs": 17}})),
     );
     let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
@@ -320,24 +239,21 @@ fn totp_sends_the_secret_and_the_item_key_and_returns_the_answer() {
 
 #[test]
 fn totp_reports_the_agents_refusal_and_a_closed_connection() {
-    use tyr_agent_client::RequestError;
     let dir = scratch();
-    let agent = announcing(
+    let agent = answering(
         &dir,
-        json!([]),
         Some(
             json!({"error": {"code": "unsupported", "message": "this request is not implemented"}}),
         ),
     );
     let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
-    assert!(!blocking.supports_totp());
     let error = blocking.totp(None, "2.s|s|s").err().unwrap();
     assert!(matches!(error, RequestError::Agent { .. }), "{error}");
     agent.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
 
     let dir = scratch();
-    let agent = announcing(&dir, json!(["totp"]), None);
+    let agent = answering(&dir, None);
     let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
     // The fake leaves after the first request without answering it.
     let error = blocking.totp(None, "2.s|s|s").err().unwrap();
@@ -348,14 +264,13 @@ fn totp_reports_the_agents_refusal_and_a_closed_connection() {
 
 #[test]
 fn a_malformed_totp_answer_is_a_protocol_error() {
-    use tyr_agent_client::RequestError;
     for bad in [
         json!({"ok": {"code": "1", "period": 30, "remaining_secs": 0}}),
         json!({"ok": {"code": "1", "period": 30, "remaining_secs": 31}}),
         json!({"ok": {}}),
     ] {
         let dir = scratch();
-        let agent = announcing(&dir, json!(["totp"]), Some(bad));
+        let agent = answering(&dir, Some(bad));
         let mut blocking = BlockingAgent::connect(&dir.join("agent.sock")).unwrap();
         let error = blocking.totp(None, "2.s|s|s").err().unwrap();
         assert!(matches!(error, RequestError::Protocol(_)), "{error}");

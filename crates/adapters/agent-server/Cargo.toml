@@ -12,14 +12,20 @@ workspace = true
 
 [dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
+base64ct.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
+tyr-identity.workspace = true
+tyr-identity-domain.workspace = true
 tyr-ipc.workspace = true
+tyr-key-bridge.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true
+tyr-vault.workspace = true
+tyr-vault-domain.workspace = true
 
 [dev-dependencies]
-base64ct.workspace = true
 serde_json.workspace = true
+tyr-cipherstring.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }

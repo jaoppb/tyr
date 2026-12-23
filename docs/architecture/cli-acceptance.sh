@@ -146,9 +146,8 @@ account_code() {
 login_args="--server $TYR_ACC_SERVER --email $TYR_ACC_EMAIL --password-stdin"
 
 step "1 agent absent"
-expect 0 "$TYR" vault status --json
-jq -e '.agent == "unreachable" and .state == null' "$TMP/out" > /dev/null || fail "status json"
-valid vault_status "$TMP/out"
+expect 11 "$TYR" vault status --json
+[ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
 # The agent is absent, so the server never sees this code: it does not count as used.
 feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
@@ -205,7 +204,8 @@ jq -e --arg s "$TYR_ACC_SERVER" --arg e "$TYR_ACC_EMAIL" \
   '.logged_in == true and .server == $s and .email == $e' "$TMP/out" > /dev/null || fail "auth status"
 valid auth_status "$TMP/out"
 expect 0 "$TYR" vault status --json
-jq -e '.agent == "reachable" and .state == "unlocked"' "$TMP/out" > /dev/null || fail "vault status"
+jq -e '.state == "unlocked" and .background_sync.state == "off" and .notifications == "off" and (has("agent") | not)' \
+  "$TMP/out" > /dev/null || fail "vault status"
 valid vault_status "$TMP/out"
 
 step "3 lock and unlock"

@@ -6,7 +6,7 @@
 
 use std::io::{self, Read, Write};
 
-use tyr_identity::PromptError;
+use crate::PromptError;
 use zeroize::Zeroizing;
 
 use crate::line::Line;

@@ -13,8 +13,7 @@ use tyr_vault_domain::VaultView;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     ITEM_A_ID, OnDecrypt, OnTotp, assert_error, assert_valid, error_of, example,
-    fake_agent_reading, fake_agent_scripted, item, json_of, plain, scratch, stderr_lines,
-    tyr_stdin, vector_snapshot,
+    fake_agent_scripted, item, json_of, plain, scratch, stderr_lines, tyr_stdin, vector_snapshot,
 };
 use crate::item_list::World;
 
@@ -271,56 +270,12 @@ fn the_default_rule_comes_from_the_configuration() {
 }
 
 #[test]
-fn an_agent_without_the_capability_is_exit_12_only_when_a_url_is_used() {
-    for (args, url_used) in [
-        (
-            vec!["item", "get", "https://x.example.test/", "--json"],
-            true,
-        ),
-        (
-            vec!["item", "get", "x", "--uri", "x.example.test", "--json"],
-            true,
-        ),
-        (
-            vec!["item", "list", "--uri", "x.example.test", "--json"],
-            true,
-        ),
-        (vec!["item", "list", "--json"], false),
-    ] {
-        let state = crate::harness::StateHome::new();
-        state.seed_logged_in();
-        state.seed_snapshot(&vector_snapshot(&vectors::pbkdf2()));
-        let dir = scratch();
-        let (handle, seen) = fake_agent_reading(&dir, "unlocked", OnDecrypt::Value);
-        let mut all = vec!["--no-prompt"];
-        all.extend(&args);
-        let out = tyr_stdin(&dir.join("agent.sock"), state.path(), &all, &[], b"");
-        drop(handle);
-        let requests = seen.lock().unwrap().clone();
-        if url_used {
-            assert_error(&out, "agent_version_mismatch");
-            assert_eq!(out.status.code(), Some(12));
-            assert!(!requests.contains(&"decrypt".to_owned()), "{args:?}");
-            assert!(!requests.contains(&"match-uri".to_owned()), "{args:?}");
-        } else {
-            assert_eq!(out.status.code(), Some(0), "{args:?}");
-        }
-    }
-}
-
-#[test]
-fn an_agent_that_announces_the_capability_is_asked_once() {
+fn a_url_is_matched_with_one_request() {
     let state = crate::harness::StateHome::new();
     state.seed_logged_in();
     state.seed_snapshot(&vector_snapshot(&vectors::pbkdf2()));
     let dir = scratch();
-    let (handle, seen) = fake_agent_scripted(
-        &dir,
-        "unlocked",
-        &["totp", "uri-match"],
-        OnDecrypt::Value,
-        OnTotp::Close,
-    );
+    let (handle, seen) = fake_agent_scripted(&dir, "unlocked", OnDecrypt::Value, OnTotp::Close);
     let out = tyr_stdin(
         &dir.join("agent.sock"),
         state.path(),

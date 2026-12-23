@@ -10,9 +10,8 @@ use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, ITEM_A_ID, OnDecrypt, OnTotp, StateHome, assert_error, assert_valid, blob_case,
-    blob_item, fake_agent_scripted, json_of, plain, scratch, stderr_lines, tyr_stdin,
-    vector_snapshot,
+    FOLDER_ID, ITEM_A_ID, assert_error, assert_valid, blob_case, blob_item, json_of, plain,
+    stderr_lines, vector_snapshot,
 };
 use crate::item_list::World;
 
@@ -257,31 +256,4 @@ fn a_blob_that_does_not_open_is_left_out_with_the_count_and_undecryptable_by_id(
             "{line}"
         );
     }
-}
-
-#[test]
-fn an_agent_without_the_capability_is_told_apart_before_any_request() {
-    let account = vectors::pbkdf2();
-    let home = StateHome::new();
-    home.seed_vector_account(&account);
-    home.seed_snapshot(&mixed(&account));
-    let dir = scratch();
-    let (agent, seen) = fake_agent_scripted(
-        &dir,
-        "unlocked",
-        &["totp", "uri-match", "encrypt"],
-        OnDecrypt::Value,
-        OnTotp::Code,
-    );
-    let out = tyr_stdin(
-        &dir.join("agent.sock"),
-        home.path(),
-        &["--no-prompt", "--json", "item", "list"],
-        &[],
-        b"",
-    );
-    assert_eq!(out.status.code(), Some(12), "{:?}", stderr_lines(&out));
-    assert_error(&out, "agent_version_mismatch");
-    agent.join().unwrap();
-    assert_eq!(*seen.lock().unwrap(), ["status"]);
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tyr_identity::{CredentialPrompt, PromptError};
+use tyr_prompt::{CredentialPrompt, PromptError};
 use tyr_prompt::{Pinentry, PinentryOptions};
 
 const SCRIPT: &str = include_str!("fixtures/fake-pinentry.sh");

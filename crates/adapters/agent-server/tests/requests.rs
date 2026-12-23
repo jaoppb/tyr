@@ -1,15 +1,13 @@
-//! `unlock`, `lock`, `password-hash` and `decrypt` over a real socket with the vectors of
+//! `unlock`, `lock` and `decrypt` over a real socket with the vectors of
 //! `bitwarden-contracts/vectors.json`, both accounts at their full KDF parameters, and the
 //! negative cases. Synthetic values only (`TM-LEAK-7`).
 
 mod common;
 
-use common::{
-    Account, Client, decrypt_line, hash_line, kdf_json, result_value, start, unlock_line,
-    unlock_with, unlocked, vectors,
-};
+use common::{Client, decrypt_line, result_value, start, unlock_line, unlocked, vectors};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
+use tyr_identity_domain::KdfParams;
 use tyr_ipc::MAX_LINE_BYTES;
 
 fn code(answer: &Value) -> &str {
@@ -41,31 +39,12 @@ async fn unlock_then_status_is_unlocked_for_both_accounts() {
 }
 
 #[tokio::test]
-async fn the_email_is_trimmed_and_lowercased_by_the_agent() {
-    let account = vectors::argon2id();
-    let running = start().await;
-    let mut client = Client::greeted(&running.sock).await;
-    let messy = json!({"id": 3, "type": "unlock", "password": common::b64(&account.password),
-        "kdf": kdf_json(account.kdf), "email": format!("  {}  ", account.email.to_uppercase()),
-        "protected_key": account.protected_key})
-    .to_string();
-    assert_eq!(client.ask(&messy).await, json!({"id": 3, "ok": {}}));
-    assert_eq!(client.status().await, "unlocked");
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
 async fn a_wrong_password_is_refused_and_changes_nothing() {
     let account = vectors::pbkdf2();
     let running = start().await;
     let mut client = Client::greeted(&running.sock).await;
     let answer = client
-        .ask(&unlock_with(
-            &account,
-            "not the password",
-            &account.protected_key,
-        ))
+        .try_unlock(&running, &account, "not the password")
         .await;
     assert_eq!(code(&answer), "wrong_password");
     assert_eq!(answer["id"], 3);
@@ -74,198 +53,93 @@ async fn a_wrong_password_is_refused_and_changes_nothing() {
     running.finish().await;
 }
 
+/// The protected key and the KDF of the session are what the agent derives with: a key of another
+/// account does not verify, and parameters out of bounds are refused before any derivation.
 #[tokio::test]
-async fn the_protected_key_negatives_map_to_their_codes() {
-    let account = vectors::argon2id();
+async fn the_key_and_the_kdf_of_the_session_are_checked() {
+    let account = vectors::pbkdf2();
     let running = start().await;
     let mut client = Client::greeted(&running.sock).await;
-    for negative in &account.user_negatives {
+    for (kdf, key, expected) in [
+        (
+            common::kdf_params(account.kdf),
+            vectors::argon2id().protected_key,
+            "wrong_password",
+        ),
+        (
+            common::kdf_params(account.kdf),
+            vectors::SHORT_PROTECTED_KEY.to_owned(),
+            "internal",
+        ),
+        (
+            KdfParams::Pbkdf2 { iterations: 4_999 },
+            account.protected_key.clone(),
+            "unsupported",
+        ),
+        (
+            KdfParams::Argon2id {
+                iterations: 3,
+                memory_mib: 2_049,
+                parallelism: 2,
+            },
+            account.protected_key.clone(),
+            "unsupported",
+        ),
+    ] {
+        running.seed(&account, kdf, &key);
+        let stamp = client.stamp().await;
         let answer = client
-            .ask(&unlock_with(
-                &account,
-                &account.password,
-                &negative.cipherstring,
-            ))
+            .ask(&unlock_line(&account.password, stamp.as_deref()))
             .await;
-        let expected = match negative.class.as_str() {
-            "mac_mismatch" => "wrong_password",
-            "unsupported_type" | "unknown_type" => "unsupported",
-            "malformed" => "invalid_request",
-            other => panic!("{other}"),
-        };
-        assert_eq!(code(&answer), expected, "{}", negative.name);
+        assert_eq!(code(&answer), expected, "{kdf:?}");
+        assert!(!running.probe.holds_key());
     }
-    assert_eq!(client.status().await, "locked");
     drop(client);
     running.finish().await;
 }
 
-fn unlock_with_kdf(account: &Account, kdf: &Value) -> String {
-    json!({"id": 4, "type": "unlock", "password": common::b64(&account.password), "kdf": kdf,
-        "email": account.email, "protected_key": account.protected_key})
-    .to_string()
-}
-
+/// `ipc-contract.md` section 6.9: the stamp is checked before the password is tried.
 #[tokio::test]
-async fn every_kdf_parameter_is_refused_one_outside_its_bounds() {
+async fn a_stale_or_missing_stamp_or_no_session_hands_nothing_over() {
     let account = vectors::pbkdf2();
     let running = start().await;
     let mut client = Client::greeted(&running.sock).await;
-    let pbkdf2 = |iterations: u32| json!({"kind": "pbkdf2", "params": {"iterations": iterations}});
-    let argon = |iterations: u32, memory_mib: u32, parallelism: u32| {
-        json!({"kind": "argon2id", "params": {
-            "iterations": iterations, "memory_mib": memory_mib, "parallelism": parallelism}})
-    };
-    let outside = [
-        (pbkdf2(4_999), "PBKDF2 iterations"),
-        (pbkdf2(10_000_001), "PBKDF2 iterations"),
-        (argon(1, 32, 2), "Argon2id iterations"),
-        (argon(21, 32, 2), "Argon2id iterations"),
-        (argon(3, 15, 2), "Argon2id memory (MiB)"),
-        (argon(3, 2_049, 2), "Argon2id memory (MiB)"),
-        (argon(3, 32, 0), "Argon2id parallelism"),
-        (argon(3, 32, 33), "Argon2id parallelism"),
-    ];
-    for (kdf, parameter) in outside {
-        let answer = client.ask(&unlock_with_kdf(&account, &kdf)).await;
-        assert_eq!(code(&answer), "unsupported", "{kdf}");
-        let message = answer["error"]["message"].as_str().unwrap();
-        assert!(message.contains(parameter), "{message}");
-        // The same bounds apply to password-hash.
-        let hash = json!({"id": 5, "type": "password-hash", "password": common::b64("x"),
-            "kdf": kdf, "email": "a@b.c"})
-        .to_string();
-        assert_eq!(code(&client.ask(&hash).await), "unsupported", "{kdf}");
+    let answer = client.ask(&unlock_line(&account.password, None)).await;
+    assert_eq!(code(&answer), "not_logged_in");
+    assert_eq!(answer["error"].get("detail"), None);
+
+    running.seed(
+        &account,
+        common::kdf_params(account.kdf),
+        &account.protected_key,
+    );
+    assert!(client.stamp().await.is_some());
+    for stamp in [None, Some("c3RhbGU")] {
+        let answer = client.ask(&unlock_line("not the password", stamp)).await;
+        assert_eq!(code(&answer), "not_logged_in", "{stamp:?}");
+        assert_eq!(answer["error"]["detail"], "account_changed");
     }
     assert_eq!(client.status().await, "locked");
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn an_out_of_range_kdf_is_reported_before_a_malformed_key() {
-    let account = vectors::pbkdf2();
-    let running = start().await;
-    let mut client = Client::greeted(&running.sock).await;
-    let line = json!({"id": 4, "type": "unlock", "password": common::b64("x"),
-        "kdf": {"kind": "pbkdf2", "params": {"iterations": 4999}},
-        "email": account.email, "protected_key": "garbage"})
-    .to_string();
-    let answer = client.ask(&line).await;
-    assert_eq!(code(&answer), "unsupported");
     drop(client);
     running.finish().await;
 }
 
 #[tokio::test]
 async fn invalid_unlock_requests_are_refused() {
-    let account = vectors::pbkdf2();
     let running = start().await;
     let mut client = Client::greeted(&running.sock).await;
-    let good = |field: &str, value: Value| -> String {
-        let mut line = serde_json::from_str::<Value>(&unlock_line(&account)).unwrap();
-        if value.is_null() {
-            line.as_object_mut().unwrap().remove(field);
-        } else {
-            line[field] = value;
-        }
-        line.to_string()
-    };
-    let cases = [
-        good("password", Value::Null),
-        good("kdf", Value::Null),
-        good("email", Value::Null),
-        good("protected_key", Value::Null),
-        good("password", json!("not base64!")),
-        good("password", json!("YQ")),
-        good("password", json!(7)),
-        good("email", json!(7)),
-        good("kdf", json!({"kind": "pbkdf2"})),
-        good(
-            "kdf",
-            json!({"kind": "pbkdf2", "params": {"iterations": 5_000_000_000_u64}}),
-        ),
-        good(
-            "kdf",
-            json!({"kind": "pbkdf2", "params": {"iterations": 5000.5}}),
-        ),
-        good(
-            "kdf",
-            json!({"kind": "pbkdf2", "params": {"iterations": -5000}}),
-        ),
-        good(
-            "kdf",
-            json!({"kind": "pbkdf2", "params": {"iterations": "5000"}}),
-        ),
-        good(
-            "kdf",
-            json!({"kind": "argon2id", "params": {"iterations": 3}}),
-        ),
-        good("protected_key", json!("not a cipherstring")),
-        good("protected_key", json!(5)),
-    ];
-    for line in cases {
-        let answer = client.ask(&line).await;
+    for line in [
+        r#"{"id":3,"type":"unlock","stamp":"s"}"#,
+        r#"{"id":3,"type":"unlock","password":"not base64!","stamp":"s"}"#,
+        r#"{"id":3,"type":"unlock","password":"YQ","stamp":"s"}"#,
+        r#"{"id":3,"type":"unlock","password":7,"stamp":"s"}"#,
+    ] {
+        let answer = client.ask(line).await;
         assert_eq!(code(&answer), "invalid_request", "{line}");
         assert_eq!(answer["id"], 3, "the id is echoed");
     }
-    assert_eq!(client.status().await, "locked");
     drop(client);
     running.finish().await;
-}
-
-#[tokio::test]
-async fn a_protected_key_that_verifies_but_is_not_64_bytes_is_invalid_and_the_agent_stays_locked() {
-    let account = vectors::pbkdf2();
-    let running = start().await;
-    let mut client = Client::greeted(&running.sock).await;
-    let answer = client
-        .ask(&unlock_with(
-            &account,
-            &account.password,
-            vectors::SHORT_PROTECTED_KEY,
-        ))
-        .await;
-    assert_eq!(code(&answer), "invalid_request");
-    assert_eq!(answer["error"]["message"], "the protected key is invalid");
-    assert_eq!(client.status().await, "locked");
-    assert!(!running.probe.holds_key());
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn an_unknown_kdf_kind_is_unsupported() {
-    let account = vectors::pbkdf2();
-    let running = start().await;
-    let mut client = Client::greeted(&running.sock).await;
-    let answer = client
-        .ask(&unlock_with_kdf(
-            &account,
-            &json!({"kind": "scrypt", "params": {"n": 1}}),
-        ))
-        .await;
-    assert_eq!(code(&answer), "unsupported");
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn password_hash_matches_the_vector_works_locked_and_does_not_unlock() {
-    for account in [vectors::pbkdf2(), vectors::argon2id()] {
-        let running = start().await;
-        let mut client = Client::greeted(&running.sock).await;
-        let answer = client.ask(&hash_line(&account)).await;
-        assert_eq!(
-            answer["ok"]["hash"], account.hash_base64,
-            "{}",
-            account.suffix
-        );
-        assert_eq!(answer["id"], 5);
-        assert_eq!(client.status().await, "locked");
-        drop(client);
-        running.finish().await;
-    }
 }
 
 #[tokio::test]
@@ -393,7 +267,10 @@ async fn decrypt_while_locked_fails_as_a_whole_and_an_empty_batch_is_valid_unloc
     let mut client = Client::greeted(&running.sock).await;
     let locked = client.ask(&decrypt_line(&json!([]))).await;
     assert_eq!(code(&locked), "locked");
-    assert_eq!(client.ask(&unlock_line(&account)).await["ok"], json!({}));
+    let answer = client
+        .try_unlock(&running, &account, &account.password)
+        .await;
+    assert_eq!(answer["ok"], json!({}));
     let empty = client.ask(&decrypt_line(&json!([]))).await;
     assert_eq!(empty["ok"], json!({"groups": []}));
     let bad = client
@@ -434,11 +311,7 @@ async fn re_unlock_replaces_the_key_and_a_failed_one_keeps_it() {
 
     // A failed re-unlock still decrypts the first account's vector.
     let failed = client
-        .ask(&unlock_with(
-            &second,
-            "not the password",
-            &second.protected_key,
-        ))
+        .try_unlock(&running, &second, "not the password")
         .await;
     assert_eq!(code(&failed), "wrong_password");
     let kept = client
@@ -450,7 +323,8 @@ async fn re_unlock_replaces_the_key_and_a_failed_one_keeps_it() {
     );
 
     // A good one replaces it.
-    assert_eq!(client.ask(&unlock_line(&second)).await["ok"], json!({}));
+    let replaced = client.try_unlock(&running, &second, &second.password).await;
+    assert_eq!(replaced["ok"], json!({}));
     let old = client
         .ask(&decrypt_line(&json!([{"items": [first.folder_cipher]}])))
         .await;
@@ -514,10 +388,17 @@ async fn a_second_unlock_waits_its_turn_and_both_succeed() {
     let running = start().await;
     let mut a = Client::greeted(&running.sock).await;
     let mut b = Client::greeted(&running.sock).await;
-    a.send(&unlock_line(&account)).await;
-    b.send(&hash_line(&account)).await;
+    running.seed(
+        &account,
+        common::kdf_params(account.kdf),
+        &account.protected_key,
+    );
+    let stamp = a.stamp().await;
+    let line = unlock_line(&account.password, stamp.as_deref());
+    a.send(&line).await;
+    b.send(&line).await;
     assert_eq!(a.next().await.unwrap()["ok"], json!({}));
-    assert_eq!(b.next().await.unwrap()["ok"]["hash"], account.hash_base64);
+    assert_eq!(b.next().await.unwrap()["ok"], json!({}));
     drop((a, b));
     running.finish().await;
 }

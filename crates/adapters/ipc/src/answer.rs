@@ -1,4 +1,4 @@
-//! Responses of the protocol, version 1 (`ipc-contract.md` sections 4, 6 and 7).
+//! Responses of the protocol, version 2 (`ipc-contract.md` sections 4, 6 and 7).
 
 use std::fmt;
 use std::io::{self, Write};
@@ -27,6 +27,32 @@ pub enum ErrorCode {
     TooLarge,
     /// An unexpected failure in the agent.
     Internal,
+    /// A field the model refuses, or a missing server or email.
+    Usage,
+    /// There is no session, or the account changed.
+    NotLoggedIn,
+    /// A session exists already.
+    AlreadyLoggedIn,
+    /// The server rejected the second-factor code.
+    WrongTotpCode,
+    /// The account needs a second factor other than TOTP.
+    UnsupportedTwoFactor,
+    /// The server requires a newer client.
+    ClientVersionRefused,
+    /// The server rejected the session.
+    SessionExpired,
+    /// The server could not be reached or understood.
+    ServerUnreachable,
+    /// The server is limiting requests.
+    RateLimited,
+    /// The sync failed.
+    SyncFailed,
+    /// Another command holds the state.
+    StateBusy,
+    /// The local state has unsafe ownership or permissions.
+    StateUnsafe,
+    /// The local state cannot be read.
+    StateUnreadable,
 }
 
 /// The `error` object of a response.
@@ -36,6 +62,9 @@ pub struct ErrorBody {
     pub code: ErrorCode,
     /// A human-readable message.
     pub message: String,
+    /// A stable string from a closed list per code (`ipc-contract.md` section 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// The `ok` payload of `hello`.
@@ -62,10 +91,120 @@ pub enum LockState {
 /// The `ok` payload of `status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusOk {
+    /// Whether the profile has a session.
+    pub logged_in: bool,
+    /// The account stamp, `None` with no session.
+    pub stamp: Option<String>,
     /// Whether the agent is locked.
     pub state: LockState,
     /// The idle timeout in seconds.
     pub idle_timeout_secs: u64,
+    /// The `synced_at` of the cache, RFC 3339 UTC.
+    pub last_sync: Option<String>,
+    /// The periodic sync.
+    pub background_sync: BackgroundSync,
+    /// The notification channel.
+    pub notifications: NotificationState,
+}
+
+/// The state of the periodic sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundState {
+    /// The timer runs.
+    On,
+    /// The timer is off, or there is no session.
+    Off,
+    /// The session was rejected.
+    Stopped,
+}
+
+/// The last failed background run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncFailure {
+    /// When it ended, RFC 3339 UTC.
+    pub at: String,
+    /// What a command would have been answered.
+    pub kind: ErrorCode,
+}
+
+/// The periodic sync, as `status` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundSync {
+    /// Whether it runs.
+    pub state: BackgroundState,
+    /// The end of the last successful run.
+    pub last_success: Option<String>,
+    /// The last failed run.
+    pub last_failure: Option<SyncFailure>,
+}
+
+/// The state of the notification channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationState {
+    /// Switched off, or there is no session.
+    Off,
+    /// Being connected.
+    Connecting,
+    /// Connected.
+    Connected,
+    /// The last attempt failed.
+    Unavailable,
+}
+
+/// The `ok` payload of `account`. The server and the email are PRIVATE: `Debug` shows neither.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountOk {
+    /// Whether the profile has a session.
+    pub logged_in: bool,
+    /// The server, kept across a sign-out.
+    pub server: Option<String>,
+    /// The email, kept across a sign-out.
+    pub email: Option<String>,
+    /// The account stamp.
+    pub stamp: Option<String>,
+}
+
+impl fmt::Debug for AccountOk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountOk")
+            .field("logged_in", &self.logged_in)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `ok` payload of `sync`, and the first sync of a `sign-in`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncOk {
+    /// The items the read view holds.
+    pub items: u64,
+    /// The folders.
+    pub folders: u64,
+    /// When the cache was written, RFC 3339 UTC.
+    pub synced_at: String,
+    /// The entries that could not be held.
+    pub skipped: u64,
+    /// The ciphers kept in a format that cannot be read.
+    pub unreadable: u64,
+}
+
+/// The `ok` payload of `sign-in` with a password. A check answers `{}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SignInOk {
+    /// The server wants a TOTP code; nothing was written.
+    TwoFactorRequired,
+    /// Signed in.
+    SignedIn {
+        /// The new account stamp.
+        stamp: String,
+        /// The first sync, or `None` when it failed.
+        sync: Option<SyncOk>,
+        /// Why the first sync failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync_error: Option<ErrorBody>,
+    },
 }
 
 /// One result of a `decrypt` answer.
@@ -240,8 +379,12 @@ pub enum Payload {
     Hello(HelloOk),
     /// The `status` answer.
     Status(StatusOk),
-    /// The `password-hash` answer.
-    PasswordHash(SecretText),
+    /// The `account` answer.
+    Account(AccountOk),
+    /// The `sign-in` answer.
+    SignIn(Box<SignInOk>),
+    /// The `sync` answer.
+    Sync(SyncOk),
     /// The `decrypt` answer.
     Decrypt(DecryptOk),
     /// The `totp` answer.
@@ -260,7 +403,9 @@ impl fmt::Debug for Payload {
             Self::Empty => "Empty",
             Self::Hello(_) => "Hello",
             Self::Status(_) => "Status",
-            Self::PasswordHash(_) => "PasswordHash",
+            Self::Account(_) => "Account",
+            Self::SignIn(_) => "SignIn",
+            Self::Sync(_) => "Sync",
             Self::Decrypt(_) => "Decrypt",
             Self::Totp(_) => "Totp",
             Self::MatchUri(_) => "MatchUri",
@@ -306,6 +451,7 @@ impl Response {
             outcome: Outcome::Error(ErrorBody {
                 code,
                 message: message.to_owned(),
+                detail: None,
             }),
         }
     }
@@ -426,11 +572,9 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
         Payload::Empty => line.write_all(b"{}"),
         Payload::Hello(hello) => json(line, hello),
         Payload::Status(status) => json(line, status),
-        Payload::PasswordHash(hash) => {
-            line.write_all(b"{\"hash\":\"")?;
-            line.write_all(hash.expose_str().as_bytes())?;
-            line.write_all(b"\"}")
-        }
+        Payload::Account(account) => json(line, account),
+        Payload::SignIn(sign_in) => json(line, sign_in),
+        Payload::Sync(sync) => json(line, sync),
         Payload::MatchUri(answer) => json(line, answer),
         Payload::OpenBlob(answer) => write_open_blob_ok(line, answer),
         Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
@@ -543,6 +687,7 @@ pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
     let placeholder = |len: usize| "x".repeat(len);
     let refusal = CipherAnswer::Error(ErrorBody {
         code: ErrorCode::Unsupported,
+        detail: None,
         message: UNSUPPORTED_TOTP_MESSAGE.to_owned(),
     });
     let refusal_len = counted(|counter| write_encrypt_result(counter, &refusal));
@@ -605,8 +750,12 @@ pub enum Expect {
     Hello,
     /// The `status` answer.
     Status,
-    /// The `password-hash` answer.
-    PasswordHash,
+    /// The `account` answer.
+    Account,
+    /// The `sign-in` answer of a sign-in (a check is [`Expect::Empty`]).
+    SignIn,
+    /// The `sync` answer.
+    Sync,
     /// The `decrypt` answer.
     Decrypt,
     /// The `totp` answer.
@@ -632,12 +781,6 @@ struct EmptyOk {}
 #[derive(Deserialize)]
 struct Ok<T> {
     ok: T,
-}
-
-#[derive(Deserialize)]
-struct HashWire<'a> {
-    #[serde(borrow)]
-    hash: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -818,10 +961,9 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             }
             Expect::Hello => Payload::Hello(payload(line)?),
             Expect::Status => Payload::Status(payload(line)?),
-            Expect::PasswordHash => {
-                let wire: HashWire<'_> = payload(line)?;
-                Payload::PasswordHash(SecretText::new(wire.hash.to_owned()))
-            }
+            Expect::Account => Payload::Account(payload(line)?),
+            Expect::SignIn => Payload::SignIn(Box::new(payload(line)?)),
+            Expect::Sync => Payload::Sync(payload(line)?),
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
             Expect::MatchUri => Payload::MatchUri(payload(line)?),
             Expect::OpenBlob => {
@@ -870,7 +1012,7 @@ mod tests {
 
     fn hello() -> HelloOk {
         HelloOk {
-            protocol: 1,
+            protocol: 2,
             build: "0.1.0".into(),
             capabilities: vec![],
         }
@@ -882,7 +1024,7 @@ mod tests {
         let line = encode_response(&response).unwrap();
         assert_eq!(
             text(&line),
-            r#"{"id":1,"ok":{"protocol":1,"build":"0.1.0","capabilities":[]}}"#
+            r#"{"id":1,"ok":{"protocol":2,"build":"0.1.0","capabilities":[]}}"#
         );
         let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Hello).unwrap();
         let Outcome::Ok(Payload::Hello(back)) = decoded.outcome else {
@@ -894,8 +1036,17 @@ mod tests {
     #[test]
     fn status_response_round_trips() {
         let status = StatusOk {
+            logged_in: false,
+            stamp: None,
             state: LockState::Locked,
             idle_timeout_secs: 900,
+            last_sync: None,
+            background_sync: BackgroundSync {
+                state: BackgroundState::Off,
+                last_success: None,
+                last_failure: None,
+            },
+            notifications: NotificationState::Off,
         };
         let line = encode_response(&Response::ok(
             Some(Id::Int(2)),
@@ -904,7 +1055,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             text(&line),
-            r#"{"id":2,"ok":{"state":"locked","idle_timeout_secs":900}}"#
+            concat!(
+                r#"{"id":2,"ok":{"logged_in":false,"stamp":null,"state":"locked","#,
+                r#""idle_timeout_secs":900,"last_sync":null,"#,
+                r#""background_sync":{"state":"off","last_success":null,"last_failure":null},"#,
+                r#""notifications":"off"}}"#
+            )
         );
         let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Status).unwrap();
         let Outcome::Ok(Payload::Status(back)) = decoded.outcome else {
@@ -922,20 +1078,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hash_answer_matches_the_contract_example() {
-        let hash = SecretText::new("ZXhhbXBsZS1oYXNo".into());
-        let line =
-            encode_response(&Response::ok(Some(Id::Int(5)), Payload::PasswordHash(hash))).unwrap();
-        assert_eq!(text(&line), r#"{"id":5,"ok":{"hash":"ZXhhbXBsZS1oYXNo"}}"#);
-        let decoded =
-            decode_response(line.as_bytes().trim_ascii_end(), Expect::PasswordHash).unwrap();
-        let Outcome::Ok(Payload::PasswordHash(back)) = decoded.outcome else {
-            panic!("not a hash")
-        };
-        assert_eq!(back.expose_str(), "ZXhhbXBsZS1oYXNo");
-    }
-
-    #[test]
     fn the_decrypt_answer_matches_the_contract_example() {
         let answer = DecryptOk {
             groups: vec![GroupAnswer {
@@ -943,6 +1085,7 @@ mod tests {
                     ItemAnswer::Value(SecretBytes::new(b"example".to_vec())),
                     ItemAnswer::Error(ErrorBody {
                         code: ErrorCode::InvalidRequest,
+                        detail: None,
                         message: "malformed cipherstring".into(),
                     }),
                 ],
@@ -1058,7 +1201,7 @@ mod tests {
                 Expect::Empty,
             ),
             (br#"{"id":1,"ok":{"protocol":"x"}}"#, Expect::Hello),
-            (br#"{"id":1,"ok":{}}"#, Expect::PasswordHash),
+            (br#"{"id":1,"ok":{}}"#, Expect::Sync),
             (
                 br#"{"id":1,"ok":{"groups":[{"results":[{"value":"!!"}]}]}}"#,
                 Expect::Decrypt,
@@ -1138,6 +1281,7 @@ mod tests {
             BlobAnswer::Content(Box::new(content(b"n".to_vec()))),
             BlobAnswer::Error(ErrorBody {
                 code: ErrorCode::Unsupported,
+                detail: None,
                 message: "unsupported blob".into(),
             }),
         ]);
@@ -1169,5 +1313,58 @@ mod tests {
         ] {
             assert!(decode_response(bad, Expect::OpenBlob).is_err());
         }
+    }
+
+    fn round_trip(payload: Payload, expect: Expect) -> (String, Payload) {
+        let line = encode_response(&Response::ok(Some(Id::Int(1)), payload)).unwrap();
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), expect).unwrap();
+        let Outcome::Ok(back) = decoded.outcome else {
+            panic!("an error")
+        };
+        (text(&line).to_owned(), back)
+    }
+
+    #[test]
+    fn the_account_requests_answers_round_trip() {
+        let account = AccountOk {
+            logged_in: true,
+            server: Some("https://vault.example.test".to_owned()),
+            email: Some("user@example.test".to_owned()),
+            stamp: Some("c3RhbXA".to_owned()),
+        };
+        let (_, back) = round_trip(Payload::Account(account.clone()), Expect::Account);
+        assert!(matches!(back, Payload::Account(a) if a == account));
+        assert!(!format!("{account:?}").contains("example"));
+
+        let sync = SyncOk {
+            items: 3,
+            folders: 1,
+            synced_at: "2026-01-15T10:30:00Z".to_owned(),
+            skipped: 0,
+            unreadable: 0,
+        };
+        let (_, back) = round_trip(Payload::Sync(sync.clone()), Expect::Sync);
+        assert!(matches!(back, Payload::Sync(s) if s == sync));
+
+        let (line, back) = round_trip(
+            Payload::SignIn(Box::new(SignInOk::TwoFactorRequired)),
+            Expect::SignIn,
+        );
+        assert!(line.contains(r#""outcome":"two_factor_required""#));
+        assert!(matches!(back, Payload::SignIn(s) if *s == SignInOk::TwoFactorRequired));
+
+        let failed = SignInOk::SignedIn {
+            stamp: "c3RhbXA".to_owned(),
+            sync: None,
+            sync_error: Some(ErrorBody {
+                code: ErrorCode::ServerUnreachable,
+                message: "m".to_owned(),
+                detail: Some("network".to_owned()),
+            }),
+        };
+        let (line, back) = round_trip(Payload::SignIn(Box::new(failed.clone())), Expect::SignIn);
+        assert!(line.contains(r#""sync":null"#));
+        assert!(line.contains(r#""detail":"network""#));
+        assert!(matches!(back, Payload::SignIn(s) if *s == failed));
     }
 }

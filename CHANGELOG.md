@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the agent now signs in, syncs and keeps the session. `tyr auth login`, `tyr auth
+  logout`, `tyr auth status`, `tyr vault sync`, `tyr vault unlock`, `tyr vault lock` and `tyr
+  vault status` need a running `tyr-agent`: without one they end with exit 11. Before, `auth
+  logout`, `auth status`, `vault sync` and `vault status` worked with no agent.
+- **Breaking:** the protocol between `tyr` and `tyr-agent` is now version 2. Upgrade both
+  together and restart the agent; a `tyr` and an agent of different versions end with exit 12.
+- **Breaking:** the `vault_status` document has no `agent` field, and gains `background_sync` and
+  `notifications`. `tyr vault status` with no agent is exit 11, and with an agent of another
+  version exit 12, where it printed `unreachable` and `incompatible` with exit 0.
+- `tyr auth login` runs one KDF, or two when a second factor is wanted. The `--ca-file` is read by
+  the agent.
+- A logout waits up to 45 seconds for a sync or a change that is running, and may end with exit 18
+  (`state_busy`). Two `tyr vault sync` at once share one run.
+- The message of exit 18 is now `the agent is busy with another sync or change of this vault. Run
+  the command again.`
+
+### Added
+
+- `waiting for the server...` on stderr when a sign-in or a sync is unanswered after 5 seconds, on
+  a terminal and without `--json` only.
+
 ## [0.3.0] - 2026-12-22
 
 ### Security status

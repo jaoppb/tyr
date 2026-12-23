@@ -21,11 +21,20 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tyr-agent-server.workspace = true
+tyr-api.workspace = true
+tyr-cipher-json.workspace = true
+tyr-cipherstring.workspace = true
 tyr-hardening.workspace = true
+tyr-identity.workspace = true
+tyr-identity-domain.workspace = true
 tyr-ipc.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true
+tyr-key-bridge.workspace = true
 tyr-random.workspace = true
+tyr-store.workspace = true
+tyr-vault.workspace = true
+tyr-vault-domain.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

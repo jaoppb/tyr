@@ -1,6 +1,6 @@
 //! The global flags: `--json`, `--no-prompt`, `--help`, `--version` and the colour rule.
 
-use crate::harness::{error_of, no_socket, stderr_lines, tyr, tyr_env};
+use crate::harness::{assert_error, error_of, no_socket, stderr_lines, tyr, tyr_env};
 
 #[test]
 fn help_and_version_are_exit_0_on_stdout_with_and_without_json() {
@@ -26,9 +26,10 @@ fn global_flags_are_accepted_before_and_after_the_subcommand() {
         ["--json", "--no-prompt", "vault", "status"],
         ["vault", "status", "--json", "--no-prompt"],
     ] {
+        // With no agent the command runs and fails as `agent_unavailable`, not as a usage error.
         let out = tyr(no_socket(), &args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok());
+        assert_eq!(out.status.code(), Some(11), "{args:?}");
+        assert_error(&out, "agent_unavailable");
     }
 }
 

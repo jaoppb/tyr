@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     OnUnlock, RealAgent, StateHome, assert_error, assert_valid, error_of, example, fake_agent,
-    fake_agent_unlocking, json_of, no_socket, scratch, tyr_stdin,
+    fake_agent_unlocking, json_of, scratch, tyr_stdin,
 };
 
 struct World {
@@ -24,7 +24,7 @@ impl World {
         let home = StateHome::new();
         home.seed_vector_account(&account);
         Self {
-            agent: RealAgent::start(),
+            agent: RealAgent::start(&home),
             home,
             account,
         }
@@ -112,42 +112,41 @@ fn an_empty_first_line_is_sent_and_is_a_wrong_password() {
 }
 
 #[test]
-fn not_logged_in_is_exit_3_before_the_agent() {
+fn not_logged_in_is_exit_3_before_any_password_is_read() {
     let home = StateHome::new();
-    let out = tyr_stdin(
-        no_socket(),
-        home.path(),
-        &["vault", "unlock", "--password-stdin", "--json"],
-        &[],
-        b"x\n",
-    );
+    let agent = RealAgent::start(&home);
+    let unlock = || {
+        tyr_stdin(
+            &agent.sock(),
+            home.path(),
+            &["vault", "unlock", "--password-stdin", "--json"],
+            &[],
+            b"",
+        )
+    };
+    let out = unlock();
     assert_eq!(out.status.code(), Some(3));
     assert_error(&out, "not_logged_in");
 
     // An account without a session is not logged in either.
     home.seed_account();
-    let out = tyr_stdin(
-        no_socket(),
-        home.path(),
-        &["vault", "unlock", "--password-stdin", "--json"],
-        &[],
-        b"x\n",
-    );
+    let out = unlock();
     assert_eq!(out.status.code(), Some(3));
     assert_error(&out, "not_logged_in");
 }
 
 #[test]
-fn a_session_without_an_account_is_unreadable_before_the_agent() {
+fn a_session_without_an_account_is_unreadable_before_any_password_is_read() {
     let home = StateHome::new();
     home.seed_logged_in();
     fs::remove_file(home.state_dir().join("account.json")).unwrap();
+    let agent = RealAgent::start(&home);
     let out = tyr_stdin(
-        no_socket(),
+        &agent.sock(),
         home.path(),
         &["vault", "unlock", "--password-stdin", "--json"],
         &[],
-        b"x\n",
+        b"",
     );
     assert_eq!(out.status.code(), Some(22));
     assert_error(&out, "state_unreadable");
@@ -163,7 +162,7 @@ fn no_agent_is_exit_11_and_another_protocol_is_exit_12() {
     assert_eq!(out.status.code(), Some(11));
     assert_error(&out, "agent_unavailable");
 
-    let agent = fake_agent(&dir, 2);
+    let agent = fake_agent(&dir, 1);
     let out = tyr_stdin(&dir.join("agent.sock"), home.path(), &args, &[], b"x\n");
     assert_eq!(out.status.code(), Some(12));
     assert_error(&out, "agent_version_mismatch");
@@ -245,7 +244,7 @@ fn the_agents_errors_are_mapped() {
         (OnUnlock::Error("unsupported"), 1, "unsupported"),
         (OnUnlock::Error("invalid_request"), 1, "internal"),
         (OnUnlock::Error("internal"), 1, "internal"),
-        (OnUnlock::Error("locked"), 1, "internal"),
+        (OnUnlock::Error("locked"), 4, "vault_locked"),
         (OnUnlock::Close, 11, "agent_unavailable"),
     ];
     for (on_unlock, exit, code) in cases {
@@ -277,14 +276,16 @@ fn an_unsafe_state_directory_and_a_corrupt_session_are_exit_22() {
     )
     .unwrap();
     let args = ["vault", "unlock", "--password-stdin", "--json"];
-    let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"x\n");
+    let agent = RealAgent::start(&home);
+    let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"x\n");
     assert_eq!(out.status.code(), Some(22));
     assert_error(&out, "state_unreadable");
 
     let home = StateHome::new();
     home.seed_logged_in();
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
-    let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"x\n");
+    let agent = RealAgent::start(&home);
+    let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"x\n");
     assert_eq!(out.status.code(), Some(22));
     assert_error(&out, "state_unsafe");
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o700)).unwrap();

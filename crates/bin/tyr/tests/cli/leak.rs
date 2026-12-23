@@ -73,8 +73,13 @@ fn an_agent_message_is_replaced_by_the_fixed_text() {
         let body = ErrorBody {
             code,
             message: SENTINEL.into(),
+            detail: None,
         };
-        let error = tyr_cli::error::from_agent_code(body.code);
+        let error = tyr_cli::error::from_agent_error(
+            tyr_cli::error::Answering::Request,
+            body.code,
+            body.detail.as_deref(),
+        );
         assert!(!error.message().contains(SENTINEL));
         assert!(!error.human_line().contains(SENTINEL));
     }
@@ -169,7 +174,7 @@ fn a_seeded_refresh_token_never_reaches_any_output() {
             let home = StateHome::new();
             home.seed_logged_in();
             let dir = scratch();
-            let agent = lock.map(|lock| fake_agent_locking(&dir, 1, lock));
+            let agent = lock.map(|lock| fake_agent_locking(&dir, 2, lock));
             let out = tyr_state_env(
                 &dir.join("agent.sock"),
                 home.path(),

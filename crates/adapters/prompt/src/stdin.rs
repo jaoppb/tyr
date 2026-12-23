@@ -3,8 +3,8 @@
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 
-use tyr_identity::{CredentialPrompt, PromptError};
-use tyr_identity_domain::{MasterPassword, TotpCode};
+use crate::{Code, Password};
+use crate::{CredentialPrompt, PromptError};
 use tyr_vault::{ItemSecretError, ItemSecretInput};
 use tyr_vault_domain::Plaintext;
 use zeroize::Zeroizing;
@@ -136,11 +136,11 @@ impl<R: Read> CredentialPrompt for Stdin<R> {
         Err(PromptError::Unavailable)
     }
 
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+    fn master_password(&mut self) -> Result<Password, PromptError> {
         self.line().map(Line::into_password)
     }
 
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+    fn totp_code(&mut self) -> Result<Code, PromptError> {
         self.line()?.into_code()
     }
 }
@@ -154,11 +154,11 @@ impl CredentialPrompt for NoPrompt {
         Err(PromptError::Unavailable)
     }
 
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+    fn master_password(&mut self) -> Result<Password, PromptError> {
         Err(PromptError::Unavailable)
     }
 
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+    fn totp_code(&mut self) -> Result<Code, PromptError> {
         Err(PromptError::Unavailable)
     }
 }

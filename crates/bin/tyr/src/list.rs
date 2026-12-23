@@ -10,7 +10,7 @@ use std::io::Write;
 use tyr_agent_client::BlockingAgent;
 use tyr_store::StateDir;
 use tyr_vault::{DefaultMatch, ItemFilter, list_folders, list_items};
-use tyr_vault_domain::{Content, VaultView};
+use tyr_vault_domain::VaultView;
 
 use crate::error::{CliError, from_list_error, from_state_error};
 use crate::globals::Globals;
@@ -26,24 +26,6 @@ pub struct Read {
     pub snapshot: VaultView,
     /// The agent, connected and holding the key.
     pub agent: BlockingAgent,
-}
-
-/// A vault with blob items needs an agent that opens them: one built before answers `open-blob`
-/// as an unknown request, so this is checked before anything is sent.
-///
-/// # Errors
-///
-/// `agent_version_mismatch` (12).
-pub fn require_blob_support(view: &VaultView, agent: &BlockingAgent) -> Result<(), CliError> {
-    let blobs = view
-        .items
-        .iter()
-        .chain(&view.trashed)
-        .any(|item| matches!(item.content, Content::Blob(_)));
-    if blobs && !agent.supports_blob() {
-        return Err(CliError::agent_version_mismatch());
-    }
-    Ok(())
 }
 
 /// The shared preparation of the read commands.
@@ -114,10 +96,6 @@ pub fn item_list(
         snapshot,
         mut agent,
     } = prepare_read(globals, stderr)?;
-    if options.uri.is_some() && !agent.supports_uri_match() {
-        return Err(CliError::agent_version_mismatch());
-    }
-    require_blob_support(&snapshot, &agent)?;
     let filter = ItemFilter {
         name: options.name,
         folder: options.folder,

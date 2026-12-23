@@ -103,18 +103,11 @@
       },
       "additionalProperties": false
     },
-    "vault_status": {
-      "description": "tyr vault status. From v0.4.0 the document is vault_status_v0_4: the agent field is gone (cli-surface.md section 7), because the command is exit 11 or 12 without a usable agent. The shape of v0.3.0 is accepted until #194 changes the code and removes that branch.",
-      "oneOf": [
-        { "$ref": "#/$defs/vault_status_v0_4" },
-        { "$ref": "#/$defs/vault_status_v0_3" }
-      ]
-    },
     "sync_failure_kind": {
       "description": "The kind of a failed background sync: the code the same failure gives tyr vault sync.",
       "enum": ["server_unreachable", "rate_limited", "sync_failed", "session_expired", "state_unsafe", "state_unreadable", "internal"]
     },
-    "vault_status_v0_4": {
+    "vault_status": {
       "description": "tyr vault status from v0.4.0, for the selected profile. last_sync is null when the cache was never synced. background_sync.state is on, off (the timer is switched off, or nobody is logged in) or stopped (the session was rejected, until the next login); last_success and last_failure are null when there was none since the agent started or since the last login. notifications is off (switched off, or nobody is logged in), connecting, connected or unavailable.",
       "type": "object",
       "required": ["state", "idle_timeout_secs", "last_sync", "background_sync", "notifications"],
@@ -148,28 +141,6 @@
         "notifications": { "enum": ["off", "connecting", "connected", "unavailable"] }
       },
       "additionalProperties": false
-    },
-    "vault_status_v0_3": {
-      "description": "tyr vault status until v0.3.0. state and idle_timeout_secs are null unless the agent is reachable; last_sync is null when the cache was never synced. Removed by #194.",
-      "type": "object",
-      "required": ["agent", "state", "idle_timeout_secs", "last_sync"],
-      "properties": {
-        "agent": { "enum": ["reachable", "unreachable", "incompatible"] },
-        "state": { "oneOf": [{ "$ref": "#/$defs/lock_state" }, { "type": "null" }] },
-        "idle_timeout_secs": { "type": ["integer", "null"], "minimum": 1 },
-        "last_sync": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] }
-      },
-      "additionalProperties": false,
-      "if": { "properties": { "agent": { "const": "reachable" } } },
-      "then": {
-        "properties": {
-          "state": { "$ref": "#/$defs/lock_state" },
-          "idle_timeout_secs": { "type": "integer" }
-        }
-      },
-      "else": {
-        "properties": { "state": { "type": "null" }, "idle_timeout_secs": { "type": "null" } }
-      }
     },
     "profile_name": {
       "description": "A profile name (cli-surface.md section 14, #66).",

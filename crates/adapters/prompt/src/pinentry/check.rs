@@ -5,8 +5,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::PromptError;
 use rustix::fs::{FileType, RawMode};
-use tyr_identity::PromptError;
 
 /// What the file system says an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

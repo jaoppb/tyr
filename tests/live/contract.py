@@ -201,7 +201,7 @@ def step_status(session, account):
     expect("status", run, 0)
     valid(session, "status", "vault_status", run.out)
     status = json.loads(run.out)
-    if status["agent"] != "reachable" or status["state"] != "unlocked":
+    if status["state"] != "unlocked":
         raise StepFailed("status", "vault status does not show an unlocked vault")
 
 

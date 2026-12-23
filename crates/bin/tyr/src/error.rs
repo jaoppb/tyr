@@ -15,13 +15,11 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_agent_client::{ConnectError, RequestError};
-use tyr_identity::{
-    CustodyError, LockError, PromptError, RefreshError, ServerError, SignInError, SignOutError,
-    StateError, UnlockError,
-};
+use tyr_identity::{LockError, RefreshError, ServerError, StateError};
+use tyr_prompt::PromptError;
 use tyr_vault::{
     CreateError, EditError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError,
-    LoadError, SelectError, SelectedWriteError, StoreError, SyncError, TotpError, WriteRefusal,
+    LoadError, SelectError, SelectedWriteError, StoreError, TotpError, WriteRefusal,
 };
 
 use crate::style::{ERROR, paint};
@@ -366,7 +364,7 @@ fixed! {
     /// The pinentry program could not be used.
     pinentry_failed => PinentryFailed, "the pinentry program could not be used. Check it: tyr config get pinentry.program";
     /// Another command holds the state lock past the bound; nothing changed.
-    state_busy => StateBusy, "another tyr command is changing the state. Run the command again.";
+    state_busy => StateBusy, "the agent is busy with another sync or change of this vault. Run the command again.";
     /// The ID is not in the cache: the item may be new on the server.
     no_match_unsynced => NoMatch, "no item matches. Run: tyr item list. If the item is new, run: tyr vault sync";
     /// A write on an organization item.
@@ -566,13 +564,37 @@ pub fn from_connect_error(error: &ConnectError) -> CliError {
     }
 }
 
+/// Which request an answer is for, where one code of the agent means two things
+/// (`ipc-contract.md` section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answering {
+    /// Any request without a case of its own.
+    Request,
+    /// `sign-in`, its check included.
+    SignIn,
+    /// `unlock`.
+    Unlock,
+    /// `sync`.
+    Sync,
+    /// The first sync of a `sign-in`: the login is kept.
+    FirstSync,
+}
+
 /// Map a failed request on a connected agent to an error. The cause and the agent's message are
 /// never forwarded (`TM-LEAK-3`).
 #[must_use]
 pub fn from_request_error(error: &RequestError) -> CliError {
+    from_request_in(Answering::Request, error)
+}
+
+/// [`from_request_error`] for the answer of `answering`.
+#[must_use]
+pub fn from_request_in(answering: Answering, error: &RequestError) -> CliError {
     match error {
         RequestError::Timeout | RequestError::Closed => CliError::agent_unavailable(),
-        RequestError::Agent { code, .. } => from_agent_code(*code),
+        RequestError::Agent { code, detail, .. } => {
+            from_agent_error(answering, *code, detail.as_deref())
+        }
         RequestError::Protocol(_) | RequestError::Oversized => CliError::internal(),
     }
 }
@@ -715,41 +737,6 @@ pub fn from_state_error(error: StateError) -> CliError {
     }
 }
 
-/// Map a failure of the key handover to an error.
-#[must_use]
-pub fn from_custody_error(error: CustodyError) -> CliError {
-    match error {
-        CustodyError::Unavailable => CliError::agent_unavailable(),
-        CustodyError::WrongPassword => CliError::wrong_password(),
-        CustodyError::Unsupported => CliError::unsupported(),
-        CustodyError::Failed => CliError::internal(),
-    }
-}
-
-/// Map a failed sign-out to an error.
-#[must_use]
-pub fn from_sign_out_error(error: SignOutError) -> CliError {
-    match error {
-        SignOutError::NotSignedIn => CliError::not_logged_in(),
-        SignOutError::State(error) => from_state_error(error),
-        SignOutError::StateBusy => CliError::state_busy(),
-        SignOutError::Custody(error) => from_custody_error(error),
-    }
-}
-
-/// Map a failed unlock to an error.
-#[must_use]
-pub fn from_unlock_error(error: UnlockError) -> CliError {
-    match error {
-        UnlockError::NotSignedIn => CliError::not_logged_in(),
-        UnlockError::State(error) => from_state_error(error),
-        UnlockError::StateBusy => CliError::state_busy(),
-        UnlockError::AccountChanged => CliError::account_changed(),
-        UnlockError::Prompt(error) => from_prompt_error(error),
-        UnlockError::Custody(error) => from_custody_error(error),
-    }
-}
-
 /// Map a failure to ask for a value to an error. What was typed is never forwarded.
 #[must_use]
 pub fn from_prompt_error(error: PromptError) -> CliError {
@@ -773,25 +760,6 @@ pub fn from_server_error(error: ServerError) -> CliError {
         ServerError::ClientVersionRefused => CliError::client_version_refused(),
         // A `400` is read by the use case; one that reaches here has no known meaning.
         ServerError::Rejected | ServerError::NotUnderstood => CliError::answer_not_understood(),
-    }
-}
-
-/// Map a failed sign-in to an error.
-#[must_use]
-pub fn from_sign_in_error(error: SignInError) -> CliError {
-    match error {
-        SignInError::AlreadySignedIn => CliError::already_logged_in(),
-        SignInError::ServerRequired => CliError::server_required(),
-        SignInError::InvalidEmail => CliError::email_invalid(),
-        SignInError::State(error) => from_state_error(error),
-        SignInError::StateBusy => CliError::state_busy(),
-        SignInError::Prompt(error) => from_prompt_error(error),
-        SignInError::Server(error) => from_server_error(error),
-        SignInError::WrongPassword => CliError::wrong_password(),
-        SignInError::WrongTotpCode => CliError::wrong_totp_code(),
-        SignInError::UnsupportedSecondFactor => CliError::unsupported_two_factor(),
-        SignInError::KeyRejected => CliError::internal(),
-        SignInError::Custody(error) => from_custody_error(error),
     }
 }
 
@@ -879,32 +847,6 @@ pub fn from_totp_error(error: TotpError) -> CliError {
     }
 }
 
-/// Map a failed `vault sync` to an error. The server's text is never forwarded.
-#[must_use]
-pub fn from_sync_error(error: SyncError) -> CliError {
-    match error {
-        SyncError::NotSignedIn => CliError::not_logged_in(),
-        SyncError::SessionExpired => CliError::session_expired(),
-        SyncError::RateLimited => CliError::sync_rate_limited(),
-        SyncError::Unreachable => CliError::server_unreachable(),
-        SyncError::Certificate => CliError::certificate_rejected(),
-        SyncError::Failed => CliError::sync_failed(),
-        SyncError::State(error) => from_store_error(error),
-    }
-}
-
-/// Map a failed first sync of `auth login`: every exit-7 case says the login was kept and names
-/// `tyr vault sync` as the next step; the others are as for `vault sync`.
-#[must_use]
-pub fn from_first_sync_error(error: SyncError) -> CliError {
-    match error {
-        SyncError::RateLimited => CliError::first_sync_rate_limited(),
-        SyncError::Unreachable | SyncError::Certificate => CliError::first_sync_unreachable(),
-        SyncError::Failed => CliError::first_sync_failed(),
-        other => from_sync_error(other),
-    }
-}
-
 /// Map a failed token refresh to an error.
 #[must_use]
 pub fn from_refresh_error(error: RefreshError) -> CliError {
@@ -916,17 +858,65 @@ pub fn from_refresh_error(error: RefreshError) -> CliError {
     }
 }
 
-/// Map an error code answered by the agent to an error. The agent's own message is never
-/// forwarded (`TM-LEAK-3`).
+/// Map an error code and detail answered by the agent to an error: the identity, but for the rows
+/// of `ipc-contract.md` section 7. The agent's own message is never forwarded (`TM-LEAK-3`).
 #[must_use]
-pub fn from_agent_code(code: tyr_ipc::ErrorCode) -> CliError {
+pub fn from_agent_error(
+    answering: Answering,
+    code: tyr_ipc::ErrorCode,
+    detail: Option<&str>,
+) -> CliError {
+    use tyr_ipc::ErrorCode as Code;
     match code {
-        tyr_ipc::ErrorCode::Locked => CliError::vault_locked(),
-        tyr_ipc::ErrorCode::WrongPassword => CliError::wrong_password(),
-        tyr_ipc::ErrorCode::Unsupported => CliError::unsupported(),
-        tyr_ipc::ErrorCode::InvalidRequest
-        | tyr_ipc::ErrorCode::TooLarge
-        | tyr_ipc::ErrorCode::Internal => CliError::internal(),
+        Code::Locked => CliError::vault_locked(),
+        Code::WrongPassword => CliError::wrong_password(),
+        // A key derivation the agent does not support, or a request it does not implement.
+        Code::Unsupported => match answering {
+            Answering::SignIn | Answering::Unlock => CliError::unsupported(),
+            Answering::Request | Answering::Sync | Answering::FirstSync => {
+                CliError::agent_version_mismatch()
+            }
+        },
+        Code::InvalidRequest | Code::TooLarge | Code::Internal => CliError::internal(),
+        Code::Usage => usage_of(detail),
+        Code::NotLoggedIn if detail == Some("account_changed") => CliError::account_changed(),
+        Code::NotLoggedIn => CliError::not_logged_in(),
+        Code::AlreadyLoggedIn => CliError::already_logged_in(),
+        Code::WrongTotpCode => CliError::wrong_totp_code(),
+        Code::UnsupportedTwoFactor => CliError::unsupported_two_factor(),
+        Code::ClientVersionRefused => CliError::client_version_refused(),
+        Code::SessionExpired => CliError::session_expired(),
+        Code::ServerUnreachable => unreachable_of(answering, detail),
+        Code::RateLimited => match answering {
+            Answering::FirstSync => CliError::first_sync_rate_limited(),
+            Answering::Sync => CliError::sync_rate_limited(),
+            Answering::Request | Answering::SignIn | Answering::Unlock => CliError::rate_limited(),
+        },
+        Code::SyncFailed if answering == Answering::FirstSync => CliError::first_sync_failed(),
+        Code::SyncFailed => CliError::sync_failed(),
+        Code::StateBusy => CliError::state_busy(),
+        Code::StateUnsafe => CliError::state_unsafe(),
+        Code::StateUnreadable => CliError::state_unreadable(),
+    }
+}
+
+fn usage_of(detail: Option<&str>) -> CliError {
+    match detail {
+        Some("server_required") => CliError::server_required(),
+        Some("server_invalid") => CliError::server_url_invalid(),
+        Some("email_required" | "email_invalid") => CliError::email_invalid(),
+        Some("ca_file_invalid") => CliError::ca_file_invalid(),
+        _ => CliError::usage_default(),
+    }
+}
+
+fn unreachable_of(answering: Answering, detail: Option<&str>) -> CliError {
+    match (answering, detail) {
+        (Answering::FirstSync, _) => CliError::first_sync_unreachable(),
+        (_, Some("certificate")) => CliError::certificate_rejected(),
+        (Answering::SignIn, Some("not_understood")) => CliError::answer_not_understood(),
+        (Answering::SignIn, _) => CliError::login_unreachable(),
+        _ => CliError::server_unreachable(),
     }
 }
 

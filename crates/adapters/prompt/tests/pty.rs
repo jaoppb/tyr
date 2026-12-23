@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, SpecialCodeIndex, Termios, tcgetattr};
-use tyr_identity::{CredentialPrompt, PromptError};
+use tyr_prompt::{CredentialPrompt, PromptError};
 use tyr_prompt::{MAX_LINE, Terminal};
 use tyr_vault::{ItemSecretError, ItemSecretInput};
 

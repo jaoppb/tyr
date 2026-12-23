@@ -128,7 +128,7 @@ impl World {
             })
             .unwrap();
         let world = Self {
-            agent: RealAgent::start(),
+            agent: RealAgent::start(&home),
             home,
             mock,
             account,

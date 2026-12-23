@@ -1,10 +1,14 @@
-//! Serves the agent socket and drives Keyring use cases.
+//! Serves the agent socket and drives the use cases of Identity, Vault and Keyring through the
+//! ports it is given (`crate-layout.md` section 4). It links no adapter that does I/O.
 //!
 //! Socket rules: `TM-SOCK-1` to `TM-SOCK-6` in `docs/architecture/threat-model.md`. Protocol:
 //! `docs/architecture/ipc-contract.md`.
 
+mod backend;
 mod connection;
+mod profile;
 mod state;
+mod usecases;
 
 use std::fs::{self, DirBuilder};
 use std::future::Future;
@@ -17,10 +21,12 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::net::{UnixListener, UnixStream};
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
+use tyr_key_bridge::KeySlot;
 use tyr_keyring::Keyring;
 
 use crate::state::{Shared, spawn_watcher};
 
+pub use backend::{Backend, StampFailure};
 pub use connection::peer_allowed;
 pub use state::{SystemWallClock, TokioClock};
 
@@ -44,21 +50,21 @@ pub enum StartError {
 }
 
 /// A bound agent socket, ready to serve.
-pub struct Server {
+pub struct Server<B> {
     listener: UnixListener,
     path: PathBuf,
-    shared: Arc<Shared>,
+    shared: Arc<Shared<B>>,
 }
 
 /// A read-only view of the keyring state, for tests that watch the key without sending a request.
 #[derive(Clone)]
-pub struct StateProbe(Arc<Shared>);
+pub struct StateProbe(Arc<KeySlot>);
 
 impl StateProbe {
     /// Whether the agent holds the user key, without reading the clock or applying the deadline.
     #[must_use]
     pub fn holds_key(&self) -> bool {
-        self.0.with(|keyring| keyring.holds_key())
+        self.0.holds_key()
     }
 }
 
@@ -72,7 +78,11 @@ impl StateProbe {
 ///
 /// Returns [`StartError`] when the location is unsafe, a live agent owns the socket or setting
 /// up the directory or socket fails.
-pub async fn bind(path: &Path, keyring: Keyring) -> Result<Server, StartError> {
+pub async fn bind<B: Backend>(
+    path: &Path,
+    keyring: Keyring,
+    backend: B,
+) -> Result<Server<B>, StartError> {
     let io_error = |source| StartError::Io {
         path: path.to_owned(),
         source,
@@ -112,22 +122,22 @@ pub async fn bind(path: &Path, keyring: Keyring) -> Result<Server, StartError> {
     Ok(Server {
         listener,
         path: path.to_owned(),
-        shared: Shared::new(keyring),
+        shared: Shared::new(keyring, backend),
     })
 }
 
-impl Server {
+impl<B: Backend> Server<B> {
     /// A view of the keyring state that does not send a request.
     #[must_use]
     pub fn probe(&self) -> StateProbe {
-        StateProbe(Arc::clone(&self.shared))
+        StateProbe(Arc::clone(&self.shared.profile.slot))
     }
 
     /// Run `use_keyring` on the keyring in its resident slot, under its mutex. The slot's address
     /// does not change while the server lives, so the caller can protect the memory that holds the
     /// key (`TM-MEM-9`, `TM-MEM-10`). Call it before [`Server::serve`].
     pub fn with_key_memory<R>(&self, use_keyring: impl FnOnce(&Keyring) -> R) -> R {
-        self.shared.with(|keyring| use_keyring(keyring))
+        self.shared.profile.slot.with_key_memory(use_keyring)
     }
 
     /// Accept connections until `shutdown` completes, then lock the keyring (`TM-MEM-5`), stop
@@ -151,7 +161,7 @@ impl Server {
             }
         }
         // The key goes first; a KDF still running finishes on its thread and its result is dropped.
-        self.shared.stop();
+        self.shared.profile.slot.stop();
         watcher.abort();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)

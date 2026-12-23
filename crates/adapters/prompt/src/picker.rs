@@ -7,10 +7,10 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 
+use crate::PromptError;
 use rustix::termios::{
     LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcgetwinsize, tcsetattr,
 };
-use tyr_identity::PromptError;
 
 use crate::Terminal;
 

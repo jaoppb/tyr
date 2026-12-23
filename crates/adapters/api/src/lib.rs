@@ -102,6 +102,10 @@ fn token_form(fields: &[(&str, &str)]) -> Form {
 }
 
 impl ServerAccess for HttpServer {
+    fn ca_file_usable(&self, ca_file: &CaFile) -> bool {
+        check_ca_file(ca_file.as_path()).is_ok()
+    }
+
     fn prelogin(&mut self, endpoint: &Endpoint<'_>, email: &Email) -> Result<Kdf, ServerError> {
         let body = serde_json::to_vec(&PreloginRequest {
             email: email.as_str(),

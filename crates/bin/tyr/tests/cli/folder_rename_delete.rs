@@ -10,9 +10,8 @@ use crate::auth_login::mock::Reply;
 use crate::auth_login::vectors::{self, Account};
 use crate::folder_create::{NEW_ID, Post, TYPED, World, fixed, html};
 use crate::harness::{
-    FOLDER_ID, ITEM_A_ID, SHORT_LOCK_WAIT, assert_error, assert_valid, error_of, example,
-    fake_agent, folder, item, json_of, no_socket, raw_login, scratch, stderr_lines, tyr_stdin,
-    vector_snapshot,
+    FOLDER_ID, ITEM_A_ID, SHORT_LOCK_WAIT, assert_error, assert_valid, error_of, example, folder,
+    item, json_of, no_socket, raw_login, stderr_lines, tyr_stdin, vector_snapshot,
 };
 
 fn accounts() -> [Account; 2] {
@@ -211,29 +210,11 @@ fn rename_failures_map_like_create_and_leave_the_cache_alone_where_nothing_was_a
 }
 
 #[test]
-fn rename_needs_the_agent_the_capability_and_an_unlocked_vault() {
+fn rename_needs_an_unlocked_vault() {
     let world = World::build(vectors::pbkdf2(), vec![Post::Echo], None, false, true);
     let out = rename(&world, FOLDER_ID, TYPED);
     assert_error(&out, "vault_locked");
     assert_eq!(out.status.code(), Some(4));
-    let dir = scratch();
-    let agent = fake_agent(&dir, 1);
-    let out = tyr_stdin(
-        &dir.join("agent.sock"),
-        world.home.path(),
-        &[
-            "--no-prompt",
-            "--json",
-            "folder",
-            "rename",
-            FOLDER_ID,
-            TYPED,
-        ],
-        &[],
-        b"",
-    );
-    assert_error(&out, "agent_version_mismatch");
-    drop(agent);
     assert!(world.mock.requests().is_empty());
 }
 

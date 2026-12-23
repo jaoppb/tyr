@@ -9,27 +9,25 @@ use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::task::JoinError;
 use tyr_ipc::{
     BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
-    EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec, LineReader,
-    LockState, MatchAnswer, MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request,
-    RequestKind, Response, SealedBlob, SecretBytes, SecretText, StatusOk, Step, TotpOk, TotpSource,
-    encode_response, parse_request,
+    EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, LineReader, MatchAnswer,
+    MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SealedBlob,
+    SecretBytes, SecretText, Step, TotpOk, TotpSource, encode_response, parse_request,
 };
 use tyr_keyring::{
     BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
-    Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed, UnlockPlan, password_hash,
+    Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed,
 };
-use tyr_keyring_domain::{
-    BlobItemError, ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked,
-    TotpError, UnlockError,
-};
+use tyr_keyring_domain::{BlobItemError, ItemError, Locked, TotpError};
 
+use crate::backend::Backend;
 use crate::state::Shared;
+use crate::usecases::{self, Reply};
 
-/// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
-const CAPABILITIES: [&str; 5] = ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"];
+/// The capabilities this agent announces in `hello`: none; protocol 2 reset the list
+/// (`ipc-contract.md` section 5).
+const CAPABILITIES: [&str; 0] = [];
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -61,7 +59,7 @@ async fn read_line(reader: &mut LineReader, socket: &mut OwnedReadHalf) -> io::R
     }
 }
 
-pub async fn handle(stream: UnixStream, own_uid: u32, shared: Arc<Shared>) {
+pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, shared: Arc<Shared<B>>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
@@ -90,7 +88,7 @@ async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::
     writer.write_all(line.as_bytes()).await
 }
 
-async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
+async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io::Result<()> {
     let (mut read_half, mut writer) = stream.into_split();
     let mut reader = LineReader::new();
     let mut greeted = false;
@@ -185,144 +183,6 @@ impl Answer {
     }
 }
 
-const fn kdf_params(kdf: KdfSpec) -> Option<KdfParams> {
-    match kdf {
-        KdfSpec::Pbkdf2 { iterations } => Some(KdfParams::Pbkdf2 { iterations }),
-        KdfSpec::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        } => Some(KdfParams::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        }),
-        KdfSpec::Other => None,
-    }
-}
-
-fn unsupported_kdf(id: Option<Id>) -> Answer {
-    Answer::reply(Response::error(
-        id,
-        ErrorCode::Unsupported,
-        "unsupported KDF kind",
-    ))
-}
-
-fn kdf_error(id: Option<Id>, failure: KdfFailure) -> Answer {
-    let (code, message) = match failure {
-        KdfFailure::Refused(error) => (ErrorCode::Unsupported, error.to_string()),
-        KdfFailure::Derivation => (ErrorCode::Internal, failure.to_string()),
-    };
-    Answer::reply(Response::error(id, code, &message))
-}
-
-fn unlock_error(id: Option<Id>, error: UnlockError) -> Answer {
-    match error {
-        UnlockError::WrongPassword => Answer::reply(Response::error(
-            id,
-            ErrorCode::WrongPassword,
-            &error.to_string(),
-        )),
-        UnlockError::InvalidProtectedKey => Answer::reply(Response::error(
-            id,
-            ErrorCode::InvalidRequest,
-            &error.to_string(),
-        )),
-        UnlockError::UnsupportedProtectedKey => Answer::reply(Response::error(
-            id,
-            ErrorCode::Unsupported,
-            &error.to_string(),
-        )),
-        UnlockError::Kdf(failure) => kdf_error(id, failure),
-    }
-}
-
-fn internal(id: Option<Id>, _: &JoinError) -> Answer {
-    Answer::reply(Response::error(
-        id,
-        ErrorCode::Internal,
-        "the key derivation did not finish",
-    ))
-}
-
-async fn do_unlock(id: Option<Id>, unlock: tyr_ipc::Unlock, shared: &Arc<Shared>) -> Answer {
-    let Some(params) = kdf_params(unlock.kdf) else {
-        return unsupported_kdf(id);
-    };
-    let plan = match UnlockPlan::new(params, &unlock.protected_key) {
-        Ok(plan) => plan,
-        Err(error) => return unlock_error(id, error),
-    };
-    // One KDF at a time. The permit is held until the derivation is over.
-    let Ok(permit) = Arc::clone(&shared.kdf_gate).acquire_owned().await else {
-        return Answer::reply(Response::error(
-            id,
-            ErrorCode::Internal,
-            "the agent is stopping",
-        ));
-    };
-    let email = unlock.email;
-    let password = unlock.password;
-    let derived = tokio::task::spawn_blocking(move || {
-        let result = plan.derive(password.expose_bytes(), &email);
-        // The request, password included, is dropped (and wiped) right here (`TM-MEM-12`).
-        drop(password);
-        drop(permit);
-        result
-    })
-    .await;
-    match derived {
-        Err(error) => internal(id, &error),
-        Ok(Err(error)) => unlock_error(id, error),
-        Ok(Ok(_)) if shared.is_stopped() => Answer::reply(Response::error(
-            id,
-            ErrorCode::Internal,
-            "the agent is stopping",
-        )),
-        Ok(Ok(key)) => {
-            shared.with(|keyring| keyring.unlock(key));
-            shared.rearm();
-            Answer::reply(Response::ok(id, Payload::Empty))
-        }
-    }
-}
-
-async fn do_password_hash(
-    id: Option<Id>,
-    request: tyr_ipc::PasswordHash,
-    shared: &Arc<Shared>,
-) -> Answer {
-    let Some(params) = kdf_params(request.kdf) else {
-        return unsupported_kdf(id);
-    };
-    if let Err(error) = params.validate() {
-        return kdf_error(id, KdfFailure::from(error));
-    }
-    let Ok(permit) = Arc::clone(&shared.kdf_gate).acquire_owned().await else {
-        return Answer::reply(Response::error(
-            id,
-            ErrorCode::Internal,
-            "the agent is stopping",
-        ));
-    };
-    let email = request.email;
-    let password = request.password;
-    let derived = tokio::task::spawn_blocking(move || {
-        let result = password_hash(password.expose_bytes(), &email, params)
-            .map(|hash| SecretText::new(hash.expose_str().to_owned()));
-        drop(password);
-        drop(permit);
-        result
-    })
-    .await;
-    match derived {
-        Err(error) => internal(id, &error),
-        Ok(Err(failure)) => kdf_error(id, failure),
-        Ok(Ok(hash)) => Answer::reply(Response::ok(id, Payload::PasswordHash(hash))),
-    }
-}
-
 const fn item_code(error: ItemError) -> ErrorCode {
     match error {
         ItemError::UnsupportedType | ItemError::UnknownType => ErrorCode::Unsupported,
@@ -337,6 +197,7 @@ fn item_body(error: ItemError, prefix: &str) -> ErrorBody {
     ErrorBody {
         code: item_code(error),
         message: format!("{prefix}{error}"),
+        detail: None,
     }
 }
 
@@ -350,7 +211,7 @@ fn answer_item(result: Result<Plaintext, ItemError>, decrypted: &mut bool) -> It
     }
 }
 
-fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared) -> Answer {
+fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared<impl Backend>) -> Answer {
     let refs: Vec<Group<'_>> = groups
         .iter()
         .map(|group| Group {
@@ -434,7 +295,11 @@ fn blob_content(opened: OpenedBlob) -> BlobContent {
 }
 
 /// Nothing of the request or of the answer is logged (`TM-LEAK-1`).
-fn do_open_blob(id: Option<Id>, request: &tyr_ipc::OpenBlob, shared: &Shared) -> Answer {
+fn do_open_blob(
+    id: Option<Id>,
+    request: &tyr_ipc::OpenBlob,
+    shared: &Shared<impl Backend>,
+) -> Answer {
     let wanted: Vec<BlobRequest<'_>> = request
         .items
         .iter()
@@ -466,6 +331,7 @@ fn do_open_blob(id: Option<Id>, request: &tyr_ipc::OpenBlob, shared: &Shared) ->
             Err(error) => BlobAnswer::Error(ErrorBody {
                 code: blob_code(error),
                 message: error.to_string(),
+                detail: None,
             }),
         })
         .collect();
@@ -486,7 +352,7 @@ const fn totp_code(error: TotpError) -> ErrorCode {
     }
 }
 
-fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared) -> Answer {
+fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared<impl Backend>) -> Answer {
     let item_key = totp.item_key.as_deref();
     let computed = shared.with(|keyring| match &totp.source {
         TotpSource::Secret(secret) => keyring.totp(item_key, secret),
@@ -514,7 +380,11 @@ fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared) -> Answer {
     }
 }
 
-fn do_match_uri(id: Option<Id>, request: &tyr_ipc::MatchUri, shared: &Shared) -> Answer {
+fn do_match_uri(
+    id: Option<Id>,
+    request: &tyr_ipc::MatchUri,
+    shared: &Shared<impl Backend>,
+) -> Answer {
     let groups: Vec<tyr_keyring::UriGroup<'_>> = request
         .groups
         .iter()
@@ -600,6 +470,7 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
                     Err(error) => CipherAnswer::Error(ErrorBody {
                         code: ErrorCode::Unsupported,
                         message: error.to_string(),
+                        detail: None,
                     }),
                 })
                 .collect(),
@@ -609,7 +480,7 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
 
 /// Nothing of the request or of the answer is logged (`TM-LEAK-1`); the decoded plaintext is
 /// wiped when `request` drops, after the answer was made (`TM-MEM-12`).
-fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> Answer {
+fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared<impl Backend>) -> Answer {
     // Every `same_as` is read first: one that is not a type 2 cipherstring fails the request.
     let mut compared = Vec::new();
     for item in request.groups.iter().flat_map(|group| &group.items) {
@@ -685,7 +556,11 @@ fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> An
 }
 
 /// Answer one request.
-async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> Answer {
+async fn answer<B: Backend>(
+    request: Request,
+    greeted: &mut bool,
+    shared: &Arc<Shared<B>>,
+) -> Answer {
     let id = Some(request.id);
     match request.kind {
         RequestKind::Hello { protocol } => {
@@ -707,27 +582,30 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
             ErrorCode::InvalidRequest,
             "send `hello` first",
         )),
-        RequestKind::Status => {
-            let status = shared.with(tyr_keyring::Keyring::report_status);
-            let state = match status.state {
-                DomainLockState::Locked => LockState::Locked,
-                DomainLockState::Unlocked => LockState::Unlocked,
-            };
-            Answer::reply(Response::ok(
-                id,
-                Payload::Status(StatusOk {
-                    state,
-                    idle_timeout_secs: status.idle_timeout.as_secs(),
-                }),
-            ))
+        kind if !served(request.profile.as_deref(), &kind) => Answer::reply(Response::error(
+            id,
+            ErrorCode::Unsupported,
+            "this agent serves the default profile only",
+        )),
+        RequestKind::Status => reply(id, usecases::status(Arc::clone(shared)).await),
+        RequestKind::Account => reply(id, usecases::account(Arc::clone(shared)).await),
+        RequestKind::SignIn(request) => reply(
+            id,
+            usecases::sign_in_request(Arc::clone(shared), request).await,
+        ),
+        RequestKind::SignOut { .. } => {
+            reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
         }
-        RequestKind::Unlock(unlock) => do_unlock(id, unlock, shared).await,
-        RequestKind::Lock => {
+        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared)).await),
+        RequestKind::Unlock(unlock) => reply(
+            id,
+            usecases::unlock_request(Arc::clone(shared), unlock).await,
+        ),
+        RequestKind::Lock { .. } => {
             shared.with(tyr_keyring::Keyring::lock);
             shared.rearm();
             Answer::reply(Response::ok(id, Payload::Empty))
         }
-        RequestKind::PasswordHash(request) => do_password_hash(id, request, shared).await,
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
         RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
@@ -739,6 +617,30 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
             "this request is not implemented",
         )),
     }
+}
+
+/// Whether the agent serves this request: the default profile only, and no `all`
+/// (`ipc-contract.md` section 6.1, delivery).
+fn served(profile: Option<&str>, kind: &RequestKind) -> bool {
+    profile.is_none_or(|name| name == "default")
+        && !matches!(
+            kind,
+            RequestKind::Lock { all: true } | RequestKind::SignOut { all: true }
+        )
+}
+
+/// The answer of a use-case request.
+fn reply(id: Option<Id>, outcome: Reply) -> Answer {
+    Answer::reply(match outcome {
+        Ok(payload) => Response::ok(id, payload),
+        Err(body) => {
+            tracing::debug!(code = ?body.code, "request refused");
+            Response {
+                id,
+                outcome: tyr_ipc::Outcome::Error(body),
+            }
+        }
+    })
 }
 
 #[cfg(test)]

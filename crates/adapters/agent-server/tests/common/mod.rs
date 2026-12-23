@@ -6,6 +6,9 @@
 #[path = "../../../../keyring/app/tests/support/mod.rs"]
 pub mod vectors;
 
+// arch-lint: allow(allow-dep) reason="test-only edges"
+pub mod backend;
+
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -21,6 +24,10 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tyr_agent_server::{StateProbe, TokioClock, bind};
+use tyr_identity_domain::{
+    Account as Stored, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl,
+    Session,
+};
 use tyr_keyring::{Keyring, WallClock};
 use tyr_keyring_domain::IdleTimeout;
 pub use vectors::{Account, Kdf};
@@ -75,6 +82,7 @@ pub fn keyring() -> Keyring {
 }
 
 pub struct Running {
+    pub store: backend::Store,
     pub dir: PathBuf,
     pub sock: PathBuf,
     pub probe: StateProbe,
@@ -89,13 +97,17 @@ pub async fn start() -> Running {
 pub async fn start_with(keyring: Keyring) -> Running {
     let dir = scratch();
     let sock = dir.join("agent.sock");
-    let server = bind(&sock, keyring).await.unwrap();
+    let store = backend::Store::default();
+    let server = bind(&sock, keyring, backend::Nothing(Arc::clone(&store)))
+        .await
+        .unwrap();
     let probe = server.probe();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
         let _ = rx.await;
     }));
     Running {
+        store,
         dir,
         sock,
         probe,
@@ -164,40 +176,70 @@ impl Client {
     }
 }
 
-pub const HELLO: &str = r#"{"id": 1, "type": "hello", "protocol": 1}"#;
-
-pub fn kdf_json(kdf: Kdf) -> Value {
-    match kdf {
-        Kdf::Pbkdf2 { iterations } => {
-            json!({"kind": "pbkdf2", "params": {"iterations": iterations}})
-        }
-        Kdf::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        } => json!({"kind": "argon2id", "params": {
-            "iterations": iterations, "memory_mib": memory_mib, "parallelism": parallelism}}),
-    }
-}
+pub const HELLO: &str = r#"{"id": 1, "type": "hello", "protocol": 2}"#;
 
 pub fn b64(text: &str) -> String {
     Base64::encode_string(text.as_bytes())
 }
 
-pub fn unlock_line(account: &Account) -> String {
-    unlock_with(account, &account.password, &account.protected_key)
+/// The KDF of the vector as the session keeps it.
+pub const fn kdf_params(kdf: Kdf) -> KdfParams {
+    match kdf {
+        Kdf::Pbkdf2 { iterations } => KdfParams::Pbkdf2 { iterations },
+        Kdf::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+        } => KdfParams::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+        },
+    }
 }
 
-pub fn unlock_with(account: &Account, password: &str, protected_key: &str) -> String {
-    json!({"id": 3, "type": "unlock", "password": b64(password), "kdf": kdf_json(account.kdf),
-        "email": account.email, "protected_key": protected_key})
-    .to_string()
+impl Running {
+    /// Put a session for `account` on the disk the agent sees.
+    pub fn seed(&self, account: &Account, kdf: KdfParams, protected_key: &str) {
+        let stored = (
+            Stored {
+                server: ServerUrl::parse("https://vault.example.test").unwrap(),
+                email: Email::parse(&account.email).unwrap(),
+                device_id: DeviceId::parse("0a1b2c3d-0000-4000-8000-0123456789ab").unwrap(),
+                ca_file: None,
+            },
+            Session {
+                refresh_token: RefreshToken::new("SYNTHETIC-REFRESH-TOKEN".to_owned()),
+                kdf,
+                protected_key: protected_key.parse::<ProtectedUserKey>().unwrap(),
+            },
+        );
+        *self.store.lock().unwrap() = Some(stored);
+    }
 }
 
-pub fn hash_line(account: &Account) -> String {
-    json!({"id": 5, "type": "password-hash", "password": b64(&account.password),
-        "kdf": kdf_json(account.kdf), "email": account.email})
-    .to_string()
+pub fn unlock_line(password: &str, stamp: Option<&str>) -> String {
+    json!({"id": 3, "type": "unlock", "password": b64(password), "stamp": stamp}).to_string()
+}
+
+impl Client {
+    /// The stamp of `status`.
+    pub async fn stamp(&mut self) -> Option<String> {
+        let answer = self.ask(r#"{"id": "st", "type": "status"}"#).await;
+        answer["ok"]["stamp"].as_str().map(str::to_owned)
+    }
+
+    /// Seed the session of `account` and unlock with `password`.
+    pub async fn try_unlock(
+        &mut self,
+        running: &Running,
+        account: &Account,
+        password: &str,
+    ) -> Value {
+        running.seed(account, kdf_params(account.kdf), &account.protected_key);
+        let stamp = self.stamp().await;
+        self.ask(&unlock_line(password, stamp.as_deref())).await
+    }
 }
 
 pub fn totp_line(item_key: Option<&str>, secret: &str) -> String {
@@ -215,7 +257,7 @@ pub fn decrypt_line(groups: &Value) -> String {
 /// An unlocked server: the key is held for `account`.
 pub async fn unlocked(running: &Running, account: &Account) -> Client {
     let mut client = Client::greeted(&running.sock).await;
-    let answer = client.ask(&unlock_line(account)).await;
+    let answer = client.try_unlock(running, account, &account.password).await;
     assert_eq!(answer, json!({"id": 3, "ok": {}}));
     client
 }

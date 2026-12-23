@@ -1,23 +1,18 @@
 //! `tyr vault unlock` and `tyr vault lock` (`cli-surface.md` sections 3.4 and 3.5).
 //!
-//! Neither starts the agent (`ipc-contract.md` section 8). The master password is borrowed by
-//! the key handover and dropped right after it (`TM-MEM-12`); nothing SECRET is logged at any
-//! level (`TM-LEAK-1`).
+//! Neither starts the agent (`ipc-contract.md` section 8). The master password is sent to the
+//! agent and dropped right after it (`TM-MEM-12`); nothing SECRET is logged at any level
+//! (`TM-LEAK-1`).
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
-use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
-use tyr_identity::{KeyCustody, account_status};
-use tyr_store::StateDir;
+use tyr_agent_client::{BlockingAgent, ConnectError, SLOW_AFTER, Unavailable};
 
-use crate::error::{
-    CliError, from_connect_error, from_custody_error, from_state_error, from_unlock_error,
-};
-use crate::globals::Globals;
+use crate::error::{CliError, from_connect_error, from_request_error};
+use crate::globals::{Globals, waiting_notice_wanted};
 use crate::output::{VaultLock, VaultUnlock, warn};
 use crate::preflight::unlock_with_retries;
 use crate::prompter::Prompter;
-use crate::state_lock::locker;
 
 fn write_failed(error: &std::io::Error) -> CliError {
     tracing::debug!(kind = ?error.kind(), "cannot write stdout");
@@ -45,12 +40,24 @@ pub(crate) fn connect(
     })
 }
 
-/// Run `vault unlock`: the local state, then the agent, then the password, then one `unlock`.
+/// Say on stderr that the server is slow, once, when a person is at a terminal and did not ask for
+/// `--json` (`ipc-contract.md` section 8.2).
+pub(crate) fn say_when_slow(agent: &mut BlockingAgent, globals: Globals) {
+    if waiting_notice_wanted(globals.json, std::io::stderr().is_terminal()) {
+        agent.on_slow(SLOW_AFTER, || {
+            // Nothing more can be done when stderr is closed.
+            // arch-lint: allow(no-silent-result-drop)
+            writeln!(std::io::stderr(), "waiting for the server...").ok();
+        });
+    }
+}
+
+/// Run `vault unlock`: the agent, then `status`, then the password, then `unlock`.
 ///
 /// # Errors
 ///
-/// The state errors, `not_logged_in`, `agent_unavailable`, `agent_version_mismatch` (before any
-/// input is read), `prompt_required`, `cancelled`, `usage` for a line over the limit,
+/// `agent_unavailable`, `agent_version_mismatch` (before any input is read), the state errors,
+/// `not_logged_in`, `prompt_required`, `cancelled`, `usage` for a line over the limit,
 /// `wrong_password`, `unsupported` and `internal`.
 pub fn vault_unlock(
     globals: Globals,
@@ -58,17 +65,16 @@ pub fn vault_unlock(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let state = StateDir::from_env().map_err(from_state_error)?;
-    // A session without an account is unreadable, so this is not the session-only probe.
-    if !account_status(&state).map_err(from_state_error)?.logged_in {
+    let mut agent = connect(globals, stderr)?;
+    let status = agent.status().map_err(|error| {
+        tracing::debug!(%error, "status failed");
+        from_request_error(&error)
+    })?;
+    if !status.logged_in {
         return Err(CliError::not_logged_in());
     }
-    let mut agent = connect(globals, stderr)?;
     let mut prompt = Prompter::choose(globals, password_stdin);
-    unlock_with_retries(&state, &mut agent, &mut prompt, &locker(&state)).map_err(|error| {
-        tracing::debug!(%error, "unlock failed");
-        from_unlock_error(error)
-    })?;
+    unlock_with_retries(&mut agent, &mut prompt, status.stamp.as_deref())?;
     VaultUnlock::write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
@@ -87,7 +93,7 @@ pub fn vault_lock(
     let mut agent = connect(globals, stderr)?;
     agent.lock().map_err(|error| {
         tracing::debug!(%error, "lock failed");
-        from_custody_error(error)
+        from_request_error(&error)
     })?;
     VaultLock::write(globals.json, globals.colors.out, stdout).map_err(|error| write_failed(&error))
 }

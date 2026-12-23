@@ -13,8 +13,8 @@ use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FakePinentry, LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
-    assert_valid, error_of, example, fake_agent, json_of, no_socket, scratch, stderr_lines,
-    tyr_stdin, vector_snapshot,
+    assert_valid, error_of, example, json_of, no_socket, stderr_lines, tyr_state, tyr_stdin,
+    vector_snapshot,
 };
 
 pub const NEW_ID: &str = "f0000002-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -125,7 +125,7 @@ impl World {
             home.seed_snapshot(&vector_snapshot(&account));
         }
         let world = Self {
-            agent: RealAgent::start(),
+            agent: RealAgent::start(&home),
             home,
             mock,
             account,
@@ -336,19 +336,6 @@ fn the_check_order_stops_at_each_step() {
         b"",
     );
     assert_error(&out, "agent_unavailable");
-    // An agent that does not announce `encrypt`: exit 12, before the key probe.
-    let dir = scratch();
-    let agent = fake_agent(&dir, 1);
-    let out = tyr_stdin(
-        &dir.join("agent.sock"),
-        world.home.path(),
-        &["--no-prompt", "--json", "folder", "create", "x"],
-        &[],
-        b"",
-    );
-    assert_error(&out, "agent_version_mismatch");
-    assert_eq!(out.status.code(), Some(12));
-    drop(agent);
     assert!(world.mock.requests().is_empty());
 }
 
@@ -450,7 +437,7 @@ fn a_429_and_an_unreachable_server_changed_nothing_and_are_exit_7() {
     };
     home.seed_vector_account_on(&account, &format!("http://127.0.0.1:{port}"));
     home.seed_snapshot(&vector_snapshot(&account));
-    let agent = RealAgent::start();
+    let agent = RealAgent::start(&home);
     let unlocked = tyr_stdin(
         &agent.sock(),
         home.path(),
@@ -706,6 +693,9 @@ fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_nothing() {
     let fifo = pinentry.answer_when_written(1);
     let run = create_prompting(&world, &pinentry.config_home(), &LONG_LOCK_WAIT);
     pinentry.wait_for_prompt(1);
+    // The sign-out goes through the agent, which is what ends the account stamp.
+    let logout = tyr_state(&world.agent.sock(), world.home.path(), &["auth", "logout"]);
+    assert_eq!(logout.status.code(), Some(0));
     world
         .home
         .seed_vector_account_on(&vectors::argon2id(), &world.mock.http_url());

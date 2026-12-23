@@ -1766,11 +1766,20 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tyr-agent-server",
+ "tyr-api",
+ "tyr-cipher-json",
+ "tyr-cipherstring",
  "tyr-hardening",
+ "tyr-identity",
+ "tyr-identity-domain",
  "tyr-ipc",
+ "tyr-key-bridge",
  "tyr-keyring",
  "tyr-keyring-domain",
  "tyr-random",
+ "tyr-store",
+ "tyr-vault",
+ "tyr-vault-domain",
 ]
 
 [[package]]
@@ -1782,12 +1791,17 @@ dependencies = [
  "thiserror",
  "tokio",
  "tyr-agent-server",
+ "tyr-api",
+ "tyr-cipher-json",
  "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-ipc",
+ "tyr-key-bridge",
  "tyr-keyring",
  "tyr-keyring-domain",
+ "tyr-random",
+ "tyr-store",
  "tyr-vault",
  "tyr-vault-domain",
 ]
@@ -1802,9 +1816,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tyr-cipherstring",
+ "tyr-identity",
+ "tyr-identity-domain",
  "tyr-ipc",
+ "tyr-key-bridge",
  "tyr-keyring",
  "tyr-keyring-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
 ]
 
 [[package]]
@@ -1864,7 +1884,9 @@ dependencies = [
  "anstyle",
  "clap",
  "jsonschema",
+ "rcgen",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",
@@ -1882,6 +1904,7 @@ dependencies = [
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-ipc",
+ "tyr-key-bridge",
  "tyr-keyring",
  "tyr-keyring-domain",
  "tyr-prompt",
@@ -1974,6 +1997,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-key-bridge"
+version = "0.3.0"
+dependencies = [
+ "serde_json",
+ "tyr-identity",
+ "tyr-identity-domain",
+ "tyr-keyring",
+ "tyr-keyring-domain",
+]
+
+[[package]]
 name = "tyr-keyring"
 version = "0.3.0"
 dependencies = [
@@ -2010,8 +2044,6 @@ dependencies = [
  "rustix",
  "thiserror",
  "tracing",
- "tyr-identity",
- "tyr-identity-domain",
  "tyr-vault",
  "tyr-vault-domain",
  "zeroize",
