@@ -1,4 +1,4 @@
-//! Responses of the protocol, version 1 (`ipc-contract.md` sections 4, 6 and 7).
+//! Responses of the protocol, version 2 (`ipc-contract.md` sections 4, 6 and 7).
 
 use std::fmt;
 use std::io::{self, Write};
@@ -385,8 +385,6 @@ pub enum Payload {
     SignIn(Box<SignInOk>),
     /// The `sync` answer.
     Sync(SyncOk),
-    /// The `password-hash` answer.
-    PasswordHash(SecretText),
     /// The `decrypt` answer.
     Decrypt(DecryptOk),
     /// The `totp` answer.
@@ -408,7 +406,6 @@ impl fmt::Debug for Payload {
             Self::Account(_) => "Account",
             Self::SignIn(_) => "SignIn",
             Self::Sync(_) => "Sync",
-            Self::PasswordHash(_) => "PasswordHash",
             Self::Decrypt(_) => "Decrypt",
             Self::Totp(_) => "Totp",
             Self::MatchUri(_) => "MatchUri",
@@ -578,11 +575,6 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
         Payload::Account(account) => json(line, account),
         Payload::SignIn(sign_in) => json(line, sign_in),
         Payload::Sync(sync) => json(line, sync),
-        Payload::PasswordHash(hash) => {
-            line.write_all(b"{\"hash\":\"")?;
-            line.write_all(hash.expose_str().as_bytes())?;
-            line.write_all(b"\"}")
-        }
         Payload::MatchUri(answer) => json(line, answer),
         Payload::OpenBlob(answer) => write_open_blob_ok(line, answer),
         Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
@@ -764,8 +756,6 @@ pub enum Expect {
     SignIn,
     /// The `sync` answer.
     Sync,
-    /// The `password-hash` answer.
-    PasswordHash,
     /// The `decrypt` answer.
     Decrypt,
     /// The `totp` answer.
@@ -791,12 +781,6 @@ struct EmptyOk {}
 #[derive(Deserialize)]
 struct Ok<T> {
     ok: T,
-}
-
-#[derive(Deserialize)]
-struct HashWire<'a> {
-    #[serde(borrow)]
-    hash: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -980,10 +964,6 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             Expect::Account => Payload::Account(payload(line)?),
             Expect::SignIn => Payload::SignIn(Box::new(payload(line)?)),
             Expect::Sync => Payload::Sync(payload(line)?),
-            Expect::PasswordHash => {
-                let wire: HashWire<'_> = payload(line)?;
-                Payload::PasswordHash(SecretText::new(wire.hash.to_owned()))
-            }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
             Expect::MatchUri => Payload::MatchUri(payload(line)?),
             Expect::OpenBlob => {
@@ -1032,7 +1012,7 @@ mod tests {
 
     fn hello() -> HelloOk {
         HelloOk {
-            protocol: 1,
+            protocol: 2,
             build: "0.1.0".into(),
             capabilities: vec![],
         }
@@ -1044,7 +1024,7 @@ mod tests {
         let line = encode_response(&response).unwrap();
         assert_eq!(
             text(&line),
-            r#"{"id":1,"ok":{"protocol":1,"build":"0.1.0","capabilities":[]}}"#
+            r#"{"id":1,"ok":{"protocol":2,"build":"0.1.0","capabilities":[]}}"#
         );
         let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Hello).unwrap();
         let Outcome::Ok(Payload::Hello(back)) = decoded.outcome else {
@@ -1095,20 +1075,6 @@ mod tests {
         assert_eq!(text(&line), r#"{"id":3,"ok":{}}"#);
         let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Empty).unwrap();
         assert!(matches!(decoded.outcome, Outcome::Ok(Payload::Empty)));
-    }
-
-    #[test]
-    fn the_hash_answer_matches_the_contract_example() {
-        let hash = SecretText::new("ZXhhbXBsZS1oYXNo".into());
-        let line =
-            encode_response(&Response::ok(Some(Id::Int(5)), Payload::PasswordHash(hash))).unwrap();
-        assert_eq!(text(&line), r#"{"id":5,"ok":{"hash":"ZXhhbXBsZS1oYXNo"}}"#);
-        let decoded =
-            decode_response(line.as_bytes().trim_ascii_end(), Expect::PasswordHash).unwrap();
-        let Outcome::Ok(Payload::PasswordHash(back)) = decoded.outcome else {
-            panic!("not a hash")
-        };
-        assert_eq!(back.expose_str(), "ZXhhbXBsZS1oYXNo");
     }
 
     #[test]
@@ -1235,7 +1201,7 @@ mod tests {
                 Expect::Empty,
             ),
             (br#"{"id":1,"ok":{"protocol":"x"}}"#, Expect::Hello),
-            (br#"{"id":1,"ok":{}}"#, Expect::PasswordHash),
+            (br#"{"id":1,"ok":{}}"#, Expect::Sync),
             (
                 br#"{"id":1,"ok":{"groups":[{"results":[{"value":"!!"}]}]}}"#,
                 Expect::Decrypt,

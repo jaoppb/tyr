@@ -162,18 +162,13 @@ fn selection_works_as_for_item_get() {
     assert_eq!(out.status.code(), Some(8));
 }
 
-fn scripted(
-    capabilities: &'static [&'static str],
-    on_totp: OnTotp,
-    args: &[&str],
-) -> (Output, Vec<String>) {
+fn scripted(on_totp: OnTotp, args: &[&str]) -> (Output, Vec<String>) {
     let account = vectors::pbkdf2();
     let home = StateHome::new();
     home.seed_vector_account(&account);
     home.seed_snapshot(&vector_snapshot(&account));
     let dir = scratch();
-    let (agent, seen) =
-        fake_agent_scripted(&dir, "unlocked", capabilities, OnDecrypt::Value, on_totp);
+    let (agent, seen) = fake_agent_scripted(&dir, "unlocked", OnDecrypt::Value, on_totp);
     let mut all = vec!["--no-prompt"];
     all.extend(args);
     let out = tyr_stdin(&dir.join("agent.sock"), home.path(), &all, &[], b"");
@@ -186,20 +181,8 @@ fn scripted(
 const TOTP_ARGS: [&str; 4] = ["--json", "item", "totp", ITEM_A_ID];
 
 #[test]
-fn an_agent_without_the_capability_is_exit_12_before_any_decrypt() {
-    let (out, seen) = scripted(&[], OnTotp::Code, &TOTP_ARGS);
-    assert_eq!(out.status.code(), Some(12));
-    assert_error(&out, "agent_version_mismatch");
-    assert_eq!(seen, ["status"]);
-    assert_eq!(
-        error_of(&out),
-        example("error-exit-12-agent_version_mismatch")
-    );
-}
-
-#[test]
 fn the_answers_of_the_totp_request_map_as_documented() {
-    let (out, seen) = scripted(&["totp"], OnTotp::Code, &TOTP_ARGS);
+    let (out, seen) = scripted(OnTotp::Code, &TOTP_ARGS);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         json_of(&out.stdout),
@@ -213,18 +196,18 @@ fn the_answers_of_the_totp_request_map_as_documented() {
         ("internal", 1, "internal"),
         ("too_large", 1, "internal"),
     ] {
-        let (out, seen) = scripted(&["totp"], OnTotp::Error(answer), &TOTP_ARGS);
+        let (out, seen) = scripted(OnTotp::Error(answer), &TOTP_ARGS);
         assert_eq!(out.status.code(), Some(exit), "{answer}");
         assert_error(&out, code);
         // No second prompt and no unlock.
         assert_eq!(seen, ["status", "decrypt", "totp"], "{answer}");
     }
-    let (out, _) = scripted(&["totp"], OnTotp::Error("invalid_request"), &TOTP_ARGS);
+    let (out, _) = scripted(OnTotp::Error("invalid_request"), &TOTP_ARGS);
     assert_eq!(
         error_of(&out)["error"]["message"],
         "the item could not be decrypted. Run: tyr vault sync"
     );
-    let (out, _) = scripted(&["totp"], OnTotp::Close, &TOTP_ARGS);
+    let (out, _) = scripted(OnTotp::Close, &TOTP_ARGS);
     assert_eq!(out.status.code(), Some(11));
     assert_error(&out, "agent_unavailable");
 }
@@ -282,7 +265,7 @@ fn state_and_agent_failures_are_the_same_for_both_commands() {
         assert_error(&out, "agent_unavailable");
         // A protocol 2 agent: exit 12.
         let dir = scratch();
-        let agent = fake_agent(&dir, 2);
+        let agent = fake_agent(&dir, 1);
         let out = tyr_stdin(&dir.join("agent.sock"), synced.path(), &all, &[], b"");
         drop(agent);
         fs::remove_dir_all(dir).ok();

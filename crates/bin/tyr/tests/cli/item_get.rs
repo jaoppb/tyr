@@ -444,19 +444,13 @@ fn the_state_files_are_byte_identical_after_a_get() {
     assert_eq!(before, after);
 }
 
-fn scripted(capabilities: &'static [&'static str], args: &[&str]) -> (Output, Vec<String>) {
+fn scripted(args: &[&str]) -> (Output, Vec<String>) {
     let account = vectors::pbkdf2();
     let home = StateHome::new();
     home.seed_vector_account(&account);
     home.seed_snapshot(&vector_snapshot(&account));
     let dir = scratch();
-    let (agent, seen) = fake_agent_scripted(
-        &dir,
-        "unlocked",
-        capabilities,
-        OnDecrypt::Value,
-        OnTotp::Close,
-    );
+    let (agent, seen) = fake_agent_scripted(&dir, "unlocked", OnDecrypt::Value, OnTotp::Close);
     let mut all = vec!["--no-prompt"];
     all.extend(args);
     let out = tyr_stdin(&dir.join("agent.sock"), home.path(), &all, &[], b"");
@@ -469,17 +463,17 @@ fn scripted(capabilities: &'static [&'static str], args: &[&str]) -> (Output, Ve
 #[test]
 fn item_get_works_with_an_agent_that_has_no_totp_and_sends_the_documented_requests() {
     // The selection is one request, and a field of the selection is no second one.
-    let (out, seen) = scripted(&[], &["item", "get", ITEM_A_ID, "--field", "id"]);
+    let (out, seen) = scripted(&["item", "get", ITEM_A_ID, "--field", "id"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(String::from_utf8(out.stdout).unwrap(), ITEM_A_ID);
     assert_eq!(seen, ["status", "decrypt"]);
     // A password is a second request, for that field only.
-    let (out, seen) = scripted(&[], &["item", "get", ITEM_A_ID, "--field", "password"]);
+    let (out, seen) = scripted(&["item", "get", ITEM_A_ID, "--field", "password"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "x");
     assert_eq!(seen, ["status", "decrypt", "decrypt"]);
     // An absent field is decided before the second request.
-    let (out, seen) = scripted(&[], &["item", "get", ITEM_B_ID, "--field", "username"]);
+    let (out, seen) = scripted(&["item", "get", ITEM_B_ID, "--field", "username"]);
     assert_eq!(out.status.code(), Some(13));
     assert_eq!(seen, ["status", "decrypt"]);
 }

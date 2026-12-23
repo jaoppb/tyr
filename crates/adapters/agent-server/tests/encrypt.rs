@@ -49,15 +49,12 @@ fn ciphers(group: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn hello_lists_encrypt_and_the_protocol_stays_1() {
+async fn hello_announces_protocol_2_and_no_capability() {
     let running = start_with(keyring_with(900)).await;
     let mut client = Client::connect(&running.sock).await;
     let hello = client.ask(common::HELLO).await;
-    assert_eq!(hello["ok"]["protocol"], 1);
-    assert_eq!(
-        hello["ok"]["capabilities"],
-        json!(["totp", "uri-match", "encrypt", "encrypt-compare", "blob"])
-    );
+    assert_eq!(hello["ok"]["protocol"], 2);
+    assert_eq!(hello["ok"]["capabilities"], json!([]));
     drop(client);
     running.finish().await;
 }

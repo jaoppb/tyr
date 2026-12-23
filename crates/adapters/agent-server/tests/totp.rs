@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Client, keyring_at, start_with, totp_line, unlock_line, unlocked, vectors};
+use common::{Client, keyring_at, start_with, totp_line, unlocked, vectors};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use vectors::totp;
@@ -244,7 +244,10 @@ async fn totp_after_a_relock_is_locked() {
     let answer = client.ask(&totp_line(None, totp::PBKDF2_USER_KEY)).await;
     assert_eq!(error(&answer).0, "locked");
     // And a fresh unlock works again.
-    assert_eq!(client.ask(&unlock_line(&account)).await["ok"], json!({}));
+    let answer = client
+        .try_unlock(&running, &account, &account.password)
+        .await;
+    assert_eq!(answer["ok"], json!({}));
     assert_eq!(
         client.ask(&totp_line(None, totp::PBKDF2_USER_KEY)).await["ok"]["code"],
         "324550"

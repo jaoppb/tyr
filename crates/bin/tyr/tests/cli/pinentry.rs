@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FakePinentry, LONG_LOCK_WAIT, RealAgent, StateHome, assert_error, assert_valid, error_of,
-    example, json_of, scratch, tyr_stdin, vector_snapshot,
+    example, json_of, scratch, tyr_state, tyr_stdin, vector_snapshot,
 };
 
 struct World {
@@ -23,11 +23,16 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::waiting(tyr_store::LOCK_WAIT)
+    }
+
+    /// With `wait` as the agent's bound of the state lock.
+    fn waiting(wait: std::time::Duration) -> Self {
         let account = vectors::pbkdf2();
         let home = StateHome::new();
         home.seed_vector_account(&account);
         Self {
-            agent: RealAgent::start(),
+            agent: RealAgent::start_waiting(&home, wait),
             home,
             pinentry: FakePinentry::new(),
             account,
@@ -244,6 +249,13 @@ fn no_lock_is_held_while_the_prompt_is_open_and_an_unchanged_state_unlocks() {
     assert_eq!(world.state(), "unlocked");
 }
 
+/// The sign-out goes through the agent, which is what ends the account stamp (`local-state.md`
+/// section 6.2).
+fn logout(world: &World) {
+    let out = tyr_state(&world.agent.sock(), world.home.path(), &["auth", "logout"]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
 #[test]
 fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_no_unlock() {
     let world = World::new();
@@ -251,6 +263,7 @@ fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_no_unlock()
     let unlock = unlock_in_background(&world);
     world.pinentry.wait_for_prompt(1);
     // A logout and a login to another account while the password is being typed.
+    logout(&world);
     world.home.seed_vector_account(&vectors::argon2id());
     type_password(&fifo, &world.account.password);
     let out = unlock.join().unwrap();
@@ -269,8 +282,8 @@ fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_no_unlock()
 }
 
 #[test]
-fn an_unlock_against_a_held_lock_is_state_busy_after_the_prompt_and_sends_nothing() {
-    let world = World::new();
+fn an_unlock_against_a_held_lock_is_state_busy_after_the_prompt_and_hands_no_key() {
+    let world = World::waiting(std::time::Duration::from_millis(300));
     world.pinentry.answer_always(&world.account.password);
     let guard = world.home.hold_lock();
     let config = world.pinentry.config_home();
@@ -278,10 +291,7 @@ fn an_unlock_against_a_held_lock_is_state_busy_after_the_prompt_and_sends_nothin
         &world.agent.sock(),
         world.home.path(),
         &["vault", "unlock", "--json"],
-        &[
-            ("XDG_CONFIG_HOME", &config),
-            ("TYR_STATE_LOCK_WAIT_MS", "300"),
-        ],
+        &[("XDG_CONFIG_HOME", &config)],
         b"",
     );
     assert_error(&out, "state_busy");

@@ -14,7 +14,7 @@ use crate::auth_login::mock::Reply;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, SHORT_LOCK_WAIT, assert_error, assert_valid,
-    blob_case, error_of, example, fake_agent_scripted, json_of, plain, stderr_lines, tyr_stdin,
+    blob_case, error_of, example, json_of, plain, stderr_lines, tyr_stdin,
 };
 use crate::item_create::{Post, Seed, USER_ID, World};
 
@@ -701,37 +701,6 @@ fn a_rejected_update_syncs_and_is_not_repeated_and_an_unknown_outcome_touches_no
     assert_eq!(sent(&world, ID).len(), 1);
     assert!(world.requests("/api/sync").is_empty());
     assert_eq!(world.cache_text(), before);
-}
-
-#[test]
-fn an_agent_that_cannot_compare_is_exit_12_only_when_a_stored_password_is_replaced() {
-    let account = vectors::pbkdf2();
-    let world = world(account);
-    let dir = crate::harness::scratch();
-    let (_agent, seen) = fake_agent_scripted(
-        &dir,
-        "unlocked",
-        &["encrypt"],
-        crate::harness::OnDecrypt::Value,
-        crate::harness::OnTotp::Close,
-    );
-    let out = tyr_stdin(
-        &dir.join("agent.sock"),
-        world.home.path(),
-        &[
-            "--no-prompt",
-            "--json",
-            "item",
-            "edit",
-            ID,
-            "--password-stdin",
-        ],
-        &[],
-        format!("{NEW_PASSWORD}\n").as_bytes(),
-    );
-    assert_error(&out, "agent_version_mismatch");
-    assert!(!seen.lock().unwrap().iter().any(|kind| kind == "encrypt"));
-    assert_eq!(sent(&world, ID), Vec::<String>::new());
 }
 
 /// `item edit` asking the password through the fake pinentry, on another thread.

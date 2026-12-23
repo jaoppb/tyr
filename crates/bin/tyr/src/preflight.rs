@@ -1,29 +1,24 @@
-//! The check order of `cli-surface.md` section 3 after usage (which clap settles first): the
-//! local state (an account, and for the read commands the cache), then the agent, then the key.
+//! The check order of `cli-surface.md` section 3.8 after usage (which clap settles first) for the
+//! read and write commands: the local state (the account and the cache), then the agent, then the
+//! key.
 
 use std::io::Write;
 
-use tyr_agent_client::{BlockingAgent, RequestError};
+use tyr_agent_client::{AgentStatus, BlockingAgent, ErrorCode, RequestError, SecretBytes};
 use tyr_cipher_json::JsonCipherReader;
-use tyr_identity::{
-    CustodyError, Identity, KeyCustody, LocalState, StateLock, UnlockError, account_status,
-    identity, unlock,
-};
-use tyr_identity_domain::MasterPassword;
+use tyr_identity::{Identity, account_status, identity};
 use tyr_ipc::LockState;
-use tyr_prompt::{CredentialPrompt, PromptError};
+use tyr_prompt::CredentialPrompt;
 use tyr_store::StateDir;
 use tyr_vault::load_view;
 use tyr_vault_domain::VaultView;
 
 use crate::error::{
-    CliError, from_load_error, from_prompt_error, from_request_error, from_state_error,
-    from_unlock_error,
+    Answering, CliError, from_load_error, from_prompt_error, from_request_in, from_state_error,
 };
 use crate::globals::Globals;
 use crate::lock::connect;
 use crate::prompter::Prompter;
-use crate::state_lock::locker;
 
 /// What a command needs before it runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,40 +75,6 @@ pub fn run(needs: Needs, probes: &mut impl Probes) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The probes of a command that needs an account only (`vault sync`).
-///
-/// The account probe reads the session. The agent and key probes fail as `internal`: such a
-/// command never asks for them. The read commands use [`ReadProbes`].
-#[derive(Debug)]
-pub struct StateProbes<'a, S> {
-    state: &'a S,
-}
-
-impl<'a, S: LocalState> StateProbes<'a, S> {
-    /// Probes over `state`.
-    #[must_use]
-    pub const fn new(state: &'a S) -> Self {
-        Self { state }
-    }
-}
-
-impl<S: LocalState> Probes for StateProbes<'_, S> {
-    fn account(&mut self) -> Result<(), CliError> {
-        match self.state.load_session().map_err(from_state_error)? {
-            Some(_) => Ok(()),
-            None => Err(CliError::not_logged_in()),
-        }
-    }
-
-    fn agent(&mut self) -> Result<(), CliError> {
-        Err(CliError::internal())
-    }
-
-    fn key(&mut self) -> Result<(), CliError> {
-        Err(CliError::internal())
-    }
-}
-
 /// What the unlock loop asks of a prompt: how many attempts a wrong master password gets, and
 /// how the person is told before the next one (`cli-surface.md` section 5).
 pub trait UnlockPrompt {
@@ -126,108 +87,96 @@ pub trait UnlockPrompt {
     fn wrong_password(&mut self, _attempt: u32, _total: u32) {}
 }
 
-/// Why one attempt at unlocking failed: asking, or the use case.
-enum Attempt {
-    Prompt(PromptError),
-    Unlock(UnlockError),
+/// The two requests of an unlock, on the agent.
+pub trait Unlocker {
+    /// The state of the profile. Does not restart the agent's idle timer.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`] when the agent cannot answer.
+    fn status(&mut self) -> Result<AgentStatus, RequestError>;
+
+    /// Hand the agent the master password with the stamp of that state.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`] when the agent refuses or cannot answer.
+    fn unlock(&mut self, password: &SecretBytes, stamp: Option<&str>) -> Result<(), RequestError>;
 }
 
-/// One attempt: the local state, then the master password, then [`unlock`], which checks under
-/// the state lock that the account is still the one prompted for (`local-state.md` section 6).
-fn unlock_once(
-    state: &impl LocalState,
-    custody: &mut impl KeyCustody,
-    prompt: &mut impl CredentialPrompt,
-    lock: &impl StateLock,
-) -> Result<(), Attempt> {
-    let failed = |error| Attempt::Unlock(UnlockError::State(error));
-    if !account_status(state).map_err(failed)?.logged_in {
-        return Err(Attempt::Unlock(UnlockError::NotSignedIn));
+impl Unlocker for BlockingAgent {
+    fn status(&mut self) -> Result<AgentStatus, RequestError> {
+        Self::status(self)
     }
-    let before = identity(state).map_err(failed)?;
-    let password = MasterPassword::new(
-        prompt
-            .master_password()
-            .map_err(Attempt::Prompt)?
-            .into_bytes(),
-    );
-    let still_current = || identity(state).is_ok_and(|now| now == before);
-    unlock(state, custody, &password, &still_current, lock).map_err(Attempt::Unlock)
+
+    fn unlock(&mut self, password: &SecretBytes, stamp: Option<&str>) -> Result<(), RequestError> {
+        Self::unlock(self, password, stamp)
+    }
 }
 
-/// [`unlock`], asking again after a wrong master password while the prompt allows more attempts.
-/// Any other error, a cancel included, ends the loop.
+/// Ask for the master password and send `unlock`, asking again after a wrong one while the prompt
+/// allows more attempts. Any other error, a cancel included, ends the loop.
 ///
 /// # Errors
 ///
-/// As [`unlock`] and the prompt (each attempt takes the state lock anew); `wrong_password` after
-/// the last attempt.
+/// The prompt errors, `wrong_password` after the last attempt, `not_logged_in` when the account
+/// changed while the prompt was open, `unsupported` and `internal`.
 pub fn unlock_with_retries<P: CredentialPrompt + UnlockPrompt>(
-    state: &impl LocalState,
-    custody: &mut impl KeyCustody,
+    agent: &mut impl Unlocker,
     prompt: &mut P,
-    lock: &impl StateLock,
+    stamp: Option<&str>,
 ) -> Result<(), CliError> {
     let total = prompt.attempts().max(1);
     let mut attempt = 1;
     loop {
-        match unlock_once(state, custody, prompt, lock) {
+        let password = SecretBytes::new(
+            prompt
+                .master_password()
+                .map_err(from_prompt_error)?
+                .into_bytes(),
+        );
+        let outcome = agent.unlock(&password, stamp);
+        drop(password);
+        match outcome {
             Ok(()) => return Ok(()),
-            Err(Attempt::Unlock(UnlockError::Custody(CustodyError::WrongPassword)))
-                if attempt < total =>
-            {
+            Err(RequestError::Agent {
+                code: ErrorCode::WrongPassword,
+                ..
+            }) if attempt < total => {
                 attempt += 1;
                 prompt.wrong_password(attempt, total);
             }
-            Err(Attempt::Prompt(error)) => return Err(from_prompt_error(error)),
-            Err(Attempt::Unlock(error)) => {
+            Err(error) => {
                 tracing::debug!(%error, "unlock failed");
-                return Err(from_unlock_error(error));
+                return Err(from_request_in(Answering::Unlock, &error));
             }
         }
     }
 }
 
-/// What the key probe asks the agent.
-pub trait LockQuery {
-    /// Whether the agent holds the key. Does not restart the agent's idle timer.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError`] when the agent cannot answer.
-    fn lock_state(&mut self) -> Result<LockState, RequestError>;
-}
-
-impl LockQuery for BlockingAgent {
-    fn lock_state(&mut self) -> Result<LockState, RequestError> {
-        self.status().map(|status| status.state)
-    }
-}
-
 /// The key probe (`cli-surface.md` section 3.8, step 3).
 ///
-/// One `status` request. Unlocked: done. Locked and `prompt_possible`: ask for the master password and unlock on the same connection,
-/// up to 3 attempts when the prompt allows retries. Locked and no prompt: `vault_locked`, and nothing is asked or sent.
+/// One `status` request. Unlocked: done. Locked and `prompt_possible`: ask for the master
+/// password and unlock on the same connection, up to 3 attempts when the prompt allows retries.
+/// Locked and no prompt: `vault_locked`, and nothing is asked or sent.
 ///
 /// # Errors
 ///
-/// `vault_locked` (no prompt), the prompt and custody errors as for `vault unlock`
-/// (`wrong_password`, `cancelled`, `usage`, `unsupported`, `agent_unavailable`, `internal`) and
-/// the request errors of the `status` request.
-pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
-    agent: &mut A,
-    state: &impl LocalState,
+/// `vault_locked` (no prompt), the errors of [`unlock_with_retries`] and the request errors of
+/// the `status` request.
+pub fn ensure_unlocked(
+    agent: &mut impl Unlocker,
     prompt: &mut (impl CredentialPrompt + UnlockPrompt),
     prompt_possible: bool,
-    lock: &impl StateLock,
 ) -> Result<(), CliError> {
-    match agent.lock_state().map_err(|error| {
+    let status = agent.status().map_err(|error| {
         tracing::debug!(%error, "status failed");
-        from_request_error(&error)
-    })? {
+        from_request_in(Answering::Request, &error)
+    })?;
+    match status.state {
         LockState::Unlocked => Ok(()),
         LockState::Locked if !prompt_possible => Err(CliError::vault_locked()),
-        LockState::Locked => unlock_with_retries(state, agent, prompt, lock),
+        LockState::Locked => unlock_with_retries(agent, prompt, status.stamp.as_deref()),
     }
 }
 
@@ -245,7 +194,6 @@ pub struct ReadProbes<'a, E> {
     snapshot: Option<VaultView>,
     agent: Option<BlockingAgent>,
     before: Option<Identity>,
-    needs_encrypt: bool,
 }
 
 impl<'a, E: Write> ReadProbes<'a, E> {
@@ -258,16 +206,7 @@ impl<'a, E: Write> ReadProbes<'a, E> {
             snapshot: None,
             agent: None,
             before: None,
-            needs_encrypt: false,
         }
-    }
-
-    /// The command encrypts: an agent without the `encrypt` capability is exit 12, before the key
-    /// probe (`cli-surface.md` section 3.18).
-    #[must_use]
-    pub const fn needing_encrypt(mut self) -> Self {
-        self.needs_encrypt = true;
-        self
     }
 
     /// The cache the account probe read, when it has run.
@@ -320,11 +259,7 @@ impl<E: Write> Probes for ReadProbes<'_, E> {
     }
 
     fn agent(&mut self) -> Result<(), CliError> {
-        let agent = connect(self.globals, self.stderr)?;
-        if self.needs_encrypt && !agent.supports_encrypt() {
-            return Err(CliError::agent_version_mismatch());
-        }
-        self.agent = Some(agent);
+        self.agent = Some(connect(self.globals, self.stderr)?);
         Ok(())
     }
 
@@ -332,12 +267,6 @@ impl<E: Write> Probes for ReadProbes<'_, E> {
         let agent = self.agent.as_mut().ok_or_else(CliError::internal)?;
         let mut prompt = Prompter::choose(self.globals, false);
         let possible = prompt.can_prompt();
-        ensure_unlocked(
-            agent,
-            self.state,
-            &mut prompt,
-            possible,
-            &locker(self.state),
-        )
+        ensure_unlocked(agent, &mut prompt, possible)
     }
 }

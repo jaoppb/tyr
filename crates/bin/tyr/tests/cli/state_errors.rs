@@ -5,17 +5,24 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::harness::{
-    REFRESH_SENTINEL, StateHome, assert_error, error_of, no_socket, tyr_state, tyr_state_env,
+    REFRESH_SENTINEL, RealAgent, StateHome, assert_error, error_of, tyr_state, tyr_state_env,
 };
 
 const UNSAFE: &str = "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
 const UNREADABLE: &str =
     "the tyr state is unreadable. Remove the state directory and log in again.";
 
-const COMMANDS: [&[&str]; 2] = [&["auth", "status"], &["auth", "logout"]];
+/// The account commands that read the state, through the agent.
+const COMMANDS: [&[&str]; 5] = [
+    &["auth", "status"],
+    &["auth", "logout"],
+    &["vault", "status"],
+    &["vault", "sync"],
+    &["vault", "unlock", "--password-stdin"],
+];
 
-/// Every command that reads the cache, one or more per family. None needs an agent: the state is
-/// read before the socket.
+/// Every command that reads the cache, one or more per family. The read and write commands read
+/// it in this process, before the socket; `vault status` through the agent.
 const CACHE_READERS: [&[&str]; 9] = [
     &["vault", "status"],
     &["item", "list"],
@@ -38,8 +45,9 @@ fn check_commands(home: &StateHome, commands: &[&[&str]], message: &str) {
     } else {
         "state_unreadable"
     };
+    let agent = RealAgent::start(home);
     for &command in commands {
-        let human = tyr_state(no_socket(), home.path(), command);
+        let human = tyr_state(&agent.sock(), home.path(), command);
         assert_eq!(human.status.code(), Some(22), "{command:?}");
         assert_eq!(human.stdout, [] as [u8; 0]);
         assert_eq!(
@@ -50,7 +58,7 @@ fn check_commands(home: &StateHome, commands: &[&[&str]], message: &str) {
 
         let mut args = command.to_vec();
         args.push("--json");
-        let json = tyr_state(no_socket(), home.path(), &args);
+        let json = tyr_state(&agent.sock(), home.path(), &args);
         assert_eq!(json.status.code(), Some(22), "{command:?}");
         assert_error(&json, code);
         assert_eq!(error_of(&json)["error"]["message"], message);
@@ -166,13 +174,25 @@ fn debug_logging_may_name_the_path_but_the_default_never_does() {
     let home = StateHome::new();
     home.seed_logged_in();
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
-    let quiet = tyr_state(no_socket(), home.path(), &["auth", "status"]);
+    let agent = RealAgent::start(&home);
+    let quiet = tyr_state(&agent.sock(), home.path(), &["auth", "status"]);
     assert!(!String::from_utf8_lossy(&quiet.stderr).contains(home.path().to_str().unwrap()));
     let loud = tyr_state_env(
-        no_socket(),
+        &agent.sock(),
         home.path(),
         &["auth", "status"],
         &[("TYR_LOG", "debug")],
     );
     assert_eq!(loud.status.code(), Some(22));
+}
+
+/// `vault lock` reads no state, so it works whatever the state is.
+#[test]
+fn vault_lock_succeeds_with_an_unsafe_state() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = RealAgent::start(&home);
+    let out = tyr_state(&agent.sock(), home.path(), &["vault", "lock"]);
+    assert_eq!(out.status.code(), Some(0));
 }

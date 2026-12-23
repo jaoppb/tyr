@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{decrypt_line, hash_line, keyring_with, start_with, unlocked, vectors};
+use common::{decrypt_line, keyring_with, start_with, unlocked, vectors};
 use serde_json::json;
 use tokio::time::advance;
 
@@ -70,8 +70,6 @@ async fn requests_that_must_not_restart_the_timer_do_not() {
     pass(40).await;
     assert!(client.ask(common::HELLO).await["ok"].is_object());
     assert_eq!(client.status().await, "unlocked");
-    let hash = client.ask(&hash_line(&account)).await;
-    assert_eq!(hash["ok"]["hash"], account.hash_base64);
     let empty = client.ask(&decrypt_line(&json!([]))).await;
     assert_eq!(empty["ok"], json!({"groups": []}));
     let empty_group = client.ask(&decrypt_line(&json!([{"items": []}]))).await;
@@ -113,7 +111,9 @@ async fn a_re_unlock_restarts_the_timer_and_lock_stops_it() {
     let running = start_with(keyring_with(TIMEOUT)).await;
     let mut client = unlocked(&running, &account).await;
     pass(60).await;
-    let again = client.ask(&common::unlock_line(&account)).await;
+    let again = client
+        .try_unlock(&running, &account, &account.password)
+        .await;
     assert_eq!(again["ok"], json!({}));
     pass(60).await;
     assert!(

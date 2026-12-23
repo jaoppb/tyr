@@ -230,7 +230,29 @@ pub fn fake_agent(dir: &Path, protocol: u32) -> JoinHandle<()> {
     fake_agent_locking(dir, protocol, OnLock::Ok)
 }
 
-/// What the fake agent does when it receives `lock`.
+/// A fake agent that answers every request after `hello` with `ok` as its payload.
+pub fn fake_agent_answering(dir: &Path, ok: Value) -> JoinHandle<()> {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            line.clear();
+            let id = request["id"].clone();
+            let answer = match request["type"].as_str().unwrap() {
+                "hello" => json!({"id": id, "ok": {
+                    "protocol": 2, "build": "0.0.0", "capabilities": []}}),
+                _ => json!({"id": id, "ok": ok}),
+            };
+            writeln!(writer, "{answer}").unwrap();
+        }
+    })
+}
+
+/// What the fake agent does when it receives `lock` or `sign-out`.
 #[derive(Debug, Clone, Copy)]
 pub enum OnLock {
     /// Answer success.
@@ -257,7 +279,7 @@ pub fn fake_agent_locking(dir: &Path, protocol: u32, on_lock: OnLock) -> JoinHan
             let answer = match request["type"].as_str().unwrap() {
                 "hello" => json!({"id": id, "ok": {
                     "protocol": protocol, "build": "0.0.0", "capabilities": []}}),
-                "lock" => match on_lock {
+                "lock" | "sign-out" => match on_lock {
                     OnLock::Ok => json!({"id": id, "ok": {}}),
                     OnLock::Close => return,
                     OnLock::Error(code) => {
@@ -305,11 +327,16 @@ pub struct RealAgent {
 }
 
 impl RealAgent {
-    pub fn start() -> Self {
+    /// An agent over the state of `home`.
+    pub fn start(home: &StateHome) -> Self {
+        Self::start_waiting(home, tyr_store::LOCK_WAIT)
+    }
+
+    /// [`Self::start`] with `wait` as the bound of the state lock.
+    pub fn start_waiting(home: &StateHome, wait: Duration) -> Self {
+        let state = home.state_dir();
         let dir = scratch();
         let sock = dir.join("agent.sock");
-        // A state directory of its own, with no session.
-        let state = dir.join("state");
         let (stop, rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = thread::spawn(move || {
@@ -324,7 +351,7 @@ impl RealAgent {
                 )
                 .with_wall_clock(Arc::new(FixedWall))
                 .with_random_source(Arc::new(UrandomSource));
-                let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), tyr_store::LOCK_WAIT);
+                let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), wait);
                 let server = bind(&sock, keyring, wiring).await.unwrap();
                 ready_tx.send(()).unwrap();
                 server
@@ -370,7 +397,7 @@ pub enum OnUnlock {
     Error(&'static str),
 }
 
-/// A fake agent speaking protocol 1 on `dir/agent.sock` that handles `unlock` as `on_unlock`
+/// A fake agent speaking protocol 2 on `dir/agent.sock` that handles `unlock` as `on_unlock`
 /// says and counts the `unlock` requests it receives. Every other request is answered as by
 /// [`fake_agent`].
 pub fn fake_agent_unlocking(dir: &Path, on_unlock: OnUnlock) -> (JoinHandle<()>, Arc<AtomicUsize>) {
@@ -388,7 +415,7 @@ pub fn fake_agent_unlocking(dir: &Path, on_unlock: OnUnlock) -> (JoinHandle<()>,
             let id = request["id"].clone();
             let answer = match request["type"].as_str().unwrap() {
                 "hello" => json!({"id": id, "ok": {
-                    "protocol": 1, "build": "0.0.0", "capabilities": []}}),
+                    "protocol": 2, "build": "0.0.0", "capabilities": []}}),
                 "unlock" => {
                     counter.fetch_add(1, Ordering::SeqCst);
                     match on_unlock {
@@ -750,22 +777,21 @@ pub enum OnTotp {
     Code,
 }
 
-/// A fake agent speaking protocol 1 on `dir/agent.sock` that answers `status` as `state`
+/// A fake agent speaking protocol 2 on `dir/agent.sock` that answers `status` as `state`
 /// (`"locked"` or `"unlocked"`) and `decrypt` as `on_decrypt` says. It records the type of every
-/// request after `hello`, in order. It announces no capability and closes on `totp`.
+/// request after `hello`, in order. It closes on `totp`.
 pub fn fake_agent_reading(
     dir: &Path,
     state: &'static str,
     on_decrypt: OnDecrypt,
 ) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
-    fake_agent_scripted(dir, state, &[], on_decrypt, OnTotp::Close)
+    fake_agent_scripted(dir, state, on_decrypt, OnTotp::Close)
 }
 
-/// [`fake_agent_reading`] with the capabilities announced by `hello` and the answer to `totp`.
+/// [`fake_agent_reading`] with the answer to `totp`.
 pub fn fake_agent_scripted(
     dir: &Path,
     state: &'static str,
-    capabilities: &'static [&'static str],
     on_decrypt: OnDecrypt,
     on_totp: OnTotp,
 ) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
@@ -787,7 +813,7 @@ pub fn fake_agent_scripted(
             }
             let answer = match kind.as_str() {
                 "hello" => json!({"id": id, "ok": {
-                    "protocol": 1, "build": "0.0.0", "capabilities": capabilities}}),
+                    "protocol": 2, "build": "0.0.0", "capabilities": []}}),
                 "decrypt" => match on_decrypt {
                     OnDecrypt::Close => return,
                     OnDecrypt::Error(code) => {

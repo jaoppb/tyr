@@ -57,10 +57,10 @@ valid() {
 }
 
 step "1 agent absent"
-expect 0 "$TYR" vault status --json
-grep -qF '"agent":"unreachable"' "$TMP/out" || fail "expected unreachable: $(cat "$TMP/out")"
-valid vault_status "$TMP/out"
-[ ! -s "$TMP/err" ] || fail "unexpected stderr: $(cat "$TMP/err")"
+expect 11 "$TYR" vault status --json
+[ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavailable: $(cat "$TMP/err")"
+valid error "$TMP/err"
 
 step "2 start the agent"
 "$AGENT" > "$TMP/agent.log" 2>&1 &
@@ -73,9 +73,10 @@ done
 
 step "3 agent reachable and locked"
 expect 0 "$TYR" vault status --json
-grep -qF '"agent":"reachable"' "$TMP/out" || fail "expected reachable: $(cat "$TMP/out")"
 grep -qF '"state":"locked"' "$TMP/out" || fail "expected locked: $(cat "$TMP/out")"
 grep -qF '"idle_timeout_secs":900' "$TMP/out" || fail "expected 900: $(cat "$TMP/out")"
+grep -qF '"background_sync":' "$TMP/out" || fail "expected background_sync: $(cat "$TMP/out")"
+grep -qF '"notifications":"off"' "$TMP/out" || fail "expected notifications off: $(cat "$TMP/out")"
 valid vault_status "$TMP/out"
 
 step "3b lock on the running agent, unlock with no account"
@@ -115,10 +116,16 @@ AGENT_PID=
 [ ! -e "$TYR_AGENT_SOCK" ] || fail "the socket file is still there"
 
 step "6 agent absent again"
-expect 0 "$TYR" vault status --json
-grep -qF '"agent":"unreachable"' "$TMP/out" || fail "expected unreachable: $(cat "$TMP/out")"
-expect 11 "$TYR" vault lock --json
-grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavailable: $(cat "$TMP/err")"
+for command in "vault status" "auth status" "vault sync" "auth logout" "vault lock"; do
+  # shellcheck disable=SC2086
+  expect 11 "$TYR" $command --json
+  grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavailable: $(cat "$TMP/err")"
+done
+# What needs no account needs no agent either.
+expect 0 "$TYR" password generate
+expect 0 "$TYR" config path
+expect 0 "$TYR" --help
+expect 0 "$TYR" --version
 
 step "7 read commands with no account, agent absent"
 for noun in item folder; do

@@ -1,5 +1,7 @@
-//! A backend with no account and no server: the ports of the requests that these tests do not
-//! drive. The account requests are tested with the real adapters in `tyr-cli`.
+//! A backend with an account in memory and no server: the ports of the requests that these tests
+//! drive. The requests that use the network are tested with the real adapters in `tyr-cli`.
+
+use std::sync::{Arc, Mutex};
 
 use tyr_agent_server::{Backend, StampFailure};
 use tyr_cipherstring::CipherString;
@@ -17,17 +19,26 @@ use tyr_vault::{
 };
 use tyr_vault_domain::{RawCipher, Snapshot, SyncTime};
 
+/// The account and the session the agent finds, shared with the test.
+pub type Store = Arc<Mutex<Option<(Account, Session)>>>;
+
 /// The fake backend.
-pub struct Nothing;
+pub struct Nothing(pub Store);
+
+pub struct Held(Store);
 
 pub struct Empty;
 
-impl LocalState for Empty {
+impl LocalState for Held {
     fn load_account(&self) -> Result<Option<Account>, StateError> {
-        Ok(None)
+        Ok(self.0.lock().unwrap().as_ref().map(|held| held.0.clone()))
     }
     fn load_session(&self) -> Result<Option<Session>, StateError> {
-        Ok(None)
+        Ok(self.0.lock().unwrap().as_ref().map(|held| Session {
+            refresh_token: RefreshToken::new(held.1.refresh_token.expose_str().to_owned()),
+            kdf: held.1.kdf,
+            protected_key: held.1.protected_key.clone(),
+        }))
     }
     fn save_account(&mut self, _: &Account) -> Result<(), StateError> {
         Err(StateError::Io)
@@ -136,7 +147,7 @@ impl Clock for Empty {
 }
 
 impl Backend for Nothing {
-    type State = Empty;
+    type State = Held;
     type Lock = Free;
     type Server = NoServer;
     type Devices = Empty;
@@ -148,8 +159,8 @@ impl Backend for Nothing {
     type Snapshots = Empty;
     type Clock = Empty;
 
-    fn state(&self) -> Result<Empty, StateError> {
-        Ok(Empty)
+    fn state(&self) -> Result<Held, StateError> {
+        Ok(Held(Arc::clone(&self.0)))
     }
     fn lock(&self) -> Result<Free, StateError> {
         Ok(Free)

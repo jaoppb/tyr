@@ -121,10 +121,6 @@ fn resolve(
     }
 }
 
-const fn has_password(item: &LoginItem) -> bool {
-    matches!(&item.content, Content::Fields(held) if held.password.is_some())
-}
-
 /// A secret the edit sets, as the source to ask.
 fn source<T>(change: Change<T>, absent: T) -> (T, bool) {
     match change {
@@ -200,7 +196,7 @@ pub fn item_edit(
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let state = StateDir::from_env().map_err(from_state_error)?;
-    let mut probes = ReadProbes::new(&state, globals, stderr).needing_encrypt();
+    let mut probes = ReadProbes::new(&state, globals, stderr);
     preflight::run(
         Needs {
             account: true,
@@ -227,14 +223,10 @@ pub fn item_edit(
     let (view, mut agent, before) = probes.finish_for_write().ok_or_else(CliError::internal)?;
     // The first resolution, with no lock held: a command that is going to be refused asks no
     // secret. Its warnings are left to the second.
-    let item = resolve(&state, target, &mut agent, globals, &mut std::io::sink())?;
+    resolve(&state, target, &mut agent, globals, &mut std::io::sink())?;
     if let Change::Set(selector) = &input.folder {
         select_folder(&view.folders, selector, &mut agent)
             .map_err(|error| from_selected_write_error(SelectedWriteError::Select(error)))?;
-    }
-    let sets_password = matches!(input.password, Change::Set(_));
-    if sets_password && has_password(&item) && !agent.supports_encrypt_compare() {
-        return Err(CliError::agent_version_mismatch());
     }
     let edit = ask(input, globals)?;
     let _held = locker(&state).acquire().map_err(from_lock_error)?;

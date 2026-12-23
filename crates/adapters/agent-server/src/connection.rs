@@ -9,27 +9,25 @@ use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::task::JoinError;
 use tyr_ipc::{
     BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
-    EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec, LineReader,
-    MatchAnswer, MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response,
-    SealedBlob, SecretBytes, SecretText, Step, TotpOk, TotpSource, encode_response, parse_request,
+    EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, LineReader, MatchAnswer,
+    MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SealedBlob,
+    SecretBytes, SecretText, Step, TotpOk, TotpSource, encode_response, parse_request,
 };
 use tyr_keyring::{
     BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
-    Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed, UnlockPlan, password_hash,
+    Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed,
 };
-use tyr_keyring_domain::{
-    BlobItemError, ItemError, KdfFailure, KdfParams, Locked, TotpError, UnlockError,
-};
+use tyr_keyring_domain::{BlobItemError, ItemError, Locked, TotpError};
 
 use crate::backend::Backend;
 use crate::state::Shared;
 use crate::usecases::{self, Reply};
 
-/// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
-const CAPABILITIES: [&str; 5] = ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"];
+/// The capabilities this agent announces in `hello`: none; protocol 2 reset the list
+/// (`ipc-contract.md` section 5).
+const CAPABILITIES: [&str; 0] = [];
 
 /// TM-SOCK-3: only a peer running as the agent's own user may talk to it.
 #[must_use]
@@ -182,140 +180,6 @@ impl Answer {
             close: false,
             confirm: Confirm::No,
         }
-    }
-}
-
-const fn kdf_params(kdf: KdfSpec) -> Option<KdfParams> {
-    match kdf {
-        KdfSpec::Pbkdf2 { iterations } => Some(KdfParams::Pbkdf2 { iterations }),
-        KdfSpec::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        } => Some(KdfParams::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        }),
-        KdfSpec::Other => None,
-    }
-}
-
-fn unsupported_kdf(id: Option<Id>) -> Answer {
-    Answer::reply(Response::error(
-        id,
-        ErrorCode::Unsupported,
-        "unsupported KDF kind",
-    ))
-}
-
-fn kdf_error(id: Option<Id>, failure: KdfFailure) -> Answer {
-    let (code, message) = match failure {
-        KdfFailure::Refused(error) => (ErrorCode::Unsupported, error.to_string()),
-        KdfFailure::Derivation => (ErrorCode::Internal, failure.to_string()),
-    };
-    Answer::reply(Response::error(id, code, &message))
-}
-
-fn unlock_error(id: Option<Id>, error: UnlockError) -> Answer {
-    match error {
-        UnlockError::WrongPassword => Answer::reply(Response::error(
-            id,
-            ErrorCode::WrongPassword,
-            &error.to_string(),
-        )),
-        UnlockError::InvalidProtectedKey => Answer::reply(Response::error(
-            id,
-            ErrorCode::InvalidRequest,
-            &error.to_string(),
-        )),
-        UnlockError::UnsupportedProtectedKey => Answer::reply(Response::error(
-            id,
-            ErrorCode::Unsupported,
-            &error.to_string(),
-        )),
-        UnlockError::Kdf(failure) => kdf_error(id, failure),
-    }
-}
-
-fn internal(id: Option<Id>, _: &JoinError) -> Answer {
-    Answer::reply(Response::error(
-        id,
-        ErrorCode::Internal,
-        "the key derivation did not finish",
-    ))
-}
-
-async fn do_unlock<B: Backend>(
-    id: Option<Id>,
-    unlock: tyr_ipc::Unlock,
-    shared: &Arc<Shared<B>>,
-) -> Answer {
-    let Some(params) = kdf_params(unlock.kdf) else {
-        return unsupported_kdf(id);
-    };
-    let plan = match UnlockPlan::new(params, &unlock.protected_key) {
-        Ok(plan) => plan,
-        Err(error) => return unlock_error(id, error),
-    };
-    let email = unlock.email;
-    let password = unlock.password;
-    let turn = Arc::clone(&shared.turn);
-    let derived = tokio::task::spawn_blocking(move || {
-        // One KDF at a time. The turn is held until the derivation is over.
-        let held = turn.take();
-        let result = plan.derive(password.expose_bytes(), &email);
-        // The request, password included, is dropped (and wiped) right here (`TM-MEM-12`).
-        drop(password);
-        drop(held);
-        result
-    })
-    .await;
-    match derived {
-        Err(error) => internal(id, &error),
-        Ok(Err(error)) => unlock_error(id, error),
-        Ok(Ok(key)) => {
-            if shared.profile.slot.install(key) {
-                shared.rearm();
-                Answer::reply(Response::ok(id, Payload::Empty))
-            } else {
-                Answer::reply(Response::error(
-                    id,
-                    ErrorCode::Internal,
-                    "the agent is stopping",
-                ))
-            }
-        }
-    }
-}
-
-async fn do_password_hash(
-    id: Option<Id>,
-    request: tyr_ipc::PasswordHash,
-    shared: &Arc<Shared<impl Backend>>,
-) -> Answer {
-    let Some(params) = kdf_params(request.kdf) else {
-        return unsupported_kdf(id);
-    };
-    if let Err(error) = params.validate() {
-        return kdf_error(id, KdfFailure::from(error));
-    }
-    let email = request.email;
-    let password = request.password;
-    let turn = Arc::clone(&shared.turn);
-    let derived = tokio::task::spawn_blocking(move || {
-        let held = turn.take();
-        let result = password_hash(password.expose_bytes(), &email, params)
-            .map(|hash| SecretText::new(hash.expose_str().to_owned()));
-        drop(password);
-        drop(held);
-        result
-    })
-    .await;
-    match derived {
-        Err(error) => internal(id, &error),
-        Ok(Err(failure)) => kdf_error(id, failure),
-        Ok(Ok(hash)) => Answer::reply(Response::ok(id, Payload::PasswordHash(hash))),
     }
 }
 
@@ -733,13 +597,15 @@ async fn answer<B: Backend>(
             reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
         }
         RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared)).await),
-        RequestKind::Unlock(unlock) => do_unlock(id, unlock, shared).await,
+        RequestKind::Unlock(unlock) => reply(
+            id,
+            usecases::unlock_request(Arc::clone(shared), unlock).await,
+        ),
         RequestKind::Lock { .. } => {
             shared.with(tyr_keyring::Keyring::lock);
             shared.rearm();
             Answer::reply(Response::ok(id, Payload::Empty))
         }
-        RequestKind::PasswordHash(request) => do_password_hash(id, request, shared).await,
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
         RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),

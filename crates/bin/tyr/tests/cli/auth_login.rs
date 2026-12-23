@@ -203,9 +203,10 @@ impl World {
     }
 
     fn with(account: Account, mock: Mock) -> Self {
+        let home = StateHome::new();
         Self {
-            agent: RealAgent::start(),
-            home: StateHome::new(),
+            agent: RealAgent::start(&home),
+            home,
             mock,
             account,
         }
@@ -651,7 +652,7 @@ fn no_agent_is_exit_11_before_any_input_or_network() {
 fn an_agent_of_another_version_is_exit_12() {
     let world = World::argon2id(Mode::Normal);
     let dir = scratch();
-    let fake = fake_agent(&dir, 2);
+    let fake = fake_agent(&dir, 1);
     let url = world.mock.http_url();
     let out = tyr_stdin(
         &dir.join("agent.sock"),
@@ -688,9 +689,9 @@ fn already_logged_in_is_exit_2() {
 #[test]
 fn a_first_login_needs_a_server_and_the_server_must_be_acceptable() {
     let world = World::argon2id(Mode::Normal);
-    // Without --server, with the agent absent: the usage error comes before the agent.
+    // Without --server: the agent decides it, before any password is asked.
     let out = tyr_stdin(
-        no_socket(),
+        &world.agent.sock(),
         world.home.path(),
         &[
             "auth",

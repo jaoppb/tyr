@@ -22,7 +22,7 @@ fn the_contract_holds_and_a_second_lock_succeeds() {
     let account = vectors::pbkdf2();
     let home = StateHome::new();
     home.seed_vector_account(&account);
-    let agent = RealAgent::start();
+    let agent = RealAgent::start(&home);
     let unlock = tyr_stdin(
         &agent.sock(),
         home.path(),
@@ -48,8 +48,8 @@ fn the_contract_holds_and_a_second_lock_succeeds() {
 
 #[test]
 fn it_works_with_no_state_and_with_an_unsafe_one() {
-    let agent = RealAgent::start();
     let home = StateHome::new();
+    let agent = RealAgent::start(&home);
     let out = lock(&agent, home.path(), &["--json"]);
     assert_eq!(out.status.code(), Some(0));
 
@@ -71,7 +71,7 @@ fn no_agent_is_exit_11_and_another_protocol_is_exit_12() {
     assert_eq!(out.status.code(), Some(11));
     assert_error(&out, "agent_unavailable");
 
-    let agent = fake_agent_locking(&dir, 2, OnLock::Ok);
+    let agent = fake_agent_locking(&dir, 1, OnLock::Ok);
     let out = tyr_state(
         &dir.join("agent.sock"),
         no_socket(),
@@ -107,7 +107,7 @@ fn a_failed_lock_request_is_mapped() {
         (OnLock::Error("internal"), 1, "internal"),
     ] {
         let dir = scratch();
-        let agent = fake_agent_locking(&dir, 1, on_lock);
+        let agent = fake_agent_locking(&dir, 2, on_lock);
         let out = tyr_state(
             &dir.join("agent.sock"),
             no_socket(),

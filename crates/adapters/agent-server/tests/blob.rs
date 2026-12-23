@@ -195,16 +195,9 @@ async fn a_failed_blob_fails_alone_with_a_fixed_error() {
 }
 
 #[tokio::test]
-async fn a_locked_agent_answers_locked_and_the_capability_is_listed() {
+async fn a_locked_agent_answers_locked() {
     let running = start_with(keyring_at(900, Some(NOW))).await;
     let mut client = Client::greeted(&running.sock).await;
-    let hello = client.ask(common::HELLO).await;
-    assert!(
-        hello["ok"]["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("blob"))
-    );
     let answer = client
         .ask(&open_line(&[item("blob_minimal_item_key_pbkdf2", &[])]))
         .await;

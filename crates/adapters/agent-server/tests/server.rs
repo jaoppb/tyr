@@ -20,7 +20,7 @@ async fn hello_then_status() {
     let hello = client.ask(HELLO).await;
     assert_eq!(
         hello,
-        json!({"id": 1, "ok": {"protocol": 1, "build": env!("CARGO_PKG_VERSION"), "capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"]}})
+        json!({"id": 1, "ok": {"protocol": 2, "build": env!("CARGO_PKG_VERSION"), "capabilities": []}})
     );
     let status = client.ask(r#"{"id": "s", "type": "status"}"#).await;
     assert_eq!(
@@ -79,9 +79,10 @@ async fn hello_with_another_protocol_is_answered_then_closed() {
     let running = start().await;
     let mut client = Client::connect(&running.sock).await;
     let answer = client
-        .ask(r#"{"id": 1, "type": "hello", "protocol": 2}"#)
+        .ask(r#"{"id": 1, "type": "hello", "protocol": 1}"#)
         .await;
-    assert_eq!(answer["ok"]["protocol"], 1);
+    // The agent answers with its own version, then closes.
+    assert_eq!(answer["ok"]["protocol"], 2);
     assert!(client.next().await.is_none(), "the connection is closed");
     running.finish().await;
 }
@@ -148,9 +149,13 @@ async fn the_socket_is_0600_in_a_0700_directory() {
 async fn a_missing_directory_is_created_with_mode_0700() {
     let base = scratch();
     let sock = base.join("tyr").join("agent.sock");
-    let server = bind(&sock, keyring(), common::backend::Nothing)
-        .await
-        .unwrap();
+    let server = bind(
+        &sock,
+        keyring(),
+        common::backend::Nothing(std::sync::Arc::default()),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         fs::metadata(base.join("tyr")).unwrap().mode() & 0o7777,
         0o700
@@ -169,7 +174,12 @@ async fn a_missing_directory_is_created_with_mode_0700() {
 async fn a_directory_with_a_looser_mode_is_refused() {
     let dir = scratch();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let result = bind(&dir.join("agent.sock"), keyring(), common::backend::Nothing).await;
+    let result = bind(
+        &dir.join("agent.sock"),
+        keyring(),
+        common::backend::Nothing(std::sync::Arc::default()),
+    )
+    .await;
     assert!(matches!(result, Err(StartError::Unsafe(_))));
     fs::remove_dir(dir).unwrap();
 }
@@ -180,9 +190,13 @@ async fn a_stale_socket_file_is_replaced() {
     let sock = dir.join("agent.sock");
     drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
     assert!(sock.exists(), "the dead socket file is left behind");
-    let server = bind(&sock, keyring(), common::backend::Nothing)
-        .await
-        .unwrap();
+    let server = bind(
+        &sock,
+        keyring(),
+        common::backend::Nothing(std::sync::Arc::default()),
+    )
+    .await
+    .unwrap();
     drop(server);
     fs::remove_file(&sock).unwrap();
     fs::remove_dir(dir).unwrap();
@@ -194,7 +208,12 @@ async fn a_file_that_is_not_a_socket_is_refused() {
     let sock = dir.join("agent.sock");
     fs::write(&sock, b"").unwrap();
     assert!(matches!(
-        bind(&sock, keyring(), common::backend::Nothing).await,
+        bind(
+            &sock,
+            keyring(),
+            common::backend::Nothing(std::sync::Arc::default())
+        )
+        .await,
         Err(StartError::Unsafe(_))
     ));
     fs::remove_file(sock).unwrap();
@@ -204,7 +223,12 @@ async fn a_file_that_is_not_a_socket_is_refused() {
 #[tokio::test]
 async fn a_second_server_on_a_live_socket_refuses() {
     let running = start().await;
-    let second = bind(&running.sock, keyring(), common::backend::Nothing).await;
+    let second = bind(
+        &running.sock,
+        keyring(),
+        common::backend::Nothing(std::sync::Arc::default()),
+    )
+    .await;
     assert!(matches!(second, Err(StartError::AlreadyRunning(_))));
     running.finish().await;
 }

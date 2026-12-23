@@ -24,12 +24,12 @@ pub use framing::{
 };
 pub use message::{
     BlobItem, Decrypt, DecryptGroup, Encrypt, EncryptGroup, EncryptGroupRef, EncryptItem,
-    EncryptItemRef, Id, InvalidRequest, KdfSpec, MatchEntry, MatchGroup, MatchUri, OpenBlob,
-    PROTOCOL_VERSION, PasswordHash, Request, RequestKind, SealedBlob, SignIn, Totp, TotpSource,
-    Unlock, blob_item_len, decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri,
-    encode_open_blob, encode_password_hash, encode_request, encode_sign_in, encode_totp,
-    encode_unlock, encrypt_request_len, group_frame_len, item_len, match_group_len,
-    match_overhead_len, open_blob_overhead_len, parse_request,
+    EncryptItemRef, Id, InvalidRequest, MatchEntry, MatchGroup, MatchUri, OpenBlob,
+    PROTOCOL_VERSION, Request, RequestKind, SealedBlob, SignIn, Totp, TotpSource, Unlock,
+    blob_item_len, decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri,
+    encode_open_blob, encode_request, encode_sign_in, encode_totp, encode_unlock,
+    encrypt_request_len, group_frame_len, item_len, match_group_len, match_overhead_len,
+    open_blob_overhead_len, parse_request,
 };
 pub use secret::{SecretBytes, SecretText};
 pub use socket::{

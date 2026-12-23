@@ -972,7 +972,7 @@ pub fn run_with(
         }) => auth_logout(globals, stdout, stderr),
         Command::Auth(AuthArgs {
             command: AuthCommand::Status,
-        }) => auth_status(globals, stdout),
+        }) => auth_status(globals, stdout, stderr),
         Command::Vault(VaultArgs {
             command: VaultCommand::Status,
         }) => vault_status(globals, stdout, stderr),

@@ -24,8 +24,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tyr_agent_client::{
-    Agent, DecryptGroup, EncryptGroupRef, EncryptItemRef, ItemAnswer, Kdf, LockState, RequestError,
-    SecretBytes,
+    Agent, DecryptGroup, EncryptGroupRef, EncryptItemRef, ItemAnswer, LockState, RequestError,
+    SecretBytes, SignInFields,
 };
 use tyr_ipc::ErrorCode;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
@@ -36,6 +36,24 @@ use tyr_keyring::{Keyring, WallClock};
 use tyr_keyring_domain::IdleTimeout;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_store::{LOCK_WAIT, StateDir};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity::LocalState;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::Account as Stored;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::DeviceId;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::Email;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::KdfParams;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::ProtectedUserKey;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::RefreshToken;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::ServerUrl;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::Session;
 use vectors::Account;
 
 /// The wall clock of the agent in these tests: a fixed second, so that codes are known answers.
@@ -96,23 +114,57 @@ impl Running {
     async fn finish(self) {
         let _ = self.stop.send(());
         self.task.await.unwrap();
-        fs::remove_dir(&self.dir).unwrap();
+        fs::remove_dir_all(&self.dir).unwrap();
     }
 }
 
-const fn kdf(account: &Account) -> Kdf {
-    match account.kdf {
-        vectors::Kdf::Pbkdf2 { iterations } => Kdf::Pbkdf2 { iterations },
+/// Write the account of `account` with a session in the state of the agent over `dir`.
+fn seed(dir: &std::path::Path, account: &Account) {
+    let mut state = StateDir::at(dir.join("state"));
+    state
+        .save_account(&Stored {
+            server: ServerUrl::parse("https://vault.example.test").unwrap(),
+            email: Email::parse(&account.email).unwrap(),
+            device_id: DeviceId::parse("0a1b2c3d-0000-4000-8000-0123456789ab").unwrap(),
+            ca_file: None,
+        })
+        .unwrap();
+    let kdf = match account.kdf {
+        vectors::Kdf::Pbkdf2 { iterations } => KdfParams::Pbkdf2 { iterations },
         vectors::Kdf::Argon2id {
             iterations,
             memory_mib,
             parallelism,
-        } => Kdf::Argon2id {
+        } => KdfParams::Argon2id {
             iterations,
             memory_mib,
             parallelism,
         },
-    }
+    };
+    state
+        .save_session(&Session {
+            refresh_token: RefreshToken::new("SYNTHETIC-REFRESH-TOKEN".to_owned()),
+            kdf,
+            protected_key: account.protected_key.parse::<ProtectedUserKey>().unwrap(),
+        })
+        .unwrap();
+}
+
+/// Seed `account` and unlock with `password` and the stamp of `status`.
+async fn unlock_as(
+    agent: &mut Agent,
+    running: &std::path::Path,
+    account: &Account,
+    password: &str,
+) -> Result<(), RequestError> {
+    seed(running, account);
+    let stamp = agent.status().await?.stamp;
+    agent
+        .unlock(
+            &SecretBytes::new(password.as_bytes().to_vec()),
+            stamp.as_deref(),
+        )
+        .await
 }
 
 fn text(answer: &ItemAnswer) -> String {
@@ -127,26 +179,12 @@ async fn the_whole_session_works_for_both_accounts() {
     for account in [vectors::pbkdf2(), vectors::argon2id()] {
         let running = start().await;
         let mut agent = Agent::connect(&running.sock).await.unwrap();
-        let password = SecretBytes::new(account.password.clone().into_bytes());
 
         let status = agent.status().await.unwrap();
         assert_eq!(status.state, LockState::Locked);
         assert_eq!(status.idle_timeout_secs, 900);
 
-        let hash = agent
-            .password_hash(&password, kdf(&account), &account.email)
-            .await
-            .unwrap();
-        assert_eq!(hash.expose_str(), account.hash_base64, "{}", account.suffix);
-        assert_eq!(agent.status().await.unwrap().state, LockState::Locked);
-
-        agent
-            .unlock(
-                &password,
-                kdf(&account),
-                &account.email,
-                &account.protected_key,
-            )
+        unlock_as(&mut agent, &running.dir, &account, &account.password)
             .await
             .unwrap();
         assert_eq!(agent.status().await.unwrap().state, LockState::Unlocked);
@@ -187,27 +225,14 @@ async fn the_whole_session_works_for_both_accounts() {
 }
 
 #[tokio::test]
-async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
+async fn totp_gives_the_known_codes() {
     for (account, secret, expected) in [
         (vectors::pbkdf2(), None, ("324550", 30, 10)),
         (vectors::argon2id(), None, ("017492", 30, 10)),
     ] {
         let running = start().await;
         let mut agent = Agent::connect(&running.sock).await.unwrap();
-        assert_eq!(
-            agent.capabilities(),
-            ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"]
-        );
-        assert!(agent.supports_uri_match());
-        assert!(agent.supports_totp());
-        let password = SecretBytes::new(account.password.clone().into_bytes());
-        agent
-            .unlock(
-                &password,
-                kdf(&account),
-                &account.email,
-                &account.protected_key,
-            )
+        unlock_as(&mut agent, &running.dir, &account, &account.password)
             .await
             .unwrap();
         let totp_field: &str = secret.unwrap_or_else(|| {
@@ -258,7 +283,7 @@ async fn totp_gives_the_known_codes_and_the_capability_is_reported() {
         assert!(
             matches!(
                 &refused,
-                RequestError::Agent { code: ErrorCode::Unsupported, message }
+                RequestError::Agent { code: ErrorCode::Unsupported, message, .. }
                     if message == "unsupported TOTP secret"
             ),
             "{refused}"
@@ -297,14 +322,7 @@ async fn a_wrong_password_is_reported_as_the_agent_answered() {
     let account = vectors::pbkdf2();
     let running = start().await;
     let mut agent = Agent::connect(&running.sock).await.unwrap();
-    let wrong = SecretBytes::new(b"not the password".to_vec());
-    let error = agent
-        .unlock(
-            &wrong,
-            kdf(&account),
-            &account.email,
-            &account.protected_key,
-        )
+    let error = unlock_as(&mut agent, &running.dir, &account, "not the password")
         .await
         .unwrap_err();
     assert!(
@@ -329,14 +347,7 @@ async fn a_batch_over_one_mib_is_split_and_answered_in_order() {
     let account = vectors::argon2id();
     let running = start().await;
     let mut agent = Agent::connect(&running.sock).await.unwrap();
-    let password = SecretBytes::new(account.password.clone().into_bytes());
-    agent
-        .unlock(
-            &password,
-            kdf(&account),
-            &account.email,
-            &account.protected_key,
-        )
+    unlock_as(&mut agent, &running.dir, &account, &account.password)
         .await
         .unwrap();
     // Valid cipherstrings, so the answers stay small: about 1.5 MiB of request in total.
@@ -376,13 +387,7 @@ fn ivs(vectors: &[vectors::EncryptVector]) -> Vec<Vec<u8>> {
 
 async fn unlocked_agent(running: &Running, account: &Account) -> Agent {
     let mut agent = Agent::connect(&running.sock).await.unwrap();
-    agent
-        .unlock(
-            &SecretBytes::new(account.password.clone().into_bytes()),
-            kdf(account),
-            &account.email,
-            &account.protected_key,
-        )
+    unlock_as(&mut agent, &running.dir, account, &account.password)
         .await
         .unwrap();
     agent
@@ -432,7 +437,6 @@ async fn encrypt_gives_the_vector_cipherstrings_and_a_new_key_that_decrypt_accep
         let random = vectors::ScriptedRandom::new(draws);
         let running = start_with(Some(Arc::clone(&random))).await;
         let mut agent = unlocked_agent(&running, &account).await;
-        assert!(agent.supports_encrypt());
 
         let user: Vec<&[u8]> = account
             .encrypt_user
@@ -560,14 +564,7 @@ mod blocking {
         account: Option<&Account>,
         random: Option<Arc<vectors::ScriptedRandom>>,
     ) -> Served {
-        let unlock = account.map(|a| {
-            (
-                a.password.clone(),
-                kdf(a),
-                a.email.clone(),
-                a.protected_key.clone(),
-            )
-        });
+        let unlock = account.cloned();
         let (stop, stopped) = mpsc::channel::<()>();
         let (ready, ready_rx) = mpsc::channel::<PathBuf>();
         let thread = thread::spawn(move || {
@@ -577,10 +574,9 @@ mod blocking {
                 .unwrap();
             runtime.block_on(async move {
                 let running = start_with(random).await;
-                if let Some((password, kdf, email, key)) = unlock {
+                if let Some(account) = unlock {
                     let mut agent = Agent::connect(&running.sock).await.unwrap();
-                    agent
-                        .unlock(&SecretBytes::new(password.into_bytes()), kdf, &email, &key)
+                    unlock_as(&mut agent, &running.dir, &account, &account.password)
                         .await
                         .unwrap();
                 }
@@ -701,7 +697,6 @@ mod blocking {
         ] {
             let served = serve(Some(&account));
             let mut agent = BlockingAgent::connect(&served.sock).unwrap();
-            assert!(agent.supports_totp());
             let key = cs(&account.wrapped_item_key);
             let totp = cs(&account
                 .item_fields
@@ -783,7 +778,6 @@ mod blocking {
             ]);
             let served = serve_with(Some(&account), Some(vectors::ScriptedRandom::new(draws)));
             let mut agent = BlockingAgent::connect(&served.sock).unwrap();
-            assert!(agent.supports_encrypt());
 
             let plain: Vec<Plaintext> = account
                 .encrypt_user
@@ -949,15 +943,7 @@ async fn a_match_uri_batch_over_one_mib_is_split_and_answered_in_order() {
     let account = vectors::argon2id();
     let running = start().await;
     let mut agent = Agent::connect(&running.sock).await.unwrap();
-    assert!(agent.supports_uri_match());
-    let password = SecretBytes::new(account.password.clone().into_bytes());
-    agent
-        .unlock(
-            &password,
-            kdf(&account),
-            &account.email,
-            &account.protected_key,
-        )
+    unlock_as(&mut agent, &running.dir, &account, &account.password)
         .await
         .unwrap();
     let uri = account
@@ -1038,15 +1024,7 @@ async fn many_blobs_are_split_over_requests_and_answered_one_each_in_order() {
     };
     let running = start().await;
     let mut agent = Agent::connect(&running.sock).await.unwrap();
-    assert!(agent.supports_blob());
-    let password = SecretBytes::new(account.password.clone().into_bytes());
-    agent
-        .unlock(
-            &password,
-            kdf(&account),
-            &account.email,
-            &account.protected_key,
-        )
+    unlock_as(&mut agent, &running.dir, &account, &account.password)
         .await
         .unwrap();
     let count = 2_000;
@@ -1068,6 +1046,69 @@ async fn many_blobs_are_split_over_requests_and_answered_one_each_in_order() {
         let failed = matches!(answer, tyr_agent_client::BlobAnswer::Error(_));
         assert_eq!(failed, n % 7 == 0, "{n}");
     }
+    drop(agent);
+    running.finish().await;
+}
+
+#[tokio::test]
+async fn the_account_requests_answer_from_the_session_on_disk() {
+    let account = vectors::pbkdf2();
+    let running = start().await;
+    seed(&running.dir, &account);
+    let mut agent = Agent::connect(&running.sock).await.unwrap();
+    // Locked, and the account known, before any unlock.
+    let status = agent.status().await.unwrap();
+    assert!(status.logged_in && status.stamp.is_some());
+    assert_eq!(status.state, LockState::Locked);
+    let known = agent.account().await.unwrap();
+    assert_eq!(known.email.as_deref(), Some(account.email.as_str()));
+    assert_eq!(known.stamp, status.stamp);
+    let refused = agent
+        .check_sign_in(&SignInFields::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            RequestError::Agent {
+                code: ErrorCode::AlreadyLoggedIn,
+                ..
+            }
+        ),
+        "{refused}"
+    );
+    agent.sign_out().await.unwrap();
+    let status = agent.status().await.unwrap();
+    assert!(!status.logged_in && status.stamp.is_none());
+    let gone = agent.sync().await.unwrap_err();
+    assert!(
+        matches!(
+            gone,
+            RequestError::Agent {
+                code: ErrorCode::NotLoggedIn,
+                ..
+            }
+        ),
+        "{gone}"
+    );
+    // The stamp of before the sign-out unlocks nothing.
+    let stale = agent
+        .unlock(
+            &SecretBytes::new(account.password.clone().into_bytes()),
+            known.stamp.as_deref(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            RequestError::Agent {
+                code: ErrorCode::NotLoggedIn,
+                ..
+            }
+        ),
+        "{stale}"
+    );
     drop(agent);
     running.finish().await;
 }

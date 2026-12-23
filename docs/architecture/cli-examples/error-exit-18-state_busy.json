@@ -1,1 +1,1 @@
-{"error": {"code": "state_busy", "message": "another tyr command is changing the state. Run the command again.", "exit_code": 18}}
+{"error": {"code": "state_busy", "message": "the agent is busy with another sync or change of this vault. Run the command again.", "exit_code": 18}}

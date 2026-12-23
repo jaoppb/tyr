@@ -1,4 +1,5 @@
-//! Requests of the protocol, version 1 (`ipc-contract.md` sections 4 to 7).
+//! Requests of the protocol, version 2 (`ipc-contract.md` sections 4 to 7), and until #196 the
+//! interim requests of version 1 that the read and write commands still send.
 //!
 //! No line that carries a secret passes through `serde_json::Value`, an untagged enum or a
 //! flattened struct: the secret fields are borrowed from the line, decoded into the zeroizing
@@ -19,7 +20,7 @@ use crate::framing::{LineBuffer, LineTooLong};
 use crate::secret::SecretBytes;
 
 /// The protocol version this crate speaks.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The `id` of a request: a string or an integer chosen by the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +78,6 @@ pub enum RequestKind {
     },
     /// Sync the vault.
     Sync,
-    /// The master password hash.
-    PasswordHash(PasswordHash),
     /// Decrypt a batch of cipherstrings.
     Decrypt(Decrypt),
     /// The current code of an item's TOTP secret.
@@ -106,7 +105,6 @@ impl RequestKind {
             Self::SignIn(_) => "sign-in",
             Self::SignOut { .. } => "sign-out",
             Self::Sync => "sync",
-            Self::PasswordHash(_) => "password-hash",
             Self::Decrypt(_) => "decrypt",
             Self::Totp(_) => "totp",
             Self::MatchUri(_) => "match-uri",
@@ -130,7 +128,6 @@ impl fmt::Debug for RequestKind {
             Self::SignIn(_) => f.write_str("SignIn"),
             Self::SignOut { all } => f.debug_struct("SignOut").field("all", all).finish(),
             Self::Sync => f.write_str("Sync"),
-            Self::PasswordHash(_) => f.write_str("PasswordHash"),
             Self::Decrypt(_) => f.write_str("Decrypt"),
             Self::Totp(_) => f.write_str("Totp"),
             Self::MatchUri(_) => f.write_str("MatchUri"),
@@ -141,38 +138,13 @@ impl fmt::Debug for RequestKind {
     }
 }
 
-/// The KDF of an `unlock` or `password-hash` request, as received: the numbers are not yet
-/// checked against the bounds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KdfSpec {
-    /// `pbkdf2`.
-    Pbkdf2 {
-        /// Iterations.
-        iterations: u32,
-    },
-    /// `argon2id`.
-    Argon2id {
-        /// Iterations.
-        iterations: u32,
-        /// Memory in MiB.
-        memory_mib: u32,
-        /// Parallelism.
-        parallelism: u32,
-    },
-    /// A `kind` the agent does not know; it answers `unsupported`.
-    Other,
-}
-
-/// The `unlock` request.
+/// The `unlock` request (`ipc-contract.md` section 6.9).
 pub struct Unlock {
     /// The master password bytes.
     pub password: SecretBytes,
-    /// The KDF.
-    pub kdf: KdfSpec,
-    /// The account email.
-    pub email: String,
-    /// The protected user key, a cipherstring.
-    pub protected_key: String,
+    /// The account stamp the CLI was given; a missing one is answered `not_logged_in`, not
+    /// refused as a parse error.
+    pub stamp: Option<String>,
 }
 
 /// The `sign-in` request (`ipc-contract.md` section 6.7). The server, the email and the path are
@@ -190,16 +162,6 @@ pub struct SignIn {
     pub totp_code: Option<SecretBytes>,
     /// Only check what needs no password.
     pub check: bool,
-}
-
-/// The `password-hash` request.
-pub struct PasswordHash {
-    /// The master password bytes.
-    pub password: SecretBytes,
-    /// The KDF.
-    pub kdf: KdfSpec,
-    /// The account email.
-    pub email: String,
 }
 
 /// The two strings of a blob cipher's `data` that the agent opens (`bitwarden-contracts.md`
@@ -454,51 +416,10 @@ struct Envelope {
 }
 
 #[derive(Deserialize)]
-struct KdfWire {
-    kind: String,
-    params: Option<ParamsWire>,
-}
-
-#[derive(Deserialize)]
-struct ParamsWire {
-    iterations: Option<u32>,
-    memory_mib: Option<u32>,
-    parallelism: Option<u32>,
-}
-
-impl KdfWire {
-    fn into_spec(self) -> Option<KdfSpec> {
-        let params = self.params;
-        let number = |pick: fn(&ParamsWire) -> Option<u32>| params.as_ref().and_then(pick);
-        match self.kind.as_str() {
-            "pbkdf2" => Some(KdfSpec::Pbkdf2 {
-                iterations: number(|p| p.iterations)?,
-            }),
-            "argon2id" => Some(KdfSpec::Argon2id {
-                iterations: number(|p| p.iterations)?,
-                memory_mib: number(|p| p.memory_mib)?,
-                parallelism: number(|p| p.parallelism)?,
-            }),
-            _ => Some(KdfSpec::Other),
-        }
-    }
-}
-
-#[derive(Deserialize)]
 struct UnlockWire<'a> {
     #[serde(borrow)]
     password: &'a str,
-    kdf: KdfWire,
-    email: String,
-    protected_key: String,
-}
-
-#[derive(Deserialize)]
-struct PasswordHashWire<'a> {
-    #[serde(borrow)]
-    password: &'a str,
-    kdf: KdfWire,
-    email: String,
+    stamp: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -723,6 +644,8 @@ fn is_profile_name(name: &str) -> bool {
             .all(|byte| lead(byte) || byte == b'-' || byte == b'_')
 }
 
+/// A stamp that is missing or not a string reads as none: the agent answers it (`ipc-contract.md`
+/// section 6.9).
 fn parse_unlock(line: &[u8], id: &Id) -> Result<Unlock, InvalidRequest> {
     let bad = || InvalidRequest {
         id: Some(id.clone()),
@@ -731,22 +654,10 @@ fn parse_unlock(line: &[u8], id: &Id) -> Result<Unlock, InvalidRequest> {
     let wire: UnlockWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
     Ok(Unlock {
         password: decode_secret(wire.password).ok_or_else(bad)?,
-        kdf: wire.kdf.into_spec().ok_or_else(bad)?,
-        email: wire.email,
-        protected_key: wire.protected_key,
-    })
-}
-
-fn parse_password_hash(line: &[u8], id: &Id) -> Result<PasswordHash, InvalidRequest> {
-    let bad = || InvalidRequest {
-        id: Some(id.clone()),
-        message: BAD_FIELDS,
-    };
-    let wire: PasswordHashWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
-    Ok(PasswordHash {
-        password: decode_secret(wire.password).ok_or_else(bad)?,
-        kdf: wire.kdf.into_spec().ok_or_else(bad)?,
-        email: wire.email,
+        stamp: match wire.stamp {
+            Some(Value::String(stamp)) => Some(stamp),
+            _ => None,
+        },
     })
 }
 
@@ -862,7 +773,6 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "lock" | "sign-out" => parse_all(&kind, envelope.all.as_ref(), profile.as_deref(), &id)?,
         "sign-in" => RequestKind::SignIn(Box::new(parse_sign_in(line, &id)?)),
         "unlock" => RequestKind::Unlock(parse_unlock(line, &id)?),
-        "password-hash" => RequestKind::PasswordHash(parse_password_hash(line, &id)?),
         "decrypt" => {
             let wire: DecryptWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
             RequestKind::Decrypt(Decrypt {
@@ -921,26 +831,6 @@ fn finish(result: io::Result<()>, mut line: LineBuffer) -> Result<LineBuffer, Li
     Ok(line)
 }
 
-fn write_kdf<W: Write>(writer: &mut W, kdf: KdfSpec) -> io::Result<()> {
-    match kdf {
-        KdfSpec::Pbkdf2 { iterations } => {
-            write!(
-                writer,
-                r#"{{"kind":"pbkdf2","params":{{"iterations":{iterations}}}}}"#
-            )
-        }
-        KdfSpec::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        } => write!(
-            writer,
-            r#"{{"kind":"argon2id","params":{{"iterations":{iterations},"memory_mib":{memory_mib},"parallelism":{parallelism}}}}}"#
-        ),
-        KdfSpec::Other => writer.write_all(br#"{"kind":"unknown","params":{}}"#),
-    }
-}
-
 /// Encode a request as one line, newline included.
 ///
 /// # Errors
@@ -948,15 +838,8 @@ fn write_kdf<W: Write>(writer: &mut W, kdf: KdfSpec) -> io::Result<()> {
 /// [`LineTooLong`] when the line would pass the limit.
 pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
     match &request.kind {
-        RequestKind::Unlock(unlock) => encode_unlock(
-            &request.id,
-            &unlock.password,
-            unlock.kdf,
-            &unlock.email,
-            &unlock.protected_key,
-        ),
-        RequestKind::PasswordHash(hash) => {
-            encode_password_hash(&request.id, &hash.password, hash.kdf, &hash.email)
+        RequestKind::Unlock(unlock) => {
+            encode_unlock(&request.id, &unlock.password, unlock.stamp.as_deref())
         }
         RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref()),
         RequestKind::Decrypt(decrypt) => encode_decrypt(&request.id, &decrypt.groups),
@@ -1268,9 +1151,7 @@ pub fn encode_sign_in(id: &Id, sign_in: &SignIn) -> Result<LineBuffer, LineTooLo
 pub fn encode_unlock(
     id: &Id,
     password: &SecretBytes,
-    kdf: KdfSpec,
-    email: &str,
-    protected_key: &str,
+    stamp: Option<&str>,
 ) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
     let result = (|| {
@@ -1279,39 +1160,8 @@ pub fn encode_unlock(
         line.write_all(b",\"type\":\"unlock\",\"password\":\"")?;
         line.push_base64(password.expose_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        line.write_all(b"\",\"kdf\":")?;
-        write_kdf(&mut line, kdf)?;
-        line.write_all(b",\"email\":")?;
-        json(&mut line, email)?;
-        line.write_all(b",\"protected_key\":")?;
-        json(&mut line, protected_key)?;
-        line.write_all(b"}")
-    })();
-    finish(result, line)
-}
-
-/// Encode a `password-hash` request, borrowing the password.
-///
-/// # Errors
-///
-/// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_password_hash(
-    id: &Id,
-    password: &SecretBytes,
-    kdf: KdfSpec,
-    email: &str,
-) -> Result<LineBuffer, LineTooLong> {
-    let mut line = LineBuffer::new();
-    let result = (|| {
-        line.write_all(b"{\"id\":")?;
-        json(&mut line, id)?;
-        line.write_all(b",\"type\":\"password-hash\",\"password\":\"")?;
-        line.push_base64(password.expose_bytes())
-            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        line.write_all(b"\",\"kdf\":")?;
-        write_kdf(&mut line, kdf)?;
-        line.write_all(b",\"email\":")?;
-        json(&mut line, email)?;
+        line.write_all(b"\",\"stamp\":")?;
+        json(&mut line, &stamp)?;
         line.write_all(b"}")
     })();
     finish(result, line)
@@ -1429,10 +1279,6 @@ mod tests {
         std::str::from_utf8(line.as_bytes()).unwrap().trim_end()
     }
 
-    fn password(text: &str) -> SecretBytes {
-        SecretBytes::new(text.as_bytes().to_vec())
-    }
-
     #[test]
     fn hello_request_matches_the_contract_example() {
         let request = parse_request(br#"{"id": 1, "type": "hello", "protocol": 1}"#).unwrap();
@@ -1465,85 +1311,51 @@ mod tests {
 
     #[test]
     fn unlock_matches_the_contract_example_and_round_trips() {
-        let line = br#"{"id": 3, "type": "unlock", "password": "ZXhhbXBsZS1wYXNzd29yZA==",
- "kdf": {"kind": "pbkdf2", "params": {"iterations": 600000}},
- "email": "user@example.com", "protected_key": "2.a|b|c", "account": "ignored"}"#;
+        let line = br#"{"id": 9, "type": "unlock", "password": "ZXhhbXBsZS1wYXNzd29yZA==",
+ "stamp": "ZXhhbXBsZS1zdGFtcA", "account": "ignored"}"#;
         let request = parse_request(line).unwrap();
         let RequestKind::Unlock(unlock) = &request.kind else {
             panic!("not unlock")
         };
         assert_eq!(unlock.password.expose_bytes(), b"example-password");
-        assert_eq!(
-            unlock.kdf,
-            KdfSpec::Pbkdf2 {
-                iterations: 600_000
-            }
-        );
-        assert_eq!(unlock.email, "user@example.com");
-        assert_eq!(unlock.protected_key, "2.a|b|c");
+        assert_eq!(unlock.stamp.as_deref(), Some("ZXhhbXBsZS1zdGFtcA"));
         let encoded = encode_request(&request).unwrap();
         assert_eq!(
             text(&encoded),
-            r#"{"id":3,"type":"unlock","password":"ZXhhbXBsZS1wYXNzd29yZA==","kdf":{"kind":"pbkdf2","params":{"iterations":600000}},"email":"user@example.com","protected_key":"2.a|b|c"}"#
-        );
-        let again = parse_request(encoded.as_bytes().trim_ascii_end()).unwrap();
-        assert!(matches!(again.kind, RequestKind::Unlock(_)));
-    }
-
-    #[test]
-    fn password_hash_with_argon2id_round_trips() {
-        let encoded = encode_password_hash(
-            &Id::Int(5),
-            &password("example-password"),
-            KdfSpec::Argon2id {
-                iterations: 3,
-                memory_mib: 64,
-                parallelism: 4,
-            },
-            "user@example.com",
-        )
-        .unwrap();
-        let request = parse_request(encoded.as_bytes().trim_ascii_end()).unwrap();
-        let RequestKind::PasswordHash(hash) = request.kind else {
-            panic!("not password-hash")
-        };
-        assert_eq!(hash.password.expose_bytes(), b"example-password");
-        assert_eq!(
-            hash.kdf,
-            KdfSpec::Argon2id {
-                iterations: 3,
-                memory_mib: 64,
-                parallelism: 4
-            }
+            r#"{"id":9,"type":"unlock","password":"ZXhhbXBsZS1wYXNzd29yZA==","stamp":"ZXhhbXBsZS1zdGFtcA"}"#
         );
     }
 
     #[test]
-    fn an_unknown_kdf_kind_is_kept_for_the_server_to_refuse() {
-        let line =
-            br#"{"id":1,"type":"password-hash","password":"","kdf":{"kind":"scrypt"},"email":"a"}"#;
-        let request = parse_request(line).unwrap();
-        let RequestKind::PasswordHash(hash) = request.kind else {
-            panic!("not password-hash")
-        };
-        assert_eq!(hash.kdf, KdfSpec::Other);
-        assert_eq!(hash.password.expose_bytes(), b"");
+    fn a_missing_or_odd_stamp_is_not_a_parse_error() {
+        for line in [
+            r#"{"id":1,"type":"unlock","password":"YQ=="}"#,
+            r#"{"id":1,"type":"unlock","password":"YQ==","stamp":null}"#,
+            r#"{"id":1,"type":"unlock","password":"YQ==","stamp":7}"#,
+        ] {
+            let request = parse_request(line.as_bytes()).unwrap();
+            assert!(
+                matches!(request.kind, RequestKind::Unlock(ref unlock) if unlock.stamp.is_none()),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_removed_request_of_protocol_1_is_unknown() {
+        let request =
+            parse_request(br#"{"id":1,"type":"password-hash","password":"YQ=="}"#).unwrap();
+        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "password-hash"));
     }
 
     #[test]
     fn secret_field_errors_are_invalid_requests_with_the_id() {
-        let cases: [&[u8]; 12] = [
-            br#"{"id":9,"type":"unlock","kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":5,"kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"not base64!","kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ","kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ==","kdf":{"kind":"pbkdf2","params":{"iterations":5000.5}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ==","kdf":{"kind":"pbkdf2","params":{"iterations":5000000000}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ==","kdf":{"kind":"pbkdf2","params":{"iterations":-1}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ==","kdf":{"kind":"pbkdf2"},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ==","kdf":{"kind":"argon2id","params":{"iterations":3}},"email":"a","protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ==","kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":5,"protected_key":"k"}"#,
-            br#"{"id":9,"type":"unlock","password":"YQ\/=","kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":"a","protected_key":"k"}"#,
+        let cases: [&[u8]; 6] = [
+            br#"{"id":9,"type":"unlock","stamp":"s"}"#,
+            br#"{"id":9,"type":"unlock","password":5}"#,
+            br#"{"id":9,"type":"unlock","password":"not base64!"}"#,
+            br#"{"id":9,"type":"unlock","password":"YQ"}"#,
+            br#"{"id":9,"type":"unlock","password":"YQ\/="}"#,
             br#"{"id":9,"type":"decrypt","groups":[{"items":[1]}]}"#,
         ];
         for line in cases {
@@ -1742,7 +1554,7 @@ mod tests {
 
     #[test]
     fn debug_never_prints_a_secret() {
-        let line = br#"{"id":1,"type":"unlock","password":"c2VjcmV0","kdf":{"kind":"pbkdf2","params":{"iterations":5000}},"email":"a","protected_key":"k"}"#;
+        let line = br#"{"id":1,"type":"unlock","password":"c2VjcmV0","stamp":"s"}"#;
         let request = parse_request(line).unwrap();
         let shown = format!("{request:?} {:?}", request.kind);
         assert!(

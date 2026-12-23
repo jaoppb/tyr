@@ -1,19 +1,14 @@
-//! A blocking handle on the agent for the CLI's blocking ports: it owns a current-thread runtime
-//! and an [`Agent`], and implements Identity's key-handover and password-hash ports and Vault's
-//! decrypt, encrypt and TOTP code ports.
+//! A blocking handle on the agent for the CLI: it owns a current-thread runtime and an [`Agent`],
+//! with a typed call for each account request and, until #195 and #196, Vault's decrypt, encrypt,
+//! URI match and TOTP code ports over the interim requests.
 
 use std::path::Path;
 
 use tokio::runtime::{Builder, Runtime};
 use tyr_cipherstring::CipherString;
-use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
-use tyr_identity_domain::{
-    Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
-};
 use tyr_ipc::{
     BlobAnswer, BlobContent, BlobItem, CipherAnswer, DecryptGroup as WireGroup, EncryptGroupRef,
-    EncryptItemRef, ErrorCode, ItemAnswer, KdfSpec, MatchEntry, MatchGroup, SealedBlob,
-    SecretBytes,
+    EncryptItemRef, ErrorCode, ItemAnswer, MatchEntry, MatchGroup, SealedBlob, SecretBytes,
 };
 use tyr_vault::{
     BlobRequest, CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch,
@@ -23,7 +18,10 @@ use tyr_vault::{
 };
 use tyr_vault_domain::{Blob, Plaintext};
 
-use crate::{Agent, AgentStatus, ConnectError, RequestError, TotpCode};
+use crate::{
+    AccountOk, Agent, AgentStatus, ConnectError, RequestError, SignInFields, SignInOk, SyncOk,
+    TotpCode,
+};
 
 /// A connected agent that blocks the calling thread on every request.
 pub struct BlockingAgent {
@@ -48,36 +46,6 @@ impl BlockingAgent {
         Ok(Self { agent, runtime })
     }
 
-    /// Whether the agent announced the `totp` capability, as [`Agent::supports_totp`].
-    #[must_use]
-    pub fn supports_totp(&self) -> bool {
-        self.agent.supports_totp()
-    }
-
-    /// Whether the agent announced the `uri-match` capability, as [`Agent::supports_uri_match`].
-    #[must_use]
-    pub fn supports_uri_match(&self) -> bool {
-        self.agent.supports_uri_match()
-    }
-
-    /// Whether the agent announced `blob`, as [`Agent::supports_blob`].
-    #[must_use]
-    pub fn supports_blob(&self) -> bool {
-        self.agent.supports_blob()
-    }
-
-    /// Whether the agent announced `encrypt-compare`, as [`Agent::supports_encrypt_compare`].
-    #[must_use]
-    pub fn supports_encrypt_compare(&self) -> bool {
-        self.agent.supports_encrypt_compare()
-    }
-
-    /// Whether the agent announced the `encrypt` capability, as [`Agent::supports_encrypt`].
-    #[must_use]
-    pub fn supports_encrypt(&self) -> bool {
-        self.agent.supports_encrypt()
-    }
-
     /// The current code of an item's TOTP secret, as [`Agent::totp`]. Restarts the agent's idle
     /// timer when it answers a code.
     ///
@@ -88,13 +56,86 @@ impl BlockingAgent {
         self.runtime.block_on(self.agent.totp(item_key, secret))
     }
 
-    /// Ask for the agent's state. It does not restart the agent's idle timer.
+    /// As [`Agent::status`]. It does not restart the agent's idle timer.
     ///
     /// # Errors
     ///
-    /// [`RequestError`], as [`Agent::status`].
+    /// [`RequestError`].
     pub fn status(&mut self) -> Result<AgentStatus, RequestError> {
         self.runtime.block_on(self.agent.status())
+    }
+
+    /// As [`Agent::account`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn account(&mut self) -> Result<AccountOk, RequestError> {
+        self.runtime.block_on(self.agent.account())
+    }
+
+    /// As [`Agent::check_sign_in`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn check_sign_in(&mut self, fields: &SignInFields) -> Result<(), RequestError> {
+        self.runtime.block_on(self.agent.check_sign_in(fields))
+    }
+
+    /// As [`Agent::sign_in`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn sign_in(
+        &mut self,
+        fields: &SignInFields,
+        password: &SecretBytes,
+        code: Option<&SecretBytes>,
+    ) -> Result<SignInOk, RequestError> {
+        self.runtime
+            .block_on(self.agent.sign_in(fields, password, code))
+    }
+
+    /// As [`Agent::sign_out`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn sign_out(&mut self) -> Result<(), RequestError> {
+        self.runtime.block_on(self.agent.sign_out())
+    }
+
+    /// As [`Agent::sync`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn sync(&mut self) -> Result<SyncOk, RequestError> {
+        self.runtime.block_on(self.agent.sync())
+    }
+
+    /// As [`Agent::unlock`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn unlock(
+        &mut self,
+        password: &SecretBytes,
+        stamp: Option<&str>,
+    ) -> Result<(), RequestError> {
+        self.runtime.block_on(self.agent.unlock(password, stamp))
+    }
+
+    /// As [`Agent::lock`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn lock(&mut self) -> Result<(), RequestError> {
+        self.runtime.block_on(self.agent.lock())
     }
 }
 
@@ -123,93 +164,6 @@ fn opened(content: &BlobContent) -> OpenedBlob {
             .map(|uri| plain(&uri.uri))
             .collect(),
         notes: content.notes.as_ref().map(plain),
-    }
-}
-
-const fn kdf_params(kdf: KdfParams) -> KdfSpec {
-    match kdf {
-        KdfParams::Pbkdf2 { iterations } => KdfSpec::Pbkdf2 { iterations },
-        KdfParams::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        } => KdfSpec::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        },
-    }
-}
-
-const fn kdf_spec(kdf: Kdf) -> KdfSpec {
-    match kdf {
-        Kdf::Known(params) => kdf_params(params),
-        Kdf::Unknown => KdfSpec::Other,
-    }
-}
-
-/// The password as the wire type: a zeroizing copy that is dropped when the request is done.
-fn secret(password: &MasterPassword) -> SecretBytes {
-    SecretBytes::new(password.expose_bytes().to_vec())
-}
-
-impl PasswordHasher for BlockingAgent {
-    fn password_hash(
-        &mut self,
-        password: &MasterPassword,
-        email: &Email,
-        kdf: &Kdf,
-    ) -> Result<MasterPasswordHash, CustodyError> {
-        let hash = self
-            .runtime
-            .block_on(
-                self.agent
-                    .password_hash(&secret(password), kdf_spec(*kdf), email.as_str()),
-            )
-            .map_err(|error| custody_error(&error))?;
-        Ok(MasterPasswordHash::new(hash.expose_str().to_owned()))
-    }
-}
-
-impl KeyCustody for BlockingAgent {
-    fn unlock(
-        &mut self,
-        password: &MasterPassword,
-        email: &Email,
-        kdf: &KdfParams,
-        protected_key: &ProtectedUserKey,
-    ) -> Result<(), CustodyError> {
-        self.runtime
-            .block_on(self.agent.unlock(
-                &secret(password),
-                kdf_params(*kdf),
-                email.as_str(),
-                &protected_key.to_wire(),
-            ))
-            .map_err(|error| custody_error(&error))
-    }
-
-    fn lock(&mut self) -> Result<(), CustodyError> {
-        self.runtime
-            .block_on(self.agent.lock())
-            .map_err(|error| custody_error(&error))
-    }
-}
-
-const fn custody_error(error: &RequestError) -> CustodyError {
-    match error {
-        RequestError::Timeout | RequestError::Closed => CustodyError::Unavailable,
-        RequestError::Agent {
-            code: ErrorCode::WrongPassword,
-            ..
-        } => CustodyError::WrongPassword,
-        RequestError::Agent {
-            code: ErrorCode::Unsupported,
-            ..
-        } => CustodyError::Unsupported,
-        RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
-            CustodyError::Failed
-        }
     }
 }
 

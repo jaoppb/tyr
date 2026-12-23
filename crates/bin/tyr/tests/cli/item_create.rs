@@ -16,8 +16,8 @@ use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
-    assert_valid, error_of, example, fake_agent, folder, json_of, no_socket, scratch, stderr_lines,
-    tyr_stdin, vector_snapshot,
+    assert_valid, error_of, example, folder, json_of, no_socket, stderr_lines, tyr_stdin,
+    vector_snapshot,
 };
 
 pub const NEW_ID: &str = "c0000002-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -125,7 +125,7 @@ impl World {
             store.save(&snapshot).unwrap();
         }
         let world = Self {
-            agent: RealAgent::start(),
+            agent: RealAgent::start(&home),
             home,
             mock,
             account,
@@ -735,19 +735,6 @@ fn the_check_order_stops_at_each_step() {
         b"",
     );
     assert_error(&out, "agent_unavailable");
-    // An agent that does not announce `encrypt`: exit 12.
-    let dir = scratch();
-    let agent = fake_agent(&dir, 1);
-    let out = tyr_stdin(
-        &dir.join("agent.sock"),
-        world.home.path(),
-        &["--no-prompt", "--json", "item", "create", "--name", "x"],
-        &[],
-        b"",
-    );
-    assert_error(&out, "agent_version_mismatch");
-    assert_eq!(out.status.code(), Some(12));
-    drop(agent);
     assert!(world.mock.requests().is_empty());
 }
 

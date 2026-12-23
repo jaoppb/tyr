@@ -4,7 +4,7 @@
 use serde_json::json;
 use tyr_agent_client::{ConnectError, RequestError, Unavailable};
 use tyr_cli::error::{
-    CliError, ErrorCode, ItemId, from_agent_code, from_connect_error, from_get_error,
+    Answering, CliError, ErrorCode, ItemId, from_agent_error, from_connect_error, from_get_error,
     from_list_error, from_load_error, from_request_error, from_select_error, from_totp_error,
     report,
 };
@@ -206,6 +206,7 @@ fn request_errors_map_as_documented() {
     }
     let refused = from_request_error(&RequestError::Agent {
         code: tyr_ipc::ErrorCode::WrongPassword,
+        detail: None,
         message: "SENTINEL".into(),
     });
     assert_eq!(
@@ -213,23 +214,6 @@ fn request_errors_map_as_documented() {
         (ErrorCode::WrongPassword, 5)
     );
     assert!(!refused.human_line().contains("SENTINEL"));
-}
-
-#[test]
-fn agent_codes_map_as_documented() {
-    use tyr_ipc::ErrorCode as Agent;
-    let table = [
-        (Agent::Locked, ErrorCode::VaultLocked, 4),
-        (Agent::WrongPassword, ErrorCode::WrongPassword, 5),
-        (Agent::Unsupported, ErrorCode::Unsupported, 1),
-        (Agent::InvalidRequest, ErrorCode::Internal, 1),
-        (Agent::TooLarge, ErrorCode::Internal, 1),
-        (Agent::Internal, ErrorCode::Internal, 1),
-    ];
-    for (agent, code, exit) in table {
-        let error = from_agent_code(agent);
-        assert_eq!((error.code(), error.exit_code()), (code, exit), "{agent:?}");
-    }
 }
 
 #[test]
@@ -286,8 +270,8 @@ fn the_state_errors_have_their_own_codes_with_exit_22() {
 
 #[test]
 fn state_and_custody_errors_map_to_fixed_errors() {
-    use tyr_cli::error::{from_custody_error, from_sign_out_error, from_state_error};
-    use tyr_identity::{CustodyError, SignOutError, StateError};
+    use tyr_cli::error::{from_state_error, from_store_error};
+    use tyr_identity::StateError;
 
     assert_eq!(
         from_state_error(StateError::Unsafe),
@@ -298,61 +282,179 @@ fn state_and_custody_errors_map_to_fixed_errors() {
         CliError::state_unreadable()
     );
     assert_eq!(from_state_error(StateError::Io), CliError::internal());
-    assert_eq!(
-        from_custody_error(CustodyError::Unavailable),
-        CliError::agent_unavailable()
-    );
-    assert_eq!(
-        from_custody_error(CustodyError::WrongPassword),
-        CliError::wrong_password()
-    );
-    assert_eq!(
-        from_custody_error(CustodyError::Unsupported),
-        CliError::unsupported()
-    );
-    assert_eq!(
-        from_custody_error(CustodyError::Failed),
-        CliError::internal()
-    );
-    assert_eq!(
-        from_sign_out_error(SignOutError::NotSignedIn),
-        CliError::not_logged_in()
-    );
-    assert_eq!(
-        from_sign_out_error(SignOutError::State(StateError::Unsafe)),
-        CliError::state_unsafe()
-    );
-    assert_eq!(
-        from_sign_out_error(SignOutError::Custody(CustodyError::Unavailable)),
-        CliError::agent_unavailable()
-    );
+    assert_eq!(from_store_error(StoreError::Io), CliError::internal());
 }
 
+/// `ipc-contract.md` section 7: the identity, but for the rows it marks.
 #[test]
-fn sync_errors_map_to_fixed_errors() {
-    use tyr_cli::error::{from_store_error, from_sync_error};
-    use tyr_vault::{StoreError, SyncError};
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table, a row per code and detail"
+)]
+fn every_code_and_detail_of_the_agent_maps_to_one_error() {
+    use Answering::{FirstSync, Request, SignIn, Sync, Unlock};
+    use tyr_ipc::ErrorCode as Agent;
 
-    for (error, expected) in [
-        (SyncError::NotSignedIn, CliError::not_logged_in()),
-        (SyncError::SessionExpired, CliError::session_expired()),
-        (SyncError::RateLimited, CliError::sync_rate_limited()),
-        (SyncError::Unreachable, CliError::server_unreachable()),
-        (SyncError::Certificate, CliError::certificate_rejected()),
-        (SyncError::Failed, CliError::sync_failed()),
+    for (answering, code, detail, expected) in [
+        (Request, Agent::Locked, None, CliError::vault_locked()),
         (
-            SyncError::State(StoreError::Unsafe),
-            CliError::state_unsafe(),
+            Unlock,
+            Agent::WrongPassword,
+            None,
+            CliError::wrong_password(),
+        ),
+        (Request, Agent::InvalidRequest, None, CliError::internal()),
+        (Request, Agent::TooLarge, None, CliError::internal()),
+        (
+            Request,
+            Agent::Internal,
+            Some("undecryptable"),
+            CliError::internal(),
         ),
         (
-            SyncError::State(StoreError::Unreadable),
+            Request,
+            Agent::Unsupported,
+            None,
+            CliError::agent_version_mismatch(),
+        ),
+        (Unlock, Agent::Unsupported, None, CliError::unsupported()),
+        (SignIn, Agent::Unsupported, None, CliError::unsupported()),
+        (
+            SignIn,
+            Agent::Usage,
+            Some("server_required"),
+            CliError::server_required(),
+        ),
+        (
+            SignIn,
+            Agent::Usage,
+            Some("server_invalid"),
+            CliError::server_url_invalid(),
+        ),
+        (
+            SignIn,
+            Agent::Usage,
+            Some("email_invalid"),
+            CliError::email_invalid(),
+        ),
+        (
+            SignIn,
+            Agent::Usage,
+            Some("ca_file_invalid"),
+            CliError::ca_file_invalid(),
+        ),
+        (
+            SignIn,
+            Agent::Usage,
+            Some("unknown"),
+            CliError::usage_default(),
+        ),
+        (
+            Unlock,
+            Agent::NotLoggedIn,
+            Some("account_changed"),
+            CliError::account_changed(),
+        ),
+        (Unlock, Agent::NotLoggedIn, None, CliError::not_logged_in()),
+        (
+            SignIn,
+            Agent::AlreadyLoggedIn,
+            None,
+            CliError::already_logged_in(),
+        ),
+        (
+            SignIn,
+            Agent::WrongTotpCode,
+            None,
+            CliError::wrong_totp_code(),
+        ),
+        (
+            SignIn,
+            Agent::UnsupportedTwoFactor,
+            None,
+            CliError::unsupported_two_factor(),
+        ),
+        (
+            SignIn,
+            Agent::ClientVersionRefused,
+            None,
+            CliError::client_version_refused(),
+        ),
+        (
+            Sync,
+            Agent::SessionExpired,
+            None,
+            CliError::session_expired(),
+        ),
+        (
+            SignIn,
+            Agent::ServerUnreachable,
+            Some("network"),
+            CliError::login_unreachable(),
+        ),
+        (
+            SignIn,
+            Agent::ServerUnreachable,
+            Some("certificate"),
+            CliError::certificate_rejected(),
+        ),
+        (
+            SignIn,
+            Agent::ServerUnreachable,
+            Some("not_understood"),
+            CliError::answer_not_understood(),
+        ),
+        (
+            Sync,
+            Agent::ServerUnreachable,
+            Some("network"),
+            CliError::server_unreachable(),
+        ),
+        (
+            Sync,
+            Agent::ServerUnreachable,
+            Some("certificate"),
+            CliError::certificate_rejected(),
+        ),
+        (
+            FirstSync,
+            Agent::ServerUnreachable,
+            Some("certificate"),
+            CliError::first_sync_unreachable(),
+        ),
+        (SignIn, Agent::RateLimited, None, CliError::rate_limited()),
+        (
+            Sync,
+            Agent::RateLimited,
+            None,
+            CliError::sync_rate_limited(),
+        ),
+        (
+            FirstSync,
+            Agent::RateLimited,
+            None,
+            CliError::first_sync_rate_limited(),
+        ),
+        (Sync, Agent::SyncFailed, None, CliError::sync_failed()),
+        (
+            FirstSync,
+            Agent::SyncFailed,
+            None,
+            CliError::first_sync_failed(),
+        ),
+        (Sync, Agent::StateBusy, None, CliError::state_busy()),
+        (Request, Agent::StateUnsafe, None, CliError::state_unsafe()),
+        (
+            Request,
+            Agent::StateUnreadable,
+            None,
             CliError::state_unreadable(),
         ),
-        (SyncError::State(StoreError::Io), CliError::internal()),
     ] {
-        assert_eq!(from_sync_error(error), expected, "{error:?}");
+        let error = from_agent_error(answering, code, detail);
+        assert_eq!(error, expected, "{answering:?} {code:?} {detail:?}");
+        assert_valid("error", &document(&error));
     }
-    assert_eq!(from_store_error(StoreError::Io), CliError::internal());
 }
 
 #[test]
@@ -371,41 +473,10 @@ fn the_sync_rate_limit_has_its_own_message_under_the_same_code() {
 }
 
 #[test]
-fn unlock_errors_map_to_fixed_errors() {
-    use tyr_cli::error::{from_prompt_error, from_unlock_error};
-    use tyr_identity::{CustodyError, StateError, UnlockError};
+fn prompt_errors_map_to_fixed_errors() {
+    use tyr_cli::error::from_prompt_error;
     use tyr_prompt::PromptError;
 
-    for (error, expected) in [
-        (UnlockError::NotSignedIn, CliError::not_logged_in()),
-        (
-            UnlockError::State(StateError::Unsafe),
-            CliError::state_unsafe(),
-        ),
-        (
-            UnlockError::State(StateError::Unreadable),
-            CliError::state_unreadable(),
-        ),
-        (UnlockError::State(StateError::Io), CliError::internal()),
-        (
-            UnlockError::Custody(CustodyError::Unavailable),
-            CliError::agent_unavailable(),
-        ),
-        (
-            UnlockError::Custody(CustodyError::WrongPassword),
-            CliError::wrong_password(),
-        ),
-        (
-            UnlockError::Custody(CustodyError::Unsupported),
-            CliError::unsupported(),
-        ),
-        (
-            UnlockError::Custody(CustodyError::Failed),
-            CliError::internal(),
-        ),
-    ] {
-        assert_eq!(from_unlock_error(error), expected);
-    }
     for (error, expected) in [
         (PromptError::Unavailable, CliError::prompt_required()),
         (PromptError::Cancelled, CliError::cancelled()),

@@ -4,72 +4,43 @@
 use std::io::Write;
 
 use serde::Serialize;
-use tyr_ipc::LockState;
+use tyr_ipc::{BackgroundState, BackgroundSync, LockState, NotificationState, StatusOk};
 use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, TotpCode};
 use tyr_vault_domain::Plaintext;
 
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-/// Whether the agent can be used.
-pub enum AgentState {
-    /// The agent answered.
-    Reachable,
-    /// Nothing answered.
-    Unreachable,
-    /// Another protocol version.
-    Incompatible,
-}
-
-impl AgentState {
-    const fn is_good(self) -> bool {
-        matches!(self, Self::Reachable)
-    }
-
-    const fn word(self) -> &'static str {
-        match self {
-            Self::Reachable => "reachable",
-            Self::Unreachable => "unreachable (start it with: tyr-agent)",
-            Self::Incompatible => "incompatible (restart tyr-agent to match this tyr)",
-        }
-    }
-}
-
-/// The `vault_status` document.
+/// The `vault_status` document: what the agent answered, without the account and the stamp.
 #[derive(Debug, Serialize)]
 pub struct VaultStatus {
-    agent: AgentState,
-    state: Option<LockState>,
-    idle_timeout_secs: Option<u64>,
+    state: LockState,
+    idle_timeout_secs: u64,
     /// The cache's `synced_at`, RFC 3339 UTC; null when there is no cache.
     last_sync: Option<String>,
+    background_sync: BackgroundSync,
+    notifications: NotificationState,
+}
+
+/// A timeout as a duration: `15m`, `1h`, `90s`.
+fn duration(secs: u64) -> String {
+    match secs {
+        0 => "0s".to_owned(),
+        secs if secs % 3600 == 0 => format!("{}h", secs / 3600),
+        secs if secs % 60 == 0 => format!("{}m", secs / 60),
+        secs => format!("{secs}s"),
+    }
 }
 
 impl VaultStatus {
-    /// A reachable agent and its answer.
+    /// The document of the agent's answer.
     #[must_use]
-    pub const fn reachable(
-        state: LockState,
-        idle_timeout_secs: u64,
-        last_sync: Option<String>,
-    ) -> Self {
+    pub fn new(status: StatusOk) -> Self {
         Self {
-            agent: AgentState::Reachable,
-            state: Some(state),
-            idle_timeout_secs: Some(idle_timeout_secs),
-            last_sync,
-        }
-    }
-
-    /// No agent answer: only why.
-    #[must_use]
-    pub const fn without_agent(agent: AgentState, last_sync: Option<String>) -> Self {
-        Self {
-            agent,
-            state: None,
-            idle_timeout_secs: None,
-            last_sync,
+            state: status.state,
+            idle_timeout_secs: status.idle_timeout_secs,
+            last_sync: status.last_sync,
+            background_sync: status.background_sync,
+            notifications: status.notifications,
         }
     }
 
@@ -83,30 +54,43 @@ impl VaultStatus {
             return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
         }
         let label = |text| paint(color, LABEL, text);
-        let agent = self.agent.word();
-        let agent_style = if self.agent.is_good() {
-            GOOD
-        } else {
-            ATTENTION
+        let (state, style) = match self.state {
+            LockState::Locked => ("locked", ATTENTION),
+            LockState::Unlocked => ("unlocked", GOOD),
         };
+        writeln!(out, "{} {}", label("state:"), paint(color, style, state))?;
         writeln!(
             out,
             "{} {}",
-            label("agent:"),
-            paint(color, agent_style, agent)
+            label("idle timeout:"),
+            duration(self.idle_timeout_secs)
         )?;
-        if let (Some(state), Some(secs)) = (self.state, self.idle_timeout_secs) {
-            let (state, style) = match state {
-                LockState::Locked => ("locked", ATTENTION),
-                LockState::Unlocked => ("unlocked", GOOD),
-            };
-            writeln!(out, "{} {}", label("state:"), paint(color, style, state))?;
-            writeln!(out, "{} {secs}s", label("idle timeout:"))?;
+        let last_sync = self.last_sync.as_deref().map_or("never", |time| time);
+        writeln!(out, "{} {last_sync}", label("last sync:"))?;
+        let sync = match self.background_sync.state {
+            BackgroundState::On => "on",
+            BackgroundState::Off => "off",
+            BackgroundState::Stopped => "stopped",
+        };
+        write!(out, "{} {sync}", label("background sync:"))?;
+        if let Some(failure) = &self.background_sync.last_failure {
+            // The kind is a code of the protocol, written as on the wire.
+            let kind = serde_json::to_string(&failure.kind).map_err(std::io::Error::from)?;
+            write!(
+                out,
+                ", last failure {} ({})",
+                failure.at,
+                kind.trim_matches('"')
+            )?;
         }
-        match &self.last_sync {
-            Some(time) => writeln!(out, "{} {time}", label("last sync:")),
-            None => writeln!(out, "{} never", label("last sync:")),
-        }
+        writeln!(out)?;
+        let notifications = match self.notifications {
+            NotificationState::Off => "off",
+            NotificationState::Connecting => "connecting",
+            NotificationState::Connected => "connected",
+            NotificationState::Unavailable => "unavailable",
+        };
+        writeln!(out, "{} {notifications}", label("notifications:"))
     }
 }
 
@@ -202,15 +186,15 @@ impl<'a> AuthStatus<'a> {
 pub struct AuthLogin {
     logged_in: bool,
     state: &'static str,
-    items: usize,
-    folders: usize,
+    items: u64,
+    folders: u64,
     synced_at: String,
 }
 
 impl AuthLogin {
     /// What the first sync wrote and when.
     #[must_use]
-    pub const fn new(items: usize, folders: usize, synced_at: String) -> Self {
+    pub const fn new(items: u64, folders: u64, synced_at: String) -> Self {
         Self {
             logged_in: true,
             state: "unlocked",
@@ -424,19 +408,19 @@ pub const CACHE_STALE_MESSAGE: &str =
 /// The `vault_sync` document.
 #[derive(Debug, Serialize)]
 pub struct VaultSync {
-    items: usize,
-    folders: usize,
+    items: u64,
+    folders: u64,
     synced_at: String,
 }
 
-fn count(number: usize, singular: &str, plural: &str) -> String {
+fn count(number: u64, singular: &str, plural: &str) -> String {
     format!("{number} {}", if number == 1 { singular } else { plural })
 }
 
 impl VaultSync {
     /// What a sync wrote and when.
     #[must_use]
-    pub const fn new(items: usize, folders: usize, synced_at: String) -> Self {
+    pub const fn new(items: u64, folders: u64, synced_at: String) -> Self {
         Self {
             items,
             folders,
@@ -465,7 +449,7 @@ impl VaultSync {
 
 /// The warning for entries a sync left out: the count only, no id and no name.
 #[must_use]
-pub fn dropped_message(dropped: u32) -> String {
+pub fn dropped_message(dropped: u64) -> String {
     if dropped == 1 {
         "1 entry could not be read and was left out".to_owned()
     } else {
@@ -476,7 +460,7 @@ pub fn dropped_message(dropped: u32) -> String {
 /// The warning for ciphers the cache keeps and the read view cannot show yet (blob ciphers,
 /// `local-state.md` section 3): the count only.
 #[must_use]
-pub fn blob_message(blobs: u32) -> String {
+pub fn blob_message(blobs: u64) -> String {
     if blobs == 1 {
         "1 item is stored in a format tyr cannot read yet and was left out".to_owned()
     } else {
@@ -911,6 +895,8 @@ pub fn write_totp(
 mod tests {
     use tyr_vault_domain::{FolderId, ItemId};
 
+    use tyr_ipc::SyncFailure;
+
     use super::*;
 
     const ID: &str = "10000001-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -948,7 +934,22 @@ mod tests {
 
     #[test]
     fn json_and_unpainted_human_have_no_escape_and_painted_state_words_keep_their_text() {
-        let status = VaultStatus::reachable(LockState::Unlocked, 60, None);
+        let status = VaultStatus::new(StatusOk {
+            logged_in: true,
+            stamp: None,
+            state: LockState::Unlocked,
+            idle_timeout_secs: 900,
+            last_sync: None,
+            background_sync: BackgroundSync {
+                state: BackgroundState::On,
+                last_success: None,
+                last_failure: Some(SyncFailure {
+                    at: "2026-01-15T09:30:04Z".to_owned(),
+                    kind: tyr_ipc::ErrorCode::ServerUnreachable,
+                }),
+            },
+            notifications: NotificationState::Connected,
+        });
         let mut painted = Vec::new();
         status.write(false, true, &mut painted).unwrap();
         let painted = String::from_utf8(painted).unwrap();
@@ -962,7 +963,11 @@ mod tests {
         status.write(false, false, &mut plain).unwrap();
         assert_eq!(
             String::from_utf8(plain).unwrap(),
-            "agent: reachable\nstate: unlocked\nidle timeout: 60s\nlast sync: never\n"
+            concat!(
+                "state: unlocked\nidle timeout: 15m\nlast sync: never\n",
+                "background sync: on, last failure 2026-01-15T09:30:04Z (server_unreachable)\n",
+                "notifications: connected\n"
+            )
         );
     }
 

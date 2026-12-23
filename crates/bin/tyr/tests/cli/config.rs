@@ -405,11 +405,12 @@ fn unknown_keys_warn_once_each_and_the_command_still_runs() {
         ]
     );
     // Under --json every stderr line is a JSON object.
-    let out = home.run(&["auth", "status", "--json"]);
-    assert_eq!(out.status.code(), Some(0));
+    let out = home.run(&["vault", "status", "--json"]);
+    // No agent runs: the command loads the configuration, warns, then fails.
+    assert_eq!(out.status.code(), Some(11));
     let lines = stderr_lines(&out);
-    assert_eq!(lines.len(), 2);
-    for line in lines {
+    assert_eq!(lines.len(), 3);
+    for line in &lines[..2] {
         assert!(json_of(line.as_bytes())["warning"]["message"].is_string());
     }
 }

@@ -212,7 +212,7 @@ name = "allow-dep:tyr-ipc"
 
 [[allow-dep]]
 from = "tyr-agent-client"
-to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+to = ["tyr-ipc", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
 name = "allow-dep:tyr-agent-client"
 
 [[allow-dep]]

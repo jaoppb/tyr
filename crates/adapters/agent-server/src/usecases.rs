@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use tokio::task::spawn_blocking;
 use tyr_identity::{
-    LocalState, LockError, ServerError, SignInError, SignInOutcome, SignInRequest, SignOutError,
-    StateError, StateLock, account_status, check_sign_in, sign_in, sign_out,
+    CustodyError, LocalState, LockError, ServerError, SignInError, SignInOutcome, SignInRequest,
+    SignOutError, StateError, StateLock, UnlockError, account_status, check_sign_in, sign_in,
+    sign_out,
 };
 use tyr_identity_domain::{
     AccessToken, CaFile, Email, MasterPassword, ServerUrl, TotpCode as IdentityCode,
 };
 use tyr_ipc::{
     AccountOk, BackgroundState, BackgroundSync, ErrorBody, ErrorCode, LockState, NotificationState,
-    Payload, SecretBytes, SignIn, SignInOk, StatusOk, SyncOk,
+    Payload, SecretBytes, SignIn, SignInOk, StatusOk, SyncOk, Unlock,
 };
 use tyr_key_bridge::SlotKeys;
 use tyr_keyring_domain::LockState as DomainLockState;
@@ -130,11 +131,11 @@ fn sign_in_error(error: SignInError) -> ErrorBody {
         SignInError::UnsupportedSecondFactor => {
             failed(ErrorCode::UnsupportedTwoFactor, "unsupported second factor")
         }
-        SignInError::Custody(tyr_identity::CustodyError::Unsupported) => failed(
+        SignInError::Custody(CustodyError::Unsupported) => failed(
             ErrorCode::Unsupported,
             "the key derivation is not supported",
         ),
-        SignInError::Custody(tyr_identity::CustodyError::WrongPassword) => {
+        SignInError::Custody(CustodyError::WrongPassword) => {
             failed(ErrorCode::WrongPassword, "wrong password")
         }
         SignInError::Custody(_) | SignInError::KeyRejected => internal(),
@@ -427,6 +428,68 @@ fn run_sign_in<B: Backend>(shared: &Shared<B>, request: &SignIn) -> Reply {
         sync,
         sync_error,
     })))
+}
+
+fn unlock_error(error: UnlockError) -> ErrorBody {
+    match error {
+        UnlockError::NotSignedIn => not_logged_in(),
+        UnlockError::State(error) => state_error(error),
+        UnlockError::StateBusy => busy(),
+        UnlockError::AccountChanged => account_changed(),
+        UnlockError::Custody(CustodyError::WrongPassword) => {
+            failed(ErrorCode::WrongPassword, "wrong master password")
+        }
+        UnlockError::Custody(CustodyError::Unsupported) => failed(
+            ErrorCode::Unsupported,
+            "the key derivation is not supported",
+        ),
+        UnlockError::Custody(CustodyError::Unavailable | CustodyError::Failed) => internal(),
+    }
+}
+
+fn account_changed() -> ErrorBody {
+    detailed(
+        ErrorCode::NotLoggedIn,
+        "account_changed",
+        "the account changed",
+    )
+}
+
+/// `unlock` (`ipc-contract.md` section 6.9): the stamp before anything, and again under the state
+/// lock, so that a password typed for one account never unlocks another. No session is
+/// `not_logged_in`, and a stale or missing stamp the same with a detail.
+pub async fn unlock_request<B: Backend>(shared: Arc<Shared<B>>, request: Unlock) -> Reply {
+    let rearm = Arc::clone(&shared);
+    let reply = blocking(move || {
+        let backend = &shared.backend;
+        let state = backend.state().map_err(state_error)?;
+        let (status, current) = account_and_stamp(backend, &shared.profile, &state)?;
+        if !status.logged_in {
+            return Err(not_logged_in());
+        }
+        let stamp = request
+            .stamp
+            .filter(|stamp| current.as_deref() == Some(stamp));
+        let Some(stamp) = stamp else {
+            return Err(account_changed());
+        };
+        let lock = backend.lock().map_err(state_error)?;
+        let password = password_of(&request.password);
+        // The request, password included, is dropped (and wiped) here (`TM-MEM-12`).
+        drop(request.password);
+        let mut keys = SlotKeys::new(Arc::clone(&shared.profile.slot), Arc::clone(&shared.turn));
+        let still_current = || shared.profile.stamp().value() == Some(stamp.as_str());
+        tyr_identity::unlock(&state, &mut keys, &password, &still_current, &lock).map_err(
+            |error| {
+                tracing::debug!(%error, "unlock failed");
+                unlock_error(error)
+            },
+        )?;
+        Ok(Payload::Empty)
+    })
+    .await;
+    rearm.rearm();
+    reply
 }
 
 /// `sign-out`: the key first, then the state lock, the stamp, the cache and the session.

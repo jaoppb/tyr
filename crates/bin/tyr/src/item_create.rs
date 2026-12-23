@@ -77,7 +77,7 @@ pub fn item_create(
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let state = StateDir::from_env().map_err(from_state_error)?;
-    let mut probes = ReadProbes::new(&state, globals, stderr).needing_encrypt();
+    let mut probes = ReadProbes::new(&state, globals, stderr);
     preflight::run(
         Needs {
             account: true,
