@@ -31,18 +31,19 @@ or a crate layout; section 12 lists who owns those.
 
 | Asset | May live in | Lifetime |
 | :-- | :-- | :-- |
-| Master password | Memory of the process that reads it, then the agent | Zeroized as soon as the user key is unwrapped |
-| Master key, stretched master key, master password hash | Memory only | Zeroized as soon as the user key is unwrapped (the hash: as soon as the login request is sent) |
-| User key (64 bytes) | Agent memory only | Until lock, logout, agent exit, or idle timeout |
-| Decrypted field values | Agent or CLI memory only | Zeroized after use; never written to disk |
-| Content-encryption key of a blob cipher, and its decrypted content (#152) | Agent memory only; the fields a command asked for then go to the CLI as any decrypted value | Zeroized when the request is answered; never written to disk, and the cache keeps the blob sealed. A blob's TOTP secret never leaves the agent |
-| Item secrets typed for a write (password, TOTP secret, notes) and generated values | CLI memory on their way to the agent (`encrypt`) or to stdout | Zeroized after sending or printing; never written to disk; never in argv or the environment |
-| TOTP seeds | Agent memory; a seed typed for a write is also in the CLI's memory on its way to `encrypt` | Zeroized after use (the typed one: after sending); never written to disk; a stored seed is never decrypted for, or sent to, the CLI |
-| TOTP codes | Agent or CLI memory only | Zeroized after use; never written to disk |
-| Access token | Memory only | Until it expires, or logout |
-| Refresh token | Disk, in a `tyr`-owned state file | Until logout |
-| Cached vault, with the user id | Disk: the server's own cipher objects, unchanged, and the user's UUID | Until logout |
-| Device identifier | Disk | Kept across logout |
+| Master password | Memory of the CLI, which reads it, then of the agent: it crosses the socket on the sign-in and the unlock request | Zeroized by the CLI after sending and by the agent as soon as the user key is unwrapped |
+| Master key, stretched master key, master password hash | Agent memory only; from `v0.4.0` the hash no longer crosses the socket | Zeroized as soon as the user key is unwrapped (the hash: as soon as the login request is sent) |
+| TOTP code of the second factor | CLI memory on its way to the agent, then agent memory | Zeroized by the CLI after sending and by the agent as soon as the token request is sent; never written to disk; never in argv or the environment |
+| User key (64 bytes) | Agent memory only | Until lock, logout, agent exit, or idle timeout; none of them waits for the network or the disk (`TM-MEM-14`) |
+| Decrypted field values | Agent memory for the one request that needs them; the socket, as the answer of a use-case request; CLI memory until they are printed | Zeroized by the agent when the request is answered and by the CLI after printing; never kept between requests (`TM-MEM-15`); never written to disk |
+| Content-encryption key of a blob cipher, and its decrypted content (#152) | Agent memory only; the fields a command prints then go to the CLI as any decrypted value | Zeroized when the request is answered; never written to disk, and the cache keeps the blob sealed. A blob's TOTP secret never leaves the agent |
+| Item secrets typed for a write (password, TOTP secret, notes) and generated values | CLI memory on their way to the agent (a write request) or to stdout; agent memory until they are encrypted | Zeroized after sending or printing, and by the agent after encrypting; never written to disk; never in argv or the environment |
+| TOTP seeds | Agent memory; a seed typed for a write is also in the CLI's memory on its way to the agent | Zeroized after use (the typed one: after sending); never written to disk; a stored seed is never decrypted for, or sent to, the CLI |
+| TOTP codes of an item | Agent memory, the socket, CLI memory | Zeroized after use; never written to disk |
+| Access token | Agent memory only. From `v0.4.0` it never exists in the CLI and never crosses the socket (`TM-SOCK-10`) | Until a refresh replaces it, it expires, logout, a rejected refresh token, or agent exit. It survives lock and the idle timeout: a locked agent holds one (D5 of #44) |
+| Refresh token | Disk, in a `tyr`-owned state file, and agent memory while a session exists. It never exists in the CLI and never crosses the socket | On disk until logout. The copy in memory survives lock and the idle timeout and is dropped at logout and at agent exit |
+| Cached vault, with the user id | Disk: the server's own cipher objects, unchanged, and the user's UUID. From `v0.4.0` also agent memory: the same objects, parsed once and held (`state-store.md`), ciphertext only | Until logout. The copy in memory survives lock and the idle timeout and is dropped at logout and at agent exit |
+| Device identifier | Disk; agent memory | Kept across logout |
 
 - `TM-ASSET-1` (mandatory, `v0.1.0`): The assets above MUST live only where the table allows
   and MUST NOT outlive the lifetime in the table.
@@ -55,10 +56,12 @@ or a crate layout; section 12 lists who owns those.
 ### Boundaries
 
 - **Terminal or pinentry:** where the user types the master password and where decrypted values
-  are printed. `tyr` trusts it.
+  are printed. `tyr` trusts it. Only the CLI stands at it.
 - **Agent socket:** the local channel between the CLI and the agent (section 6).
-- **Local disk:** everything `tyr` persists (section 5).
-- **Network and server:** everything past the TLS connection (section 9).
+- **Local disk:** everything `tyr` persists (section 5). From `v0.4.0` only the agent opens the
+  state directory; the configuration file is read by both (`TM-DISK-10`).
+- **Network and server:** everything past the TLS connection (section 9). From `v0.4.0` only the
+  agent stands at it: the CLI makes no request.
 
 ### Attackers
 
@@ -67,8 +70,8 @@ or a crate layout; section 12 lists who owns those.
 | Network attacker (passive or active) | Yes | Cannot read or alter traffic (see section 9) |
 | Another local user (not root) | Yes | Cannot connect to the agent, cannot read `tyr` files or the socket |
 | Someone who obtains the disk, a backup, or a core file | Yes | Gets the refresh token, metadata and the encrypted vault; no key and no decrypted value. What remains is an offline guessing attack on the master password, bounded by the KDF floor owned by #15 (section 12) |
-| The server | Partly | It sees ciphertext and metadata. Rules against a malicious server (downgrade, unauthenticated types) are #15's |
-| A process running as the same user | **No** | No guarantee. It can ask the unlocked agent for secrets exactly as the CLI does. Hardening is applied anyway as defence in depth, with no claim attached. Same stance as `ssh-agent` and `gpg-agent` |
+| The server | Partly | It sees ciphertext and metadata. Rules against a malicious server (downgrade, unauthenticated types) are #15's. From `v0.4.0` its answers are parsed in the process that holds the user key; what bounds that is "The agent at the network" below |
+| A process running as the same user | **No** | No guarantee. It can ask the agent for whatever the CLI can ask (section 6). Hardening is applied anyway as defence in depth, with no claim attached. Same stance as `ssh-agent` and `gpg-agent` |
 | root, kernel, hypervisor, physical access to a running unlocked machine, a compromised terminal or pinentry binary, malicious dependencies | No | Stated as out of scope |
 
 - `TM-ACTOR-1` (mandatory, `v0.1.0`): A network attacker MUST NOT be able to read or alter
@@ -101,6 +104,52 @@ or a crate layout; section 12 lists who owns those.
   dialogue. A same-user process that replaces the program, and a compromised pinentry binary,
   are out of scope under `TM-ACTOR-5` and `TM-ACTOR-7`.
 
+### The agent at the network, the disk and the configuration file (`v0.4.0`)
+
+Until `v0.3.0` the process that held the user key had no network and no disk, and the process
+that talked to the server and parsed its answers held no key. From `v0.4.0` (#44, #191) they are
+one process: the agent holds the user key, talks to the server, parses its answers, reads and
+writes the state directory and reads a file the user edits. Its attack surface grows by all of
+that at once. This section says what the move adds for each attacker, what bounds it, and what
+is accepted.
+
+**"Locked" means no key, not no traffic.** A locked agent holds no user key and no decrypted
+value. It still holds the access token and the refresh token, keeps the cache in memory, runs the
+background sync and holds the notification connection (D5 of #44). Only a logout or a rejected
+refresh token stops them.
+
+| Attacker | What the move adds | What bounds it |
+| :-- | :-- | :-- |
+| A malicious or compromised server | Its answers (JSON, and the frames of the notification channel) are parsed in the process that holds the user key, also while nobody runs a command. It can answer slowly or never, send oversized or malformed bodies, push notifications without end, and learns that the machine is on for as long as the agent runs, locked or not | `TM-NET-7` (every answer bounded in size and in time), `TM-NET-8` (a notification is trusted for nothing but scheduling one sync, and syncs have a minimum gap), `TM-MEM-14` (it can delay a sync, never a lock), the parsing rules of section 8, and `TM-NET-5` (it cannot send the agent to another origin). No value from the server names a program, a file path or a host to contact. It can still serve a stale or rolled-back vault or refuse service, as before |
+| A network attacker | The TLS stack (`rustls`, and the C code of `aws-lc-rs`) now runs in the process that holds the user key, on connections that are open for long and are made without a command | `TM-NET-1` to `TM-NET-6`, unchanged and enforced in one crate (`tyr-api`). The notification channel obeys them too. A passive observer sees when the agent syncs |
+| Another local user | Nothing. The files and the socket are as before; the agent is now the process that enforces `TM-DISK-5`, `TM-DISK-7` and `TM-DISK-10` | `TM-ACTOR-2`, `TM-DISK-5`, `TM-DISK-7`, `TM-DISK-10`, `TM-SOCK-1` to `TM-SOCK-6` |
+| Someone with the disk, a backup or a core file | Nothing on disk changes. The tokens and the cache now stay for days in the memory of a process, not for the length of a command | `TM-MEM-6` and `TM-MEM-7` already keep the agent out of core files, which the CLI had only by `TM-MEM-6`. Swap: see the accepted risks |
+| A process running as the same user | It can make the agent use the network and change the server, where before it had to read the state files and speak HTTP itself. It can edit `config.toml` | Out of scope (`TM-ACTOR-5`). Section 6 says what it can ask. The `agent` table holds no program, path or host (`TM-DISK-10`) |
+
+**Hardening this leans on.** The agent is non-dumpable and refuses a debugger (`TM-MEM-6`,
+`TM-MEM-7`); the key pages are locked and kept out of dumps where the platform allows
+(`TM-MEM-9`, `TM-MEM-10`); every secret type zeroizes on drop (`TM-MEM-8`); `unsafe` is forbidden
+outside `tyr-hardening` (`crate-layout.md` section 6); the crypto and TLS crates are a closed
+allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child process
+(`TM-LEAK-5`); and the crates that touch the key parse no JSON (`crate-layout.md` section 4).
+
+**Accepted risks.** They are recorded, not closed.
+
+- **No privilege separation.** There is no separate process, and no sandbox (seccomp, Landlock,
+  a macOS sandbox profile), around the code that talks to the network and parses server answers.
+  A memory-safety bug in the TLS stack or in a parser would be a bug in the process that holds
+  the user key. What stands against it is safe Rust, the bounds of `TM-NET-7` and the allowlist;
+  the C code of `aws-lc-rs` is the part safe Rust does not cover.
+- **Tokens outside the key pages.** The access token and the refresh token live in agent memory
+  for days and are not on the locked pages of `TM-MEM-9`, so they can reach swap. The refresh
+  token is on disk already (`TM-DISK-4`), so someone who obtains the disk gains nothing new from
+  it; the access token is short-lived.
+- **A locked agent is on the network.** A person who locks the vault has not stopped the traffic,
+  and the server keeps seeing the device. Stopping it takes `tyr auth logout`, the switches of
+  the `agent` table (`cli-surface.md` section 13, #192), or stopping the agent.
+- **A panic in the handling of a server answer** fails that request or that background run only;
+  the agent keeps serving, and `TM-MEM-14` holds.
+
 ## 4. Memory
 
 Whether decryption runs in the CLI or in the agent is #5's decision. The requirements below are
@@ -111,34 +160,57 @@ holds the user key.
 
 - `TM-MEM-1` (mandatory, `v0.1.0`): The agent MUST keep the user key only. It MUST NOT keep the
   master password, the master key, the stretched master key or the master password hash.
-  Unlocking again MUST need the master password.
+  Unlocking again MUST need the master password. "Only" is about the key hierarchy: from `v0.4.0`
+  the agent also holds the tokens and the ciphertext cache, which are not keys (section 2).
 - `TM-MEM-2` (mandatory, `v0.1.0`): The agent MUST zeroize the user key after an idle period
   that restarts on each successful use. The default is **15 minutes**. The setting's name and
   where it is configured belong to #5 and #7.
 - `TM-MEM-3` (mandatory, `v0.1.0`): **Lock** MUST zeroize the user key and every decrypted
   value the agent holds. Tokens and the ciphertext cache stay, so unlock needs only the master
-  password.
+  password. From `v0.4.0` they stay in the agent's memory as well as on disk, and the background
+  sync and the notification connection go on while it is locked (D5 of #44).
 - `TM-MEM-4` (mandatory, `v0.1.0`): **Logout** MUST lock, then delete the refresh token file
   and the cached vault, and drop the access token. It MUST keep the server URL, the email and
   the device identifier. Deletion is `unlink`. No secure erase is promised on SSDs or
-  copy-on-write filesystems, and a deleted file may remain recoverable there.
+  copy-on-write filesystems, and a deleted file may remain recoverable there. From `v0.4.0` the
+  agent does all of it: it also stops the background sync, closes the notification connection and
+  drops its copies in memory of both tokens and of the cache. The order is `local-state.md`'s
+  (#193).
 - `TM-MEM-5` (mandatory, `v0.1.0`): **Agent exit**, normal or through a handled signal, MUST
-  zeroize the same material as lock.
-- `TM-MEM-12` (mandatory, `v0.1.0`, widened in `v0.3.0`): The master password crosses the agent
-  socket on requests that carry it. The agent MUST zeroize it after use, and the CLI MUST zeroize
-  its own buffer of it after sending. All other secrets the CLI handles briefly (a printed value, a
-  token) follow the same rule. From `v0.3.0` that covers item plaintext on both ends: the values of
-  an `encrypt` request (a password, a TOTP secret typed for a write, notes) are zeroized by the CLI
-  after sending and by the agent after use, and a value generated by `tyr password generate` is
-  zeroized by the CLI after printing. A TOTP secret typed for a write is the one case where a seed
-  is in the CLI's memory (D15): the CLI sends it, zeroizes it, and never parses it; the agent parses
-  it (`bitwarden-contracts.md` section 18) before it encrypts it. A stored seed is still never
-  decrypted for, or sent to, the CLI. Such a value crosses the socket as base64 of its bytes, never
-  as a plain JSON string, so that no ordinary string type holds it. **`--stdin-json` is the weaker
-  path** (#132): the document is read into a zeroizing buffer and each secret string is copied out
-  into a zeroizing value, but the JSON parser makes intermediate copies that `tyr` cannot zeroize.
-  That guarantee is best effort for that path; the line flags are the path with the full one, and
-  `cli-surface.md` section 3.19 says so to the user.
+  zeroize the same material as lock. From `v0.4.0` the tokens in memory are zeroized then too;
+  the refresh token file and the cache stay on disk, so the next agent starts locked with a
+  session.
+- `TM-MEM-12` (mandatory, `v0.1.0`, widened in `v0.3.0` and `v0.4.0`): The master password crosses
+  the agent socket on requests that carry it. The agent MUST zeroize it after use, and the CLI MUST
+  zeroize its own buffer of it after sending. All other secrets the CLI handles briefly (a printed
+  value, a token) follow the same rule. From `v0.3.0` that covers item plaintext on both ends: the
+  values of an `encrypt` request (a password, a TOTP secret typed for a write, notes) are zeroized
+  by the CLI after sending and by the agent after use, and a value generated by `tyr password
+  generate` is zeroized by the CLI after printing. A TOTP secret typed for a write is the one case
+  where a seed is in the CLI's memory (D15): the CLI sends it, zeroizes it, and never parses it; the
+  agent parses it (`bitwarden-contracts.md` section 18) before it encrypts it. A stored seed is
+  still never decrypted for, or sent to, the CLI. Such a value crosses the socket as base64 of its
+  bytes, never as a plain JSON string, so that no ordinary string type holds it. **`--stdin-json` is
+  the weaker path** (#132): the document is read into a zeroizing buffer and each secret string is
+  copied out into a zeroizing value, but the JSON parser makes intermediate copies that `tyr` cannot
+  zeroize. That guarantee is best effort for that path; the line flags are the path with the full
+  one, and `cli-surface.md` section 3.19 says so to the user. From `v0.4.0` the rule covers every
+  secret of a use-case request and of its answer: the master password of a sign-in and of an unlock,
+  the TOTP code of the second factor, the item secrets of a write (which take the place of the
+  `encrypt` request when it leaves the socket), and every decrypted value an answer carries. Each is
+  base64 on the wire and zeroized on both ends, the line buffers included.
+- `TM-MEM-14` (mandatory, `v0.4.0`): **Lock, the idle timeout and agent exit MUST zeroize the
+  user key without waiting for a network or a disk operation**, and MUST NOT be queued behind one.
+  Whatever serialises the operations that change the account's state (`TM-DISK-11`) MUST NOT be
+  taken by lock or by the idle timer, and the key is never held locked across a network or a
+  disk call. A use case in flight asks for the key at each use; after a lock its next key
+  operation fails as locked. A request that was already sent to the server may still complete,
+  and its outcome is reported as `cli-surface.md` says. A server that never answers can therefore
+  delay a sync or a write, never a lock.
+- `TM-MEM-15` (mandatory, `v0.4.0`): **The agent MUST NOT keep a decrypted value after the
+  request it was decrypted for is answered.** Between requests it holds the user key, the tokens
+  and ciphertext only. There is no decrypted index of names, usernames or URIs, unlocked or not;
+  one would need an amendment here first.
 
 ### Hardening tiers
 
@@ -162,20 +234,23 @@ holds the user key.
 ### Key pages
 
 "The pages that hold key material" of `TM-MEM-9` and `TM-MEM-10` are the pages of the **resident
-slot**: the `Keyring` value (it contains `Custody`, which contains the user key) inside the
-shared state of `tyr-agent-server`. Its address does not change while the agent runs. The agent
-protects it once, at start, after it binds the socket and before it serves, while it is still
-locked (`tyr-hardening`, `protect_pages`). The range is the bytes of the value rounded out to
-whole pages, so other heap data on those pages is locked and excluded from dumps as well. Each
-failure logs one `warn` line and the agent continues; neither call is retried. The agent logs one
-`info` line when it starts, `hardening: core_dumps=off inspection=denied mlock=<outcome>
+slot**: the `Keyring` value (it contains `Custody`, which contains the user key) inside the shared
+state of `tyr-agent-server`; from the story that creates `tyr-key-bridge` (#194) the slot is that
+crate's (`crate-layout.md` section 4), with the same rule. Its address does not change while the
+agent runs. The agent protects it once, at start, after it binds the socket and before it serves,
+while it is still locked (`tyr-hardening`, `protect_pages`). The range is the bytes of the value
+rounded out to whole pages, so other heap data on those pages is locked and excluded from dumps as
+well. Each failure logs one `warn` line and the agent continues; neither call is retried. The agent
+logs one `info` line when it starts, `hardening: core_dumps=off inspection=denied mlock=<outcome>
 dontdump=<outcome>`, with `applied`, `failed` or `unsupported` as the outcome: the run-time
 counterpart of the platform table in section 10.
 
 **Recorded limit.** Transient copies are neither locked nor marked: the stack and heap of the
 unlock worker (the master password, the master key, the stretched key and the user key on its way
 to the slot), the Argon2 memory, decrypted values and the IPC buffers. They live briefly and are
-zeroized on drop (`TM-MEM-8`, `TM-MEM-12`). Core dumps are prevented for the whole process by
+zeroized on drop (`TM-MEM-8`, `TM-MEM-12`). From `v0.4.0` the same holds for what lives long: the
+tokens, the cache in memory (ciphertext) and the buffers of the HTTP client are not locked
+(section 3, accepted risks). Core dumps are prevented for the whole process by
 `TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret allocator,
 no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
 
@@ -206,7 +281,9 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   exactly as the server encrypted it. Read per cipher object since `v0.3.0`: every cipher object
   the cache stores is the JSON text the server sent for it, unchanged, so each encrypted field in
   it is the server's ciphertext, unchanged (`local-state.md` section 3). Before `v0.3.0` it was
-  read per field of a parsed item.
+  read per field of a parsed item. From `v0.4.0` the agent also holds the cache in memory
+  (`state-store.md`): the copy in memory is the same cipher objects and nothing derived from
+  them, and it is written through, so that what a request reads is what the file holds.
 - `TM-DISK-2` (mandatory, `v0.1.0`): No decrypted field MUST reach disk. That rules out a
   plaintext index of names or URIs, temporary files with decrypted content, and a decrypted
   export.
@@ -237,20 +314,32 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   cache against the server beyond what the server itself checks of the request.
 - `TM-DISK-8` (best-effort, `not yet`): The refresh token SHOULD move to an OS keyring (Secret
   Service on Linux, Keychain on macOS). It is not part of `v0.1.0` (section 11).
-- `TM-DISK-10` (mandatory, from the release that adds the `config` noun, #48): `tyr` MUST refuse to
-  read its configuration file when the file or the `tyr` directory that holds it is not owned by
-  the user or by root, or has a group or other write bit, or when the file is not a regular file.
-  Symbolic links are followed and the target is checked (dotfile managers link the file). The rule
-  protects integrity, not confidentiality: nobody else may choose what `tyr` reads, and a key may
-  name a program to run (`TM-ACTOR-8`, #46). When a symbolic link is followed, for the `tyr`
-  directory or for the file, the directory that holds the resolved target MUST also be owned by
-  the user or by root with no group or other write bit, or be sticky (such as `/nix/store`, where
-  others cannot remove or rename what they do not own): otherwise another user could swap the
-  file and choose the program. Writing is stricter: `tyr config set` and
-  `unset` refuse a symbolic link or any owner but the user, and write atomically as `TM-DISK-6`.
-  The configuration file is user-authored, holds no secret, and is outside the closed list of
+- `TM-DISK-10` (mandatory, from the release that adds the `config` noun, #48; binds the agent from
+  `v0.4.0`): `tyr` MUST refuse to read its configuration file when the file or the `tyr` directory
+  that holds it is not owned by the user or by root, or has a group or other write bit, or when the
+  file is not a regular file. Symbolic links are followed and the target is checked (dotfile
+  managers link the file). The rule protects integrity, not confidentiality: nobody else may choose
+  what `tyr` reads, and a key may name a program to run (`TM-ACTOR-8`, #46). When a symbolic link is
+  followed, for the `tyr` directory or for the file, the directory that holds the resolved target
+  MUST also be owned by the user or by root with no group or other write bit, or be sticky (such as
+  `/nix/store`, where others cannot remove or rename what they do not own): otherwise another user
+  could swap the file and choose the program. Writing is stricter: `tyr config set` and `unset`
+  refuse a symbolic link or any owner but the user, and write atomically as `TM-DISK-6`. The
+  configuration file is user-authored, holds no secret, and is outside the closed list of
   `TM-DISK-3` (it is not state written by `tyr` about the account); `cli-surface.md` section 13
-  defines it.
+  defines it. **The agent and the file (`v0.4.0`, D7 of #44, #191).** `tyr-agent` reads the file
+  once, at start, under this rule, and a changed value takes effect at the next start. It MUST use
+  the `agent` table only. It MUST NOT use, type-check or keep the `cli` or `pinentry` tables, and
+  the code that knows their keys MUST NOT be linked into it (`crate-layout.md` section 5), so that
+  the key which names a program does not reach the process that holds the user key. It MUST refuse
+  to start when the file is unsafe by this rule, unreadable, too large, not UTF-8 or not TOML, or
+  when a key of the `agent` table has the wrong type or is out of bounds; there is no fallback to
+  the defaults. A defect of the `cli` or `pinentry` tables does not stop it: the CLI reports that
+  one on every command. An absent file is not an error. The `agent` table MUST hold durations and
+  switches only: no key of it may name a program, a file path, a host or a URL. This replaces the
+  rule of #48 that `tyr-agent` never reads the file and never links the crate that does; the source
+  of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent starts no child
+  process.
 - `TM-DISK-11` (mandatory, `v0.3.0`): The commands that change `session.json`, `account.json` or
   `vault.json`, or give a key to the agent, MUST take one exclusive advisory lock on the `lock`
   file of the state directory, MUST read again under it whatever they decided on before, MUST NOT
@@ -259,14 +348,17 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   The lock file is mode `0600` under `TM-DISK-5` and `TM-DISK-7`, holds nothing, and is never
   deleted. Its purpose is integrity, not confidentiality: it keeps a logout from being undone by a
   write in flight, two logins from overwriting each other, and an unlock from handing a key back
-  after a logout. `local-state.md` section 6 defines it.
+  after a logout. `local-state.md` section 6 defines it. From `v0.4.0` the CLI opens nothing in
+  the state directory and takes no lock; the three outcomes above are the agent's to keep, by
+  what `local-state.md` section 6 then says (#193 restates this requirement), inside `TM-MEM-14`.
 
 The paths and the format of the state files are in `local-state.md`.
 
 ## 6. Agent socket
 
 The path and the protocol are #5's. The requirements below are what #5's contract MUST satisfy,
-for every path the agent can end up using, including a fallback directory and an override.
+for every path the agent can end up using, including a fallback directory and an override. From
+`v0.4.0` the contract is protocol version 2 (#192).
 
 - `TM-SOCK-1` (mandatory, `v0.1.0`): The socket MUST live in a directory owned by the user with
   mode `0700`. The agent creates it if it is missing. If it exists with another owner or a looser
@@ -284,13 +376,47 @@ for every path the agent can end up using, including a fallback directory and an
 - `TM-SOCK-6` (mandatory, `v0.1.0`): The directory rule of `TM-SOCK-1` applies to a runtime
   directory under `XDG_RUNTIME_DIR` ([XDG Base Directory Specification][xdg]), to a per-user
   fallback under the system temporary directory, and to a path given by an override, alike.
-- `TM-SOCK-7` (mandatory, `v0.1.0`): The master password crosses the socket on the requests
-  that carry it (#5 decides which). They MUST be covered by `TM-MEM-12` on both ends.
+- `TM-SOCK-7` (mandatory, `v0.1.0`, widened in `v0.4.0`): The master password crosses the socket
+  on the requests that carry it (#5 decides which). They MUST be covered by `TM-MEM-12` on both
+  ends. From `v0.4.0` those are the sign-in and the unlock request, and the same holds for the
+  TOTP code of the second factor, the item secrets of a write and the decrypted values of an
+  answer.
 - `TM-SOCK-8` (mandatory, `v0.1.0`): root is out of scope under `TM-ACTOR-7`.
 - `TM-SOCK-9` (mandatory, `v0.1.0`): The CLI MUST apply the directory rule of `TM-SOCK-1` and
   check that the socket file is a socket owned by the user before it connects, and MUST NOT
   connect otherwise. It treats the agent as unreachable and warns on stderr naming the
-  directory. Otherwise a planted socket could collect the master password sent by `unlock`.
+  directory. Otherwise a planted socket could collect the master password sent by `unlock`, and
+  from `v0.4.0` the one sent by a sign-in, its TOTP code and the item secrets of a write.
+- `TM-SOCK-10` (mandatory, `v0.4.0`): The socket MUST carry use-case requests only: each is one
+  thing a command does, and its answer is what that command prints. No request may return the
+  user key, another key, the protected user key, a token or a cipher object, and no request may
+  decrypt, encrypt or compare material the caller supplies. The key-service requests of protocol
+  version 1 (`decrypt`, `encrypt`, `encrypt-compare`, `match-uri`, `open-blob`, `totp`,
+  `password-hash`, and `unlock` in the form that carried the protected key) leave the socket (D9
+  of #44); the story that removes the last one is #196.
+
+### What a same-user process can ask (`v0.4.0`)
+
+`TM-ACTOR-5` and `TM-ACTOR-6` are unchanged: the agent does not tell the CLI from another process
+of the user, so such a process can send whatever the CLI can. With protocol version 2 that is:
+
+- **Of an unlocked agent:** everything a command does. It can list the items, read every
+  decrypted field and the TOTP code of any item, create, edit, delete and purge items and folders
+  on the server, sync, lock and log out. That is the whole vault, as before.
+- **Of a locked agent:** what needs no key: the status of the vault and of the background sync,
+  the account (the email and the server), a sync, which makes the agent use the network and
+  refresh its token, and a logout, which ends the session. It can try to unlock, at one key
+  derivation per attempt and with no limit on attempts, as it could since `v0.1.0`; it can also
+  read the state files and guess offline. With no session it can sign in to an account of its
+  own choice, and the person would then be working in that account.
+- **What it can no longer ask:** to decrypt a ciphertext that is not an item of the account, to
+  turn a plaintext of its choice into a cipherstring without writing it to the server, to
+  compare a value with a ciphertext, to match a URI against patterns of its choice, or to have a
+  master password hash computed. The agent is no longer a general decryption and encryption
+  service. This narrows what the socket offers; it is not a boundary against a same-user
+  process, which reads the same data through the commands and the state files on disk.
+
+`ipc-contract.md` lists the requests one by one, with these risks beside them (#192).
 
 ## 7. Leak paths and redaction
 
@@ -298,9 +424,9 @@ Three classes. Anything not classified is treated as SECRET.
 
 | Class | Data | Rule |
 | :-- | :-- | :-- |
-| SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes, decrypted field values, cipherstring bodies, a raw cipher object (it holds cipherstring bodies), item plaintext on its way to `encrypt` (a password, a TOTP secret, notes), generated passwords and passphrases, HTTP `Authorization` headers, HTTP request and response bodies | Never in a log at any level, an error message, a panic message, or `Debug` output |
-| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values (the pinentry program and its arguments included) | Only in logs at debug level. Never in an error shown by default |
-| PUBLIC | Server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory | Always allowed |
+| SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes (the code of the second factor included), decrypted field values, cipherstring bodies, a raw cipher object (it holds cipherstring bodies), item plaintext on its way to the agent (a password, a TOTP secret, notes), generated passwords and passphrases, HTTP `Authorization` headers, HTTP request and response bodies, a line of the agent socket as a whole (a use-case request or its answer), the frames and the payload of a notification as received | Never in a log at any level, an error message, a panic message, or `Debug` output |
+| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder) | Only in logs at debug level. Never in an error shown by default |
+| PUBLIC | Server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory, the name of a use-case request and the size of a line, the settings of the `agent` table in effect (durations and switches, after validation), the outcome of a background sync (its trigger, the time of the last success, the time and the kind of the last failure), the state of the notification channel and the time it changed, the type number of a notification | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
   error message, in a panic message or in `Debug` output.
@@ -313,6 +439,13 @@ Three classes. Anything not classified is treated as SECRET.
   them.
 - `TM-LEAK-3` (mandatory, `v0.1.0`): Data not classified in the table MUST be treated as
   SECRET. A feature that adds a kind of data classifies it in this table in the same PR.
+- The kinds `v0.4.0` adds are classified above (#191). Three notes. A use-case request or answer
+  is classified by its parts, and the line as a whole is SECRET, so the agent logs the name of a
+  request and never its content. A notification payload carries identifiers and dates that would
+  be PUBLIC one by one, but it is server data that nothing has checked and no field of it is
+  used (`TM-NET-8`), so it is logged as a type number and a count only. The agent's log is kept
+  by whatever runs the agent (a journal, a file) for far longer than a command's stderr, so
+  `TM-LEAK-2` matters more there: PRIVATE data appears at debug level only.
 - `TM-LEAK-4` (mandatory, `v0.1.0`, widened in `v0.3.0`): The master password, TOTP codes and tokens
   MUST NOT be accepted as a command-line argument or an environment variable, in any command. From
   `v0.3.0` no item secret (a password, a TOTP secret, notes) is accepted in argv or the environment
@@ -329,8 +462,10 @@ Three classes. Anything not classified is treated as SECRET.
   `argv` is the program and the configured arguments, its environment is inherited unchanged, and
   the secret travels only on the pipe it answers on. `tyr-agent` starts none. Pinentry is never
   asked to cache the password or hand it to a keyring.
-- `TM-LEAK-6` (mandatory, `v0.1.0`): A decrypted value MUST be written to stdout only by a
-  command whose purpose is to print it. Nothing SECRET MUST go to stderr.
+- `TM-LEAK-6` (mandatory, `v0.1.0`, widened in `v0.4.0`): A decrypted value MUST be written to
+  stdout only by a command whose purpose is to print it. Nothing SECRET MUST go to stderr. From
+  `v0.4.0` the agent decides what is decrypted, so the rule starts there: the answer of a
+  use-case request MUST carry only the decrypted values its command prints.
 - `TM-LEAK-7` (mandatory, `v0.1.0`): Fixtures, tests, docs, issues and PR text MUST use
   synthetic data only: no real credentials, tokens, device identifiers, emails or sync
   payloads. The same rule is #15's for its vectors.
@@ -392,9 +527,10 @@ Notes:
 
 ### Parsing a blob cipher (#152)
 
-A blob cipher is server-supplied input parsed in the process that holds the user key. The CLI reads
-only its JSON container (`tyr-cipher-json`) and the agent parses no JSON: it receives the three
-strings and reads the CBOR and COSE with `tyr-blob`, a strict decode-only reader of the project's
+A blob cipher is server-supplied input parsed in the process that holds the user key. Its JSON
+container is read by `tyr-cipher-json` (in the CLI until `v0.3.0`, in the agent from `v0.4.0`) and
+the crates that touch the key parse no JSON: Keyring receives the three strings and reads the CBOR
+and COSE with `tyr-blob`, a strict decode-only reader of the project's
 own, so no CBOR or COSE dependency is on the allowlist. It is safe Rust (`unsafe_code` is
 forbidden), has no panicking path, reads definite lengths only, refuses tags, floats and other
 simple values, bounds the depth and the input size and pre-allocates nothing from a declared length
@@ -402,6 +538,30 @@ simple values, bounds the depth and the input size and pre-allocates nothing fro
 authentication; the content only after it. The worst case is a refused blob. No official client
 writes a blob on an account `tyr` can unlock today, so this is reachable for real users only
 once #121 lands.
+
+### Parsing server answers in the agent (`v0.4.0`)
+
+From `v0.4.0` every answer of the server is parsed in the process that holds the user key (section
+3). The rules that keep that apart from the key:
+
+- **Where JSON is parsed.** Server JSON is parsed in three adapters only: `tyr-api` (the answers,
+  and it cuts each cipher object out of `/sync` as text without reading a field of it),
+  `tyr-store` (the state files) and `tyr-cipher-json` (the fields of a cipher object). The crates
+  that touch the user key (`tyr-crypto`, Keyring, `tyr-key-bridge`) parse no JSON and receive
+  cipherstrings and plain values only. `crate-layout.md` sections 4 and 7 carry the rules that
+  check it.
+- **Bounds.** Every answer is read under a size and a time bound (`TM-NET-7`), the state files
+  under the limits of `local-state.md`, and the parser's nesting depth is bounded. A cipher object
+  the agent cannot read is skipped and counted, as before; it never stops a sync.
+- **Before decryption.** A field is decrypted only after its MAC verified
+  (`bitwarden-contracts.md`), so a forged ciphertext reaches the primitives of `tyr-crypto` and
+  nothing after them.
+- **The notification channel.** Its frames are parsed in `tyr-api` unless #198 moves the client
+  (`crate-layout.md` section 6), under the limits `bitwarden-contracts.md` gives it (#190), and
+  nothing of a payload is used (`TM-NET-8`). The crates a client needs are not on the allowlist
+  today: the amendment for them is written by #190 and made by #198, not here.
+- **The configuration file** is the other parsed input: at most 64 KiB of TOML that only the user
+  or root could write (`TM-DISK-10`), read once.
 
 ### rustls provider
 
@@ -420,6 +580,11 @@ per target: no `aws-lc-fips-sys`, no `ring`, no `fips` feature, and no CMake or 
 
 ## 9. Transport
 
+From `v0.4.0` these requirements bind the agent, which makes every request; the CLI makes none and
+links no HTTP client and no TLS stack (`crate-layout.md` section 5). They cover the notification
+channel as they cover a request: the same trust roots and extra CA file, plain text on loopback
+only, and no redirect followed.
+
 - `TM-NET-1` (mandatory, `v0.1.0`): HTTPS with full certificate and host name validation MUST
   be used for every server connection.
 - `TM-NET-2` (mandatory, `v0.1.0`): Plain `http://` MUST be accepted only for loopback
@@ -431,6 +596,17 @@ per target: no `aws-lc-fips-sys`, no `ring`, no `fips` feature, and no CMake or 
   `https` to `http`, MUST be refused.
 - `TM-NET-6` (mandatory, `v0.1.0`): The trust roots MUST be the bundled `webpki-roots`, plus the
   extra CA file when configured. The pin MUST be at least 1.0.10 (see the allowlist).
+- `TM-NET-7` (mandatory, `v0.4.0`): Every answer of the server MUST be read under a bound on its
+  size and a bound on its time, for a request and for the notification channel alike. An answer
+  over a bound is a failed request, never a partial result. The bounds of a request are those of
+  `tyr-api` (one 30-second timeout and 64 MiB, since `v0.1.0`; the requirement is new, the
+  behaviour is not); those of the channel are `bitwarden-contracts.md`'s (#190).
+- `TM-NET-8` (mandatory, `v0.4.0`): A notification MUST be trusted for nothing but scheduling one
+  ordinary sync (D6 of #44): no field of its payload selects what is fetched, changed, deleted or
+  shown. The syncs it schedules MUST be debounced and keep a minimum gap, and a failed sync or a
+  failed connection MUST be retried with a backoff, so that the server cannot make the agent sync
+  without pause. The channel is optional: without it the periodic sync goes on (D11 of #44). The
+  values are `cli-surface.md`'s (#192).
 
 Reason for the trust roots, from the [`rustls` documentation][rustls-docs] and the
 [`webpki-roots` README][webpki-roots-readme]: `webpki-roots` carries Mozilla's root store for
@@ -461,7 +637,23 @@ These are accepted and documented, not closed; they add no requirement and no ro
   sync (`TM-ACTOR-5`).
 - **`encrypt-compare`** tells a same-user process whether a value equals the plaintext of a
   cipherstring it holds; it can already read that plaintext with `decrypt` (`ipc-contract.md`
-  section 8).
+  section 8). Both requests leave the socket in `v0.4.0` (`TM-SOCK-10`).
+
+### Risks of the agent move (`v0.4.0`)
+
+Accepted and documented beside those of section 3; they add no requirement.
+
+- **The whole vault is downloaded for every change** (D6 of #44): a notification schedules a full
+  `/sync`. `TM-NET-8` bounds how often.
+- **A stale cache is silent.** A background failure is logged and kept for `tyr vault status`; the
+  read commands serve the cache without a hint (D8 of #44).
+- **The agent and the CLI can disagree on the configuration file**: the agent starts on a file
+  whose `cli` or `pinentry` table the CLI refuses (`TM-DISK-10`), and a service unit can give the
+  agent another `XDG_CONFIG_HOME` or `HOME` than the person's shell, so that it reads another
+  file.
+- **One version on both ends.** A CLI and an agent of different protocol versions refuse each
+  other (D9 of #44); an agent left running across an upgrade serves nothing until it is
+  restarted.
 
 ### Server scope of writes
 
@@ -495,19 +687,21 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | :-- | :-- | :-- | :-- | :-- |
 | `TM-ACTOR-8` | Pinentry only from the configured absolute path, checked before every start, no fallback | mandatory | Linux, macOS | `v0.2.0` |
 | `TM-ASSET-2` | Device identifier is random and local | mandatory | all | `v0.1.0` |
-| `TM-MEM-1` | Agent keeps the user key only | mandatory | all | `v0.1.0` |
+| `TM-MEM-1` | Of the key hierarchy the agent keeps the user key only (from `v0.4.0` it also holds the tokens and the ciphertext cache) | mandatory | all | `v0.1.0`, restated `v0.4.0` |
 | `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes) | mandatory | all | `v0.1.0` |
-| `TM-MEM-3` | Lock zeroizes key and decrypted values | mandatory | all | `v0.1.0` |
-| `TM-MEM-4` | Logout deletes token file and cache | mandatory | all | `v0.1.0` |
-| `TM-MEM-5` | Exit zeroizes like lock | mandatory | all | `v0.1.0` |
+| `TM-MEM-3` | Lock zeroizes key and decrypted values; the tokens, the cache and the background sync stay | mandatory | all | `v0.1.0`, restated `v0.4.0` |
+| `TM-MEM-4` | Logout deletes token file and cache; from `v0.4.0` the agent does it, stops the background work and drops its copies in memory | mandatory | all | `v0.1.0`, widened `v0.4.0` |
+| `TM-MEM-5` | Exit zeroizes like lock, and the tokens in memory | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-MEM-6` | Core dumps disabled; refuse to start otherwise | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-MEM-7` | Non-dumpable and no debugger attach; refuse to start otherwise | mandatory | Linux, macOS (tested on macOS 26.7.3, see section 4) | `v0.1.0` |
 | `TM-MEM-8` | Secret types zeroize on drop, no exposing traits | mandatory | all | `v0.1.0` |
 | `TM-MEM-9` | `mlock` on key pages | best-effort | Linux, macOS | `v0.1.0` |
 | `TM-MEM-10` | `MADV_DONTDUMP` on key pages | best-effort | Linux (absent on macOS) | `v0.1.0` |
 | `TM-MEM-11` | CLI disables core dumps and obeys the type rule | mandatory | Linux, macOS | `v0.1.0` |
-| `TM-MEM-12` | Master password buffers, item plaintext of `encrypt` and generated values zeroized on both ends (widened in `v0.3.0`) | mandatory | all | `v0.1.0`, widened `v0.3.0` |
-| `TM-DISK-1` | Cache is the server's cipher objects, unchanged (per cipher object since `v0.3.0`) | mandatory | all | `v0.1.0`, changed `v0.3.0` |
+| `TM-MEM-12` | Master password buffers, item plaintext, generated values, and from `v0.4.0` every secret of a use-case request or answer (the TOTP code of a sign-in, decrypted values) zeroized on both ends | mandatory | all | `v0.1.0`, widened `v0.3.0` and `v0.4.0` |
+| `TM-MEM-14` | Lock, idle timeout and exit never wait for the network or the disk | mandatory | all | `v0.4.0` |
+| `TM-MEM-15` | No decrypted value kept by the agent after its request is answered | mandatory | all | `v0.4.0` |
+| `TM-DISK-1` | Cache is the server's cipher objects, unchanged (per cipher object since `v0.3.0`), on disk and in the agent's memory | mandatory | all | `v0.1.0`, changed `v0.3.0`, widened `v0.4.0` |
 | `TM-DISK-2` | No decrypted field on disk | mandatory | all | `v0.1.0` |
 | `TM-DISK-3` | Closed list of plaintext metadata, now with the user id and the plaintext fields of the cipher objects | mandatory | all | `v0.1.0`, restated `v0.3.0` |
 | `TM-DISK-4` | Refresh token in state file; access token never on disk | mandatory | all | `v0.1.0` |
@@ -515,23 +709,24 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-DISK-6` | Atomic writes | mandatory | all | `v0.1.0` |
 | `TM-DISK-7` | Refuse foreign or group- or world-readable files | mandatory | all | `v0.1.0` |
 | `TM-DISK-8` | OS keyring for the refresh token | best-effort | Linux, macOS | `not yet` |
-| `TM-DISK-9` | Agent shift keeps the disk, leak and network rules | mandatory | all | `v0.4.0` |
-| `TM-DISK-10` | Refuse an unsafe configuration file or directory | mandatory | all | `v0.2.0` |
-| `TM-DISK-11` | State lock: one exclusive advisory lock for the commands that change the account's state or give a key to the agent, bounded wait, `state_busy` | mandatory | all | `v0.3.0` |
+| `TM-DISK-9` | The disk, leak and network rules bind the agent, the only process that opens the state directory and uses the network; the CLI does neither | mandatory | all | `v0.4.0` |
+| `TM-DISK-10` | Refuse an unsafe configuration file or directory; from `v0.4.0` the agent reads it at start, uses the `agent` table only and refuses to start on an unsafe or invalid file | mandatory | all | `v0.2.0`, widened `v0.4.0` |
+| `TM-DISK-11` | State lock: one exclusive advisory lock for the commands that change the account's state or give a key to the agent, bounded wait, `state_busy`; from `v0.4.0` kept by the agent (#193 restates it) | mandatory | all | `v0.3.0`, moved to the agent `v0.4.0` |
 | `TM-SOCK-1` | Socket directory `0700`, user-owned, no symlink | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-2` | Socket file `0600` under restrictive umask | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-3` | Peer UID check on every connection | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-4` | No abstract-namespace socket | mandatory | Linux | `v0.1.0` |
 | `TM-SOCK-5` | Stale socket removal only after ownership check | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-6` | Directory rule holds for fallback and override | mandatory | Linux, macOS | `v0.1.0` |
-| `TM-SOCK-7` | Master password on the socket covered by `TM-MEM-12` | mandatory | all | `v0.1.0` |
+| `TM-SOCK-7` | Master password on the socket covered by `TM-MEM-12`; from `v0.4.0` also the TOTP code of a sign-in, item secrets and decrypted answers | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-SOCK-9` | CLI checks the socket directory and file before connecting | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-SOCK-10` | Use-case requests only: no key, token or cipher object returned, no decryption or encryption of caller-supplied material | mandatory | all | `v0.4.0` |
 | `TM-LEAK-1` | No SECRET in logs, errors, panics, `Debug` | mandatory | all | `v0.1.0` |
 | `TM-LEAK-2` | PRIVATE only in debug logs | mandatory | all | `v0.1.0` |
 | `TM-LEAK-3` | Unclassified data is SECRET | mandatory | all | `v0.1.0` |
 | `TM-LEAK-4` | No secret in argv or environment; from `v0.3.0` no item secret either | mandatory | all | `v0.1.0`, widened `v0.3.0` |
 | `TM-LEAK-5` | No secret to child processes through argv or environment | mandatory | all | `v0.1.0` |
-| `TM-LEAK-6` | Decrypted values only on stdout of printing commands | mandatory | all | `v0.1.0` |
+| `TM-LEAK-6` | Decrypted values only on stdout of printing commands; from `v0.4.0` an answer carries only what its command prints | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-LEAK-7` | Synthetic fixtures only | mandatory | all | `v0.1.0` |
 | `TM-NET-1` | HTTPS with full validation | mandatory | all | `v0.1.0` |
 | `TM-NET-2` | Plain HTTP for loopback only | mandatory | all | `v0.1.0` |
@@ -539,6 +734,8 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-NET-4` | Private CA only through an extra CA file | mandatory | all | `v0.1.0` |
 | `TM-NET-5` | Cross-origin and downgrade redirects refused | mandatory | all | `v0.1.0` |
 | `TM-NET-6` | Bundled `webpki-roots` trust roots | mandatory | all | `v0.1.0` |
+| `TM-NET-7` | Every server answer bounded in size and in time | mandatory | all | `v0.4.0` |
+| `TM-NET-8` | A notification only schedules a sync; debounce, minimum gap and backoff | mandatory | all | `v0.4.0` |
 | `TM-CRYPTO-1` | Closed allowlist of crypto crates | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-2` | Primitives from RustCrypto, plus `subtle` and `getrandom` | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` (AES-256-GCM of blob ciphers included from `v0.3.0`) | mandatory | all | `v0.1.0` |
@@ -587,13 +784,46 @@ confirmation option and forwarding.
 
 ### Sync, tokens and cache in the agent (`v0.4.0`)
 
-In `v0.1.0` the agent runs the key derivation, unwraps and holds the user key and decrypts,
-with no network and no disk; the CLI does login, tokens, sync and cache (#5). In `v0.4.0`
-sync, tokens and cache move into the agent (epic #1).
+Until `v0.3.0` the agent ran the key derivation, held the user key and decrypted, with no network
+and no disk, and the CLI did login, tokens, sync and the cache (#5). In `v0.4.0` (#44) the agent
+does all of it, and the Identity and Vault use cases with it: the CLI prompts, sends use-case
+requests and prints. This section was the constraint for that move; it is now the delivered rule,
+amended before the move as it required (#191).
 
-- `TM-DISK-9` (mandatory, `v0.4.0`): When they move, `TM-DISK-1` to `TM-DISK-7`, `TM-LEAK-*`
-  and `TM-NET-*` apply to the agent, and this threat model MUST be amended before the move.
-  The memory rules for tokens (`TM-ASSET-1`) then bind the agent too.
+- `TM-DISK-9` (mandatory, `v0.4.0`): `TM-DISK-1` to `TM-DISK-7`, `TM-DISK-10`, `TM-DISK-11`,
+  `TM-LEAK-*` and `TM-NET-*` bind the agent, as the table below says, and the memory rules for
+  tokens (`TM-ASSET-1`) bind it too. The agent is the only process that opens the state directory
+  and the only one that makes a request to the server. The CLI MUST NOT open a file of the state
+  directory, MUST NOT make a request, and MUST NOT link the crates that do
+  (`crate-layout.md` section 5).
+
+| Rule | What it binds in the agent | What it stops binding in the CLI |
+| :-- | :-- | :-- |
+| `TM-DISK-1` | The cache it writes after a sync or a write, and its copy in memory: the server's cipher objects, unchanged | Everything: the CLI holds no cipher object |
+| `TM-DISK-2` | No decrypted field reaches disk: no index, no temporary file, no export. With `TM-MEM-15` nothing decrypted is kept in memory either | Nothing: the CLI still writes no decrypted value to a file of its own |
+| `TM-DISK-3` | The closed list of plaintext metadata, for every state file it writes. The list is unchanged: the outcome of the background sync and the state of the notification channel are kept in memory only | Everything: the CLI writes no state |
+| `TM-DISK-4` | The refresh token in its state file; the access token in memory only | Everything: the CLI holds no token |
+| `TM-DISK-5` | The modes of the state directory and of every file it creates | Everything |
+| `TM-DISK-6` | Every write of a state file, from a process that now lives for days: what a killed agent leaves is `local-state.md`'s (#193) | Everything for the state. `tyr config set` still writes the configuration file atomically (`TM-DISK-10`) |
+| `TM-DISK-7` | The refusal of a foreign or too open state file, at start and whenever it reads one. An agent that finds one starts, reports the state error to every command and syncs nothing (#193) | Everything |
+| `TM-DISK-10` | Its one read of `config.toml` at start, the `agent` table only | Nothing: the CLI reads and writes the file as before |
+| `TM-DISK-11` | Keeping a logout from being undone, two logins from overwriting each other and a key from being handed over after a logout: inside one agent, and against a second agent on the same directory (#193 decides the mechanism), within `TM-MEM-14` | Everything: the CLI takes no lock |
+| `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-3` | The agent's log, its errors and its panics, with the classes of section 7. The messages of an error it answers with reach the CLI's stderr, so they obey the same rule | Nothing: they bind both |
+| `TM-LEAK-4` | It accepts no secret in its arguments or its environment | Nothing: the CLI still takes secrets by prompt or stdin only |
+| `TM-LEAK-5` | It starts no child process, as before | Nothing: the CLI starts the pinentry only |
+| `TM-LEAK-6` | An answer carries only the decrypted values its command prints | Nothing: stdout and stderr are the CLI's |
+| `TM-LEAK-7` | Unchanged | Unchanged |
+| `TM-NET-1` to `TM-NET-6` | Every request and the notification channel, in `tyr-api` | Everything: the CLI makes no request and links no TLS stack |
+| `TM-NET-7`, `TM-NET-8` | New with the move | Never bound it |
+
+What does not move: `TM-MEM-11` (the CLI still handles the master password and decrypted values
+briefly, so it still disables core dumps and obeys the type rule), `TM-SOCK-9`, `TM-ACTOR-8` and
+the prompts.
+
+During the milestone the move lands in three stories (#194 the account commands and the sync, #195
+the reads, #196 the writes), and `main` works after each. Until #196 the CLI still opens the cache
+and makes the requests of the commands that have not moved; the rules above bind it for those, as in
+`v0.3.0`. No release is cut in between.
 
 ### OS keyring
 
@@ -605,9 +835,11 @@ yet`. It is out of scope for `v0.1.0`. Clipboard handling and Windows are also o
 | Topic | Owner |
 | :-- | :-- |
 | KDF floor, MAC before decrypt, unauthenticated cipherstring types, unknown encryption or KDF types, known-answer vectors | #15 (`bitwarden-contracts.md`) and #2 sub-issue B |
-| Socket path, framing, request set, agent start and discovery, which side decrypts | #5 |
-| Command names, flags, the prompting channel among the allowed ones, exit codes, the idle timeout setting's name | #7 |
-| Crate names and boundaries, `arch-lint` rules | #14 |
+| Socket path, framing, request set, agent start and discovery, which side decrypts | #5; for protocol version 2, #192 (`ipc-contract.md`) |
+| Command names, flags, the prompting channel among the allowed ones, exit codes, the idle timeout setting's name | #7; the `agent` table, the background sync and its values, #192 (`cli-surface.md`) |
+| The state files, who writes them and what serialises it | `local-state.md`; for the agent, #193 |
+| The notification channel: its contract, its limits, the crates a client needs | #190 (`bitwarden-contracts.md`), #198 |
+| Crate names and boundaries, `arch-lint` rules | #14; for the agent move, #191 (`crate-layout.md`) |
 | `cargo-deny` configuration | #3 |
 | `README.md`, `CHANGELOG.md`, `AGENTS.md`, the release workflow | #10 and the release issue under #4 |
 
@@ -635,7 +867,7 @@ All links were read on 2026-12-12, except where a version is given.
 - [`rustls` documentation][rustls-docs], [`rustls` README][rustls-readme],
   [`webpki-roots` README][webpki-roots-readme], [`aws-lc-rs` README][awslc-readme]
 - [`ssh-agent(1)`][ssh-agent], [`ssh-add(1)`][ssh-add]
-- Issues in `jaoppb/tyr`: epic #1, #2, #3, #4, #5, #7, #14, #15
+- Issues in `jaoppb/tyr`: epic #1, #2, #3, #4, #5, #7, #14, #15; for `v0.4.0`, epic #44 and #191
 
 [rfc2119]: https://www.rfc-editor.org/rfc/rfc2119
 [rfc8174]: https://www.rfc-editor.org/rfc/rfc8174
