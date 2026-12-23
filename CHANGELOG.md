@@ -25,11 +25,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the agent.
 - A logout waits up to 45 seconds for a sync or a change that is running, and may end with exit 18
   (`state_busy`). Two `tyr vault sync` at once share one run.
+- **Breaking:** `tyr-agent --idle-timeout` is removed: the agent exits 2 on it. Set
+  `agent.idle_timeout` in `config.toml` (`tyr config set agent.idle_timeout 5m`) and edit a
+  service unit that passes the flag.
+- The agent now reads `config.toml` once at start, its `agent` table only. An unsafe or invalid
+  file stops it with exit 16; `tyr config set` of an `agent` key warns that a restart is needed.
 - The message of exit 18 is now `the agent is busy with another sync or change of this vault. Run
   the command again.`
 
 ### Added
 
+- Background sync: while you are logged in the agent syncs at start and then every hour (locked
+  or not), with a doubling retry after a failure. `tyr vault status` reports whether it runs
+  (`on`, `off`, `stopped`), the last success and the last failure. A rejected session stops it
+  until the next login.
+- The `agent` table: `agent.idle_timeout`, `agent.sync.enabled`, `agent.sync.interval` (`5m` to
+  `24h`), `agent.sync.retry.min` and `.max`, known to `tyr config set`, `get`, `list` and
+  `unset`. The `agent.notifications.*` keys are accepted and not used yet.
 - `waiting for the server...` on stderr when a sign-in or a sync is unanswered after 5 seconds, on
   a terminal and without `--json` only.
 
