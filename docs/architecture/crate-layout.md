@@ -2,7 +2,8 @@
 
 ## 1. Purpose, scope, and status
 
-This document defines the Cargo workspace layout of `tyr` (`v0.1.0`, amended for `v0.3.0`): the
+This document defines the Cargo workspace layout of `tyr` (`v0.1.0`, amended for `v0.3.0` and for
+the agent move of `v0.4.0`): the
 crate list, which crate may depend on which, the external-dependency rules, and the `arch-lint` rule
 set that checks them. It was first written before any crate existed; the rule set below was copied
 into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`,
@@ -13,6 +14,13 @@ Status: current through `v0.3.0`. `v0.3.0` (#131) adds three crates (`tyr-genera
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
 (`tyr-blob`) and one edge (`tyr-keyring` to it); the sections below carry the result. The contexts
 and the glossary are in [bounded-contexts.md](bounded-contexts.md).
+
+`v0.4.0` (#44, designed in #191) moves Identity, Vault and their adapters to the agent side, takes
+both contexts out of the CLI, and adds two crates (`tyr-config-file`, `tyr-key-bridge`). Sections 3
+to 7 describe the layout once the three stories of the move have landed (#194, #195, #196);
+section 4 says what holds after each. #191 carries no code: `arch-lint.toml` and the gates of
+`just lint` are changed by the stories, each in the PR that changes the edges, so until #196 they
+are behind this document on purpose.
 
 The layout was first validated on a stub workspace (section 8). The first real compile was the
 walking skeleton (section 10), and the first real `arch-lint` run on real code was #12.
@@ -47,39 +55,43 @@ refuses a forbidden edge that is declared in a manifest.
 ## 3. Workspace tree and crate list
 
 Crates are grouped by context on disk. Directory names do not repeat the `tyr-` prefix. The
-"side" is the process that links the crate in `v0.1.0`.
+"side" is the process that links the crate. Until `v0.3.0` Identity, Vault and their adapters were
+on the CLI side; `v0.4.0` moves them (#44, #191). The last column is the layout once the three
+stories of the move have landed (#194, #195, #196); section 4 says what each story does.
 
-| Path | Package | Kind | Side in `v0.1.0` | Purpose |
-| :-- | :-- | :-- | :-- | :-- |
-| `crates/kernel/cipherstring` | `tyr-cipherstring` | kernel | both | key-free cipherstring format: parse, validate, serialize |
-| `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | key types, KDF, user-key unwrap, decryption, HMAC for TOTP |
-| `crates/kernel/otp` | `tyr-otp` | kernel | agent | TOTP secret parsing and code formatting (the HMAC is `tyr-crypto`'s) |
-| `crates/kernel/blob` | `tyr-blob` | kernel | agent | the blob format of `bitwarden-contracts.md` section 22.6 (#152): a strict decode-only CBOR reader, the COSE_Key and COSE_Encrypt0 structures and their checks, the padding rule and the version 1 login content; pure, no `tyr-*` dependency and no primitive (AES-256-GCM is `tyr-crypto`'s) |
-| `crates/kernel/generator` | `tyr-generator` | kernel | CLI | the password and passphrase generator of `cli-surface.md` section 3.17 (`v0.3.0`): pure, no `tyr-*` dependency, driven by an open-ended random byte source its caller supplies (a trait or closure, because rejection sampling cannot know how many bytes it needs), with the EFF large word list |
-| `crates/kernel/uri-match` | `tyr-uri-match` | kernel | agent | the URI match rules of `bitwarden-contracts.md` section 19 on plain text: base domain (Public Suffix List), host, starts with, exact, regular expression, never |
-| `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
-| `crates/identity/app` | `tyr-identity` | application | CLI | Identity use cases and ports |
-| `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model, the zeroizing plaintext of a decrypted field, and the raw cipher: an opaque text newtype, with no JSON in the crate |
-| `crates/vault/app` | `tyr-vault` | application | CLI | Vault use cases and ports |
-| `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | Keyring model |
-| `crates/keyring/app` | `tyr-keyring` | application | agent | Keyring use cases and ports, among them the random-source port that serves `encrypt` (`ipc-contract.md` section 6.9) |
-| `crates/adapters/api` | `tyr-api` | adapter | CLI | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one |
-| `crates/adapters/store` | `tyr-store` | adapter | CLI | local disk state (`local-state.md`) and the state lock (`local-state.md` section 6); also Identity's device-identifier port and Vault's snapshot store. It writes and reads the raw ciphers of `vault.json` as opaque text and reads no field of one (`serde_json` with its `raw_value` feature) |
-| `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3); replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
-| `crates/adapters/random` | `tyr-random` | adapter | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys of `encrypt`), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
-| `crates/adapters/config` | `tyr-config` | adapter | CLI | the user-edited configuration file (`cli-surface.md` section 13): path, the `TM-DISK-10` read rule, the known keys, format-preserving writes; no `tyr-*` dependency |
-| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | implements Identity's credential-prompt port and, from `v0.3.0`, Vault's item-secret input port (the password, the TOTP secret and the notes of a write, `cli-surface.md` section 5): terminal, stdin, none and the configured pinentry (`pinentry-protocol.md`), the code shared between the two ports; the only crate that starts a child process, in its `pinentry` module; also the item picker on the controlling terminal (`cli-surface.md` section 6.1, no new edge or dependency) |
-| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free |
-| `crates/adapters/hardening` | `tyr-hardening` | adapter | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
-| `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC |
-| `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | serves the socket and drives Keyring use cases |
-| `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
-| `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
+| Path | Package | Kind | Side until `v0.3.0` | Side from `v0.4.0` | Purpose |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| `crates/kernel/cipherstring` | `tyr-cipherstring` | kernel | both | agent | key-free cipherstring format: parse, validate, serialize. The CLI holds no ciphertext from `v0.4.0` |
+| `crates/kernel/crypto` | `tyr-crypto` | kernel | agent | agent | key types, KDF, user-key unwrap, decryption, HMAC for TOTP |
+| `crates/kernel/otp` | `tyr-otp` | kernel | agent | agent | TOTP secret parsing and code formatting (the HMAC is `tyr-crypto`'s) |
+| `crates/kernel/blob` | `tyr-blob` | kernel | agent | agent | the blob format of `bitwarden-contracts.md` section 22.6 (#152): a strict decode-only CBOR reader, the COSE_Key and COSE_Encrypt0 structures and their checks, the padding rule and the version 1 login content; pure, no `tyr-*` dependency and no primitive (AES-256-GCM is `tyr-crypto`'s) |
+| `crates/kernel/generator` | `tyr-generator` | kernel | CLI | CLI | the password and passphrase generator of `cli-surface.md` section 3.17 (`v0.3.0`): pure, no `tyr-*` dependency, driven by an open-ended random byte source its caller supplies (a trait or closure, because rejection sampling cannot know how many bytes it needs), with the EFF large word list |
+| `crates/kernel/uri-match` | `tyr-uri-match` | kernel | agent | agent | the URI match rules of `bitwarden-contracts.md` section 19 on plain text: base domain (Public Suffix List), host, starts with, exact, regular expression, never |
+| `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | agent | Identity model |
+| `crates/identity/app` | `tyr-identity` | application | CLI | agent | Identity use cases and ports |
+| `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | agent | Vault model, the zeroizing plaintext of a decrypted field, and the raw cipher: an opaque text newtype, with no JSON in the crate |
+| `crates/vault/app` | `tyr-vault` | application | CLI | agent | Vault use cases and ports; from `v0.4.0` also the timing policy of the background sync (when the next sync is due, the debounce, the backoff), pure, on its clock port |
+| `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | agent | Keyring model |
+| `crates/keyring/app` | `tyr-keyring` | application | agent | agent | Keyring use cases and ports, among them the random-source port that serves encryption |
+| `crates/adapters/api` | `tyr-api` | adapter | CLI | agent | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`, the writes); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one. The only crate that opens a connection to the server; the place reserved for the notification client (section 6) |
+| `crates/adapters/store` | `tyr-store` | adapter | CLI | agent | local disk state (`local-state.md`) and the state lock (`local-state.md` section 6); also Identity's device-identifier port and Vault's snapshot store. It writes and reads the raw ciphers of `vault.json` as opaque text and reads no field of one (`serde_json` with its `raw_value` feature). From `v0.4.0` it holds the cache in memory behind the snapshot-store port and writes it through (`state-store.md`, #193) |
+| `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | agent | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3); replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
+| `crates/adapters/random` | `tyr-random` | adapter | both | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
+| `crates/adapters/config-file` | `tyr-config-file` | adapter | (new) | both | the configuration file as both binaries need it (`v0.4.0`, #191): the path rule, the `TM-DISK-10` read, the size bound, the TOML parse, and the `agent` table (its keys, types, defaults and bounds, `cli-surface.md` section 13). It knows no key of the `cli` or `pinentry` tables. Context-free, no `tyr-*` dependency |
+| `crates/adapters/config` | `tyr-config` | adapter | CLI | CLI | the rest of the configuration file (`cli-surface.md` section 13): the `cli` and `pinentry` keys, the view of every key for the `config` noun, format-preserving writes. From `v0.4.0` it reads through `tyr-config-file` |
+| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | CLI | asks the person: the master password, the TOTP code, and the password, the TOTP secret and the notes of a write (`cli-surface.md` section 5), on the terminal, on stdin, not at all, or through the configured pinentry (`pinentry-protocol.md`); the only crate that starts a child process, in its `pinentry` module; also the item picker on the controlling terminal (`cli-surface.md` section 6.1). Until `v0.3.0` it implemented a port of Identity and one of Vault; from `v0.4.0` it is context-free and `tyr-cli` calls it |
+| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free. From `v0.4.0` its request and answer types are the CLI's whole model of an account, an item or a folder |
+| `crates/adapters/hardening` | `tyr-hardening` | adapter | both | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
+| `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | CLI | until `v0.3.0`: implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC. From `v0.4.0`: a typed client, one call per use-case request, over `tyr-ipc` only; it implements no port |
+| `crates/adapters/key-bridge` | `tyr-key-bridge` | adapter | (new) | agent | joins Vault and Identity to Keyring inside the agent (`v0.4.0`, #191): it holds the resident slot (the `Keyring` value with the user key) and the idle deadline, and implements on them the ports `tyr-agent-client` served over IPC: Vault's decrypt (blobs included), encrypt, URI match and TOTP code, Identity's password hash and key handover. Every use of the user key goes through it. No I/O, no runtime, no JSON |
+| `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | agent | serves the socket and drives the use cases: until `v0.3.0` Keyring's; from `v0.4.0` those of all three contexts, each request on a blocking thread, and the tasks of the background sync. Generic over the ports: it never depends on an adapter that does I/O |
+| `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | CLI | composition root of the CLI: flags, prompts, requests, rendering |
+| `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | agent | composition root; from `v0.4.0` of all three contexts |
 
-That is 24 crates (20 at `v0.2.0`, plus three, plus `tyr-blob` of #152); #132 adds none. `tyr-agent`
-is the minimal agent that `v0.1.0` ships; its split of work with the CLI is `ipc-contract.md`
-section 2. `tyr-ipc` holds only the protocol types and framing; the message set, framing, socket
-path, and lifecycle are owned by #5.
+That is 26 crates: 24 at `v0.3.0` (20 at `v0.2.0`, plus three of #131, plus `tyr-blob` of #152)
+and two of the agent move, `tyr-config-file` and `tyr-key-bridge`, each created by the story that
+first needs it (section 4). `tyr-ipc` holds only the protocol types and framing; the message set,
+framing, socket path, and lifecycle are `ipc-contract.md`'s.
 
 ## 4. Dependency table
 
@@ -87,6 +99,9 @@ Anything not listed is forbidden. In the table, "Identity", "Vault", and "Keyrin
 the domain and the application crate of that context.
 
 ### Allowed edges
+
+The table is the layout after #196, the last story of the move. "The move, story by story" below
+says which rows are already final after #194 and what the others still hold until then.
 
 | Crate | May depend on |
 | :-- | :-- |
@@ -106,48 +121,165 @@ the domain and the application crate of that context.
 | `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match`, `tyr-blob` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
 | `tyr-store` | Identity, Vault, `tyr-cipherstring` |
-| `tyr-config` | nothing |
-| `tyr-prompt` | Identity, Vault |
+| `tyr-config-file` | nothing |
+| `tyr-config` | `tyr-config-file` |
+| `tyr-prompt` | nothing |
 | `tyr-ipc` | nothing |
 | `tyr-hardening` | nothing |
-| `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
-| `tyr-agent-server` | `tyr-ipc`, Keyring, `tyr-cipherstring` |
-| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` |
-| `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
+| `tyr-agent-client` | `tyr-ipc` |
+| `tyr-key-bridge` | Identity, Vault, Keyring, `tyr-cipherstring` |
+| `tyr-agent-server` | `tyr-ipc`, Identity, Vault, Keyring, `tyr-key-bridge`, `tyr-cipherstring` |
+| `tyr-cli` | `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-generator`, `tyr-random` |
+| `tyr-agent` | Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
-The table has 65 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
-the table itself. `v0.3.0` adds nine: `tyr-prompt` to the two Vault crates (#132, "The item-secret
-prompts" below) and seven of #131: `tyr-cli` to `tyr-generator`, to `tyr-random` and to
-`tyr-cipher-json`; `tyr-agent` to `tyr-random`; and `tyr-cipher-json` to the two Vault crates and to
-`tyr-cipherstring`. #152 adds one, `tyr-keyring` to `tyr-blob`. The 55 edges before it are what the
-table said at `v0.2.0`; the figure of 53 below was written for #92 (which moved `tyr-otp` to the
-agent side: it removed `tyr-vault` to `tyr-otp` and `tyr-cli` to `tyr-otp` and added `tyr-keyring`
-to `tyr-otp`) and was not kept in step by the later edges to `tyr-uri-match` and `tyr-config`. The
-stub workspace of section 8 had exactly the edges of the earlier table, and `arch-lint graph`
-reported 52 edges for it before `tyr-hardening` (#33) added two; the stub was not re-run for the 53
-edges of #92, whose rule set `just lint` checks on the repository.
+The table has 71 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
+the table itself. At `v0.3.0` it had 65. The move takes 17 away, all on the CLI side: `tyr-cli`
+loses its edges to Identity, Vault, `tyr-api`, `tyr-store`, `tyr-cipher-json` and
+`tyr-cipherstring` (8), `tyr-agent-client` those to Identity, Vault and `tyr-cipherstring` (5),
+and `tyr-prompt` those to Identity and Vault (4). It adds 23: `tyr-agent` gains nine (Identity,
+Vault, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`),
+`tyr-agent-server` five (Identity, Vault, `tyr-key-bridge`), `tyr-key-bridge` has seven, and
+`tyr-config` and `tyr-cli` gain one each (`tyr-config-file`). The history of the earlier counts
+(52 on the stub, 53 for #92, 55 at `v0.2.0`, 65 at `v0.3.0`) is in the Git history of this
+section; the stub workspace of section 8 had exactly the edges of the first table.
+
+### The move, story by story
+
+`main` builds and passes acceptance after every story (D10 of #44), and no release is cut in
+between. Each story removes the requests and the CLI-side edges it orphans, and changes
+`arch-lint.toml` and the gates of `just lint` in the same PR.
+
+| Story | Crates it creates | Agent-side rows | CLI-side rows (`tyr-cli`, `tyr-agent-client`, `tyr-prompt`) |
+| :-- | :-- | :-- | :-- |
+| #194, the account commands and the sync | `tyr-key-bridge`, with the resident slot and Identity's two ports. `tyr-config-file`, by splitting `tyr-config`; if #194 moves the read of the configuration to #197, as its Definition of Done allows, #197 creates it | Final: the rows of `tyr-agent`, `tyr-agent-server` and `tyr-key-bridge` are those of the table (the edge to `tyr-config-file` with the crate) | The rows of `v0.3.0`, for the commands that have not moved. It removes what it orphans: the credential-prompt port of Identity goes, so `tyr-prompt` and `tyr-agent-client` can lose their edges to Identity |
+| #195, the reads | none; `tyr-key-bridge` gains Vault's decrypt, URI match and TOTP code ports | unchanged | It removes what it orphans; nothing is required to go yet, because the writes still select and edit in the CLI |
+| #196, the writes | none; `tyr-key-bridge` gains Vault's encrypt port | unchanged | Final: exactly the rows of the table. The item-secret input port of Vault goes, and with it the last edge to Vault |
+
+The rows of `v0.3.0` that the CLI side keeps until then are:
+
+| Crate | Row at `v0.3.0` |
+| :-- | :-- |
+| `tyr-prompt` | Identity, Vault |
+| `tyr-agent-client` | `tyr-ipc`, Identity, Vault, `tyr-cipherstring` |
+| `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` |
+
+The `cargo tree` gates of `just lint`, as they must read after each story. Every pattern ends in
+a space before the closing quote, and that space stays: without it `^tyr-config` would also match
+`tyr-config-file`, and `^tyr-keyring` would match `tyr-keyring-domain`.
+
+At `v0.3.0`, for reference:
+
+```text
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server) '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
+! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|toml_edit|tyr-prompt) '
+! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
+```
+
+After #194, and unchanged by #195:
+
+```text
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge) '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
+! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|ring) '
+! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '
+! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
+! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
+```
+
+After #196:
+
+```text
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|store|cipher-json) '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|aws-lc-rs|aws-lc-sys) '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
+! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|ring) '
+! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '
+! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
+! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
+```
+
+- **`tyr-cli`, first line.** #194 adds `key-bridge`. #195 adds each crate it orphans; none is
+  required of it. #196 adds both contexts, `tyr-api`, `tyr-store` and `tyr-cipher-json`: the CLI
+  opens no state file and sees no cipher object.
+- **`tyr-cli`, second line.** After #196 it is the check that the CLI makes no request: it links
+  no HTTP client and no TLS stack. Until then the CLI still links `rustls`, and only `ring` is
+  refused (`TM-CRYPTO-6`).
+- **`tyr-agent`.** `tyr-config` stays in the pattern for good: it is now the crate that knows the
+  `cli` and `pinentry` keys. `toml_edit` leaves it with the story that creates `tyr-config-file`,
+  because the agent then links a TOML parser; if that story is #197, the line after #194 still
+  carries `toml_edit`. `tyr-agent-client` and `tyr-generator` are new in it, and `ring`, because
+  from #194 the agent is the binary that links `rustls`. `tyr-cipher-json` is not in it: the rule
+  that kept it out of the agent is replaced (section 5).
+- **`tyr-agent-server`** (new). It reaches no adapter that does I/O and none of the CLI-side
+  crates; only the binary wires them.
+- **`tyr-key-bridge`** (new). The crate that holds the key slot has no I/O adapter, no socket, no
+  runtime, no JSON parser and no random source beneath it.
+- **`tyr-keyring`.** Unchanged.
 
 ### The item-secret prompts and the `--stdin-json` parser (#132)
+
+This is the layout of `v0.3.0`; it holds until #196.
 
 - **The port.** `tyr-vault` declares an item-secret input port: it asks for the password, the TOTP
   secret or the notes of an item and answers with a zeroizing value, cancelled, not possible, or
   too long. `tyr-prompt` implements it beside Identity's credential-prompt port and reuses its
   terminal, line-stdin and pinentry code (the dialog texts are `pinentry-protocol.md` section 5.3).
-  This is the new allowed edge `tyr-prompt` to Vault (`tyr-vault-domain`, `tyr-vault`), the rule
-  text of the `[[allow-dep]]` block of `tyr-prompt` in section 7. A context-free API of `tyr-prompt`
-  was rejected: the port keeps the Vault use cases testable with a fake and the wire between the
-  contexts a port, as for every other adapter. `tyr-prompt` stays the only crate that starts a
-  child process, and the `no-child-process` and `http-in-api-only` rules are unchanged.
+  This is the allowed edge `tyr-prompt` to Vault (`tyr-vault-domain`, `tyr-vault`) of `v0.3.0`.
+  `tyr-prompt` stays the only crate that starts a child process, and the `no-child-process` and
+  `http-in-api-only` rules are unchanged.
+- **From `v0.4.0` both prompt ports go.** A use case that runs in the agent cannot ask the person:
+  the CLI prompts first and the value arrives in the request. Identity's credential-prompt port
+  goes with #194 and Vault's item-secret input port with #196; the use cases take the values as
+  arguments. `tyr-prompt` keeps its code and exposes it as its own API, with no `tyr-*`
+  dependency, and `tyr-cli` calls it. The context-free API that #132 rejected is right now for
+  the reason it was wrong then: the use cases are no longer in the process that prompts.
 - **Where `--stdin-json` is parsed.** In `tyr-cli`, the binary that owns the command line: the
   document is `tyr`'s own input shape (`cli-input.schema.json`), not a Bitwarden object, so no wire
   name of a cipher leaks, and `tyr-cipher-json` stays the crate for raw ciphers only. `tyr-prompt`
   is not chosen: reading a document is not asking a person, and it would pull a JSON parser into
   the crate that starts the child process. The parser is `serde_json`, already a dependency of the
   binary, and each secret string is copied out into a zeroizing value (`threat-model.md`
-  `TM-MEM-12`).
-- `arch-lint.toml` was not edited by #132; #137, the story that writes the code, applied the
-  `[[allow-dep]]` change above (`tyr-prompt` to `tyr-vault-domain` and `tyr-vault`). The counts in
-  section 8 stay those of the stub, which was not re-run.
+  `TM-MEM-12`). Unchanged by the move.
+
+### The CLI after the move (#191)
+
+- **No context on the CLI side.** After #196 nothing on the CLI side links Identity or Vault,
+  domain or application. The CLI has no model of its own beside the protocol: the request and
+  answer types of `tyr-ipc` are what it builds from flags and prompts and what it renders.
+  `tyr-agent-client` turns each use-case request into one typed call and implements no port.
+- **Validation.** The CLI checks its command line by syntax (what `clap` and `cli-surface.md`
+  section 3 can decide without an account). Every rule of the model (a selector that matches
+  nothing, a field that is too long, a folder that does not exist) is checked by the use case in
+  the agent and comes back as an error of the request.
+- **Secrets.** A secret of a request or an answer is a secret wire type of `tyr-ipc` (base64 on
+  the wire, zeroizing in memory, `TM-MEM-12`); the CLI never holds one in a plain string.
+
+### The agent after the move (#191)
+
+- **`tyr-agent`** reads the flags and the `agent` table (through `tyr-config-file`), builds the
+  adapters (`tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random`, `tyr-key-bridge`), supplies
+  the four ports that are glue between contexts (the access-token source, the account-key check,
+  the clock and the sign-out cleanup, `bounded-contexts.md` section 2) and hands everything to
+  `tyr-agent-server`. It hardens the process and protects the key pages as before.
+- **`tyr-agent-server`** serves the socket and owns the tasks. It runs each use-case request, and
+  each run of the background sync, on a blocking thread (section 6), and drives the use cases of
+  Identity, Vault and Keyring through the ports it is given. It is generic over those ports: it
+  links no adapter that does I/O, so the CLI tests and its own tests can give it fakes.
+- **`tyr-key-bridge`** owns the resident slot and the idle deadline. `tyr-agent-server` asks it
+  for the status, to lock and whether the deadline has passed; the use cases reach the key only
+  through the ports it implements. Lock takes the slot's own mutex and nothing else, and that
+  mutex is never held across a network or a disk call (`TM-MEM-14`): the bridge does no I/O, so
+  this holds by construction. Each port call takes the key for that call; a lock between two
+  calls makes the next one answer "locked".
+- **The timing of the background sync** is a pure policy in `tyr-vault` on its clock port: given
+  the time, the last outcome and what was asked (the timer, a notification, a command), it
+  answers when the next sync runs. `tyr-agent-server` owns the task that waits and calls it. The
+  values are `cli-surface.md`'s (#192).
+- **The settings** of the `agent` table are not a port of a context: `tyr-agent` reads them once
+  and passes the values on as plain arguments.
 
 ### Test-only edges
 
@@ -161,7 +293,16 @@ never sees them, because dev-dependencies do not reach dependants.
 `auth_login.rs`, `vault_unlock.rs`, `vault_lock.rs` and `vault_status.rs` run in process.
 The same comment on each such `use`, and the same `cargo tree` gate, apply.
 
-`arch-lint` cannot guard these three edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
+From #194 a real agent in process needs more than Keyring: the harness of `tyr-cli` (and
+`tests/real_agent.rs`) composes one as `tyr-agent` does, so the test-only edges grow to the
+agent-side crates it wires: `tyr-agent-server`, `tyr-key-bridge`, Identity, Vault, Keyring,
+`tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random` and `tyr-cipherstring`, all under
+`[dev-dependencies]` only. A dev-dependency on the `tyr-agent` package is not allowed: nothing
+depends on a binary. The harness therefore repeats the wiring of the four glue ports; the wiring
+of the real binary is covered by `tests/e2e/` and `just acceptance`. The gates read `-e normal`,
+so none of these edges reaches them.
+
+`arch-lint` cannot guard these edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
 `// arch-lint: allow(allow-dep) reason="..."` comment on each such `use` in the test file passes;
 an edge is reported once per crate, so that comment also hides a `src/` use of the same edge; and
 narrowing the `tyr-agent-client` scope to `src/**` disables the check for the crate. Cargo (the
@@ -171,17 +312,36 @@ dev-dependency rule) and the `cargo tree` gate of Gap 1 are therefore the guard.
 
 Durable rules:
 
-- **Nothing on the CLI side reaches `tyr-crypto`, Keyring, or `tyr-agent-server`.** The user key
-  cannot be linked into the CLI. Nothing on the CLI side reaches `tyr-blob` either: a blob cipher is
-  opened only in the agent (#152). Nothing on the CLI side reaches `tyr-otp` either, so that the CLI
-  never parses or decrypts a seed (restated for `v0.3.0` by D15: a seed typed for a write is in the
-  CLI's memory on its way to `encrypt` and is zeroized after sending; a stored seed is never
-  decrypted for the CLI; the agent parses a typed one, `ipc-contract.md` section 6.9; revisit with
-  `v0.4.0`), nor `tyr-uri-match`, so that a decrypted URI never exists there (#47). Cargo manifests
-  enforce it first, and `arch-lint` checks it.
-- **Nothing on the agent side reaches `tyr-generator` or `tyr-cipher-json`.** The agent generates
-  nothing for the user and never sees a cipher object; it receives plaintext values and
-  cipherstrings only (`ipc-contract.md` sections 6.6 and 6.9).
+- **Nothing on the CLI side reaches `tyr-crypto`, Keyring, `tyr-agent-server` or
+  `tyr-key-bridge`.** The user key cannot be linked into the CLI. Nothing on the CLI side reaches
+  `tyr-blob` either: a blob cipher is opened only in the agent (#152). Nothing on the CLI side
+  reaches `tyr-otp` either, so that the CLI never parses or decrypts a seed (D15 of `v0.3.0`: a
+  seed typed for a write is in the CLI's memory on its way to the agent and is zeroized after
+  sending; a stored seed is never decrypted for the CLI; the agent parses a typed one), nor
+  `tyr-uri-match`, so that a URI is matched only in the agent (#47). Cargo manifests enforce it
+  first, and `arch-lint` checks it. Unchanged by the move.
+- **Nothing on the CLI side reaches `tyr-store`, `tyr-api` or `tyr-cipher-json`, nor Identity or
+  Vault** (`v0.4.0`, D1 and D2 of #44; final with #196). The CLI opens no state file, makes no
+  request and sees no cipher object; it links no HTTP client and no TLS stack. This is what
+  `TM-DISK-9` asks of it.
+- **Nothing on the agent side reaches `tyr-agent-client`, `tyr-prompt` or `tyr-generator`.** The
+  agent is not a client of itself, asks nobody and starts no child process (`TM-LEAK-5`), and
+  generates nothing for the user: `--generate` runs in the CLI and the value arrives in the
+  request.
+- **Nothing on the agent side reaches `tyr-config`.** The crate that knows the `cli` and
+  `pinentry` keys is not linked into the process that holds the user key. The agent reads the
+  file through `tyr-config-file`, which knows the `agent` table only, and of that crate it uses
+  the `agent` module only (`TM-DISK-10`). This replaces the rule of #48, "the agent reads no
+  configuration file and never links the crate that does", which D7 of #44 removes.
+- **A cipher object is parsed in `tyr-cipher-json` only, and no crate that touches the user key
+  parses JSON.** `tyr-crypto` and Keyring are pure (section 6); `tyr-key-bridge`,
+  `tyr-agent-server` and the `tyr-agent` binary use no `serde_json`, and the first two cannot
+  reach `tyr-cipher-json`, `tyr-api` or `tyr-store`. The key meets cipherstrings and plain values,
+  never a server document. This replaces the rule of `v0.3.0`, "nothing on the agent side reaches
+  `tyr-cipher-json`", which D2 of #44 removes: the agent now reads cipher objects, in one adapter
+  that holds no key.
+- **`tyr-agent-server` and `tyr-key-bridge` reach no adapter that does I/O.** Only the binary
+  wires `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file` and `tyr-random`.
 - **`tyr-crypto` stays pure.** IVs and key bytes are arguments, supplied by its caller. The OS
   random bytes come from `tyr-random`: `tyr-keyring` declares a random-source port and `tyr-agent`,
   the composition root of the agent, wires `tyr-random` into it. The CLI gets its random bytes the
@@ -193,43 +353,53 @@ Durable rules:
   objects out of the `/sync` body and `tyr-store` only writes and reads them as opaque text; both
   need the `raw_value` feature of `serde_json`, and neither reads a field of a cipher.
 - **Contexts never reach each other.** Cross-context needs are ports wired by adapters or
-  binaries (`bounded-contexts.md` section 2).
+  binaries (`bounded-contexts.md` section 2). That all three contexts now run in one process
+  changes nothing: Vault still reaches the key through a port, which `tyr-key-bridge` implements.
 - **Domain crates never reach application or adapter crates; application crates never reach
   adapters or binaries; nothing depends on a binary.** This keeps the model pure and the wiring in
   one place.
 - **`tyr-ipc` depends on nothing.** It is context-free so that both sides share one protocol
   definition without sharing a model.
 
-Rules that hold in `v0.1.0` only, and that the `v0.4.0` epic relaxes (sync, tokens, and the cache
-move into the agent):
-
-- **Nothing on the agent side reaches `tyr-api`, `tyr-store`, `tyr-prompt`, `tyr-agent-client`,
-  Identity, or Vault.** The agent has no network and no disk in `v0.1.0`.
+The rule of `v0.1.0` that `v0.4.0` removes: "nothing on the agent side reaches `tyr-api`,
+`tyr-store`, Identity, or Vault" (the agent had no network and no disk). Of the crates it named,
+`tyr-prompt` and `tyr-agent-client` stay forbidden, in the durable rule above.
 
 ## 5. Process split
 
-| Side  | Crates linked in `v0.1.0` | Binary |
+| Side | Crates linked from `v0.4.0` (after #196) | Binary |
 | :-- | :-- | :-- |
-| CLI   | `tyr-cli`, Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-agent-client`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` | `tyr` |
-| Agent | `tyr-agent`, Keyring, `tyr-agent-server`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
+| CLI | `tyr-cli`, `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-agent-client`, `tyr-generator`, `tyr-hardening`, `tyr-ipc`, `tyr-random` | `tyr` |
+| Agent | `tyr-agent`, Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
 
-Shared by both: `tyr-cipherstring`, `tyr-ipc`, `tyr-hardening` and `tyr-random`. They are
-context-free; the first two are also key-free, and `tyr-hardening` and `tyr-random` depend on no
-`tyr-*` crate.
+Shared by both: `tyr-ipc`, `tyr-hardening`, `tyr-random` and `tyr-config-file`. They are
+context-free and depend on no `tyr-*` crate. `tyr-cipherstring` is no longer shared: the CLI
+holds no ciphertext.
 
-| Rule | Class | After `v0.4.0` |
-| :-- | :-- | :-- |
-| CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | unchanged |
-| CLI side never links `tyr-blob` | durable (#152: blobs are opened in the agent) | unchanged |
-| CLI side never links `tyr-uri-match` | durable (#47: no decrypted URI in the CLI) | unchanged |
-| CLI side never links `tyr-otp`, and never parses or decrypts a seed | durable (D15, `v0.3.0`) | revisited: the agent computes the code (#92); a typed seed still goes to the agent unparsed |
-| Agent side never links `tyr-generator`, `tyr-cipher-json` | durable (`v0.3.0`) | unchanged |
-| Agent side never links `tyr-config` | durable (#48: the agent reads no configuration file) | unchanged |
-| Agent side never links `tyr-api`, `tyr-store`, `tyr-prompt` | `v0.1.0` only | relaxed: the agent syncs and caches |
-| Agent side never links Identity, Vault | `v0.1.0` only | relaxed: those contexts move to the agent |
-| Agent side never links `tyr-agent-client` | `v0.1.0` only | stays forbidden if the CLI is the only client |
+Until `v0.3.0` the CLI side linked Identity, Vault, `tyr-api`, `tyr-store`, `tyr-cipher-json` and
+`tyr-cipherstring` as well, and the agent side only Keyring, `tyr-agent-server`, the kernel crates
+it needs, `tyr-hardening`, `tyr-ipc` and `tyr-random`.
 
-If the `v0.4.0` shift is dropped, this section and the rule set need a second pass.
+Every rule on what a side links, with what checks it. "Tree gate" is the `cargo tree` gate of
+`just lint` (section 4, "The move, story by story"); "allow-list" is the `[[allow-dep]]` block of
+the crate in section 7.
+
+| Rule | Class | Since | Enforced by |
+| :-- | :-- | :-- | :-- |
+| CLI side never links `tyr-crypto`, Keyring, `tyr-agent-server` | durable | `v0.1.0` | manifests, allow-list, tree gate of `tyr-cli` |
+| CLI side never links `tyr-blob` | durable (#152: blobs are opened in the agent) | `v0.3.0` | the same |
+| CLI side never links `tyr-uri-match` | durable (#47: URIs are matched in the agent) | `v0.2.0` | the same |
+| CLI side never links `tyr-otp`, and never parses or decrypts a seed | durable (D15, `v0.3.0`; kept by the move: a typed seed still goes to the agent unparsed) | `v0.3.0` | the same |
+| CLI side never links `tyr-key-bridge` | durable (it holds the key slot) | `v0.4.0`, #194 | the same |
+| CLI side never links `tyr-store`, `tyr-api`, `tyr-cipher-json` | durable (D1, D2 of #44) | `v0.4.0`, #196 | the same |
+| CLI side never links Identity, Vault | durable (#191: the use cases run in the agent) | `v0.4.0`, #196 | the same |
+| CLI side links no HTTP client and no TLS stack | durable (`TM-DISK-9`: it makes no request) | `v0.4.0`, #196 | tree gate of `tyr-cli` (`ureq`, `rustls` and the crates under it) |
+| Agent side never links `tyr-agent-client`, `tyr-prompt`, `tyr-generator` | durable | `v0.1.0` (`tyr-generator`: `v0.3.0`) | manifests, allow-list, tree gate of `tyr-agent` |
+| Agent side never links `tyr-config` | durable. Restated by #191: the crate is now the one that knows the `cli` and `pinentry` keys; the agent reads the file through `tyr-config-file` | `v0.2.0` (#48), restated `v0.4.0` | manifests, allow-list, tree gate of `tyr-agent`; the rule `agent-table-only` of section 7 |
+| The crates that touch the key parse no JSON, and `tyr-agent-server` and `tyr-key-bridge` reach no adapter that does I/O | durable (#191); replaces "agent side never links `tyr-cipher-json`" | `v0.4.0`, #194 | allow-list, the rules `pure-core` and `no-json-beside-the-key` of section 7, tree gates of `tyr-agent-server` and `tyr-key-bridge` |
+| Agent side never links `tyr-cipher-json` | removed by D2 of #44; replaced by the row above | `v0.3.0` to `v0.4.0` | no longer checked |
+| Agent side never reads the configuration file | removed by D7 of #44; replaced by "never links `tyr-config`" above and by `TM-DISK-10` | `v0.2.0` to `v0.4.0` | no longer checked |
+| Agent side never links `tyr-api`, `tyr-store`, Identity, Vault | `v0.1.0` only; removed by the move | `v0.1.0` to `v0.4.0` | no longer checked |
 
 ## 6. External dependency rules
 
@@ -245,6 +415,33 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   `getrandom` are on it as well: only adapters touch the network or the random source. The rule
   covers shipped code, the `src/` directory of each crate; files under a crate's `tests/` may use
   JSON and file access (the known-answer vector tests read `vectors.json`).
+- **The HTTP client beside an async runtime (`v0.4.0`).** The HTTP client stays `ureq`, which
+  blocks, and it now runs in the agent, whose socket is served on `tokio`. The use cases stay
+  synchronous, as purity requires, and so does every adapter under them: `tyr-api`, `tyr-store`,
+  `tyr-cipher-json`, `tyr-key-bridge` and `tyr-config-file` use no `tokio` (the rule
+  `no-runtime-under-use-cases` of section 7). The runtime ends in `tyr-agent-server`: it runs each
+  use-case request, and each run of the background sync, with `tokio::task::spawn_blocking`, as it
+  already runs a key derivation, so a call to the server or to the disk never blocks a thread that
+  serves the socket. Lock, the status and the idle timer do not go through such a thread behind
+  another request (`TM-MEM-14`). A blocking thread is held for at most the bounds of `TM-NET-7`.
+  An async HTTP client is not needed for this and `reqwest` and `hyper` stay on the deny list.
+- **TLS.** `rustls` with `aws-lc-rs` and `webpki-roots`, in `tyr-api` only (`http-in-api-only`),
+  as before; what changes is the side: the agent links them and the CLI no longer does
+  (section 5).
+- **The notification client (`v0.4.0`, reserved).** Its place is **inside `tyr-api`**, to be
+  confirmed by #198 from the report of #190, which is not written yet. `tyr-api` then stays the
+  only crate that opens a connection to the server: one TLS configuration, one extra CA file, one
+  origin and redirect rule (`TM-NET-1` to `TM-NET-6`), and `http-in-api-only` confines whatever
+  crate the client needs without a change. It implements one new port of Vault, a source of "the
+  vault changed" signals that carries no payload (`TM-NET-8`), and `tyr-agent-server` owns the
+  task that holds the connection, on a blocking thread or on the runtime as the client requires.
+  #198 may move it to a new adapter crate by amending this document; whichever crate holds it, it
+  MUST use the same TLS configuration and the account's extra CA file as `tyr-api`, `rustls` with
+  `aws-lc-rs` only (`TM-CRYPTO-6`), MUST NOT be linked by the CLI, and MUST NOT be reachable from
+  `tyr-key-bridge` or Keyring. If its crates need an async runtime, that alone is a reason for a
+  new adapter, so that `tyr-api` keeps to `no-runtime-under-use-cases`. The crates of a client
+  are not on the allowlist today (`TM-CRYPTO-1`); their amendment is #190's text and #198's
+  change, not this document's.
 - **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
   `crates/kernel/` (`TM-CRYPTO-3` in [threat-model.md](threat-model.md): block-cipher modes, MACs,
   and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of primitive
@@ -300,6 +497,21 @@ How #12 uses it:
   `allow-dep`). `tools architecture check` of `jaoppb/tools` 0.5.0 has the rules `lint-exception`
   and `suppression-comment` that reject such suppressions; #12 may enable them.
 - Every rule has a `message` that names the reason.
+- **`v0.4.0` (#191).** The block below is the rule set after #196. Against the block of `v0.3.0`
+  it adds the scopes and allow-lists of `tyr-config-file` and `tyr-key-bridge`, changes the
+  allow-lists of `tyr-config`, `tyr-prompt`, `tyr-agent-client`, `tyr-agent-server`, `tyr-cli` and
+  `tyr-agent`, adds the two new crates to the file lists of `http-in-api-only`, `no-child-process`
+  and `os-memory-in-hardening-only`, and adds three `[[restrict-use]]` rules:
+  `no-runtime-under-use-cases`, `no-json-beside-the-key` and `agent-table-only`. #194 applies all
+  of it except the three CLI-side allow-lists (`tyr-prompt`, `tyr-agent-client`, `tyr-cli`), which
+  keep their `v0.3.0` entries (section 4) until the story that orphans each; #196 leaves them as
+  written here. The block was not run on the stub of section 8; the stories run it on the
+  repository.
+- `agent-table-only` fixes the shape of `tyr-config-file`: two public modules and nothing public
+  at the crate root. `tyr_config_file::agent` is the `agent` table, with the one call that reads
+  the file for the agent (path, `TM-DISK-10` check, parse, the typed settings or the error);
+  `tyr_config_file::file` is the path rule, the checked read and the parsed document, for
+  `tyr-config`. The agent-side sources may use the first only.
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
@@ -367,6 +579,10 @@ name = "tyr-store"
 paths = ["crates/adapters/store/**"]
 
 [[scopes]]
+name = "tyr-config-file"
+paths = ["crates/adapters/config-file/**"]
+
+[[scopes]]
 name = "tyr-config"
 paths = ["crates/adapters/config/**"]
 
@@ -393,6 +609,10 @@ paths = ["crates/adapters/ipc/**"]
 [[scopes]]
 name = "tyr-agent-client"
 paths = ["crates/adapters/agent-client/**"]
+
+[[scopes]]
+name = "tyr-key-bridge"
+paths = ["crates/adapters/key-bridge/**"]
 
 [[scopes]]
 name = "tyr-agent-server"
@@ -489,13 +709,18 @@ to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "t
 name = "allow-dep:tyr-store"
 
 [[allow-dep]]
-from = "tyr-config"
+from = "tyr-config-file"
 to = []
+name = "allow-dep:tyr-config-file"
+
+[[allow-dep]]
+from = "tyr-config"
+to = ["tyr-config-file"]
 name = "allow-dep:tyr-config"
 
 [[allow-dep]]
 from = "tyr-prompt"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault"]
+to = []
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]
@@ -510,22 +735,27 @@ name = "allow-dep:tyr-ipc"
 
 [[allow-dep]]
 from = "tyr-agent-client"
-to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+to = ["tyr-ipc"]
 name = "allow-dep:tyr-agent-client"
 
 [[allow-dep]]
+from = "tyr-key-bridge"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-cipherstring"]
+name = "allow-dep:tyr-key-bridge"
+
+[[allow-dep]]
 from = "tyr-agent-server"
-to = ["tyr-ipc", "tyr-keyring-domain", "tyr-keyring", "tyr-cipherstring"]
+to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-key-bridge", "tyr-cipherstring"]
 name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-config", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-generator", "tyr-random", "tyr-cipher-json"]
+to = ["tyr-config", "tyr-config-file", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-generator", "tyr-random"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]
 from = "tyr-agent"
-to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-key-bridge", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-config-file", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
 name = "allow-dep:tyr-agent"
 
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.
@@ -551,7 +781,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).
 [[restrict-use]]
 name = "http-in-api-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/config-file/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
@@ -560,7 +790,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # `crates/adapters/prompt/src/pinentry/`: a new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/config/src/**", "crates/adapters/config-file/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 
@@ -568,9 +798,37 @@ message = "A child process may be started only by the pinentry module of tyr-pro
 # TM-MEM-10; crate-layout.md section 6).
 [[restrict-use]]
 name = "os-memory-in-hardening-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/config-file/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["rustix::mm::**", "libc::**"]
 message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."
+
+# v0.4.0 (#191). The use cases are synchronous and so is every adapter under them: the async
+# runtime ends in `tyr-agent-server`, which runs them on blocking threads (crate-layout.md
+# section 6).
+[[restrict-use]]
+name = "no-runtime-under-use-cases"
+files = ["crates/adapters/api/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**"]
+deny = ["tokio::**"]
+message = "The adapters under the use cases are synchronous; tyr-agent-server runs them on blocking threads (crate-layout.md section 6)."
+
+# v0.4.0 (#191). The crates that touch the user key parse no JSON: server documents are parsed in
+# `tyr-api`, `tyr-store` and `tyr-cipher-json`, and the key meets cipherstrings and plain values
+# only. Keyring and the kernel are covered by `pure-core`. Replaces "the agent side never links
+# tyr-cipher-json" (D2 of #44).
+[[restrict-use]]
+name = "no-json-beside-the-key"
+files = ["crates/adapters/key-bridge/src/**", "crates/adapters/agent-server/src/**", "crates/bin/tyr-agent/src/**"]
+deny = ["serde_json::**"]
+message = "No JSON is parsed beside the user key: server documents belong in tyr-api, tyr-store and tyr-cipher-json (threat-model.md section 8)."
+
+# v0.4.0 (#191). The agent uses the `agent` table of the configuration file only (TM-DISK-10, D7
+# of #44): of `tyr-config-file` it may use the `agent` module, and `tyr-config`, which knows the
+# `cli` and `pinentry` keys, is not linked into it at all (the tree gate of `just lint`).
+[[restrict-use]]
+name = "agent-table-only"
+files = ["crates/bin/tyr-agent/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
+deny = ["tyr_config_file::file::**", "tyr_config::**"]
+message = "The agent reads the agent table only, through tyr_config_file::agent (TM-DISK-10); the pinentry settings never reach it."
 ```
 
 ## 8. Proof run
@@ -634,6 +892,10 @@ a path through an alias bound by `use`). A bare crate name does not reach a scop
 | `tyr-cipherstring` uses `tyr-crypto` (cycle) | fires | fires `ALD011` and `ALD009` |
 | The same cycle with the `[[allow-dep]]` blocks removed | fires | fires `ALD009` alone |
 | `// arch-lint: allow(allow-dep) reason="..."` above a forbidden edge | suppressed | suppressed, exit 0 |
+
+The three cases "`tyr-agent` uses `tyr-api`", "uses `tyr-store`" and "uses `tyr-vault`" tested the
+`v0.1.0` rule that `v0.4.0` removes; those edges are allowed now (section 4). The rule set of
+`v0.4.0` was not run on the stub.
 
 With the allow-lists present, a cycle always also fires `ALD011`, because the allowed graph is
 acyclic. `[[acyclic]]` is a backstop that becomes load-bearing if the table is edited.
@@ -702,6 +964,10 @@ Decision: this gap is **recorded as unenforced by `arch-lint`**.
   checks that `cargo tree -p tyr-agent -e normal` lists neither `tyr-generator` nor
   `tyr-cipher-json`, and that `cargo tree -p tyr-cli -e normal` still lists none of the crates
   above.
+- **Mechanism, `v0.4.0` (#191):** the gates grow with the move: the table of section 4 ("The
+  move, story by story") gives every pattern as it must read after #194, #195 and #196, for
+  `tyr-cli`, `tyr-agent`, `tyr-agent-server`, `tyr-key-bridge` and `tyr-keyring`. They are the
+  check of the manifest for the rules of section 5: `arch-lint` reads sources only.
 - **Mechanism, candidate for #12:** a `cargo metadata` check of the workspace dependency graph
   against the table of section 4. The stub run confirmed that the data is available: `cargo
   metadata --no-deps` listed the 17 packages and exactly the 52 edges.
@@ -769,17 +1035,22 @@ drafted by this issue and filed by the coordinator as a sub-issue of #4. The dra
 
 ## 11. Later milestones
 
-Non-binding. Crates for the SSH agent, notifications, and the differences of bitwarden.com
-(`v0.2.0` and later) are not specified here. They are added by the issues that need them, each
-amending this document and the rule set together. The `v0.4.0` shift of section 5 is the only
-planned change to the `v0.1.0` rules.
+Non-binding. Crates for the SSH agent and the differences of bitwarden.com are not specified
+here. They are added by the issues that need them, each amending this document and the rule set
+together.
+
+The `v0.4.0` shift, which this section called the only planned change to the `v0.1.0` rules, is
+designed: sections 3 to 7 carry it (#191), and the stories #194, #195 and #196 apply it. What is
+still open in `v0.4.0` is the crate that holds the notification client, reserved in section 6 and
+confirmed by #198.
 
 ## 12. References
 
 - Issues in `jaoppb/tyr`: epic #1, #2, #3 (no placeholder crate, `arch-lint` packaging), #4, #5,
-  #6, #7, #12 (Rust gates), #14, #15, #16, #131 (`v0.3.0` crates and edges).
-- [CLI-to-agent IPC contract](ipc-contract.md): the CLI and agent split, the request set, and the
-  `v0.4.0` shift.
+  #6, #7, #12 (Rust gates), #14, #15, #16, #131 (`v0.3.0` crates and edges), #44 and #191 (the
+  agent move of `v0.4.0`).
+- [State store](state-store.md): JSON stays, with the cache held in the agent's memory.
+- [CLI-to-agent IPC contract](ipc-contract.md): the CLI and agent split and the request set.
 - [Threat model](threat-model.md): `TM-CRYPTO-1` to `TM-CRYPTO-3` and the crypto-crate allowlist.
 - [Bounded contexts](bounded-contexts.md).
 - `arch-lint` upstream at tag `arch-lint-v0.12.0` (`ynishi/arch-lint`):
