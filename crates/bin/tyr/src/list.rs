@@ -80,6 +80,8 @@ pub(crate) fn refused(error: &RequestError, globals: Globals, stderr: &mut impl 
         return from_request_in(Answering::Request, error);
     };
     let empty = Refusal::default();
+    // A refusal with no further field says nothing more.
+    // arch-lint: allow(no-silent-result-drop)
     let refusal = refusal.as_deref().unwrap_or(&empty);
     if let Some(skipped) = refusal.skipped {
         warn_skipped(skipped, globals, stderr);

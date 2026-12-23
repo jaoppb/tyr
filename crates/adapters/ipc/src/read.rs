@@ -571,6 +571,8 @@ impl ItemListWire<'_> {
         Ok(ItemListOk {
             items: decode_rows(self.items)?,
             last: self.last,
+            // Only the final line has the counts, checked above.
+            // arch-lint: allow(no-silent-result-drop)
             skipped: self.skipped.unwrap_or_default(),
         })
     }
@@ -609,6 +611,8 @@ impl FolderListWire<'_> {
                 })
                 .collect::<Result<_, _>>()?,
             last: self.last,
+            // Only the final line has the count, checked above.
+            // arch-lint: allow(no-silent-result-drop)
             skipped: self.skipped.unwrap_or_default(),
         })
     }
@@ -691,7 +695,11 @@ impl SelectionWire<'_> {
         Ok(CandidatesOk {
             candidates: decode_rows(rows)?,
             last,
+            // Only the final line has these, checked above.
+            // arch-lint: allow(no-silent-result-drop)
             exact: exact.unwrap_or_default(),
+            // As above.
+            // arch-lint: allow(no-silent-result-drop)
             skipped: skipped.unwrap_or_default(),
         })
     }

@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** the `vault_status` document has no `agent` field, and gains `background_sync` and
   `notifications`. `tyr vault status` with no agent is exit 11, and with an agent of another
   version exit 12, where it printed `unreachable` and `incompatible` with exit 0.
+- `tyr item list`, `tyr item get`, `tyr item totp` and `tyr folder list` are run by the agent,
+  which reads the cache and sends back what the command prints. They print what they did, but the
+  agent is now checked first: with no agent they end with exit 11, also when you are not signed in,
+  have never synced or the state is unsafe, where they ended with exit 3, 14 or 22.
 - `tyr auth login` runs one KDF, or two when a second factor is wanted. The `--ca-file` is read by
   the agent.
 - A logout waits up to 45 seconds for a sync or a change that is running, and may end with exit 18

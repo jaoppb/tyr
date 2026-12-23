@@ -1,6 +1,7 @@
 //! Client side of the agent protocol: connect, `hello`, the account requests `status`, `account`,
-//! `sign-in`, `sign-out`, `unlock`, `lock` and `sync`, and the interim requests of the read and
-//! write commands: `decrypt`, `match-uri`, `open-blob` and `encrypt`.
+//! `sign-in`, `sign-out`, `unlock`, `lock` and `sync`, the reads `item-list`, `item-get`,
+//! `item-totp` and `folder-list`, and until #196 the interim requests of the write commands:
+//! `decrypt`, `match-uri`, `open-blob` and `encrypt`.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the

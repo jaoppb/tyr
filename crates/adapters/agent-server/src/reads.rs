@@ -178,6 +178,8 @@ pub async fn item_list<B: Backend>(shared: Arc<Shared<B>>, request: ItemListRequ
             name: request.name,
             folder: request.folder,
             uri: request.uri,
+            // A list without `--uri` has no rule to apply.
+            // arch-lint: allow(no-silent-result-drop)
             default_match: default_match(request.default_match.unwrap_or_default()),
             trash: request.trash,
         };
@@ -292,6 +294,8 @@ fn choose<'a>(
             .map_err(failed_selection);
     }
     let wanted = Selector {
+        // A selector without `id` was parsed with an `item`.
+        // arch-lint: allow(no-silent-result-drop)
         item: selector.item.unwrap_or_default(),
         username: selector.username,
         folder: selector.folder,

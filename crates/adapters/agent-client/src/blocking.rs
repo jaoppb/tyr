@@ -1,5 +1,5 @@
 //! A blocking handle on the agent for the CLI: it owns a current-thread runtime and an [`Agent`],
-//! with a typed call for each account request and, until #195 and #196, Vault's decrypt, encrypt
+//! with a typed call for each account request and, until #196, Vault's decrypt, encrypt
 //! and URI match ports over the interim requests.
 
 use std::path::Path;

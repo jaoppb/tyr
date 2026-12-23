@@ -1,5 +1,5 @@
 //! Requests of the protocol, version 2 (`ipc-contract.md` sections 4 to 7), and until #196 the
-//! interim requests of version 1 that the read and write commands still send.
+//! interim requests of version 1 that the write commands still send.
 //!
 //! No line that carries a secret passes through `serde_json::Value`, an untagged enum or a
 //! flattened struct: the secret fields are borrowed from the line, decoded into the zeroizing

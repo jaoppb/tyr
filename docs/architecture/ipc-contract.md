@@ -1072,9 +1072,9 @@ is `2` from the first one and stays `2` (P9 of #192). What the socket carries af
 | Story | Adds | Removes | Still served from protocol 1, as the Git history at `v0.3.0` defines them |
 | :-- | :-- | :-- | :-- |
 | #194, the account commands and the sync | protocol `2` in `hello`, the empty capability list; `status` (6.4), `account`, `sign-in`, `sign-out`, `unlock` (6.9), `lock` (6.10), `sync`; `profile` accepted as absent or `default` only; the error codes of section 7 for these | `password-hash`; `unlock` in its old form; the capability names | `decrypt`, `match-uri`, `open-blob`, `totp`, `encrypt` with `same_as`: the read and write commands still run in the CLI and call them |
-| #195, the reads | `item-list`, `item-get`, `item-totp`, `folder-list`, chunked answers, the candidates | `match-uri`, `open-blob`, `totp` | `decrypt` and `encrypt` with `same_as`, for the writes, which still select and encrypt through the CLI |
+| #195, the reads | `item-list`, `item-get`, `item-totp`, `folder-list`, chunked answers, the candidates | `totp` | `decrypt`, `match-uri`, `open-blob` and `encrypt` with `same_as`, for the writes, which still select and encrypt through the CLI: `item edit` and `item delete` match URIs and open blob ciphers as they select |
 | #197, the periodic sync | the live values of `background_sync` in `status` | nothing | as after #195 |
-| #196, the writes | the seven write requests with `check` | `decrypt`, `encrypt` with `same_as`: the last of protocol 1 | nothing. `TM-SOCK-10` holds |
+| #196, the writes | the seven write requests with `check` | `decrypt`, `match-uri`, `open-blob`, `encrypt` with `same_as`: the last of protocol 1 | nothing. `TM-SOCK-10` holds |
 | #198, the notification sync | the live values of `notifications` in `status` | nothing | nothing |
 | the story of #66 | `profile` with any name, `profiles`, `all` on `lock` and `sign-out` | the refusal of a profile other than `default` | nothing |
 
