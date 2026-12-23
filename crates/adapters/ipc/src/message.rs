@@ -89,8 +89,6 @@ pub enum RequestKind {
     FolderList,
     /// Decrypt a batch of cipherstrings.
     Decrypt(Decrypt),
-    /// The current code of an item's TOTP secret.
-    Totp(Totp),
     /// Which items have a URI that matches a URL.
     MatchUri(MatchUri),
     /// Open blob ciphers.
@@ -119,7 +117,6 @@ impl RequestKind {
             Self::ItemTotp(_) => "item-totp",
             Self::FolderList => "folder-list",
             Self::Decrypt(_) => "decrypt",
-            Self::Totp(_) => "totp",
             Self::MatchUri(_) => "match-uri",
             Self::OpenBlob(_) => "open-blob",
             Self::Encrypt(_) => "encrypt",
@@ -146,7 +143,6 @@ impl fmt::Debug for RequestKind {
             Self::ItemTotp(_) => f.write_str("ItemTotp"),
             Self::FolderList => f.write_str("FolderList"),
             Self::Decrypt(_) => f.write_str("Decrypt"),
-            Self::Totp(_) => f.write_str("Totp"),
             Self::MatchUri(_) => f.write_str("MatchUri"),
             Self::OpenBlob(_) => f.write_str("OpenBlob"),
             Self::Encrypt(_) => f.write_str("Encrypt"),
@@ -194,33 +190,6 @@ pub struct SealedBlob {
 impl fmt::Debug for SealedBlob {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SealedBlob(..)")
-    }
-}
-
-/// Where the secret of a `totp` request is.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum TotpSource {
-    /// The TOTP cipherstring of a cipher of the field format.
-    Secret(String),
-    /// A blob cipher.
-    Blob(SealedBlob),
-}
-
-/// The `totp` request: the item's TOTP cipherstring (or blob) and its wrapped item key. `Debug`
-/// shows neither (cipherstring bodies are SECRET, `threat-model.md` section 7).
-#[derive(Clone, PartialEq, Eq)]
-pub struct Totp {
-    /// The wrapped item key; `None` means the user key.
-    pub item_key: Option<String>,
-    /// The secret.
-    pub source: TotpSource,
-}
-
-impl fmt::Debug for Totp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Totp")
-            .field("has_item_key", &self.item_key.is_some())
-            .finish_non_exhaustive()
     }
 }
 
@@ -455,13 +424,6 @@ struct SignInWire<'a> {
 struct GroupWire {
     item_key: Option<String>,
     items: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct TotpWire {
-    item_key: Option<String>,
-    secret: Option<String>,
-    blob: Option<SealedBlob>,
 }
 
 #[derive(Deserialize)]
@@ -839,18 +801,6 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
                     .collect(),
             })
         }
-        "totp" => {
-            let wire: TotpWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
-            let source = match (wire.secret, wire.blob) {
-                (Some(secret), None) => TotpSource::Secret(secret),
-                (None, Some(blob)) => TotpSource::Blob(blob),
-                _ => return Err(bad(&id)),
-            };
-            RequestKind::Totp(Totp {
-                item_key: wire.item_key,
-                source,
-            })
-        }
         "open-blob" => {
             let wire: OpenBlobWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
             RequestKind::OpenBlob(OpenBlob {
@@ -899,7 +849,6 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
         RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body),
         RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref()),
         RequestKind::ItemTotp(body) => encode_read(&request.id, "item-totp", body.as_ref()),
-        RequestKind::Totp(totp) => encode_totp(&request.id, totp.item_key.as_deref(), &totp.source),
         RequestKind::OpenBlob(open) => encode_open_blob(&request.id, &open.items),
         RequestKind::MatchUri(request_body) => encode_match_uri(
             &request.id,
@@ -1045,40 +994,6 @@ pub fn encrypt_request_len(id: &Id, groups: &[EncryptGroupRef<'_>]) -> usize {
     let _ = write_encrypt_head(&mut counter, id)
         .and_then(|()| write_encrypt_groups(&mut counter, groups));
     counter.0 + ENCRYPT_TAIL.len()
-}
-
-/// Encode a `totp` request. An absent item key is omitted from the line.
-///
-/// # Errors
-///
-/// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_totp(
-    id: &Id,
-    item_key: Option<&str>,
-    source: &TotpSource,
-) -> Result<LineBuffer, LineTooLong> {
-    let mut line = LineBuffer::new();
-    let result = (|| {
-        line.write_all(b"{\"id\":")?;
-        json(&mut line, id)?;
-        line.write_all(b",\"type\":\"totp\"")?;
-        if let Some(item_key) = item_key {
-            line.write_all(b",\"item_key\":")?;
-            json(&mut line, item_key)?;
-        }
-        match source {
-            TotpSource::Secret(secret) => {
-                line.write_all(b",\"secret\":")?;
-                json(&mut line, secret)?;
-            }
-            TotpSource::Blob(blob) => {
-                line.write_all(b",\"blob\":")?;
-                json(&mut line, blob)?;
-            }
-        }
-        line.write_all(b"}")
-    })();
-    finish(result, line)
 }
 
 fn write_open_blob_head<W: Write>(writer: &mut W, id: &Id) -> io::Result<()> {
@@ -1327,10 +1242,6 @@ pub fn item_len(item: &str) -> usize {
 mod tests {
     use super::*;
 
-    fn secret(text: &str) -> TotpSource {
-        TotpSource::Secret(text.to_owned())
-    }
-
     fn text(line: &LineBuffer) -> &str {
         std::str::from_utf8(line.as_bytes()).unwrap().trim_end()
     }
@@ -1528,87 +1439,6 @@ mod tests {
     }
 
     #[test]
-    fn totp_round_trips_and_omits_an_absent_item_key() {
-        let line = encode_totp(&Id::Int(7), None, &secret("2.a|b|c")).unwrap();
-        assert_eq!(
-            std::str::from_utf8(line.as_bytes()).unwrap(),
-            "{\"id\":7,\"type\":\"totp\",\"secret\":\"2.a|b|c\"}\n"
-        );
-        let with_key = encode_totp(&Id::Int(7), Some("2.k|k|k"), &secret("2.a|b|c")).unwrap();
-        let request = parse_request(with_key.as_bytes().trim_ascii_end()).unwrap();
-        let RequestKind::Totp(totp) = request.kind else {
-            panic!("not totp")
-        };
-        assert_eq!(totp.item_key.as_deref(), Some("2.k|k|k"));
-        assert_eq!(totp.source, secret("2.a|b|c"));
-        let request = parse_request(line.as_bytes().trim_ascii_end()).unwrap();
-        let RequestKind::Totp(totp) = request.kind else {
-            panic!("not totp")
-        };
-        assert_eq!(totp.item_key, None);
-        // The generic encoder gives the same line.
-        let again = encode_request(&Request {
-            profile: None,
-            id: Id::Int(7),
-            kind: RequestKind::Totp(totp),
-        })
-        .unwrap();
-        assert_eq!(again.as_bytes(), line.as_bytes());
-    }
-
-    #[test]
-    fn totp_accepts_a_null_item_key_and_the_contract_example() {
-        let line = br#"{"id": 7, "type": "totp", "item_key": null, "secret": "2.example-iv|example-ciphertext|example-mac"}"#;
-        let RequestKind::Totp(totp) = parse_request(line).unwrap().kind else {
-            panic!("not totp")
-        };
-        assert_eq!(totp.item_key, None);
-        assert_eq!(
-            totp.source,
-            secret("2.example-iv|example-ciphertext|example-mac")
-        );
-    }
-
-    #[test]
-    fn totp_without_a_string_secret_is_invalid_with_the_id() {
-        for line in [
-            &br#"{"id":7,"type":"totp"}"#[..],
-            br#"{"id":7,"type":"totp","item_key":null}"#,
-            br#"{"id":7,"type":"totp","secret":null}"#,
-            br#"{"id":7,"type":"totp","secret":5}"#,
-            br#"{"id":7,"type":"totp","secret":["2.a|b|c"]}"#,
-            br#"{"id":7,"type":"totp","item_key":5,"secret":"2.a|b|c"}"#,
-        ] {
-            let invalid = parse_request(line).expect_err("invalid");
-            assert_eq!(
-                invalid.id,
-                Some(Id::Int(7)),
-                "{}",
-                String::from_utf8_lossy(line)
-            );
-        }
-    }
-
-    #[test]
-    fn the_debug_of_a_totp_request_shows_no_cipherstring() {
-        let request = Request {
-            profile: None,
-            id: Id::Int(1),
-            kind: RequestKind::Totp(Totp {
-                item_key: Some("2.item-key-body|x|y".into()),
-                source: secret("2.secret-body|x|y"),
-            }),
-        };
-        let shown = format!("{request:?} {:?}", request.kind);
-        assert!(!shown.contains("body"), "{shown}");
-        let totp = Totp {
-            item_key: None,
-            source: secret("2.secret-body|x|y"),
-        };
-        assert!(!format!("{totp:?}").contains("body"));
-    }
-
-    #[test]
     fn debug_never_prints_a_secret() {
         let line = br#"{"id":1,"type":"unlock","password":"c2VjcmV0","stamp":"s"}"#;
         let request = parse_request(line).unwrap();
@@ -1760,49 +1590,6 @@ mod blob_tests {
             !shown.contains("2.a|b|c") && !shown.contains("AAAA"),
             "{shown}"
         );
-    }
-
-    #[test]
-    fn a_blob_is_the_other_source_of_totp_and_of_a_match_group() {
-        let request = line(
-            r#"{"id":1,"type":"totp","item_key":null,"blob":{"wrapped_cek":"2.a|b|c","envelope":"AAAA"}}"#,
-        );
-        let Ok(RequestKind::Totp(totp)) = request else {
-            panic!("not totp")
-        };
-        assert_eq!(totp.source, TotpSource::Blob(blob()));
-        let encoded = encode_totp(&Id::Int(1), None, &totp.source).unwrap();
-        assert!(line(std::str::from_utf8(encoded.as_bytes()).unwrap().trim_end()).is_ok());
-
-        let groups = vec![MatchGroup {
-            item_key: None,
-            uris: Vec::new(),
-            blob: Some(blob()),
-        }];
-        let encoded = encode_match_uri(&Id::Int(2), "https://example.com", 0, &groups).unwrap();
-        let text = std::str::from_utf8(encoded.as_bytes()).unwrap().trim_end();
-        assert!(!text.contains("\"uris\""), "{text}");
-        let Ok(RequestKind::MatchUri(request)) = line(text) else {
-            panic!("not match-uri")
-        };
-        assert_eq!(request.groups, groups);
-    }
-
-    #[test]
-    fn both_sources_or_neither_and_wrong_types_are_invalid() {
-        for bad in [
-            r#"{"id":1,"type":"totp"}"#,
-            r#"{"id":1,"type":"totp","secret":"x","blob":{"wrapped_cek":"a","envelope":"b"}}"#,
-            r#"{"id":1,"type":"totp","blob":{"wrapped_cek":"a"}}"#,
-            r#"{"id":1,"type":"match-uri","target":"t","default_match":0,"groups":[{}]}"#,
-            r#"{"id":1,"type":"match-uri","target":"t","default_match":0,"groups":[{"uris":[],"blob":{"wrapped_cek":"a","envelope":"b"}}]}"#,
-            r#"{"id":1,"type":"open-blob"}"#,
-            r#"{"id":1,"type":"open-blob","items":[{}]}"#,
-            r#"{"id":1,"type":"open-blob","items":[{"blob":{"wrapped_cek":"a","envelope":"b"},"password":null}]}"#,
-            r#"{"id":1,"type":"open-blob","items":[{"blob":{"wrapped_cek":1,"envelope":"b"}}]}"#,
-        ] {
-            assert!(line(bad).is_err(), "{bad}");
-        }
     }
 
     fn parsed(line: &str) -> Result<RequestKind, InvalidRequest> {

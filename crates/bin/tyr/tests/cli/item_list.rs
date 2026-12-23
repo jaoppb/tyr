@@ -10,6 +10,8 @@ use std::process::Output;
 use serde_json::{Value, json};
 use tyr_vault_domain::VaultView;
 
+use tyr_vault_domain::{ItemId, LoginItem};
+
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, ITEM_A_ID, ITEM_B_ID, OnRead, RealAgent, StateHome, assert_error, assert_valid,
@@ -631,4 +633,36 @@ fn a_cache_of_version_1_or_2_is_not_synced_exit_14_and_another_version_is_unread
             }
         }
     }
+}
+
+#[test]
+fn a_vault_larger_than_one_line_is_listed_completely() {
+    const ITEMS: usize = 12_000;
+    let account = vectors::pbkdf2();
+    let mut snapshot = vector_snapshot(&account);
+    let item = snapshot.items[0].clone();
+    let ids: Vec<String> = (0..ITEMS)
+        .map(|n| format!("{n:08x}-4f50-4a61-8b72-93a4b5c6d7e8"))
+        .collect();
+    snapshot.items = ids
+        .iter()
+        .map(|id| LoginItem {
+            id: ItemId::parse(id).unwrap(),
+            ..item.clone()
+        })
+        .collect();
+    let world = World::with_snapshot(account, &snapshot, true);
+    let out = world.run(&["item", "list", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.stderr, [] as [u8; 0]);
+    // Past the 1 MiB of one line of the protocol, so the answer came in several.
+    assert!(out.stdout.len() > 1_048_576, "{}", out.stdout.len());
+    let listed = json_of(&out.stdout);
+    let listed: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, ids);
 }

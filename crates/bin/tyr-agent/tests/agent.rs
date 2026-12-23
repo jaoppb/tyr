@@ -17,11 +17,13 @@ use tyr_identity_domain::{
 };
 use tyr_ipc::{
     CipherAnswer, DecryptGroup, EncryptGroupRef, EncryptItemRef, ErrorCode, Expect, Id, ItemAnswer,
-    LockState, Outcome, Payload, Request, RequestKind, SecretBytes, SignIn, SignInOk, StatusOk,
-    decode_response, encode_decrypt, encode_encrypt, encode_request, encode_sign_in, encode_totp,
-    encode_unlock,
+    ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState, Outcome, Payload, Request,
+    RequestKind, SecretBytes, Selector, SignIn, SignInOk, StatusOk, decode_response,
+    encode_decrypt, encode_encrypt, encode_request, encode_sign_in, encode_unlock,
 };
 use tyr_store::StateDir;
+use tyr_vault::SnapshotStore;
+use tyr_vault_domain::{RawCipher, Snapshot, SyncTime};
 
 #[path = "../../../adapters/api/tests/support/sync_fixture.rs"]
 mod fixture;
@@ -92,6 +94,25 @@ fn seed(dir: &Path, vector: &vectors::Account, server: &str) {
             refresh_token: RefreshToken::new("SYNTHETIC-REFRESH-TOKEN-0".to_owned()),
             kdf,
             protected_key: vector.protected_key.parse::<ProtectedUserKey>().unwrap(),
+        })
+        .unwrap();
+}
+
+const ITEM_ID: &str = "10000001-4f50-4a61-8b72-93a4b5c6d7e8";
+
+/// Save a cache with one login item whose TOTP secret is `totp`, under the item key of `vector`.
+fn seed_cache(dir: &Path, vector: &vectors::Account, totp: &str) {
+    let name = vector.item_fields.iter().find(|field| field.0 == "name");
+    let cipher = json!({"id": ITEM_ID, "type": 1, "name": name.unwrap().1,
+        "key": vector.wrapped_item_key, "revisionDate": "2026-01-15T10:30:00Z",
+        "login": {"totp": totp}});
+    let mut state = StateDir::at(dir.join("xdg").join("tyr"));
+    state
+        .save(&Snapshot {
+            synced_at: SyncTime::EPOCH,
+            user_id: None,
+            folders: Vec::new(),
+            ciphers: vec![RawCipher::new(cipher.to_string())],
         })
         .unwrap();
 }
@@ -472,10 +493,11 @@ fn the_default_log_names_no_email_server_or_path() {
 }
 
 #[test]
-fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
+fn the_reads_over_the_real_agent_answer_and_the_logs_hold_nothing_of_them() {
     let account = vectors::pbkdf2();
     let dir = scratch();
     seed(&dir, &account, "https://vault.example.test");
+    seed_cache(&dir, &account, vectors::totp::PBKDF2_STEAM);
     let sock = dir.join("agent.sock");
     let child = command(&dir, &sock)
         .env("TYR_LOG", "trace")
@@ -504,24 +526,54 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
     // The system clock decides the code, so the code is only checked for its shape. A Steam secret
     // is used because five characters of its alphabet cannot be mistaken for a timestamp.
     let line = session.next(|id| {
-        encode_totp(
-            &id,
-            Some(&account.wrapped_item_key),
-            &tyr_ipc::TotpSource::Secret(vectors::totp::PBKDF2_STEAM.to_owned()),
-        )
+        encode_request(&Request {
+            profile: None,
+            id,
+            kind: RequestKind::ItemList(ItemListRequest {
+                name: Some("TYPED-SENTINEL-4711".to_owned()),
+                ..ItemListRequest::default()
+            }),
+        })
         .unwrap()
     });
-    let Outcome::Ok(Payload::Totp(answer)) = session.answer(&line, Expect::Totp) else {
-        panic!("not a totp answer")
+    let Outcome::Ok(Payload::ItemList(list)) = session.answer(&line, Expect::ItemList) else {
+        panic!("not a list answer")
     };
-    let code = answer.code.expose_str().to_owned();
+    assert!(list.last && list.items.is_empty());
+
+    let line = session.next(|id| {
+        encode_request(&Request {
+            profile: None,
+            id,
+            kind: RequestKind::ItemTotp(Box::new(ItemTotpRequest {
+                selector: Selector {
+                    item: Some(ITEM_ID.to_owned()),
+                    default_match: 0,
+                    ..Selector::default()
+                },
+                candidates: false,
+                fuzzy: false,
+            })),
+        })
+        .unwrap()
+    });
+    let Outcome::Ok(Payload::ItemTotp(ItemTotpOk::Code {
+        code,
+        period,
+        remaining_secs,
+        ..
+    })) = session.answer(&line, Expect::ItemTotp)
+    else {
+        panic!("not a code answer")
+    };
+    let code = String::from_utf8(code.expose_bytes().to_vec()).unwrap();
     assert_eq!(code.len(), 5);
     assert!(
         code.bytes()
             .all(|byte| b"23456789BCDFGHJKMNPQRTVWXY".contains(&byte))
     );
-    assert_eq!(answer.period, 30);
-    assert!((1..=30).contains(&answer.remaining_secs));
+    assert_eq!(period, 30);
+    assert!((1..=30).contains(&remaining_secs));
 
     let kill = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -542,6 +594,8 @@ fn totp_over_the_real_agent_gives_a_code_and_the_logs_hold_no_seed_or_code() {
         vectors::totp::PBKDF2_STEAM,
         account.wrapped_item_key.as_str(),
         account.password.as_str(),
+        "TYPED-SENTINEL-4711",
+        ITEM_ID,
     ] {
         assert!(!log.contains(secret), "the log holds {secret}: {log}");
     }

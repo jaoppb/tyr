@@ -13,13 +13,13 @@ use tyr_ipc::{
     BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
     EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, LineReader, MatchAnswer,
     MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SealedBlob,
-    SecretBytes, SecretText, Step, TotpOk, TotpSource, encode_response, parse_request,
+    SecretBytes, Step, encode_response, parse_request,
 };
 use tyr_keyring::{
     BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
     Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed,
 };
-use tyr_keyring_domain::{BlobItemError, ItemError, Locked, TotpError};
+use tyr_keyring_domain::{BlobItemError, ItemError, Locked};
 
 use crate::backend::Backend;
 use crate::reads::{self, Lines};
@@ -149,10 +149,6 @@ fn restart_timer<B: Backend>(shared: &Shared<B>, confirm: Confirm) {
             shared.with(tyr_keyring::Keyring::confirm_decrypt);
             shared.rearm();
         }
-        Confirm::Totp => {
-            shared.with(tyr_keyring::Keyring::confirm_totp);
-            shared.rearm();
-        }
         Confirm::OpenBlob => {
             shared.with(tyr_keyring::Keyring::confirm_open_blobs);
             shared.rearm();
@@ -174,7 +170,6 @@ fn restart_timer<B: Backend>(shared: &Shared<B>, confirm: Confirm) {
 enum Confirm {
     No,
     Decrypt,
-    Totp,
     MatchUri,
     OpenBlob,
     Encrypt,
@@ -365,45 +360,6 @@ fn do_open_blob(
         rest: Vec::new(),
         close: false,
         confirm,
-    }
-}
-
-const fn totp_code(error: TotpError) -> ErrorCode {
-    match error {
-        TotpError::Secret(error) | TotpError::ItemKey(error) => item_code(error),
-        TotpError::Blob(error) => blob_code(error),
-        TotpError::Absent => ErrorCode::InvalidRequest,
-        TotpError::Unsupported => ErrorCode::Unsupported,
-        TotpError::Internal => ErrorCode::Internal,
-    }
-}
-
-fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared<impl Backend>) -> Answer {
-    let item_key = totp.item_key.as_deref();
-    let computed = shared.with(|keyring| match &totp.source {
-        TotpSource::Secret(secret) => keyring.totp(item_key, secret),
-        TotpSource::Blob(blob) => keyring.totp_blob(item_key, blob_parts(blob)),
-    });
-    match computed {
-        Err(Locked) => Answer::reply(Response::error(
-            id,
-            ErrorCode::Locked,
-            "the agent is locked",
-        )),
-        Ok(Err(error)) => Answer::reply(Response::error(id, totp_code(error), &error.to_string())),
-        Ok(Ok(computed)) => Answer {
-            rest: Vec::new(),
-            response: Response::ok(
-                id,
-                Payload::Totp(TotpOk {
-                    code: SecretText::new(computed.code.expose_str().to_owned()),
-                    period: computed.period,
-                    remaining_secs: computed.remaining_secs,
-                }),
-            ),
-            close: false,
-            confirm: Confirm::Totp,
-        },
     }
 }
 
@@ -651,7 +607,6 @@ async fn answer<B: Backend>(
             Answer::reply(Response::ok(id, Payload::Empty))
         }
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
-        RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
         RequestKind::OpenBlob(request) => do_open_blob(id, &request, shared),
         RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
@@ -741,23 +696,5 @@ mod tests {
             item_code(ItemError::InvalidKeyLength),
             ErrorCode::InvalidRequest
         );
-    }
-
-    #[test]
-    fn totp_errors_map_to_the_codes_of_the_contract() {
-        assert_eq!(
-            totp_code(TotpError::Secret(ItemError::Malformed)),
-            ErrorCode::InvalidRequest
-        );
-        assert_eq!(
-            totp_code(TotpError::Secret(ItemError::UnknownType)),
-            ErrorCode::Unsupported
-        );
-        assert_eq!(
-            totp_code(TotpError::ItemKey(ItemError::MacMismatch)),
-            ErrorCode::InvalidRequest
-        );
-        assert_eq!(totp_code(TotpError::Unsupported), ErrorCode::Unsupported);
-        assert_eq!(totp_code(TotpError::Internal), ErrorCode::Internal);
     }
 }

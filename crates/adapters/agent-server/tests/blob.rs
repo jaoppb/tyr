@@ -1,4 +1,4 @@
-//! `open-blob`, and a blob as the source of `totp` and of a `match-uri` group, over a real socket
+//! `open-blob`, and a blob as the source of `item-totp` and of a `match-uri` group, over a real socket
 //! with the `blob_cases` of `vectors.json` (`ipc-contract.md` sections 6.7, 6.8 and 6.10).
 //! Synthetic values only (`TM-LEAK-7`).
 
@@ -6,10 +6,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Client, b64, keyring_at, keyring_with, start_with, unlocked, vectors};
+use common::{Client, Running, b64, keyring_at, keyring_with, start_with, unlocked, vectors};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt;
 use tokio::time::advance;
+use tyr_vault_domain::{Blob, Content, ItemId, LoginItem, RevisionDate};
 
 const NOW: u64 = 1_700_000_000;
 
@@ -42,6 +43,30 @@ fn item(name: &str, parts: &[&str]) -> Value {
 
 fn open_line(items: &[Value]) -> String {
     json!({"id": 11, "type": "open-blob", "items": items}).to_string()
+}
+
+const BLOB_ID: &str = "10000001-4f50-4a61-8b72-93a4b5c6d7e8";
+
+/// Make the blob of `name` the one item of the agent's cache.
+fn cache_blob(running: &Running, name: &str) {
+    let inputs = &case(name)["inputs"];
+    let text = |key: &str| inputs[key].as_str().unwrap().to_owned();
+    let item = LoginItem {
+        id: ItemId::parse(BLOB_ID).unwrap(),
+        folder_id: None,
+        revision_date: RevisionDate::parse("2026-01-15T10:30:00Z").unwrap(),
+        item_key: Some(text("item_key").parse().unwrap()),
+        content: Content::Blob(Blob {
+            wrapped_cek: text("wrapped_cek").parse().unwrap(),
+            envelope: text("envelope"),
+        }),
+    };
+    *running.vault.lock().unwrap() = Some((Vec::new(), vec![item]));
+}
+
+fn totp_line() -> String {
+    json!({"id": 7, "type": "item-totp", "selector": {"id": BLOB_ID, "default_match": 0}})
+        .to_string()
 }
 
 /// The raw answer line, as the bytes the agent wrote.
@@ -97,16 +122,11 @@ async fn a_blob_answers_what_it_is_asked_and_never_the_secret() {
 
     // The seed is in no answer, of any request that reads the blob.
     let seed = held["totp"].as_str().unwrap();
-    let code = raw(
-        &mut client,
-        &json!({"id": 7, "type": "totp", "item_key": case(name)["inputs"]["item_key"],
-                "blob": blob(name)})
-        .to_string(),
-    )
-    .await;
+    cache_blob(&running, name);
+    let code = raw(&mut client, &totp_line()).await;
     assert_eq!(
         serde_json::from_str::<Value>(&code).unwrap()["ok"]["code"],
-        "324550"
+        b64("324550")
     );
     let matched = raw(
         &mut client,
@@ -183,13 +203,9 @@ async fn a_failed_blob_fails_alone_with_a_fixed_error() {
     assert_eq!(items[3]["has_password"], false);
 
     // A blob with no secret has no code.
-    let line = json!({"id": 7, "type": "totp",
-        "item_key": case("blob_minimal_item_key_pbkdf2")["inputs"]["item_key"],
-        "blob": blob("blob_minimal_item_key_pbkdf2")});
-    assert_eq!(
-        client.ask(&line.to_string()).await["error"],
-        json!({"code": "invalid_request", "message": "the item has no TOTP secret"})
-    );
+    cache_blob(&running, "blob_minimal_item_key_pbkdf2");
+    let answer = client.ask(&totp_line()).await;
+    assert_eq!(answer["error"]["code"], "field_absent");
     drop(client);
     running.finish().await;
 }

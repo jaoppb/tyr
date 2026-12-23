@@ -88,6 +88,7 @@ pub struct Running {
     pub probe: StateProbe,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    pub vault: backend::Vault,
 }
 
 pub async fn start() -> Running {
@@ -98,9 +99,9 @@ pub async fn start_with(keyring: Keyring) -> Running {
     let dir = scratch();
     let sock = dir.join("agent.sock");
     let store = backend::Store::default();
-    let server = bind(&sock, keyring, backend::Nothing(Arc::clone(&store)))
-        .await
-        .unwrap();
+    let vault = backend::Vault::default();
+    let backend = backend::Nothing(Arc::clone(&store), Arc::clone(&vault));
+    let server = bind(&sock, keyring, backend).await.unwrap();
     let probe = server.probe();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
@@ -113,6 +114,7 @@ pub async fn start_with(keyring: Keyring) -> Running {
         probe,
         stop,
         task,
+        vault,
     }
 }
 
@@ -240,10 +242,6 @@ impl Client {
         let stamp = self.stamp().await;
         self.ask(&unlock_line(password, stamp.as_deref())).await
     }
-}
-
-pub fn totp_line(item_key: Option<&str>, secret: &str) -> String {
-    json!({"id": 7, "type": "totp", "item_key": item_key, "secret": secret}).to_string()
 }
 
 pub fn encrypt_line(groups: &Value) -> String {

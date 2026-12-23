@@ -1,6 +1,6 @@
 //! Client side of the agent protocol: connect, `hello`, the account requests `status`, `account`,
 //! `sign-in`, `sign-out`, `unlock`, `lock` and `sync`, and the interim requests of the read and
-//! write commands: `decrypt`, `totp`, `match-uri`, `open-blob` and `encrypt`.
+//! write commands: `decrypt`, `match-uri`, `open-blob` and `encrypt`.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
@@ -22,11 +22,10 @@ use tokio::time::timeout;
 use tyr_ipc::{
     BlobItem, EncryptGroupShape, EncryptItemShape, Expect, Id, LineBuffer, LineReader, LineTooLong,
     MAX_CHUNK_LINES, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind,
-    Response, SafetyError, SignIn, Step, TotpSource, blob_item_len, check_socket_dir,
-    check_socket_file, decode_response, encode_decrypt, encode_encrypt, encode_match_uri,
-    encode_open_blob, encode_request, encode_sign_in, encode_totp, encode_unlock,
-    encrypt_answer_len, encrypt_request_len, match_group_len, match_overhead_len,
-    open_blob_overhead_len, socket_dir,
+    Response, SafetyError, SignIn, Step, blob_item_len, check_socket_dir, check_socket_file,
+    decode_response, encode_decrypt, encode_encrypt, encode_match_uri, encode_open_blob,
+    encode_request, encode_sign_in, encode_unlock, encrypt_answer_len, encrypt_request_len,
+    match_group_len, match_overhead_len, open_blob_overhead_len, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
@@ -37,7 +36,7 @@ pub use tyr_ipc::{
     ItemGetOk, ItemGetRequest, ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState,
     MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup, NotificationState, Row, SealedBlob,
     Secrecy, SecretBytes, SecretText, Selector as ItemSelector, SignInOk, Skipped, StatusOk,
-    SyncFailure, SyncOk, TotpOk as TotpCode, View,
+    SyncFailure, SyncOk, View,
 };
 
 /// Time allowed to connect, and for each response of a quick request and of the interim ones
@@ -705,49 +704,6 @@ impl Agent {
         match self.exchange(line, Expect::Empty, TIMEOUT).await? {
             Payload::Empty => Ok(()),
             _ => Err(RequestError::Protocol("unexpected `lock` payload")),
-        }
-    }
-
-    /// The current code of an item's TOTP secret, computed by the agent from the item's TOTP
-    /// cipherstring and its wrapped item key (`None`: the user key). The seed never leaves the
-    /// agent.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError`]; `locked`, `unsupported`, `invalid_request` and `internal` arrive as
-    /// [`RequestError::Agent`].
-    pub async fn totp(
-        &mut self,
-        item_key: Option<&str>,
-        secret: &str,
-    ) -> Result<TotpCode, RequestError> {
-        self.totp_of(item_key, &TotpSource::Secret(secret.to_owned()))
-            .await
-    }
-
-    /// As [`Agent::totp`], with the secret inside a blob cipher.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError`].
-    pub async fn totp_blob(
-        &mut self,
-        item_key: Option<&str>,
-        blob: SealedBlob,
-    ) -> Result<TotpCode, RequestError> {
-        self.totp_of(item_key, &TotpSource::Blob(blob)).await
-    }
-
-    async fn totp_of(
-        &mut self,
-        item_key: Option<&str>,
-        source: &TotpSource,
-    ) -> Result<TotpCode, RequestError> {
-        let id = self.take_id();
-        let line = encode_totp(&id, item_key, source).map_err(|_| RequestError::Oversized)?;
-        match self.exchange((id, line), Expect::Totp, TIMEOUT).await? {
-            Payload::Totp(code) => Ok(code),
-            _ => Err(RequestError::Protocol("unexpected `totp` payload")),
         }
     }
 
