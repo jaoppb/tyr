@@ -68,10 +68,11 @@ rust-fmt:
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
-    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server) '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
     ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|toml_edit|tyr-prompt) '
+    ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
     ! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
 
 # Lint the live contract test (#87): shellcheck and a syntax check that leaves no bytecode behind

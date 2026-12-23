@@ -16,6 +16,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 tyr-ipc.workspace = true
+tyr-key-bridge.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true
 

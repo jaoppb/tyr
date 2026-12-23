@@ -254,36 +254,33 @@ async fn do_unlock(id: Option<Id>, unlock: tyr_ipc::Unlock, shared: &Arc<Shared>
         Ok(plan) => plan,
         Err(error) => return unlock_error(id, error),
     };
-    // One KDF at a time. The permit is held until the derivation is over.
-    let Ok(permit) = Arc::clone(&shared.kdf_gate).acquire_owned().await else {
-        return Answer::reply(Response::error(
-            id,
-            ErrorCode::Internal,
-            "the agent is stopping",
-        ));
-    };
     let email = unlock.email;
     let password = unlock.password;
+    let turn = Arc::clone(&shared.turn);
     let derived = tokio::task::spawn_blocking(move || {
+        // One KDF at a time. The turn is held until the derivation is over.
+        let held = turn.take();
         let result = plan.derive(password.expose_bytes(), &email);
         // The request, password included, is dropped (and wiped) right here (`TM-MEM-12`).
         drop(password);
-        drop(permit);
+        drop(held);
         result
     })
     .await;
     match derived {
         Err(error) => internal(id, &error),
         Ok(Err(error)) => unlock_error(id, error),
-        Ok(Ok(_)) if shared.is_stopped() => Answer::reply(Response::error(
-            id,
-            ErrorCode::Internal,
-            "the agent is stopping",
-        )),
         Ok(Ok(key)) => {
-            shared.with(|keyring| keyring.unlock(key));
-            shared.rearm();
-            Answer::reply(Response::ok(id, Payload::Empty))
+            if shared.slot.install(key) {
+                shared.rearm();
+                Answer::reply(Response::ok(id, Payload::Empty))
+            } else {
+                Answer::reply(Response::error(
+                    id,
+                    ErrorCode::Internal,
+                    "the agent is stopping",
+                ))
+            }
         }
     }
 }
@@ -299,20 +296,15 @@ async fn do_password_hash(
     if let Err(error) = params.validate() {
         return kdf_error(id, KdfFailure::from(error));
     }
-    let Ok(permit) = Arc::clone(&shared.kdf_gate).acquire_owned().await else {
-        return Answer::reply(Response::error(
-            id,
-            ErrorCode::Internal,
-            "the agent is stopping",
-        ));
-    };
     let email = request.email;
     let password = request.password;
+    let turn = Arc::clone(&shared.turn);
     let derived = tokio::task::spawn_blocking(move || {
+        let held = turn.take();
         let result = password_hash(password.expose_bytes(), &email, params)
             .map(|hash| SecretText::new(hash.expose_str().to_owned()));
         drop(password);
-        drop(permit);
+        drop(held);
         result
     })
     .await;

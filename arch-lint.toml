@@ -93,6 +93,10 @@ name = "tyr-agent-client"
 paths = ["crates/adapters/agent-client/**"]
 
 [[scopes]]
+name = "tyr-key-bridge"
+paths = ["crates/adapters/key-bridge/**"]
+
+[[scopes]]
 name = "tyr-agent-server"
 paths = ["crates/adapters/agent-server/**"]
 
@@ -212,8 +216,13 @@ to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr
 name = "allow-dep:tyr-agent-client"
 
 [[allow-dep]]
+from = "tyr-key-bridge"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-cipherstring"]
+name = "allow-dep:tyr-key-bridge"
+
+[[allow-dep]]
 from = "tyr-agent-server"
-to = ["tyr-ipc", "tyr-keyring-domain", "tyr-keyring", "tyr-cipherstring"]
+to = ["tyr-ipc", "tyr-keyring-domain", "tyr-keyring", "tyr-key-bridge", "tyr-cipherstring"]
 name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
@@ -249,7 +258,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).
 [[restrict-use]]
 name = "http-in-api-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
@@ -258,7 +267,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # `crates/adapters/prompt/src/pinentry/`: a new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 
@@ -266,6 +275,25 @@ message = "A child process may be started only by the pinentry module of tyr-pro
 # TM-MEM-10; crate-layout.md section 6).
 [[restrict-use]]
 name = "os-memory-in-hardening-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["rustix::mm::**", "libc::**"]
 message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."
+
+# v0.4.0 (#191). The use cases are synchronous and so is every adapter under them: the async
+# runtime ends in `tyr-agent-server`, which runs them on blocking threads (crate-layout.md
+# section 6).
+[[restrict-use]]
+name = "no-runtime-under-use-cases"
+files = ["crates/adapters/api/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/config/src/**"]
+deny = ["tokio::**"]
+message = "The adapters under the use cases are synchronous; tyr-agent-server runs them on blocking threads (crate-layout.md section 6)."
+
+# v0.4.0 (#191). The crates that touch the user key parse no JSON: server documents are parsed in
+# `tyr-api`, `tyr-store` and `tyr-cipher-json`, and the key meets cipherstrings and plain values
+# only. Keyring and the kernel are covered by `pure-core`. Replaces "the agent side never links
+# tyr-cipher-json" (D2 of #44).
+[[restrict-use]]
+name = "no-json-beside-the-key"
+files = ["crates/adapters/key-bridge/src/**", "crates/adapters/agent-server/src/**", "crates/bin/tyr-agent/src/**"]
+deny = ["serde_json::**"]
+message = "No JSON is parsed beside the user key: server documents belong in tyr-api, tyr-store and tyr-cipher-json (threat-model.md section 8)."

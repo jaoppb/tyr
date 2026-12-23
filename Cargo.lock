@@ -1803,6 +1803,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tyr-ipc",
+ "tyr-key-bridge",
  "tyr-keyring",
  "tyr-keyring-domain",
 ]
@@ -1971,6 +1972,17 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "tyr-key-bridge"
+version = "0.3.0"
+dependencies = [
+ "serde_json",
+ "tyr-identity",
+ "tyr-identity-domain",
+ "tyr-keyring",
+ "tyr-keyring-domain",
 ]
 
 [[package]]

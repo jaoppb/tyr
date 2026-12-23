@@ -1,15 +1,15 @@
-//! State shared by every connection: the keyring behind a mutex, the single-permit KDF gate and
-//! the watcher that locks at the idle deadline.
+//! State shared by every connection: the key slot, the turn at the KDF and the watcher that locks
+//! at the idle deadline.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Instant;
 
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::sleep_until;
 
+use tyr_key_bridge::{KdfTurn, KeySlot};
 use tyr_keyring::{Clock, Keyring, WallClock};
 
 /// The production clock: the runtime's, so that tests on paused time drive it.
@@ -34,44 +34,26 @@ impl WallClock for SystemWallClock {
     }
 }
 
+/// What every connection shares: the key slot, the turn at the KDF and the watcher's wake-up.
 pub struct Shared {
-    keyring: Mutex<Keyring>,
+    pub slot: Arc<KeySlot>,
     /// One KDF at a time (`ipc-contract.md` section 8).
-    pub kdf_gate: Arc<Semaphore>,
+    pub turn: Arc<KdfTurn>,
     rearm: Notify,
-    stopped: AtomicBool,
 }
 
 impl Shared {
     pub fn new(keyring: Keyring) -> Arc<Self> {
         Arc::new(Self {
-            keyring: Mutex::new(keyring),
-            kdf_gate: Arc::new(Semaphore::new(1)),
+            slot: KeySlot::new(keyring),
+            turn: KdfTurn::new(),
             rearm: Notify::new(),
-            stopped: AtomicBool::new(false),
         })
     }
 
     /// Run `use_keyring` with the keyring locked. Never held across an `.await` or a KDF.
     pub fn with<T>(&self, use_keyring: impl FnOnce(&mut Keyring) -> T) -> T {
-        // A poisoned lock only means another thread panicked; the keyring itself stays valid.
-        let mut guard: MutexGuard<'_, Keyring> = match self.keyring.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        use_keyring(&mut guard)
-    }
-
-    /// Lock for good: the server is shutting down (`TM-MEM-5`). A KDF that finishes later finds
-    /// the agent stopped and its key is dropped instead of held.
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.with(Keyring::lock);
-    }
-
-    /// Whether [`Shared::stop`] was called.
-    pub fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.slot.with(use_keyring)
     }
 
     /// Tell the watcher that the deadline moved.
@@ -85,13 +67,13 @@ impl Shared {
 pub fn spawn_watcher(shared: Arc<Shared>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let deadline = shared.with(|keyring| keyring.deadline());
+            let deadline = shared.slot.deadline();
             match deadline {
                 None => shared.rearm.notified().await,
                 Some(deadline) => {
                     tokio::select! {
                         () = sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                            if shared.with(Keyring::expire_if_due) {
+                            if shared.slot.expire_if_due() {
                                 tracing::info!("idle timeout: locked");
                             }
                         }

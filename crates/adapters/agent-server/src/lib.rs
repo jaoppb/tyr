@@ -58,7 +58,7 @@ impl StateProbe {
     /// Whether the agent holds the user key, without reading the clock or applying the deadline.
     #[must_use]
     pub fn holds_key(&self) -> bool {
-        self.0.with(|keyring| keyring.holds_key())
+        self.0.slot.holds_key()
     }
 }
 
@@ -127,7 +127,7 @@ impl Server {
     /// does not change while the server lives, so the caller can protect the memory that holds the
     /// key (`TM-MEM-9`, `TM-MEM-10`). Call it before [`Server::serve`].
     pub fn with_key_memory<R>(&self, use_keyring: impl FnOnce(&Keyring) -> R) -> R {
-        self.shared.with(|keyring| use_keyring(keyring))
+        self.shared.slot.with_key_memory(use_keyring)
     }
 
     /// Accept connections until `shutdown` completes, then lock the keyring (`TM-MEM-5`), stop
@@ -151,7 +151,7 @@ impl Server {
             }
         }
         // The key goes first; a KDF still running finishes on its thread and its result is dropped.
-        self.shared.stop();
+        self.shared.slot.stop();
         watcher.abort();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)
