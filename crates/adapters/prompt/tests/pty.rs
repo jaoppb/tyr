@@ -60,6 +60,22 @@ impl Pty {
         }
     }
 
+    /// Read the master until `needle` has been shown, and return everything read. Unlike the
+    /// settings, what was shown cannot be missed when the other side has already moved on.
+    fn wait_for_output(&mut self, needle: &str) -> Vec<u8> {
+        let start = Instant::now();
+        let mut shown = Vec::new();
+        while !String::from_utf8_lossy(&shown).contains(needle) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{needle:?} was never shown"
+            );
+            shown.extend(self.output());
+            thread::sleep(Duration::from_millis(5));
+        }
+        shown
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).unwrap();
     }
@@ -377,9 +393,13 @@ fn a_long_row_is_cut_to_the_width() {
 fn the_picker_ignores_what_was_typed_before_it_opened_and_needs_rows() {
     let mut pty = Pty::new();
     pty.send(b"\r");
+    // The kernel delivers input asynchronously: only its echo says that the Enter has arrived,
+    // and so that opening the picker finds it typed already (#203).
+    pty.wait_for_output("\n");
     let terminal = pty.terminal();
     let handle = thread::spawn(move || terminal.pick(&["one".to_owned(), "two".to_owned()]));
-    pty.wait_for(|settings| !settings.local_modes.contains(LocalModes::ICANON));
+    // The list, not the settings: a picker that took the Enter has restored them already.
+    pty.wait_for_output("Select an item");
     pty.send(b"q");
     assert_eq!(handle.join().unwrap(), Err(PromptError::Cancelled));
     assert_eq!(pty.terminal().pick(&[]), Err(PromptError::Failed));
