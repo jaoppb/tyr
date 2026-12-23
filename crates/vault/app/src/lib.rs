@@ -15,6 +15,7 @@ mod item_create;
 mod item_delete;
 mod item_edit;
 mod list;
+mod schedule;
 mod secrets;
 mod select;
 mod totp;
@@ -44,6 +45,7 @@ pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
     list_folders, list_items, load_view,
 };
+pub use schedule::{SyncSchedule, SyncTiming, WALL_CHECK, is_due, jittered};
 pub use secrets::{ItemSecretError, ItemSecretInput};
 pub use select::{
     Candidates, SelectError, Selection, Selector, find_candidates, select_id, select_item,

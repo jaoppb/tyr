@@ -19,6 +19,7 @@ members = [
     "crates/vault/app",
     "crates/adapters/store",
     "crates/adapters/config",
+    "crates/adapters/config-file",
     "crates/adapters/api",
     "crates/adapters/prompt",
     "crates/adapters/hardening",
@@ -80,6 +81,7 @@ tyr-blob = { path = "crates/kernel/blob" }
 tyr-cipher-json = { path = "crates/adapters/cipher-json" }
 tyr-cipherstring = { path = "crates/kernel/cipherstring" }
 tyr-config = { path = "crates/adapters/config" }
+tyr-config-file = { path = "crates/adapters/config-file" }
 tyr-crypto = { path = "crates/kernel/crypto" }
 tyr-generator = { path = "crates/kernel/generator" }
 tyr-hardening = { path = "crates/adapters/hardening" }

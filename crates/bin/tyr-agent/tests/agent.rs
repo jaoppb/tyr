@@ -7,21 +7,22 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tyr_identity::LocalState;
+use tyr_identity::{LocalState, StateLock};
 use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl,
     Session as Stored,
 };
 use tyr_ipc::{
-    CipherAnswer, DecryptGroup, EncryptGroupRef, EncryptItemRef, ErrorCode, Expect, Id, ItemAnswer,
-    ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState, Outcome, Payload, Request,
-    RequestKind, SecretBytes, Selector, SignIn, SignInOk, StatusOk, decode_response,
-    encode_decrypt, encode_encrypt, encode_request, encode_sign_in, encode_unlock,
+    BackgroundState, CipherAnswer, DecryptGroup, EncryptGroupRef, EncryptItemRef, ErrorCode,
+    Expect, Id, ItemAnswer, ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState, Outcome,
+    Payload, Request, RequestKind, SecretBytes, Selector, SignIn, SignInOk, StatusOk,
+    decode_response, encode_decrypt, encode_encrypt, encode_request, encode_sign_in, encode_unlock,
 };
-use tyr_store::StateDir;
+use tyr_store::{LOCK_WAIT, StateDir, StateLocker};
 use tyr_vault::SnapshotStore;
 use tyr_vault_domain::{RawCipher, Snapshot, SyncTime};
 
@@ -52,6 +53,7 @@ fn command(dir: &Path, sock: &Path) -> Command {
     command
         .env("TYR_AGENT_SOCK", sock)
         .env("XDG_STATE_HOME", dir.join("xdg"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("HOME")
         .env_remove("TYR_LOG")
         .stdout(Stdio::null());
@@ -64,6 +66,18 @@ fn agent(dir: &Path, sock: &Path, args: &[&str]) -> Child {
         .stderr(Stdio::null())
         .spawn()
         .unwrap()
+}
+
+/// Write `config.toml` for the agent of `dir`, with `mode`.
+fn configure(dir: &Path, text: &str, mode: u32) {
+    let config = dir.join("config").join("tyr");
+    fs::create_dir_all(&config).unwrap();
+    for path in [dir.join("config"), config.clone()] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let file = config.join("config.toml");
+    fs::write(&file, text).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// Seed the account of `vector` on `server`, with a session, in the state of `dir`.
@@ -224,7 +238,8 @@ fn reported_idle_timeout(sock: &Path) -> u64 {
 fn reports_the_configured_idle_timeout_and_stops_on_sigterm() {
     let dir = scratch();
     let sock = dir.join("agent.sock");
-    let mut child = agent(&dir, &sock, &["--idle-timeout", "30s"]);
+    configure(&dir, "[agent]\nidle_timeout = \"30s\"\n", 0o600);
+    let mut child = agent(&dir, &sock, &[]);
     wait_for_socket(&sock);
     assert_eq!(reported_idle_timeout(&sock), 30);
 
@@ -252,12 +267,87 @@ fn the_default_idle_timeout_is_fifteen_minutes() {
 }
 
 #[test]
-fn a_zero_idle_timeout_is_a_usage_error() {
+fn the_removed_flag_is_an_unknown_argument() {
     let dir = scratch();
-    let status = agent(&dir, &dir.join("agent.sock"), &["--idle-timeout", "0s"])
+    let status = agent(&dir, &dir.join("agent.sock"), &["--idle-timeout", "30s"])
         .wait()
         .unwrap();
     assert_eq!(status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Run the agent on `text` until it exits: its code and its stderr. It serves nothing.
+fn refused(text: &str, mode: u32) -> (Option<i32>, String) {
+    let dir = scratch();
+    configure(&dir, text, mode);
+    let sock = dir.join("agent.sock");
+    let output = command(&dir, &sock).output().unwrap();
+    assert!(!sock.exists(), "nothing is served");
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(!log.contains(dir.to_str().unwrap()), "no path: {log}");
+    fs::remove_dir_all(dir).unwrap();
+    (output.status.code(), log)
+}
+
+#[test]
+fn an_invalid_or_unsafe_configuration_stops_the_start_with_exit_16() {
+    for text in [
+        "not toml [",
+        "[agent]\nidle_timeout = 900\n",
+        "[agent.sync]\ninterval = \"1m\"\n",
+        "[agent.sync.retry]\nmin = \"2h\"\n",
+        "agent = true\n",
+    ] {
+        let (code, log) = refused(text, 0o600);
+        assert_eq!(code, Some(16), "{text}");
+        assert_eq!(
+            log,
+            "tyr-agent: the configuration file is not valid. Fix it. Its path: tyr config path\n",
+            "{text}"
+        );
+    }
+    let (code, log) = refused("", 0o666);
+    assert_eq!(code, Some(16));
+    assert_eq!(
+        log,
+        "tyr-agent: the configuration file or its directory has unsafe ownership or \
+         permissions. Fix them. Its path: tyr config path\n"
+    );
+}
+
+#[test]
+fn an_unknown_key_warns_once_and_the_cli_tables_are_not_looked_at() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    configure(
+        &dir,
+        "[agent]\nshell = \"SYNTHETIC-VALUE\"\n[profile.work.agent]\nidle_timeout = 1\n\
+         [cli]\npicker = 3\n[pinentry]\nprogram = \"SYNTHETIC-PROGRAM\"\n",
+        0o600,
+    );
+    let mut child = command(&dir, &sock).stderr(Stdio::piped()).spawn().unwrap();
+    wait_for_socket(&sock);
+    terminate(&child);
+    let output = {
+        let mut log = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut log).unwrap();
+        assert!(child.wait().unwrap().success());
+        log
+    };
+    assert_eq!(
+        output.matches("unknown configuration key").count(),
+        2,
+        "{output}"
+    );
+    assert!(
+        output.contains("agent.shell") && output.contains("profile"),
+        "{output}"
+    );
+    assert!(!output.contains("SYNTHETIC"), "{output}");
+    assert!(
+        !output.contains("pinentry") && !output.contains("cli."),
+        "{output}"
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -688,5 +778,273 @@ fn encrypt_over_the_real_agent_uses_the_os_source_and_the_logs_hold_no_plaintext
     {
         assert!(!log.contains(secret), "the log holds {secret}: {log}");
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// What the background server saw of one refresh or sync.
+#[derive(Clone, Default)]
+struct Seen {
+    /// The refresh token each refresh sent.
+    sent: Arc<Mutex<Vec<String>>>,
+    /// The refresh token in `session.json` when each `/api/sync` arrived.
+    stored: Arc<Mutex<Vec<String>>>,
+}
+
+/// The refresh token `session.json` of `dir` holds now.
+fn stored_token(dir: &Path) -> String {
+    let state = StateDir::at(dir.join("xdg").join("tyr"));
+    let session = state.load_session().unwrap().unwrap();
+    session.refresh_token.expose_str().to_owned()
+}
+
+/// A server whose refresh rotates the token to `SYNTHETIC-ROTATED-<n>`, and accepts every token
+/// it ever gave out, as contracts section 8 observed. `on_refresh` runs before each answer.
+fn rotating_server(
+    account: &vectors::Account,
+    dir: &Path,
+    seen: &Seen,
+    on_refresh: impl Fn(usize) + Send + Sync + 'static,
+) -> Mock {
+    let body = fixture::body_with_profile_key(Some(&account.protected_key));
+    let (seen, dir) = (seen.clone(), dir.to_owned());
+    Mock::start(move |request: &Sent| match request.path.as_str() {
+        "/identity/connect/token" => {
+            let count = {
+                let mut sent = seen.sent.lock().unwrap();
+                sent.push(request.form_value("refresh_token").unwrap());
+                sent.len()
+            };
+            on_refresh(count);
+            Reply::json(
+                200,
+                &json!({"access_token": ACCESS, "refresh_token": format!("SYNTHETIC-ROTATED-{count}"),
+                    "expires_in": 7200, "token_type": "Bearer"})
+                .to_string(),
+            )
+        }
+        path if path.starts_with("/api/sync") => {
+            seen.stored.lock().unwrap().push(stored_token(&dir));
+            Reply::json(200, &body)
+        }
+        _ => Reply::json(404, "{}"),
+    })
+}
+
+/// Poll `status` until `done` accepts it.
+fn until_status(session: &mut Session, done: impl Fn(&StatusOk) -> bool) -> StatusOk {
+    let start = Instant::now();
+    loop {
+        let status = session.full_status();
+        if done(&status) {
+            return status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{status:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_start_sync_stores_the_rotated_token_before_it_uses_the_answer() {
+    let account = vectors::pbkdf2();
+    let dir = scratch();
+    let seen = Seen::default();
+    let mock = rotating_server(&account, &dir, &seen, |_| {});
+    seed(&dir, &account, &mock.http_url());
+    let sock = dir.join("agent.sock");
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    let status = until_status(&mut session, |status| {
+        status.background_sync.last_success.is_some()
+    });
+    assert_eq!(status.background_sync.state, BackgroundState::On);
+    assert_eq!(status.state, LockState::Locked);
+    assert!(status.last_sync.is_some());
+    assert_eq!(*seen.stored.lock().unwrap(), ["SYNTHETIC-ROTATED-1"]);
+    assert!(matches!(
+        session.request(RequestKind::Sync, Expect::Sync),
+        Outcome::Ok(Payload::Sync(_))
+    ));
+    assert_eq!(
+        *seen.sent.lock().unwrap(),
+        ["SYNTHETIC-REFRESH-TOKEN-0", "SYNTHETIC-ROTATED-1"]
+    );
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The agent is killed after the server rotated the token and before it could store the new one.
+#[test]
+fn a_crash_between_the_refresh_and_the_store_is_survived() {
+    let account = vectors::pbkdf2();
+    let dir = scratch();
+    let seen = Seen::default();
+    let victim = Arc::new(AtomicU32::new(0));
+    let kill = Arc::clone(&victim);
+    let mock = rotating_server(&account, &dir, &seen, move |count| {
+        if count == 1 {
+            while kill.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let status = Command::new("kill")
+                .args(["-KILL", &kill.load(Ordering::SeqCst).to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    });
+    seed(&dir, &account, &mock.http_url());
+    let sock = dir.join("agent.sock");
+    let mut first = agent(&dir, &sock, &[]);
+    victim.store(first.id(), Ordering::SeqCst);
+    assert!(!first.wait().unwrap().success());
+    assert_eq!(stored_token(&dir), "SYNTHETIC-REFRESH-TOKEN-0");
+
+    let mut second = agent(&dir, &sock, &[]);
+    let start = Instant::now();
+    while seen.stored.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no sync");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*seen.stored.lock().unwrap(), ["SYNTHETIC-ROTATED-2"]);
+    terminate(&second);
+    assert!(second.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_rejected_refresh_token_stops_the_background_work_and_the_cache_stays() {
+    let account = vectors::pbkdf2();
+    let mock = Mock::start(|_: &Sent| Reply::json(400, r#"{"error":"invalid_grant"}"#));
+    let dir = scratch();
+    seed(&dir, &account, &mock.http_url());
+    seed_cache(&dir, &account, "");
+    let cache = dir.join("xdg").join("tyr").join("vault.json");
+    let before = fs::read(&cache).unwrap();
+    let sock = dir.join("agent.sock");
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    let status = until_status(&mut session, |status| {
+        status.background_sync.state == BackgroundState::Stopped
+    });
+    let failure = status.background_sync.last_failure.unwrap();
+    assert_eq!(failure.kind, ErrorCode::SessionExpired);
+    let Outcome::Error(error) = session.request(RequestKind::Sync, Expect::Sync) else {
+        panic!("a sync")
+    };
+    assert_eq!(error.code, ErrorCode::SessionExpired);
+    assert_eq!(fs::read(&cache).unwrap(), before);
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_switched_off_timer_makes_no_request_at_start() {
+    let account = vectors::pbkdf2();
+    let mock = Mock::start(|_: &Sent| Reply::json(500, "{}"));
+    let dir = scratch();
+    seed(&dir, &account, &mock.http_url());
+    configure(&dir, "[agent.sync]\nenabled = false\n", 0o600);
+    let sock = dir.join("agent.sock");
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    assert_eq!(
+        session.full_status().background_sync.state,
+        BackgroundState::Off
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(mock.connections(), 0);
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// What a failed background sync logs at the default level: its kind, and nothing of the account.
+#[test]
+fn a_failed_background_sync_is_logged_by_its_kind_only() {
+    let account = vectors::pbkdf2();
+    let mock = Mock::start(|_: &Sent| Reply::json(500, "SYNTHETIC-BODY"));
+    let dir = scratch();
+    seed(&dir, &account, &mock.http_url());
+    let sock = dir.join("agent.sock");
+    let mut child = command(&dir, &sock).stderr(Stdio::piped()).spawn().unwrap();
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    until_status(&mut session, |status| {
+        status.background_sync.last_failure.is_some()
+    });
+    terminate(&child);
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut log).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(log.contains("background sync failed"), "{log}");
+    for secret in [
+        "SYNTHETIC",
+        account.email.as_str(),
+        mock.http_url().as_str(),
+        dir.to_str().unwrap().trim_start_matches('/'),
+    ] {
+        // The socket line names the socket, which is inside the scratch directory.
+        let hits = log
+            .lines()
+            .filter(|line| !line.contains("listening") && line.contains(secret));
+        assert_eq!(hits.count(), 0, "{secret}: {log}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Exit never waits (`TM-MEM-14`): nor for the sync the agent started on its own.
+#[test]
+fn sigterm_stops_the_agent_while_its_start_sync_waits_for_the_server() {
+    let account = vectors::pbkdf2();
+    let mock = Mock::start(|_: &Sent| {
+        std::thread::sleep(Duration::from_secs(20));
+        Reply::json(500, "{}")
+    });
+    let dir = scratch();
+    seed(&dir, &account, &mock.http_url());
+    let sock = dir.join("agent.sock");
+    let mut child = agent(&dir, &sock, &[]);
+    let start = Instant::now();
+    while mock.connections() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "no request made");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stopping = Instant::now();
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    assert!(stopping.elapsed() < Duration::from_secs(1));
+    // The mock's handler is still asleep; it goes with the process.
+    std::mem::forget(mock);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A command of the CLI that holds the state lock (a write, until #196) is never run over: the
+/// start sync sends nothing until the lock is free (`local-state.md` section 10.3).
+#[test]
+fn the_start_sync_waits_for_a_command_that_holds_the_state_lock() {
+    let account = vectors::pbkdf2();
+    let dir = scratch();
+    let seen = Seen::default();
+    let mock = rotating_server(&account, &dir, &seen, |_| {});
+    seed(&dir, &account, &mock.http_url());
+    let locker = StateLocker::new(StateDir::at(dir.join("xdg").join("tyr")), LOCK_WAIT);
+    let held = locker.acquire().unwrap();
+    let sock = dir.join("agent.sock");
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(mock.connections(), 0);
+    drop(held);
+    let mut session = Session::open(&sock);
+    until_status(&mut session, |status| {
+        status.background_sync.last_success.is_some()
+    });
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
 }

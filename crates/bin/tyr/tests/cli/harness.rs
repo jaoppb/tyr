@@ -334,6 +334,20 @@ impl RealAgent {
 
     /// [`Self::start`] with `wait` as the bound of the state lock.
     pub fn start_waiting(home: &StateHome, wait: Duration) -> Self {
+        Self::launch(home, wait, None)
+    }
+
+    /// [`Self::start`] with the periodic sync on, at the default timing.
+    pub fn start_syncing(home: &StateHome) -> Self {
+        let timing = tyr_vault::SyncTiming {
+            interval: Duration::from_hours(1),
+            retry_min: Duration::from_mins(1),
+            retry_max: Duration::from_hours(1),
+        };
+        Self::launch(home, tyr_store::LOCK_WAIT, Some(timing))
+    }
+
+    fn launch(home: &StateHome, wait: Duration, sync: Option<tyr_vault::SyncTiming>) -> Self {
         let state = home.state_dir();
         let dir = scratch();
         let sock = dir.join("agent.sock");
@@ -352,7 +366,7 @@ impl RealAgent {
                 .with_wall_clock(Arc::new(FixedWall))
                 .with_random_source(Arc::new(UrandomSource));
                 let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), wait);
-                let server = bind(&sock, keyring, wiring).await.unwrap();
+                let server = bind(&sock, keyring, wiring, sync).await.unwrap();
                 ready_tx.send(()).unwrap();
                 server
                     .serve(async {

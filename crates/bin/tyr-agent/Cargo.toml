@@ -24,6 +24,7 @@ tyr-agent-server.workspace = true
 tyr-api.workspace = true
 tyr-cipher-json.workspace = true
 tyr-cipherstring.workspace = true
+tyr-config-file.workspace = true
 tyr-hardening.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true

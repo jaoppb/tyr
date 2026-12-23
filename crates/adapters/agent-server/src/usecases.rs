@@ -3,6 +3,7 @@
 //! end whether or not its CLI is still there (section 8.2). Nothing of a request is logged above
 //! debug, and no secret at any level (`TM-LEAK-1`, `TM-LEAK-2`).
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,8 +17,8 @@ use tyr_identity_domain::{
     AccessToken, CaFile, Email, MasterPassword, ServerUrl, TotpCode as IdentityCode,
 };
 use tyr_ipc::{
-    AccountOk, BackgroundState, BackgroundSync, ErrorBody, ErrorCode, LockState, NotificationState,
-    Payload, SecretBytes, SignIn, SignInOk, StatusOk, SyncOk, Unlock,
+    AccountOk, ErrorBody, ErrorCode, LockState, NotificationState, Payload, SecretBytes, SignIn,
+    SignInOk, StatusOk, SyncOk, Unlock,
 };
 use tyr_key_bridge::SlotKeys;
 use tyr_keyring_domain::LockState as DomainLockState;
@@ -25,7 +26,8 @@ use tyr_vault::{SnapshotStore, StoreError, SyncError, SyncReport};
 use tyr_vault_domain::SyncTime;
 
 use crate::backend::Backend;
-use crate::profile::{Profile, SyncReceiver};
+use crate::background::{Moment, Trigger, draw};
+use crate::profile::{Profile, SyncAnswer, SyncReceiver};
 use crate::state::Shared;
 
 /// What a use-case request answers.
@@ -183,7 +185,7 @@ pub fn account_and_stamp<B: Backend>(
     if !status.logged_in {
         stamp.clear();
     } else if stamp.value().is_none() {
-        let bytes = backend.stamp_bytes().map_err(|_| internal())?;
+        let bytes = backend.random_bytes().map_err(|_| internal())?;
         stamp.draw(bytes);
     }
     let value = stamp.value().map(str::to_owned);
@@ -211,12 +213,8 @@ pub async fn status<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
             },
             idle_timeout_secs: key.idle_timeout.as_secs(),
             last_sync,
-            // The live values come with the periodic sync (#197) and the channel (#198).
-            background_sync: BackgroundSync {
-                state: BackgroundState::Off,
-                last_success: None,
-                last_failure: None,
-            },
+            background_sync: shared.background.report(status.logged_in),
+            // The live value comes with the channel (#198).
             notifications: NotificationState::Off,
         }))
     })
@@ -338,30 +336,76 @@ async fn joined(mut receiver: SyncReceiver) -> Reply {
 /// `sync`: join the run of the profile when one runs, otherwise start one as a task of its own,
 /// so that it ends when the CLI is gone (P4 of #192).
 pub async fn sync<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
-    if let Some(receiver) = shared.profile.running_sync() {
-        return joined(receiver).await;
-    }
-    joined(start_run(&shared)).await
+    joined(start_run(&shared, Trigger::Command).receiver).await
 }
 
-/// A run of the profile on a blocking thread, which answers those that wait for it.
-fn start_run<B: Backend>(shared: &Arc<Shared<B>>) -> SyncReceiver {
-    let (sender, receiver) = shared.profile.start_sync();
+/// The run of the profile: a new one, or the one in flight.
+pub struct Run {
+    /// Whether this call started it.
+    pub started: bool,
+    /// Where its answer arrives.
+    pub receiver: SyncReceiver,
+}
+
+/// Join the run of the profile, or start one on a blocking thread, which answers those that wait
+/// for it. A run that was joined keeps the trigger it was started with.
+pub fn start_run<B: Backend>(shared: &Arc<Shared<B>>, trigger: Trigger) -> Run {
+    let (sender, receiver) = shared.profile.join_or_start();
+    let Some(sender) = sender else {
+        return Run {
+            started: false,
+            receiver,
+        };
+    };
     let shared = Arc::clone(shared);
     drop(spawn_blocking(move || {
-        let answer = run_sync(&shared.backend);
+        // A run that panics is a failed run: the timer must not be left with nothing due. The
+        // panic hook has printed it; its payload is not read.
+        let answer = match catch_unwind(AssertUnwindSafe(|| run_sync(&shared, trigger))) {
+            Ok(answer) => answer,
+            Err(_payload) => panicked(&shared, trigger),
+        };
         // Nobody may be left to hear it.
         // arch-lint: allow(no-silent-result-drop)
         sender.send(Some(answer)).ok();
     }));
-    receiver
+    Run {
+        started: true,
+        receiver,
+    }
 }
 
-/// A run of `sync`: the state lock first, then the sync under it.
-fn run_sync<B: Backend>(backend: &B) -> Result<SyncOk, ErrorBody> {
-    let lock = backend.lock().map_err(state_error)?;
-    let _held = lock.acquire().map_err(lock_error)?;
-    sync_locked(backend, None).map(|report| answer_of(&report))
+/// The answer of a run that panicked.
+fn panicked<B: Backend>(shared: &Shared<B>, trigger: Trigger) -> SyncAnswer {
+    let answer = Err(internal());
+    finished(shared, trigger, &answer);
+    answer
+}
+
+fn finished<B: Backend>(shared: &Shared<B>, trigger: Trigger, answer: &SyncAnswer) {
+    let jitter = draw(&shared.backend);
+    shared
+        .background
+        .finished(trigger, answer, Moment::now(&shared.backend), jitter);
+}
+
+/// A run of `sync`: the state lock first, then the sync under it. Its end is reported while the
+/// lock is held, so that a sign-out, which takes it too, always comes after.
+fn run_sync<B: Backend>(shared: &Shared<B>, trigger: Trigger) -> SyncAnswer {
+    let backend = &shared.backend;
+    let answer = match backend.lock().map_err(state_error) {
+        Ok(lock) => match lock.acquire().map_err(lock_error) {
+            Ok(_held) => {
+                let answer = sync_locked(backend, None).map(|report| answer_of(&report));
+                finished(shared, trigger, &answer);
+                return answer;
+            }
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
+    finished(shared, trigger, &answer);
+    answer
 }
 
 /// `sign-in`: the check, or the sign-in with its first sync (`ipc-contract.md` section 6.7).
@@ -409,15 +453,20 @@ fn run_sign_in<B: Backend>(shared: &Shared<B>, request: &SignIn) -> Reply {
         access_token,
         ..
     } = signed_in;
-    let bytes = backend.stamp_bytes().map_err(|_| internal())?;
+    let bytes = backend.random_bytes().map_err(|_| internal())?;
     let stamp = shared.profile.stamp().draw(bytes);
-    let (sender, _) = shared.profile.start_sync();
+    // A run that started before this commit is another session's: this one takes its place.
+    let sender = shared.profile.replace_sync();
     let first = backend
         .snapshots()
         .map_err(state_error)
         .and_then(|mut snapshots| snapshots.delete().map_err(store_error))
         .and_then(|()| sync_locked(backend, Some(access_token)))
         .map(|report| answer_of(&report));
+    let jitter = draw(backend);
+    shared
+        .background
+        .signed_in(&first, Moment::now(backend), jitter);
     drop(guard);
     // A request that joined this run gets its answer.
     // arch-lint: allow(no-silent-result-drop)
@@ -504,10 +553,17 @@ pub async fn sign_out_request<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
         let lock = backend.lock().map_err(state_error)?;
         let mut cleanup = backend.cleanup().map_err(state_error)?;
         let mut keys = SlotKeys::new(Arc::clone(&shared.profile.slot), Arc::clone(&shared.turn));
+        let mut ended = false;
         sign_out(&mut state, Some(&mut keys), &mut cleanup, &lock, || {
             shared.profile.stamp().clear();
+            shared.background.signed_out();
+            ended = true;
         })
         .map_err(|error| {
+            // Half done: the disk may still hold the session, so its background work goes on.
+            if ended {
+                shared.background.start(Moment::now(backend));
+            }
             tracing::debug!(%error, "sign-out failed");
             match error {
                 SignOutError::NotSignedIn => not_logged_in(),

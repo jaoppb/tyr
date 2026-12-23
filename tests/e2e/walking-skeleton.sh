@@ -32,6 +32,9 @@ export TYR_AGENT_SOCK
 # `vault status` reads the state directory: never the developer's own.
 XDG_STATE_HOME=$TMP/state
 export XDG_STATE_HOME
+# The agent and the CLI read a configuration file: none of the user's.
+XDG_CONFIG_HOME=$TMP/config
+export XDG_CONFIG_HOME
 # The default log level of both binaries must not depend on the caller's environment.
 unset TYR_LOG
 

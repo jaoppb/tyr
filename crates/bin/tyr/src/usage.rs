@@ -66,6 +66,7 @@ pub fn unknown_config_key() -> CliError {
 #[must_use]
 pub fn invalid_config_value(key: tyr_config::Key) -> CliError {
     let rule = match key {
+        tyr_config::Key::Agent(agent) => format!("it takes {}", agent.expects()),
         tyr_config::Key::CliLogLevel
         | tyr_config::Key::CliDefaultUriMatch
         | tyr_config::Key::CliFuzzyMatch
@@ -79,6 +80,16 @@ pub fn invalid_config_value(key: tyr_config::Key) -> CliError {
         ),
     };
     CliError::usage(format!("invalid value for {}; {rule}", key.name()))
+}
+
+/// `config set` or `config unset` would leave a `retry.min` above its `retry.max`.
+#[must_use]
+pub fn retry_order(min: tyr_config::AgentKey) -> CliError {
+    let name = min.name();
+    let table = name.trim_end_matches(".min");
+    CliError::usage(format!(
+        "{name} would be above {table}.max; change the other key first. Nothing was written"
+    ))
 }
 
 /// `config set` was given more than one value for a key that holds one.

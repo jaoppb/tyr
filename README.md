@@ -50,8 +50,8 @@ On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-ag
 ## First use
 
 `tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
-in memory only and locks itself after 15 minutes without use (`--idle-timeout` changes that). It
-also signs in, syncs and keeps the session: every `tyr auth` and `tyr vault` command needs it
+in memory only and locks itself after 15 minutes without use (`agent.idle_timeout` changes that).
+It also signs in, syncs and keeps the session: every `tyr auth` and `tyr vault` command needs it
 running, and ends with exit 11 without it.
 
 ```sh
@@ -84,6 +84,27 @@ tyr config set pinentry.program /usr/bin/pinentry-gnome3
 
 `PATH` is not searched, and the program must be owned by you or root and not be writable by
 others. See [the pinentry protocol](docs/architecture/pinentry-protocol.md).
+
+## Background sync and the `agent` table
+
+While you are logged in, the agent syncs when it starts and then every hour, also while the vault
+is locked: locked means no key, not no network. A failed sync keeps the previous cache and is
+tried again after 1 minute, doubling up to 1 hour. `tyr vault status` shows the last success and
+failure; no other command mentions them. A rejected session stops the background sync until the
+next `tyr auth login`.
+
+The agent reads the `agent` table of `config.toml` once, when it starts, so restart it after a
+change. An unsafe or invalid file stops it with exit 16.
+
+```sh
+tyr config set agent.sync.interval 30m   # 5m to 24h
+tyr config set agent.sync.enabled false  # no background sync
+tyr config set agent.idle_timeout 5m
+```
+
+The keys, their bounds and defaults are in
+[the CLI design](docs/architecture/cli-surface.md#132-keys). `agent.notifications.*` is accepted
+and not used yet.
 
 ## Changing the vault
 

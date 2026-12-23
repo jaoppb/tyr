@@ -191,7 +191,7 @@ impl Backend for Wiring {
         SystemClock
     }
 
-    fn stamp_bytes(&self) -> Result<[u8; 16], StampFailure> {
+    fn random_bytes(&self) -> Result<[u8; 16], StampFailure> {
         let mut bytes = [0; 16];
         tyr_random::fill(&mut bytes).map_err(|_| StampFailure)?;
         Ok(bytes)

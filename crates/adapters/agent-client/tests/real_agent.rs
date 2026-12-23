@@ -97,7 +97,7 @@ async fn start_with(random: Option<Arc<vectors::ScriptedRandom>>) -> Running {
         None => keyring,
     };
     let wiring = wiring::Wiring::new(Ok(StateDir::at(dir.join("state"))), LOCK_WAIT);
-    let server = bind(&sock, keyring, wiring).await.unwrap();
+    let server = bind(&sock, keyring, wiring, None).await.unwrap();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
         let _ = rx.await;

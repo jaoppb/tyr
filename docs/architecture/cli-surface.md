@@ -1407,7 +1407,7 @@ Schema and examples:
 - The schema was written before any code emitted JSON. If a feature issue finds a field it cannot
   produce, changing the field is a contract change and is made here first.
 
-- **Documents designed ahead of the code** (`v0.4.0`, #192). Three examples are pinned by a test
+- **Documents designed ahead of the code** (`v0.4.0`, #192). Some examples are pinned by a test
   to what `tyr` prints today, so the document of `v0.4.0` is a second file beside each, named
   `v0.4.0-<name>.json`, and the story that changes the code moves it over the old file:
 
@@ -1415,7 +1415,6 @@ Schema and examples:
   | :-- | :-- | :-- |
   | `vault-status.json` | `v0.4.0-vault-status.json` | #194, which also removes the branch `vault_status_v0_3` from the schema (until then `vault_status` accepts both shapes) |
   | `error-exit-18-state_busy.json` | `v0.4.0-error-exit-18-state_busy.json` (the new message) | #194 |
-  | `config-list.json` | `v0.4.0-config-list.json` (with the `agent` keys) | #197 |
 
   `auth-list.json` is new with #66 and has no older file. No error `code` is added or removed in
   `v0.4.0`, so no other error example changes.
@@ -1665,6 +1664,13 @@ and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.
   hours does not spin.
 - **Jitter.** Every wait of the timer and of the backoff is lengthened by a random 0 to 10 per
   cent, fixed and not configurable, so that agents do not sync in step.
+- **The wall clock is looked at too.** The agent looks at least every 60 seconds and runs the
+  sync when the wall clock says it is due, so one that became due across a suspend, where the
+  monotonic clock stands still, runs within about a minute. A wall clock set backwards leaves the
+  monotonic wait.
+- **A failed `tyr vault sync`** leaves the schedule as it was, unless a tick was dropped for it:
+  then it counts as the failed run of the timer, without being reported in `vault status`. A
+  rejected session stops the background sync whoever asked.
 - **A tick that finds a sync running or waiting** for its profile is dropped: that sync is the
   sync. A tick that cannot start within 45 seconds behind a write is skipped and the timer goes
   on; it is not a failure.
@@ -1717,7 +1723,7 @@ measurements of #190; the rules are not provisional.
 | `tyr vault lock`, the idle timeout | goes on | stays open | reads and writes need an unlock |
 | `tyr auth logout` | stops | closes | `not_logged_in` |
 | A rejected refresh token, or a `profile.key` that no longer matches the session | **stops until the next login** (`stopped` in `tyr vault status`) | closes | the reads keep serving the cache; `tyr vault sync` and the writes are exit 6 (`session_expired`); `tyr auth logout`, then `tyr auth login` |
-| An unsafe state, or an unreadable account or session (S4 of #193) | syncs nothing until a request finds the state healthy again | closes | exit 22 |
+| An unsafe state, or an unreadable account or session (S4 of #193) | a run makes no request, is recorded as the last failure and is retried with the backoff, so a repaired state resumes on its own | closes | exit 22 |
 | The switch of its table is `false` | off (the timer) | off | unchanged |
 | The agent exits | stops | closes | exit 11 |
 
@@ -2010,6 +2016,9 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   The four timings of `agent.notifications` are **provisional** until #190 merges; #198 confirms
   their defaults and bounds.
 
+- **A retry pair** is checked on the values in effect: `tyr config set` and `unset` that would
+  leave a `retry.max` below its `retry.min` are exit 2 and write nothing.
+
 - **Out of bounds** is refused by both readers: `tyr config set` with exit 2 and the list of
   what is accepted, `tyr` with `config_invalid` on every command that loads the file, and
   `tyr-agent` by not starting (exit 16).
@@ -2114,7 +2123,9 @@ D7 of #44, R2 and R3 of #191, `TM-DISK-10`. #197 implements it (or #194, which m
   no signal that causes one.
 - **By the read rule of 13.3**, the same code as the CLI's (`tyr-config-file`): the same path
   rule, the same checks of the directory, the file and a followed link, the same 64 KiB.
-- **It uses** the `agent` table and the `agent` table of each profile (13.9), and nothing else.
+- **It uses** the `agent` table and, from #208, the `agent` table of each profile (13.9), and
+  nothing else. Until #208 `profile` is an unknown table for both readers, and what the next
+  bullets say of the tables of a profile applies from #208.
   It never uses, type-checks or keeps the `cli` and `pinentry` tables or the `cli` table of a
   profile: the key that names a program does not reach the process that holds the user key.
 - **What stops it** ([section 4](#4-starting-the-agent), exit 16): a file that is unsafe;
@@ -2137,7 +2148,8 @@ D7 of #44, R2 and R3 of #191, `TM-DISK-10`. #197 implements it (or #194, which m
 
 ### 13.9 Tables of a profile
 
-Added by #66 (M6); delivered by its story, after #198. The file stays one file. A profile may
+Added by #66 (M6); delivered by its story, after #198. Until then both readers treat `profile`
+as an unknown table: one warning, ignored, never an error. The file stays one file. A profile may
 override some keys in tables of its own:
 
 ```toml

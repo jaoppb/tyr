@@ -82,7 +82,9 @@ TYR_AGENT_SOCK=$TMP/agent.sock
 # Every vault command reads the state (#36): a per-run directory keeps the user's own untouched.
 XDG_STATE_HOME=$TMP/state
 mkdir -m 700 "$XDG_STATE_HOME"
-export TYR_AGENT_SOCK XDG_STATE_HOME
+# The agent and the CLI read a configuration file: none of the user's.
+XDG_CONFIG_HOME=$TMP/config
+export TYR_AGENT_SOCK XDG_STATE_HOME XDG_CONFIG_HOME
 echo "${TYR_ACC_TOTP_LAST_STEP:-0}" > "$TMP/last_step"
 STEP=
 IN=/dev/null
@@ -204,7 +206,7 @@ jq -e --arg s "$TYR_ACC_SERVER" --arg e "$TYR_ACC_EMAIL" \
   '.logged_in == true and .server == $s and .email == $e' "$TMP/out" > /dev/null || fail "auth status"
 valid auth_status "$TMP/out"
 expect 0 "$TYR" vault status --json
-jq -e '.state == "unlocked" and .background_sync.state == "off" and .notifications == "off" and (has("agent") | not)' \
+jq -e '.state == "unlocked" and .background_sync.state == "on" and .notifications == "off" and (has("agent") | not)' \
   "$TMP/out" > /dev/null || fail "vault status"
 valid vault_status "$TMP/out"
 

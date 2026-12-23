@@ -1,10 +1,12 @@
 //! The known keys and their value rules (`cli-surface.md` section 13.2).
 
-use crate::Value;
+use crate::{AgentKey, Value};
 
 /// A known configuration key. Declared in the order of their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
+    /// A key of the `agent` table, which the agent reads.
+    Agent(AgentKey),
     /// `cli.default_uri_match`: the rule of a URI that has none (`bitwarden-contracts.md`
     /// section 19.4).
     CliDefaultUriMatch,
@@ -21,7 +23,17 @@ pub enum Key {
 }
 
 /// Every known key, ordered by name.
-pub const ALL: [Key; 6] = [
+pub const ALL: [Key; 16] = [
+    Key::Agent(AgentKey::IdleTimeout),
+    Key::Agent(AgentKey::NotificationsDebounce),
+    Key::Agent(AgentKey::NotificationsEnabled),
+    Key::Agent(AgentKey::NotificationsMinGap),
+    Key::Agent(AgentKey::NotificationsRetryMax),
+    Key::Agent(AgentKey::NotificationsRetryMin),
+    Key::Agent(AgentKey::SyncEnabled),
+    Key::Agent(AgentKey::SyncInterval),
+    Key::Agent(AgentKey::SyncRetryMax),
+    Key::Agent(AgentKey::SyncRetryMin),
     Key::CliDefaultUriMatch,
     Key::CliFuzzyMatch,
     Key::CliLogLevel,
@@ -52,6 +64,7 @@ impl Key {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Agent(key) => key.name(),
             Self::CliDefaultUriMatch => "cli.default_uri_match",
             Self::CliFuzzyMatch => "cli.fuzzy_match",
             Self::CliLogLevel => "cli.log_level",
@@ -61,15 +74,16 @@ impl Key {
         }
     }
 
-    /// The table and the key inside it.
-    pub(crate) const fn path(self) -> (&'static str, &'static str) {
+    /// The tables and the key inside them, from the root.
+    pub(crate) const fn path(self) -> &'static [&'static str] {
         match self {
-            Self::CliDefaultUriMatch => ("cli", "default_uri_match"),
-            Self::CliFuzzyMatch => ("cli", "fuzzy_match"),
-            Self::CliLogLevel => ("cli", "log_level"),
-            Self::CliPicker => ("cli", "picker"),
-            Self::PinentryArgs => ("pinentry", "args"),
-            Self::PinentryProgram => ("pinentry", "program"),
+            Self::Agent(key) => key.path(),
+            Self::CliDefaultUriMatch => &["cli", "default_uri_match"],
+            Self::CliFuzzyMatch => &["cli", "fuzzy_match"],
+            Self::CliLogLevel => &["cli", "log_level"],
+            Self::CliPicker => &["cli", "picker"],
+            Self::PinentryArgs => &["pinentry", "args"],
+            Self::PinentryProgram => &["pinentry", "program"],
         }
     }
 
@@ -78,7 +92,8 @@ impl Key {
     pub const fn env_var(self) -> Option<&'static str> {
         match self {
             Self::CliLogLevel => Some("TYR_LOG"),
-            Self::CliDefaultUriMatch
+            Self::Agent(_)
+            | Self::CliDefaultUriMatch
             | Self::CliFuzzyMatch
             | Self::CliPicker
             | Self::PinentryArgs
@@ -95,13 +110,22 @@ impl Key {
     /// Whether the key holds a boolean.
     #[must_use]
     pub const fn is_bool(self) -> bool {
-        matches!(self, Self::CliFuzzyMatch | Self::CliPicker)
+        match self {
+            Self::Agent(key) => key.is_bool(),
+            Self::CliFuzzyMatch | Self::CliPicker => true,
+            Self::CliDefaultUriMatch
+            | Self::CliLogLevel
+            | Self::PinentryArgs
+            | Self::PinentryProgram => false,
+        }
     }
 
     /// The value when neither the environment nor the file sets the key.
     #[must_use]
     pub fn default_value(self) -> Value {
         match self {
+            Self::Agent(key) if key.is_bool() => Value::Bool(key.default_text() == "true"),
+            Self::Agent(key) => Value::Text(key.default_text().to_owned()),
             Self::CliDefaultUriMatch => Value::Text("domain".to_owned()),
             Self::CliFuzzyMatch | Self::CliPicker => Value::Bool(false),
             Self::CliLogLevel => Value::Text("warn".to_owned()),
@@ -114,10 +138,11 @@ impl Key {
     #[must_use]
     pub const fn accepted(self) -> &'static [&'static str] {
         match self {
+            Self::Agent(key) if key.is_bool() => &BOOLS,
             Self::CliDefaultUriMatch => &URI_MATCHES,
             Self::CliLogLevel => &LOG_LEVELS,
             Self::CliFuzzyMatch | Self::CliPicker => &BOOLS,
-            Self::PinentryArgs | Self::PinentryProgram => &[],
+            Self::Agent(_) | Self::PinentryArgs | Self::PinentryProgram => &[],
         }
     }
 
@@ -132,6 +157,7 @@ impl Key {
     #[must_use]
     pub fn accepts_values(self, values: &[String]) -> bool {
         match self {
+            Self::Agent(key) => values.len() == 1 && key.accepts(&values[0]),
             Self::CliDefaultUriMatch => {
                 values.len() == 1 && URI_MATCHES.contains(&values[0].as_str())
             }
@@ -155,5 +181,5 @@ impl Key {
 
 /// The names of the known tables.
 pub fn is_known_table(name: &str) -> bool {
-    ALL.iter().any(|key| key.path().0 == name)
+    ALL.iter().any(|key| key.path().first() == Some(&name))
 }

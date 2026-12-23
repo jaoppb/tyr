@@ -63,23 +63,12 @@ fn list_prints_the_documents_and_the_human_form() {
     assert_eq!(out.status.code(), Some(0));
     let document = json_of(&out.stdout);
     assert_valid("config_list", &document);
-    assert_eq!(
-        document,
-        json!([
-            {"key": "cli.default_uri_match", "value": "domain", "source": "default"},
-            {"key": "cli.fuzzy_match", "value": false, "source": "default"},
-            {"key": "cli.log_level", "value": "warn", "source": "default"},
-            {"key": "cli.picker", "value": false, "source": "default"},
-            {"key": "pinentry.args", "value": [], "source": "default"},
-            {"key": "pinentry.program", "value": "", "source": "default"}
-        ])
-    );
     assert_eq!(document, example("config-list"));
     assert_eq!(out.stderr, [] as [u8; 0]);
     let out = home.run(&["config", "list"]);
     assert_eq!(
         stdout(&out),
-        "cli.default_uri_match  domain  default\ncli.fuzzy_match  false  default\ncli.log_level  warn  default\ncli.picker  false  default\npinentry.args    default\npinentry.program    default\n"
+        "agent.idle_timeout  15m  default\nagent.notifications.debounce  2s  default\nagent.notifications.enabled  true  default\nagent.notifications.min_gap  30s  default\nagent.notifications.retry.max  5m  default\nagent.notifications.retry.min  5s  default\nagent.sync.enabled  true  default\nagent.sync.interval  1h  default\nagent.sync.retry.max  1h  default\nagent.sync.retry.min  1m  default\ncli.default_uri_match  domain  default\ncli.fuzzy_match  false  default\ncli.log_level  warn  default\ncli.picker  false  default\npinentry.args    default\npinentry.program    default\n"
     );
 }
 
@@ -485,11 +474,11 @@ fn the_pinentry_keys_are_listed_set_read_and_unset() {
     let document = json_of(&out.stdout);
     assert_valid("config_list", &document);
     assert_eq!(
-        document[4]["value"],
+        document[14]["value"],
         json!(["--timeout", "30", "two words"])
     );
-    assert_eq!(document[4]["source"], "file");
-    assert_eq!(document[5]["value"], "/usr/bin/pinentry");
+    assert_eq!(document[14]["source"], "file");
+    assert_eq!(document[15]["value"], "/usr/bin/pinentry");
     let out = home.run(&["config", "get", "pinentry.args"]);
     assert_eq!(stdout(&out), "--timeout 30 two words\n");
     let out = home.run(&["config", "get", "pinentry.program", "--json"]);
@@ -598,4 +587,73 @@ fn the_boolean_keys_are_set_read_and_unset_as_toml_booleans() {
     home.write("[cli]\npicker = \"true\"\n", 0o600);
     let out = home.run(&["config", "get", "cli.picker"]);
     assert_eq!(out.status.code(), Some(16));
+}
+
+#[test]
+fn an_agent_key_is_set_in_its_tables_read_back_and_warns_of_the_restart() {
+    let home = ConfigHome::new();
+    for (key, value) in [
+        ("agent.sync.retry.max", "2h"),
+        ("agent.sync.retry.min", "90m"),
+        ("agent.sync.enabled", "false"),
+        ("agent.idle_timeout", "5m"),
+    ] {
+        let out = home.run(&["config", "set", key, value]);
+        assert_eq!(out.status.code(), Some(0), "{key}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            "tyr: warning: restart tyr-agent for this to take effect\n"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(home.file()).unwrap(),
+        "[agent]\nidle_timeout = \"5m\"\n[agent.sync]\nenabled = false\n[agent.sync.retry]\nmax = \"2h\"\nmin = \"90m\"\n"
+    );
+    let out = home.run(&["config", "get", "agent.sync.enabled", "--json"]);
+    assert_eq!(
+        json_of(&out.stdout),
+        json!({"key": "agent.sync.enabled", "value": false, "source": "file"})
+    );
+    let out = home.run(&["config", "unset", "agent.idle_timeout"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!out.stderr.is_empty(), "the restart warning");
+    let out = home.run(&["config", "get", "agent.idle_timeout"]);
+    assert_eq!(stdout(&out), "15m\n");
+}
+
+#[test]
+fn an_agent_value_out_of_bounds_or_a_retry_order_is_a_usage_error_and_writes_nothing() {
+    let home = ConfigHome::new();
+    for (key, value) in [
+        ("agent.sync.interval", "4m"),
+        ("agent.sync.enabled", "yes"),
+        ("agent.sync.retry.min", "2h"),
+        ("agent.notifications.retry.max", "1s"),
+    ] {
+        let out = home.run(&["config", "set", key, value]);
+        assert_eq!(out.status.code(), Some(2), "{key} {value}");
+        assert!(!home.file().exists(), "{key} {value}");
+    }
+    let text = "[agent.sync.retry]\nmin = \"2h\"\nmax = \"3h\"\n";
+    home.write(text, 0o600);
+    let out = home.run(&["config", "unset", "agent.sync.retry.max"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(home.file()).unwrap(), text);
+}
+
+#[test]
+fn a_bad_agent_table_stops_every_command_and_a_profile_table_only_warns() {
+    let home = ConfigHome::new();
+    home.write("[agent.sync]\ninterval = \"1m\"\n", 0o600);
+    assert_eq!(home.run(&["config", "list"]).status.code(), Some(16));
+    home.write(
+        "[profile.default.agent]\nidle_timeout = \"1s\"\n[agent]\nurl = 1\n",
+        0o600,
+    );
+    let out = home.run(&["config", "get", "agent.idle_timeout"]);
+    assert_eq!(stdout(&out), "15m\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "tyr: warning: unknown configuration key profile\ntyr: warning: unknown configuration key agent.url\n"
+    );
 }

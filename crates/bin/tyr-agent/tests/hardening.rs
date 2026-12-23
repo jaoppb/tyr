@@ -35,6 +35,8 @@ impl Agent {
         let dir = scratch();
         let mut child = Command::new(env!("CARGO_BIN_EXE_tyr-agent"))
             .env("TYR_AGENT_SOCK", dir.join("agent.sock"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
             .env_remove("TYR_LOG")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
