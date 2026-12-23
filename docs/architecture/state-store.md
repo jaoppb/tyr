@@ -29,6 +29,10 @@ memory** and writes it through, instead of reading `vault.json` on each request.
 reads the file on each request has the cost of the two missed rows. This is an input to the state
 ownership design of `v0.4.0`.
 
+The three agent rows keep a margin with the spread seen (section 4.1): 25 ms or more for the
+read and the update, and 11 ms for the full replacement, taken from its slowest round. The glibc
+figures of the same rows (61, 86 and 88 ms) pass too.
+
 Today's CLI misses the bar by about 10 ms and that is accepted: `v0.4.0` removes the CLI's access
 to the files.
 
@@ -61,6 +65,13 @@ write commands.
   0.23.1 (LMDB), and one JSON file per cipher in a generation directory swapped by rename. Each
   write is durable before the next starts.
 
+Other load: the `just check` of another task ran on this machine after 23:52 UTC on 2026-12-22.
+The glibc runs, the real commands and a first musl run of `vault.json` ended before 23:50. The
+musl run behind the candidate tables of section 5 and the musl full replacement of `vault.json`
+ran from 23:50 to 23:54, and the changed-only and per-file full replacements from 00:02 to 00:05
+UTC, so those may have shared the machine with it. The load, read view and update figures of
+`vault.json` in section 1 come out the same, within 0.5 ms, in the run that ended before.
+
 ## 4. Today's costs
 
 ### 4.1 Store only (musl)
@@ -75,9 +86,24 @@ Milliseconds. "Read view" is the derivation of the login items from the raw ciph
 | 10,000 | 15.5 MB | 67 | 46 | 111 | 75 | 71 |
 | 20,000 | 31.0 MB | 139 | 94 | 270 | 150 | 178 |
 
-The glibc build of the same code is about twice as fast (10,000 items: load 27, read view 34,
-CLI update 59, agent update 86, full replacement 88). The difference was not profiled; the musl
-allocator is the likely cause.
+The glibc build of the same harness was faster at loading and at the read view, but not at
+writing alone. At 10,000 items, in milliseconds:
+
+| Figure | musl | glibc |
+| :-- | --: | --: |
+| Load | 67 | 27 |
+| Read view | 46 | 34 |
+| CLI one-item update (load and write) | 111 | 59 |
+| Agent one-item update (write only) | 75 | 86 |
+| Full replacement (write only) | 71 | 88 |
+
+So the glibc CLI update, load included, is below the glibc agent update without a load: what a
+write cost depended on what the process had done before it, not only on the build. A separate
+glibc harness measured the write alone at 62 ms. The cause was not profiled.
+
+Spread at 10,000 items: in five repeats the glibc updates stayed within 1 ms (CLI 58.5 to 59.2,
+agent 85.9 to 86.2), and two musl runs agreed within 0.5 ms on load, read view and both updates.
+The musl full replacement was measured once, five rounds: median 71 ms, slowest 89 ms.
 
 Peak resident memory of one process (glibc, one operation): 8, 26, 49 and 94 MiB to load at the
 four sizes, and the same to update one item.
@@ -95,8 +121,7 @@ shorter.
 | 10,000 | 358 ms | 208 ms | 191 ms | 248 ms | 54 MiB |
 | 20,000 | 719 ms | 414 ms | 375 ms | 377 ms | 105 MiB |
 
-With glibc the same commands are faster at 10,000 items (`item list` 139 ms, `item get` 129 to
-132 ms). The difference between these times and section 4.1 is process start,
+With glibc, `item list` and `item get` are faster at 10,000 items (139 ms, and 129 to 132 ms). The difference between these times and section 4.1 is process start,
 IPC, decryption and output, which no store changes.
 
 A one-item update from a notification does not exist (D6). A write of `tyr` patches the cache at
@@ -233,5 +258,6 @@ Not filed as issues. They are not a change of store.
 
 - The state ownership design of `v0.4.0` should hold the parsed cache in memory (section 1).
 - Sweep leftover `.vault.json.tmp.*` files under the state lock (section 5.3).
-- The musl build is about twice as slow as the glibc one in this path (section 4). Profiling it
-  would gain more than a store change.
+- The musl build loads `vault.json` more slowly than the glibc one (67 against 27 ms at 10,000
+  items), and `item list` takes 208 ms against 139. Writing alone was not slower. The load is
+  worth profiling whatever the store.
