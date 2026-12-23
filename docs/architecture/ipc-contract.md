@@ -2,61 +2,70 @@
 
 ## 1. Purpose, scope, and status
 
-This document defines the contract between the `tyr` CLI and the minimal `tyr-agent` that ships in
-`v0.1.0`. It is written before the agent exists. It contains no code; the examples use synthetic
-values only, and nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or
-`vaultwarden`.
+This document defines the contract between the `tyr` CLI and `tyr-agent`. It contains no code; the
+examples use synthetic values only, and nothing is copied from `bitwarden/clients`,
+`bitwarden/sdk-internal`, or `vaultwarden`.
 
-Status: current through `v0.3.0`, protocol version `1`.
+Status: protocol version `2`, designed for `v0.4.0` (#44, #192) before the code. Protocol version
+`1` (`v0.1.0` to `v0.3.0`) is in the Git history of this file at the tag `v0.3.0`; what became of
+each of its requests is [section 6.24](#624-the-requests-of-protocol-1).
 
-In scope for `v0.1.0`:
+In scope:
 
 - Transport, framing, encoding, and versioning.
-- The seven requests `hello`, `status`, `unlock`, `lock`, `password-hash`, `decrypt`, and `totp`
-  (the last one a capability, section 5). `match-uri` (6.8, `v0.2.0`), `encrypt` (6.9, `v0.3.0`) and
-  `encrypt-compare` (6.9, `v0.3.0`) were added later as capabilities.
-- Error codes, agent lifecycle, and the split of work between CLI and agent.
-- The extension path for `v0.4.0` and `v0.5.0`.
+- The use-case requests: one per thing a command does (`threat-model.md`, `TM-SOCK-10`), each with
+  its fields, its answer, its errors, its time bound and its idle-timer rule.
+- Profiles: several accounts in one agent (#66).
+- Error codes, time bounds, concurrency inside the agent, the agent lifecycle, and the split of
+  work between CLI and agent.
+- What each story of the move adds to and removes from the socket ([section 9](#9-the-move-story-by-story)).
 
-Out of scope for `v0.1.0`: background sync, notifications, the SSH agent, multi-account, any
-transport other than a UNIX socket, and Windows. See [section 10](#10-open-points-and-references)
-for the rules owned by other issues.
+Out of scope: the wire contract of the notification channel (`bitwarden-contracts.md`, #190), the
+state files and what serialises changes of them (`local-state.md`, #193), the SSH agent
+(`v0.5.0`), events pushed to a CLI connection, any transport other than a UNIX socket, and
+Windows.
 
-The agent follows the decisions of the parent epic (#1): it is minimal, and the user key is never
-written to disk.
+| Topic                                                  | Section |
+| ------------------------------------------------------ | ------- |
+| Split of responsibilities                              | 2       |
+| Transport, framing, chunked answers, versioning        | 3, 4, 5 |
+| Requests, answers, secrets on the wire                 | 6       |
+| Error codes                                            | 7       |
+| Lifecycle, time bounds, concurrency, the idle timer    | 8       |
+| The move story by story, and what is not in `v0.4.0`   | 9       |
+| Risks and references                                   | 10      |
 
-| Definition of Done line                  | Section                          |
-| ---------------------------------------- | -------------------------------- |
-| Transport, framing, versioning           | 3, 4, 5                          |
-| Request and response set, errors         | 6, 7                             |
-| Lifecycle: start, absent, stale, version | 8                                |
-| Lock and timeout                         | 8                                |
-| Split of responsibilities                | 2                                |
-| Extension path for `v0.4.0` and `v0.5.0` | 9                                |
+Where this document decides something the issues did not state, the text says "decided here".
 
 ## 2. Responsibilities
 
-The agent decrypts. The user key never crosses the socket and never exists in the CLI.
+The agent runs the use cases. The user key never crosses the socket and never exists in the CLI;
+from `v0.4.0` neither does a token, a cipher object or a state file (`TM-DISK-9`, `TM-SOCK-10`).
 
-| Concern                                    | `v0.1.0` owner | From `v0.4.0` |
-| ------------------------------------------ | -------------- | ------------- |
-| Prompting, rendering                       | CLI            | CLI           |
-| Login and token handling                   | CLI            | agent         |
-| Sync                                       | CLI            | agent         |
-| Opening a blob cipher                      | agent          | agent         |
-| Reading and writing the encrypted cache    | CLI            | agent         |
-| Computing the TOTP code from its secret    | agent          | agent         |
-| Every KDF run                              | agent          | agent         |
-| Unwrapping and holding the user key        | agent          | agent         |
-| Decrypting cipherstrings                   | agent          | agent         |
-| The lock timer                             | agent          | agent         |
+| Concern                                             | Until `v0.3.0` | From `v0.4.0` |
+| --------------------------------------------------- | -------------- | ------------- |
+| Flags, prompting, the pinentry, rendering           | CLI            | CLI           |
+| Generating a password (`--generate`, `password generate`) | CLI      | CLI           |
+| Reading and writing `config.toml` (`tyr config`)    | CLI            | CLI; the agent reads its own tables once at start |
+| Sign-in, sign-out, the tokens and their refresh     | CLI            | agent         |
+| Sync, on a command                                  | CLI            | agent         |
+| Sync in the background, the notification connection | nobody         | agent         |
+| Reading and writing the state directory             | CLI            | agent         |
+| Selection, URI matching, the read view, the picker's candidates | CLI (matching: agent) | agent |
+| The write commands: refusals, encryption, the request, the cache update | CLI (encryption: agent) | agent |
+| Opening a blob cipher                               | agent          | agent         |
+| Computing the TOTP code from its secret             | agent          | agent         |
+| Every KDF run                                       | agent          | agent         |
+| Unwrapping and holding the user key                 | agent          | agent         |
+| The lock timer                                      | agent          | agent         |
 
-In `v0.1.0` the agent has no network access and no disk access. The agent computes the TOTP code
-from the item's encrypted TOTP secret (`totp`, section 6.7) and the CLI receives the code only: the
-seed never leaves the agent, and the CLI never links `tyr-crypto` (`TM-CRYPTO-3`).
+The CLI is flags, prompts and rendering. It checks its command line by syntax; every rule of the
+model is checked by the use case in the agent and comes back as an error of the request
+(`crate-layout.md` section 4). The agent asks nobody and starts no child process (`TM-LEAK-5`):
+whatever a use case needs from the person arrives in the request.
 
-Planned shift: in `v0.4.0` sync, tokens, and the cache move into the agent and the CLI stops doing
-them. This is a committed change, not merely a possibility; `v0.1.0` stays simple.
+The split is delivered in three stories; until the last one the CLI still does what has not moved
+([section 9](#9-the-move-story-by-story)).
 
 ## 3. Transport
 
@@ -81,535 +90,1060 @@ rule and also requires the socket file to be a socket owned by the user before i
 Socket and directory permissions, and peer credential checks, are owned by the threat model (#6).
 This document assumes that only the intended user can connect.
 
-One agent holds one account. A second account means a second agent on another socket, selected
-through `TYR_AGENT_SOCK`.
+One agent holds every profile of the user (section 6.1, #66). A second agent on another socket,
+selected through `TYR_AGENT_SOCK`, stays possible; it needs a state directory of its own
+(`local-state.md` section 6).
 
 ## 4. Framing and encoding
 
 - Newline-delimited JSON (the JSON Lines / NDJSON convention): one UTF-8 JSON object per line, in
   both directions. JSON follows RFC 8259.
-- The maximum line length is 1 MiB (1,048,576 bytes), newline included. Reason: the largest expected
-  message is a `decrypt` batch, and 1 MiB holds thousands of cipherstrings while bounding the
-  agent's memory per connection. A longer line is answered with `too_large` and the connection is
-  closed. The CLI splits large batches into several requests (an `encrypt` batch too: 6.9). The same
-  limit binds an answer: see 6.6.
+- The maximum line length is 1 MiB (1,048,576 bytes), newline included, in both directions. It
+  bounds the agent's memory per connection. A longer request line is answered with `too_large`
+  (`id` `null`) and the connection is closed without reading the rest. The reader is bounded: it
+  never buffers more than the line limit.
 - Every request is an object with `id` (a string or integer chosen by the CLI) and `type` (the
-  request name). The response echoes the same `id`.
-- Responses are objects with `id` and either `ok` (an object) or `error` (an object with `code` and
-  `message`).
-- Requests on one connection are answered in order. The agent serves several connections at once.
+  request name). Every answer line echoes the same `id`.
+- An answer line is an object with `id` and either `ok` (an object) or `error` (the object of
+  [section 7](#7-error-codes)).
+- Requests on one connection are answered in order: the agent reads the next request of a
+  connection only after it answered the one before. The agent serves several connections at once.
 - Receivers ignore unknown fields. Senders never rely on a receiver acting on them.
 - A line that is not valid JSON, or not an object, is answered with `invalid_request` (with `id`
   `null` when none could be read), and the connection stays open. So is a request whose `id` is
   missing or is neither a string nor an integer (`id` `null`), and one whose `type` is missing or
   is not a string (the `id` is echoed).
-- The reader is bounded: it never buffers more than the line limit. A line over the limit is
-  answered with `too_large` (`id` `null`) and the connection is closed without reading the rest.
+
+### 4.1 Chunked answers
+
+Decided in #192 (P1). An answer that does not fit one line is sent as several lines for the one
+request. There are no pages and no larger line.
+
+- Only the requests whose section says "chunked" may answer so: `item-list`, `folder-list`,
+  `profiles`, and `item-get` and `item-totp` when they answer candidates.
+- Every answer line of the request carries the request's `id`. Every `ok` line carries `final`, a
+  boolean: `false` on a line that another follows, `true` on the last. A request that is not
+  chunked answers one line and its `ok` has no `final`; an absent `final` means `true`.
+- Each line is at most 1 MiB. The agent starts a new line before an entry would pass the limit; an
+  entry is never split. A single entry that cannot fit a line fails the request with `too_large`.
+- The array of the answer (`items`, `folders`, `profiles`, `candidates`) is the concatenation of
+  the arrays of the lines, in order. A line's array may be empty. Every other field of the answer
+  is on the final line only.
+- An `error` line ends the request, also after `ok` lines: the answer is then the error alone and
+  the CLI discards the chunks it holds. No line follows an `error` line or a `final: true` line.
+- **One snapshot.** The agent reads the cache once, decrypts once and sorts once for the whole
+  answer; a sync that lands meanwhile shows in the next request.
+- **The CLI prints nothing before the final line**, so a failed list leaves stdout empty. It holds
+  the chunks in zeroizing buffers and bounds what it accepts: at most 256 lines for one request
+  (256 MiB); beyond that it closes the connection and fails with `internal`.
+- The agent writes a chunk only when the connection takes it; a CLI that stops reading stops the
+  request, and the agent drops what it decrypted when the connection closes
+  ([section 8.2](#82-time-bounds)).
+
+```json
+{"id": 7, "type": "folder-list"}
+{"id": 7, "ok": {"final": false, "folders": [{"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3b01", "name": "ZXhhbXBsZQ=="}]}}
+{"id": 7, "ok": {"final": true, "folders": [], "skipped": 0}}
+```
 
 ## 5. Versioning
 
 Each connection opens with a `hello` exchange before any other request. A non-`hello` request
 before it is answered with `invalid_request`. `hello` needs an integer `protocol`, otherwise it is
 `invalid_request`. A second `hello` on the same connection is answered again by the same rules.
-After `hello`, a well-formed request whose `type` the agent does not implement (any unknown name)
-is answered with `unsupported` and the connection stays open.
+After `hello`, a well-formed request whose `type` the agent does not implement (any unknown name,
+and every removed request of protocol 1) is answered with `unsupported` and the connection stays
+open.
 
-- The protocol version is one integer. This document defines version `1`. - The `hello` response
-  carries the agent's protocol version, its build version string, and a capability list (strings). -
-  If the protocol versions differ, the CLI stops with an error telling the user to restart the
-  agent. The agent also closes the connection after answering `hello` with a mismatch. - Additive
-  changes are new capabilities and ignored unknown fields, with no version bump. The version is
-  bumped only for a change that would break an existing receiver. - Capabilities in `v0.1.0`: none
-  are required. `totp` (section 6.7), `uri-match` (section 6.8), `encrypt` and `encrypt-compare`
-  (section 6.9) and `blob` (section 6.10) are announced by an agent that serves them; an agent built
-  before one answers it with `unsupported` and announces no such capability, so a client reads the
-  list to tell the two apart before sending. Later capabilities (for example `sync`, `events`,
-  `account`) are announced here.
+- The protocol version is one integer. This document defines version `2` (D9 of #44).
+
+- The `hello` answer carries the agent's protocol version, its build version string, and a
+  capability list (strings).
+
+- **A peer of another version.** The agent answers `hello` with its own version whatever the CLI
+  sent, and closes the connection after the answer when the two differ. So:
+
+  | CLI | Agent | What happens |
+  | :-- | :-- | :-- |
+  | `v0.4.0` (protocol 2) | `v0.3.0` or older (protocol 1), typically left running across an upgrade | the answer says `1`; the CLI stops with exit 12 (`agent_version_mismatch`) and the message to stop the agent and start it again. It sends nothing else: no password reaches the old agent |
+  | `v0.3.0` or older (protocol 1) | `v0.4.0` (protocol 2) | the answer says `2`; that CLI stops with its own exit 12 and the same message, and the agent closes the connection |
+
+  The CLI and the agent are therefore upgraded together, and the agent is restarted after an
+  upgrade (`cli-surface.md` section 4).
+
+- **The capability list is reset.** A protocol 2 agent announces `"capabilities": []`. The names
+  of protocol 1 (`totp`, `uri-match`, `encrypt`, `encrypt-compare`, `blob`) are retired and never
+  announced again with another meaning: what they named is part of protocol 2 or gone
+  ([section 6.24](#624-the-requests-of-protocol-1)). The CLI of `v0.4.0` reads no capability.
+
+- The version stays `2` across the three stories of the move: no release is cut between them
+  ([section 9](#9-the-move-story-by-story)).
+
+- After `v0.4.0`, additive changes are new capabilities and ignored unknown fields, with no
+  version bump. The version is bumped only for a change that would break an existing receiver.
 
 ## 6. Requests and responses
 
-All examples use synthetic values. Binary values are base64 (RFC 4648, standard alphabet). The
-shape of a successful response is `{"id": ..., "ok": {...}}`.
+All examples use synthetic values, and lines are shown wrapped where they are long; on the wire
+each is one line. The shape of a successful answer is `{"id": ..., "ok": {...}}`.
 
-### 6.1 `hello`
+| Request | Command | Section |
+| :-- | :-- | :-- |
+| `hello` | every connection | 6.3 |
+| `status` | `vault status`; the probe before a prompt | 6.4 |
+| `account` | `auth status` | 6.5 |
+| `profiles` | `auth list` | 6.6 |
+| `sign-in` | `auth login` | 6.7 |
+| `sign-out` | `auth logout` | 6.8 |
+| `unlock` | `vault unlock`; the unlock of a read or a write | 6.9 |
+| `lock` | `vault lock` | 6.10 |
+| `sync` | `vault sync` | 6.11 |
+| `item-list` | `item list` | 6.12 |
+| `item-get` | `item get` | 6.14 |
+| `item-totp` | `item totp` | 6.15 |
+| `folder-list` | `folder list` | 6.16 |
+| `item-create`, `item-edit`, `item-delete`, `item-restore` | the item writes | 6.18 to 6.21 |
+| `folder-create`, `folder-rename`, `folder-delete` | the folder writes | 6.22 |
+
+`tyr password generate`, the `config` noun, `--help` and `--version` send nothing (D13 of #44).
+
+### 6.1 Profiles
+
+Decided in #66 (M1 to M11). An account in the agent is a named **profile**. Every profile that is
+signed in is live at once: each has its own session, cache, user key, idle timer, account stamp,
+queue of syncs and writes, background sync and notification connection, and is locked or unlocked
+on its own (M1, M4). A request acts on one profile and never disturbs another.
+
+- Every request except `hello` and `profiles` has an optional `profile`, a plain JSON string.
+  Absent or `null` means `default` (M5, M8). The account of `v0.1.0` to `v0.3.0` is the `default`
+  profile.
+- A name is 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or a digit
+  (M3). Anything else, a non-string included, is `invalid_request`. The CLI checks the syntax
+  first (exit 2).
+- A profile exists once it signed in and keeps existing after a sign-out, as the account is kept
+  today (`local-state.md`). One agent holds at most 8. A request that names a profile which does
+  not exist is answered as for a profile with no session: `not_logged_in` where the request needs
+  an account, and the logged-out answer for `status` and `account`. Only `sign-in` creates one; a
+  ninth is refused with `usage`, detail `too_many_profiles`.
+- A profile name is PRIVATE (`threat-model.md` section 7; the amendment is tracked in #66):
+  logged at debug level only, never in an error message.
+- `lock` and `sign-out` take `"all": true` instead of a `profile` (M9, M10).
+- The reserved `account` field of protocol 1 is retired; an agent ignores it, as any unknown
+  field.
+- **Delivery (M11).** #194 to #198 implement the `default` profile only: their agent answers a
+  request whose `profile` is anything but absent, `null` or `"default"` with `unsupported`, and
+  `profiles` and `all` likewise. The story filed from #66 lifts that; the protocol stays `2`.
+
+### 6.2 Secrets on the wire
+
+`TM-MEM-12`, `TM-SOCK-7`, `TM-LEAK-6`. Three kinds of value cross the socket.
+
+- **SECRET, sent by the CLI**: the master password, the TOTP code of the second factor, and the
+  password, the TOTP secret and the notes of a write. Each is standard padded base64 (RFC 4648)
+  of the value's UTF-8 bytes, never a plain JSON string: base64 needs no JSON escape, so no copy
+  of the value escapes the buffers that both ends wipe. An empty value is valid base64 of nothing;
+  whether it is accepted is the request's rule.
+- **SECRET, answered by the agent**: every decrypted value (a name, a username, a password, a
+  URI, notes, a folder name) and the TOTP code of an item, base64 the same way. The agent does not
+  check UTF-8 of what it only passes on; a value the CLI cannot print as UTF-8 is the damaged-item
+  error of `cli-surface.md` section 8.
+- **PRIVATE, sent by the CLI**: the selector, the filters and the non-secret fields of a write (a
+  name, a username, a URI, a folder), the server, the email and the CA file path. They are plain
+  JSON strings, as they were in argv.
+
+Rules for all of them:
+
+- Both ends zeroize: the CLI its buffers after sending and after printing, the agent every decoded
+  value and every decrypted value when the request is answered, the line buffers included. The
+  agent keeps no decrypted value after the answer (`TM-MEM-15`).
+- **Nothing of a request or an answer is logged**, at any level: a line as a whole is SECRET
+  (`threat-model.md` section 7). The agent logs the name of a request, the size of a line, the
+  outcome as an error code, and timings.
+- **An answer carries only what its command prints** (`TM-LEAK-6`). The table says which answers
+  carry decrypted values; no other answer carries one, and no answer carries a key, the protected
+  user key, a token, a cipherstring or a cipher object (`TM-SOCK-10`).
+
+| Answer | Decrypted values it carries |
+| :-- | :-- |
+| `item-list` | the name, the username and the folder name of each listed item |
+| `folder-list` | the name of each folder |
+| `item-get`, view `human` | the name, the username, the folder name, every URI, the notes. Not the password |
+| `item-get`, view `json` | those and the password |
+| `item-get`, view `field` | that one field |
+| `item-get` and `item-totp`, candidates | the name, the username and the folder name of each candidate |
+| `item-totp` | the current code. Never the secret |
+| every write, `sign-in`, `sync`, `status`, `account`, `profiles` | none |
+
+A stored TOTP secret is never returned by any request.
+
+### 6.3 `hello`
 
 Carries the CLI protocol version. Returns the agent protocol version, build version, and
-capabilities.
+capabilities ([section 5](#5-versioning)). It has no `profile`.
 
 ```json
-{"id": 1, "type": "hello", "protocol": 1}
-{"id": 1, "ok": {"protocol": 1, "build": "0.1.0", "capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"]}}
+{"id": 1, "type": "hello", "protocol": 2}
+{"id": 1, "ok": {"protocol": 2, "build": "0.4.0", "capabilities": []}}
 ```
 
-Errors: `invalid_request`.
+Errors: `invalid_request`. Class: quick. It does not restart the idle timer.
 
-### 6.2 `status`
+### 6.4 `status`
 
-Carries nothing. Returns whether the agent is locked and the configured idle timeout in seconds.
+Carries nothing but the profile. Returns what `tyr vault status` prints and the account stamp. It
+needs no key and works locked and with no session.
 
 ```json
 {"id": 2, "type": "status"}
-{"id": 2, "ok": {"state": "locked", "idle_timeout_secs": 900}}
+{"id": 2, "ok": {"logged_in": true, "stamp": "ZXhhbXBsZS1zdGFtcA", "state": "unlocked",
+  "idle_timeout_secs": 900, "last_sync": "2026-01-15T10:30:00Z",
+  "background_sync": {"state": "on", "last_success": "2026-01-15T10:30:00Z",
+    "last_failure": {"at": "2026-01-15T09:30:04Z", "kind": "server_unreachable"}},
+  "notifications": "connected"}}
 ```
 
-`state` is `locked` or `unlocked`. The value `900` is the default of 15 minutes. `status` does not
+- `logged_in`: whether the profile has a session.
+- `stamp`: the **account stamp** (S3 of #193), a string, or `null` with no session. It is opaque:
+  1 to 64 characters of the URL-safe base64 alphabet, made by the agent. The CLI never reads it;
+  it echoes it in the request that follows a prompt (`unlock`, every write), and the agent
+  compares it for equality. What it is made of and when it changes is `local-state.md`'s; it
+  changes at least at every sign-in and every sign-out of the profile.
+- `state`: `locked` or `unlocked`. `idle_timeout_secs`: the idle timeout in effect for the
+  profile, in seconds.
+- `last_sync`: the time of the last successful sync of any trigger (the `synced_at` of the cache),
+  RFC 3339 UTC, or `null` when there is no cache.
+- `background_sync.state`: `on`; `off` (the timer is switched off, or there is no session); or
+  `stopped` (the session was rejected, D8 of #44: it stays so until the next sign-in).
+  `last_success` is the end of the last successful run started by the timer or by a notification,
+  and `last_failure` the end and the kind of the last failed one, each `null` when there was none
+  since the agent started or since the last sign-in. They are kept in memory only (`TM-DISK-3`).
+  `kind` is the error code the same sync would have answered a command with: `server_unreachable`,
+  `rate_limited`, `sync_failed`, `session_expired`, `state_unsafe`, `state_unreadable` or
+  `internal`.
+- `notifications`: `off` (switched off, or no session), `connecting`, `connected`, or
+  `unavailable` (the last attempt failed; the agent retries with its backoff).
+- The check of the idle deadline runs first, as before every request that reads the lock state.
+  `status` does not restart the idle timer.
+
+Errors: `state_unsafe`, `state_unreadable` (S4 of #193), `invalid_request`, `internal`. Class:
+quick.
+
+### 6.5 `account`
+
+Carries nothing but the profile. Returns what `tyr auth status` prints, and the stamp.
+
+```json
+{"id": 3, "type": "account"}
+{"id": 3, "ok": {"logged_in": true, "server": "https://vault.example.test",
+  "email": "user@example.test", "stamp": "ZXhhbXBsZS1zdGFtcA"}}
+```
+
+`server` and `email` are plain strings, kept across a sign-out and `null` before the first
+sign-in of the profile; `stamp` is as in 6.4. Nothing else of the account is answered: no KDF
+parameter, no protected key, no device identifier, no CA file path.
+
+Errors: `state_unsafe`, `state_unreadable`, `invalid_request`, `internal`. Class: quick. It does
+not restart the idle timer.
+
+### 6.6 `profiles`
+
+Carries nothing. Returns every profile the agent knows, ordered by name: what `tyr auth list`
+prints (M10). Chunked. It has no `profile` field.
+
+```json
+{"id": 4, "type": "profiles"}
+{"id": 4, "ok": {"final": true, "profiles": [
+  {"profile": "default", "logged_in": true, "server": "https://vault.example.test",
+   "email": "user@example.test", "state": "unlocked"},
+  {"profile": "work", "logged_in": false, "server": "https://vault.example.test",
+   "email": "work@example.test", "state": "locked"}]}}
+```
+
+A profile whose state is unsafe or unreadable is listed with `"error": "state_unsafe"` or
+`"error": "state_unreadable"` and `null` for `logged_in`, `server`, `email` and `state`; the
+request does not fail for it.
+
+Errors: `invalid_request`, `internal`. Class: quick. It does not restart an idle timer.
+
+### 6.7 `sign-in`
+
+Signs the profile in: the prelogin, the KDF, the password grant with the second factor when the
+server wants one, the session written, the key held, and the first sync (D4 of #44;
+`bitwarden-contracts.md` sections 7, 8 and 10).
+
+```json
+{"id": 5, "type": "sign-in", "server": "https://vault.example.test", "email": "user@example.test",
+ "ca_file": null, "password": "ZXhhbXBsZS1wYXNzd29yZA==", "totp_code": null}
+{"id": 5, "ok": {"outcome": "two_factor_required"}}
+{"id": 6, "type": "sign-in", "server": "https://vault.example.test", "email": "user@example.test",
+ "ca_file": null, "password": "ZXhhbXBsZS1wYXNzd29yZA==", "totp_code": "MTIzNDU2"}
+{"id": 6, "ok": {"outcome": "signed_in", "stamp": "ZXhhbXBsZS1zdGFtcA",
+  "sync": {"items": 3, "folders": 1, "synced_at": "2026-01-15T10:30:00Z", "skipped": 0, "unreadable": 0}}}
+```
+
+**Request.**
+
+- `server`, `email`, `ca_file`: plain strings or `null` (absent is `null`): what the command line
+  said, the path made absolute by the CLI. The agent applies the reuse rule of `cli-surface.md`
+  section 3.1 against the stored account: a `null` server or email means the stored one, and none
+  stored is `usage` with detail `server_required` or `email_required`; with a `server` in the
+  request the CA file is exactly `ca_file`; without one, a non-null `ca_file` replaces the stored
+  one and `null` keeps it. The agent validates the three (`usage`, details `server_invalid`,
+  `email_invalid`, `ca_file_invalid`) and reads the CA file itself.
+- `password`: the master password, base64 (6.2). Required.
+- `totp_code`: the code of the second factor, base64, or `null` (absent is `null`).
+- `check`: a boolean (absent is `false`). With `true` the request carries no `password` and no
+  `totp_code` (either is `invalid_request`), and the agent runs only the steps that need none:
+  the state, the session, the profile limit and the three fields. It answers `{}` or the error,
+  contacts no server and changes nothing. The CLI sends it before it prompts, so that a login
+  that is going to be refused asks no password.
+
+**The dialogue** (P2 of #192). The agent keeps nothing between two `sign-in` requests.
+
+1. The CLI sends the check, then asks the password and sends `sign-in` with `totp_code: null`.
+2. When the server asks for a second factor and offers TOTP, the agent answers `{"outcome":
+   "two_factor_required"}`, having written nothing, and zeroizes everything it derived
+   (`TM-MEM-1`). When the server offers no TOTP method it is `unsupported_two_factor`.
+3. The CLI, which kept the master password in its zeroizing buffer, asks for the code and sends a
+   second, complete `sign-in` with the password and the code. The agent runs the prelogin and the
+   KDF again.
+4. A `sign-in` with a code for an account that wants none ignores the code.
+
+A sign-in without a second factor runs the KDF once; one with a second factor runs it twice. A CLI
+that disappears between the two requests leaves nothing in the agent.
+
+**Answer.** `outcome` is `two_factor_required` (alone) or `signed_in`, with:
+
+- `stamp`: the new account stamp.
+- `sync`: the answer of `sync` (6.11) for the first sync, or `null` when it failed; then
+  `sync_error` is the error object ([section 7](#7-error-codes)) of that sync. **A failed first
+  sync keeps the sign-in** (`cli-surface.md` section 3.1): the session is written and the key is
+  held.
+
+**Order in the agent**, a failure stopping at its step: the state (`state_unsafe`,
+`state_unreadable`); a session that exists (`already_logged_in`); the profile limit; the fields;
+the prelogin; the KDF; the grant; then, under what serialises a sign-in (`local-state.md` section
+6), the check again that no session exists, the cache left from before deleted, the key verified
+and held, the session written; then the first sync, queued as any sync
+([section 8.3](#83-concurrency-inside-the-agent)). The sign-in is all or nothing up to the
+session; a sign-in never waits behind a sync or a write and never answers `state_busy`.
+
+Errors: `already_logged_in`, `usage` (the details above and `too_many_profiles`),
+`wrong_password`, `wrong_totp_code`, `unsupported_two_factor`, `client_version_refused`,
+`server_unreachable` (details `network`, `certificate`, `not_understood`), `rate_limited`,
+`unsupported` (a KDF outside `bitwarden-contracts.md` section 12), `state_unsafe`,
+`state_unreadable`, `invalid_request`, `too_large`, `internal`. The classification of the
+server's answers is `bitwarden-contracts.md` section 8.1, by status and structure.
+
+Class: network. The idle timer of the profile starts on `signed_in`.
+
+### 6.8 `sign-out`
+
+Signs the profile out (`TM-MEM-4`; the order is S8 of #193, `local-state.md`): the key is dropped
+at once, the account epoch ends, the background work and the notification connection stop, the
+tokens are zeroized, the cache and then the session are deleted. The server, the email and the
+device identifier are kept. No server call is made.
+
+```json
+{"id": 7, "type": "sign-out"}
+{"id": 7, "ok": {}}
+{"id": 8, "type": "sign-out", "all": true}
+{"id": 8, "ok": {"signed_out": 2}}
+```
+
+- **It never waits and never answers `state_busy`** (S1, S7). A sync or a write of the profile
+  that is in flight sends nothing more and commits nothing; what its own CLI gets is
+  [section 8.3](#83-concurrency-inside-the-agent).
+- `"all": true` (M10) signs out every profile that has a session and answers the number in
+  `signed_out`; `profile` together with `all` is `invalid_request`. With no session at all it is
+  `not_logged_in`, as for one profile.
+- A sign-out that could not delete a file leaves the disk saying "logged in": the agent answers
+  `internal`, holds no key, and the command can be run again (S8).
+
+Errors: `not_logged_in`, `state_unsafe`, `state_unreadable`, `invalid_request`, `internal`. Class:
+local. It needs no key.
+
+### 6.9 `unlock`
+
+Carries the master password and the account stamp. The agent reads the email, the KDF and the
+protected user key of the profile's session itself, runs the KDF, unwraps the user key and holds
+it (`bitwarden-contracts.md` sections 10.1 and 10.4). It uses no network and writes nothing to
+disk.
+
+```json
+{"id": 9, "type": "unlock", "password": "ZXhhbXBsZS1wYXNzd29yZA==", "stamp": "ZXhhbXBsZS1zdGFtcA"}
+{"id": 9, "ok": {}}
+```
+
+- `password`: base64 (6.2). `stamp`: the stamp the CLI was given by the answer that made it
+  prompt: the `stamp` of a `locked` error ([section 7](#7-error-codes)), or of `status`.
+- **The stamp is checked before the password is tried** (S3 of #193, P10 of #192 as corrected). A
+  stamp that is missing, not a string, or not the profile's current one is `not_logged_in` with
+  detail `account_changed`; no KDF runs and nothing is handed over. So is a session that is gone.
+  It is checked again when the key is installed: a sign-out that landed during the KDF wins.
+- `unlock` while unlocked replaces the held key only after the new one verified. A failed
+  `unlock` changes nothing: the agent keeps the old key and the old deadline.
+- Every check that needs no key (the KDF kind and bounds, the protected key syntax and type) runs
+  before the derivation.
+- The agent runs one KDF at a time for all profiles; a second `unlock` or `sign-in` waits its
+  turn.
+
+| Case | Code |
+| :-- | :-- |
+| No session, or a stale or missing stamp | `not_logged_in` (detail `account_changed` for the stamp) |
+| MAC mismatch on the protected key | `wrong_password` |
+| A stored KDF of an unknown kind or outside the bounds of `bitwarden-contracts.md` section 12, or a protected key of a type other than 2 | `unsupported` |
+| Missing field, wrong JSON type, bad base64 | `invalid_request` |
+| The KDF failed at run time, the worker panicked, or the unwrapped key is not 64 bytes | `internal` |
+
+Errors: those, `state_unsafe`, `state_unreadable`, `too_large`. It never answers `state_busy`.
+Class: KDF. A successful `unlock` starts the idle timer, also a re-unlock.
+
+### 6.10 `lock`
+
+Drops the user key of the profile; the agent keeps running and the profile stays signed in, with
+its background work (`TM-MEM-3`). It succeeds when already locked, with no session and for a
+profile that does not exist.
+
+```json
+{"id": 10, "type": "lock"}
+{"id": 10, "ok": {}}
+{"id": 11, "type": "lock", "all": true}
+{"id": 11, "ok": {}}
+```
+
+- `"all": true` (M9) drops every key in the agent in one step; `profile` with `all` is
+  `invalid_request`.
+- **It never waits** (`TM-MEM-14`): it takes no queue and nothing that a network or a disk
+  operation holds, never reads the state, and so works with an unsafe or unreadable state. A use
+  case in flight gets `locked` at its next use of the key
+  ([section 8.3](#83-concurrency-inside-the-agent)).
+
+Errors: `invalid_request`, `internal`. Class: quick.
+
+### 6.11 `sync`
+
+Fetches the vault of the profile and replaces its cache: the one code path of the periodic sync,
+of a notification and of `tyr vault sync` (D6 of #44). It needs a session, not the key.
+
+```json
+{"id": 12, "type": "sync"}
+{"id": 12, "ok": {"items": 3, "folders": 1, "synced_at": "2026-01-15T10:30:00Z", "skipped": 0, "unreadable": 0}}
+```
+
+- `items` and `folders` count what the read view and the folder list hold after the sync;
+  `skipped` counts the entries that could not be held (`bitwarden-contracts.md` section 9.1) and
+  `unreadable` the ciphers kept in a format `tyr` cannot read (`local-state.md` section 3). The
+  CLI turns the two into the warnings of `cli-surface.md` section 3.6.
+- **A `sync` that arrives while a sync of the profile runs joins it** (P4 of #192): it waits for
+  that run and answers its result, whatever started the run. Several joiners share one run. A
+  `sync` that arrives while a write runs is queued behind it
+  ([section 8.3](#83-concurrency-inside-the-agent)).
+- Every run refreshes the access token when it has none that is valid; a `401` on `/sync`
+  refreshes once and retries once, and a second `401` is `sync_failed`. A rejected refresh token,
+  and a `profile.key` that is not the session's protected key, are `session_expired`: the session
+  file and the cache are kept and the background work of the profile stops (D8).
+- A failed sync leaves the previous cache untouched.
+
+Errors: `not_logged_in` (also a sync interrupted by a sign-out), `session_expired`,
+`server_unreachable` (details as 6.7), `rate_limited`, `sync_failed`, `state_busy`,
+`state_unsafe`, `state_unreadable`, `invalid_request`, `internal`. Class: network. It does not
 restart the idle timer.
 
-Errors: `invalid_request`.
+### 6.12 `item-list`
 
-### 6.3 `unlock`
-
-Carries the master password, the KDF, the account email, and the protected user key. The agent
-runs the KDF, unwraps the user key, and holds it in memory (`bitwarden-contracts.md` sections
-10.1 and 10.4).
-
-- `password`: standard padded base64 of the master password's UTF-8 bytes. It is never a plain
-  JSON string: base64 needs no JSON escape, so no copy of the password escapes the buffers that
-  both ends wipe (`TM-MEM-12`, `TM-SOCK-7`).
-- `kdf`: `{"kind": "pbkdf2", "params": {"iterations": N}}` or
-  `{"kind": "argon2id", "params": {"iterations": N, "memory_mib": N, "parallelism": N}}`. Each
-  number is a JSON integer that fits an unsigned 32-bit integer.
-- `email`: the account email as a plain JSON string. It replaces the salt: the agent trims and
-  lowercases it and builds the salt itself (`bitwarden-contracts.md` section 10.1).
-- `protected_key`: the protected user key, a cipherstring as a plain JSON string.
+Lists the personal login items of the read view (`local-state.md` section 3). Chunked.
 
 ```json
-{"id": 3, "type": "unlock", "password": "ZXhhbXBsZS1wYXNzd29yZA==",
- "kdf": {"kind": "pbkdf2", "params": {"iterations": 600000}},
- "email": "user@example.com",
- "protected_key": "2.example-iv|example-ciphertext|example-mac"}
-{"id": 3, "ok": {}}
+{"id": 13, "type": "item-list", "trash": false, "folder": null, "name": null, "uri": "https://example.test/login", "default_match": 0}
+{"id": 13, "ok": {"final": true, "items": [
+  {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a01", "name": "ZXhhbXBsZQ==", "username": "YWxpY2U=", "folder": null}],
+  "skipped": {"items": 0, "folders": 0, "uris": 0}}}
 ```
-
-(Request lines are shown wrapped here; on the wire each is one line. The protected key above is a
-placeholder, not a valid cipherstring.)
-
-`unlock` while unlocked replaces the held key only after the new one verified. A failed `unlock`
-changes nothing: the agent keeps the old key and the old deadline. A successful one starts the
-idle timer.
-
-Every check that needs no key (the KDF kind and bounds, the protected key syntax and type) runs
-before any derivation.
-
-| Case                                                                                  | Code              |
-| ------------------------------------------------------------------------------------- | ----------------- |
-| MAC mismatch on the protected key                                                     | `wrong_password`  |
-| Unknown `kdf.kind`                                                                    | `unsupported`     |
-| A KDF parameter outside the floor or ceiling of `bitwarden-contracts.md` section 12   | `unsupported`; the message names the parameter and the bound |
-| Protected key of a type other than 2 (unsupported or unknown)                         | `unsupported`     |
-| Missing field, wrong JSON type, number not a `u32`, bad base64, malformed protected key, or a protected key whose MAC verifies but is not a 64-byte key | `invalid_request` |
-| The KDF failed at run time, or the worker panicked                                    | `internal`        |
-
-Errors: `wrong_password`, `invalid_request`, `unsupported`, `too_large`, `internal`.
-
-### 6.4 `lock`
-
-Carries nothing. The agent drops the keys and stays running in the locked state. It succeeds also
-when already locked.
-
-```json
-{"id": 4, "type": "lock"}
-{"id": 4, "ok": {}}
-```
-
-Errors: `invalid_request`, `internal`.
-
-### 6.5 `password-hash`
-
-Carries `password`, `kdf` and `email`, defined as in 6.3, with the same KDF errors. Returns the
-master password hash used for login (`bitwarden-contracts.md` section 10.3). It is stateless and
-works while locked; it does not unlock and does not restart the idle timer. On login the KDF
-therefore runs twice: once for the hash, once for `unlock`.
-
-```json
-{"id": 5, "type": "password-hash", "password": "ZXhhbXBsZS1wYXNzd29yZA==",
- "kdf": {"kind": "argon2id", "params": {"iterations": 3, "memory_mib": 64, "parallelism": 4}},
- "email": "user@example.com"}
-{"id": 5, "ok": {"hash": "ZXhhbXBsZS1oYXNo"}}
-```
-
-Errors: `invalid_request`, `unsupported`, `too_large`, `internal`.
-
-### 6.6 `decrypt`
-
-Carries a batch of groups. Each group has a list of cipherstrings and an optional wrapped item key.
-`item_key` and every entry of `items` are cipherstrings as plain JSON strings. When `item_key` is
-present and not `null`, the agent unwraps it with the user key and decrypts the group's
-cipherstrings with it; absent or `null` means the user key. `groups: []` and `items: []` are valid.
-
-Returns one result per cipherstring, in request order: `value` (base64 of the plaintext bytes; the
-agent does not check UTF-8) or `error` (an object with `code` and `message`). A per-item failure
-does not fail the batch.
-
-```json
-{"id": 6, "type": "decrypt", "groups": [
-  {"item_key": null, "items": ["2.example-iv|example-ciphertext|example-mac", "not-a-cipherstring"]}]}
-{"id": 6, "ok": {"groups": [
-  {"results": [{"value": "ZXhhbXBsZQ=="},
-               {"error": {"code": "invalid_request", "message": "malformed cipherstring"}}]}]}}
-```
-
-Per-item errors carry fixed messages:
-
-| Failure                          | Code              | Message                         |
-| -------------------------------- | ----------------- | ------------------------------- |
-| Malformed cipherstring           | `invalid_request` | `malformed cipherstring`        |
-| Unsupported type (0, 3 to 7)     | `unsupported`     | `unsupported cipherstring type` |
-| Unknown type                     | `unsupported`     | `unknown cipherstring type`     |
-| MAC mismatch                     | `invalid_request` | `MAC mismatch`                  |
-| Invalid padding                  | `invalid_request` | `invalid padding`               |
-| Unwrapped item key not 64 bytes  | `invalid_request` | `invalid key length`            |
-
-When a group's `item_key` fails, every result of that group carries that error, with the message
-prefixed `item key: `; other groups are unaffected.
-
-The idle timer restarts only when at least one cipherstring of the request was decrypted and the
-answer was sent as `ok`. An empty batch, or one whose items all failed, does not restart it. While
-locked, the whole request fails with `locked`.
-
-The 1 MiB limit binds the answer too. If the encoded answer would exceed it, the agent answers
-that request with a request-level `too_large` (the `id` echoed, no partial results), closes the
-connection, and does not restart the timer. Valid cipherstrings cannot trigger this, because a
-decrypted value is never longer than its cipherstring.
-
-Errors (request level): `locked`, `invalid_request`, `too_large`, `internal`. Per-item errors:
-`invalid_request`, `unsupported`.
-
-### 6.7 `totp`
-
-Carries the item's TOTP cipherstring and returns its current one-time code. The agent decrypts the
-secret as `decrypt` does (`item_key` present and not `null`: unwrap it with the user key and use it;
-absent or `null`: the user key), parses it as `bitwarden-contracts.md` section 18 says, and
-computes the code from its own wall clock. The seed never leaves the agent. The request carries no
-time, so a peer can only ever get the current code.
-
-```json
-{"id": 7, "type": "totp", "item_key": null, "secret": "2.example-iv|example-ciphertext|example-mac"}
-{"id": 7, "ok": {"code": "123456", "period": 30, "remaining_secs": 17}}
-```
-
-- `secret` is the item's TOTP cipherstring, a plain JSON string. A blob cipher (capability `blob`,
-  6.10) has no such string: the request then has `blob` (the object of 6.10) instead. Exactly one
-  of the two is present; both, neither, or a non-string `secret` is `invalid_request`. A blob that
-  stores no secret is `invalid_request` with the fixed message `the item has no TOTP secret`; a
-  blob that cannot be opened is the errors of 6.10. An agent without the capability ignores `blob`
-  and so answers a missing `secret`, so the client reads the capability first.
-- `code` is a string (leading zeros kept; five Steam characters for `steam://`). `period` is in
-  seconds. `remaining_secs` is `period - (unix_seconds mod period)`, from `period` down to 1.
-- Errors: `locked`; `invalid_request` with the fixed messages of the per-item table of 6.6
-  (malformed cipherstring, MAC mismatch, invalid padding, invalid key length, and the `item key:`
-  prefix) when the secret or its key cannot be decrypted; `unsupported` with `unsupported
-  cipherstring type` or `unknown cipherstring type` as in 6.6, and with the fixed message
-  `unsupported TOTP secret` when the decrypted secret is not one of the forms of
-  `bitwarden-contracts.md` section 18; `too_large`; `internal` (also a wall clock before the UNIX
-  epoch).
-- The idle timer restarts only when a code was computed and the answer was sent as `ok`.
-- Capability `totp`, no version bump (section 5): the protocol stays `1`, `hello` announces
-  `"capabilities": ["totp"]`.
-- The `code` of the answer is SECRET (`threat-model.md` section 7): never logged.
-- The timeout is the ordinary 2 seconds.
-
-### 6.8 `match-uri`
-
-Carries a target URL and, per item, the item's wrapped key and its encrypted URIs with their match
-rules (`bitwarden-contracts.md` section 19). Returns, per item, whether one of its URIs matches the
-target. The agent decrypts each URI as `decrypt` does (`item_key` present and not `null`: unwrap
-it with the user key and use it; absent or `null`: the user key) and applies the rule. No URI
-leaves the agent.
-
-```json
-{"id": 8, "type": "match-uri", "target": "https://example.com/login", "default_match": 0,
- "groups": [{"item_key": null, "uris": [{"uri": "2.example-iv|example-ciphertext|example-mac", "match": null},
-                                         {"uri": "2.example-iv|example-ciphertext|example-mac", "match": 3}]}]}
-{"id": 8, "ok": {"groups": [{"matched": true, "unchecked": 0}]}}
-```
-
-- `target` is a plain JSON string: PRIVATE, never logged. A missing or non-string `target` is
-  `invalid_request`.
-- `default_match` is an integer from 0 to 3 or 5 (the numbers of `bitwarden-contracts.md` section
-  19.1, never 4); any other value, and a missing or non-integer one, is `invalid_request`.
-- `groups` is an array, possibly empty, one entry per item. `item_key` is a cipherstring or `null`
-  (or absent); `uris` is an array, possibly empty, of objects with a string `uri` and a `match` that
-  is `null` (or absent) or an integer. A blob cipher (capability `blob`, 6.10) has no URI
-  cipherstrings: its group has `blob` (the object of 6.10) instead of `uris`; exactly one of the
-  two is present. The agent opens the blob and applies the rule to its URIs; a blob that cannot be
-  opened is `matched: false` with `unchecked: 1`, and the idle timer restarts for an opened blob.
-  Any other type is `invalid_request`. An integer `match`
-  outside 0 to 5 is valid; its URI never matches.
-- The answer has one entry per group, in request order. `matched` is true when at least one URI of
-  the group matches. `unchecked` counts the URIs of the group that could not be decrypted or are
-  not UTF-8 (all of them, when the item key fails); such a URI does not match, and the others of
-  the group are still checked. Nothing else is returned: no plaintext, no index of the URI.
-- Errors: `locked`; `invalid_request`; `too_large` (the request line, or the answer, is over 1
-  MiB, as in 6.6; the client splits the groups over several requests); `internal`. There is no
-  per-URI error: a damaged URI is counted in `unchecked`.
-- The idle timer restarts only when at least one URI was decrypted and the answer was sent as `ok`.
-- Capability `uri-match`, no version bump (section 5): the protocol stays `1`, `hello` announces
-  `"capabilities": ["totp", "uri-match"]`. An agent built before it answers `match-uri` with
-  `unsupported`.
-- The timeout is the ordinary 2 seconds.
-
-### 6.9 `encrypt`
-
-Carries a batch of groups of plaintext values and returns type 2 cipherstrings: the write
-counterpart of `decrypt`. It lets the CLI create and change items without ever holding a key
-(`bitwarden-contracts.md` section 6 for the cipherstring, `crate-layout.md` section 4 for the
-split).
-
-```json
-{"id": 9, "type": "encrypt", "groups": [
-  {"item_key": null, "new_item_key": true,
-   "items": [{"value": "ZXhhbXBsZQ=="}, {"value": "ZXhhbXBsZS1zZWVk", "kind": "totp"}]},
-  {"item_key": "2.example-iv|example-key|example-mac",
-   "items": [{"value": "ZXhhbXBsZS1uZXc=", "same_as": "2.example-iv|example-old|example-mac"}]}]}
-{"id": 9, "ok": {"groups": [
-  {"item_key": "2.example-iv|example-ciphertext|example-mac",
-   "results": [{"cipher": "2.example-iv|example-ciphertext|example-mac"},
-               {"error": {"code": "unsupported", "message": "unsupported TOTP secret"}}]},
-  {"results": [{"cipher": "2.example-iv|example-ciphertext|example-mac", "same": false}]}]}}
-```
-
-(Request lines are shown wrapped; on the wire each is one line. The cipherstrings are placeholders.)
 
 **Request.**
 
-- `groups` is an array; `groups: []` and `items: []` are valid.
-- `item_key` is absent, `null` or a type 2 cipherstring (a plain JSON string): absent or `null`
-  means the user key; otherwise the agent unwraps it with the user key and encrypts the group under
-  it.
-- `new_item_key` is optional (absent means `false`). With `true` the agent makes a fresh 64-byte
-  item key, encrypts the group under it and returns it wrapped under the user key. `new_item_key:
-  true` together with a non-null `item_key` is `invalid_request`.
-- Every entry of `items` is an object with `value`, standard padded base64 of the plaintext bytes
-  (never a plain JSON string, as for `password` in 6.3: `TM-MEM-12`; an empty value is valid), and
-  an optional `kind`: absent, or `"totp"`. Any other `kind` is `invalid_request`. A missing field or
-  a wrong JSON type is `invalid_request`.
-- An entry may also carry `same_as`, a type 2 cipherstring (the **comparison**, below), under the
-  capability `encrypt-compare`.
+- `trash`: a boolean (absent is `false`): the trashed items instead of the untrashed ones.
+- `folder`, `name`, `uri`: plain strings or `null` (absent is `null`): the filters of
+  `cli-surface.md` section 3.8, applied by the agent. An empty string is a filter that matches
+  nothing.
+- `default_match`: an integer from 0 to 3 or 5 (the numbers of `bitwarden-contracts.md` section
+  19.1, never 4): the rule of a URI that has none of its own. It is the CLI's
+  `cli.default_uri_match` (P12 of #192): the agent never reads the `cli` table. Required when
+  `uri` is given, ignored otherwise; any other value is `invalid_request`.
 
-**Answer.**
+**Answer.** `items` in the order of `cli-surface.md` section 3.8, each with `id` (a plain string),
+`name` (base64), `username` and `folder` (base64 or `null`). On the final line, `skipped`: the
+number of `items` and `folders` that could not be decrypted and were left out, counted over the
+whole cache before the filters, and of `uris` that could not be decrypted and were not checked
+(only with `uri`).
 
-- One entry per group, in request order. A group's `item_key` appears only when the agent made one
-  (`new_item_key`), as the wrapped key (a type 2 cipherstring). `results` has one entry per item, in
-  request order: `{"cipher": "<type 2 cipherstring>"}` or `{"error": {"code": .., "message": ..}}`.
-  Every cipherstring is type 2.
-- A `totp` entry is parsed as `bitwarden-contracts.md` section 18 says before it is encrypted. A
-  failure answers that entry alone with the code `unsupported` and the fixed message `unsupported
-  TOTP secret` (as `totp` does, 6.7) and no cipherstring; the other entries of the group and its
-  wrapped key are answered as usual. The CLI sends nothing to the server when any entry failed.
-- A group whose supplied `item_key` cannot be unwrapped fails every result of that group with the
-  codes and fixed messages of the per-item table of 6.6, prefixed `item key: `; other groups are
-  unaffected.
-- While locked, the whole request fails with `locked`.
-- A failure of the random source is `internal` (the request level).
+- Only names, usernames and folder names are decrypted, and URIs when `uri` is given; nothing else
+  of an item is.
+- When the cache holds at least one entry to decrypt and none could be, the request fails with
+  `internal`, detail `undecryptable`.
 
-**The comparison** (`same_as`, `same`; `v0.3.0`, #132, implemented by #138). `item edit` that sets a
-password over a stored one needs to know whether they are equal without the CLI ever holding the
-old one (password history, `cli-surface.md` section 3.19).
+Errors: `locked`, `not_logged_in`, `not_synced`, `state_unsafe`, `state_unreadable`,
+`invalid_request`, `too_large`, `internal`. Class: local. It restarts the idle timer when it is
+answered `ok` on the final line ([section 8.4](#84-the-idle-timer)).
 
-- An entry of a group may carry `"same_as": "<type 2 cipherstring>"`. The agent decrypts it under
-  the group's key (the item key of the group, else the user key), compares the plaintext with the
-  entry's own value in constant time, and adds `"same": true` or `"same": false` to that entry's
-  result, beside `cipher`. The decrypted old value is zeroized at once, and `same_as` is never
-  logged (`TM-LEAK-1`).
-- A `same_as` that cannot be decrypted (a wrong MAC, bad padding, a wrong key) is `same: false`,
-  not an error: the old value is then treated as different. One that is not a type 2 cipherstring
-  (any other string, another type, not a string) is a request-level `invalid_request`.
-  `same_as` together with `new_item_key: true` is `invalid_request`: a fresh key cannot have
-  encrypted the old value.
-- An entry without `same_as` has no `same` field. `same_as` on a `totp` entry is allowed and
-  compares the secret as typed with the stored one; `item edit` does not use it for a TOTP secret.
-- The comparison is the capability `encrypt-compare` (below). An agent without it ignores `same_as`
-  (unknown fields are ignored, section 4) and would answer no `same`; the CLI therefore reads the
-  capability first.
+### 6.13 The item selector
 
-**Limits and timer.**
-
-- The idle timer restarts only when at least one value was encrypted and the answer was sent as
-  `ok`.
-- The 1 MiB limit binds the request line and the answer. An answer over the limit is a request-level
-  `too_large` (the `id` echoed, no partial results); the connection is closed and the timer is not
-  restarted. Unlike `decrypt`, valid input can cause it, because a cipherstring is longer than its
-  plaintext, so the CLI sizes its batches. A group that needs several requests asks for the new key
-  in the first and passes it as `item_key` in the next ones.
-- The timeout is the ordinary 2 seconds.
-
-**Zeroization.** The agent zeroizes every plaintext it decoded and every key it made, after use; the
-CLI zeroizes its own buffers of the values after sending (`TM-MEM-12`). Nothing of a request is
-logged (`TM-LEAK-1`): a value is SECRET.
-
-**Capability** `encrypt`, no version bump (section 5): the protocol stays `1`, `hello` announces
-`"capabilities": ["totp", "uri-match", "encrypt"]`. An agent built before it answers `encrypt` with
-`unsupported`; the CLI treats that as exit 12 with the usual message of `cli-surface.md` section 8
-("the agent speaks another protocol version. Stop it and start it again").
-
-**Capability** `encrypt-compare`, no version bump: the protocol stays `1`, `hello` announces
-`"capabilities": ["totp", "uri-match", "encrypt", "encrypt-compare"]`. An agent built with `encrypt`
-but not this one is exit 12 on an `item edit` that sets a password over a stored one, and nowhere
-else: a create, a rename and every edit that sets no password need `encrypt` only. An agent that
-announces `encrypt-compare` also announces `encrypt`.
-
-Errors (request level): `locked`, `invalid_request`, `unsupported`, `too_large`, `internal`.
-Per-item errors: `invalid_request`, `unsupported` (a TOTP secret, an item key).
-
-### 6.10 `open-blob`
-
-Opens blob ciphers (`bitwarden-contracts.md` section 22): the CLI never holds a key, so the agent
-unwraps, decrypts and parses, and returns only what was asked. Capability `blob`, no version bump
-(section 5); an agent built before it answers `open-blob` with `unsupported` and announces no
-`blob`, so the client reads the list first (and says the agent speaks another version, exit 12).
+`item-get`, `item-totp`, `item-edit` and `item-delete` name one item with the same object,
+`selector`. The agent applies `cli-surface.md` section 6 to it; the CLI sends what was typed.
 
 ```json
-{"id": 10, "type": "open-blob", "items": [
-  {"item_key": "2.example-iv|example-key|example-mac",
-   "blob": {"wrapped_cek": "2.example-iv|example-ciphertext|example-mac", "envelope": "ZXhhbXBsZQ=="},
-   "password": true, "uris": true, "notes": true}]}
-{"id": 10, "ok": {"items": [
-  {"name": "ZXhhbXBsZQ==", "username": "dXNlcg==", "has_password": true, "has_totp": true,
-   "password": "cHc=", "uris": [{"uri": "aHR0cHM6Ly9leGFtcGxlLmNvbQ==", "match": null}],
-   "notes": "bm90ZQ=="}]}}
+{"item": "example-shared", "username": "bob", "folder": null, "uri": null, "default_match": 0}
 ```
 
-(Lines are shown wrapped; on the wire each is one line.)
+- `item`: a plain string: an ID, a URL or a name, as typed. Required unless `id` is given.
+- `username`, `folder`, `uri`: the narrowing flags, plain strings or `null`.
+- `default_match`: as in 6.12. Required: `item` may be a URL.
+- `id`: a plain string, instead of `item` and the three flags: exactly the item with that ID, with
+  no narrowing and no fallback to a name. The CLI sends it for an item the person chose in the
+  picker. `id` together with `item`, `username`, `folder` or `uri` is `invalid_request`.
 
-**Request.**
+Outcomes: one match; `no_match`; `ambiguous_match` with `candidates`, the IDs in the order of
+`item list` (at least two); `internal` with detail `item_undecryptable` for an ID whose item is in
+the cache but cannot be decrypted, and `undecryptable` when nothing could be. Every selecting
+answer carries `skipped` as 6.12 does (on an error too, as a field of the error object), so that
+the CLI writes the warnings whatever the outcome.
 
-- `items` is an array, possibly empty, one entry per blob cipher.
-- `item_key` is `null` (or absent, the user key) or a type 2 cipherstring, as in 6.6.
-- `blob` is an object with the strings `wrapped_cek` and `envelope`, the two of the cipher's
-  `data` (the CLI parses that JSON; the agent parses none of it).
-- `password`, `uris` and `notes` are optional booleans (absent is `false`): which optional parts
-  are wanted. Any other type, `null` included, is `invalid_request`.
+**Candidates for the picker** (P11 of #192; `cli-surface.md` section 6.1). `item-get` and
+`item-totp` take two more fields beside `selector`:
 
-**Answer.** One entry per item, in order: either `error` (an object as in 6.6) or an object with
-`name` (base64), `username` (base64, absent when the blob has none), `has_password` and `has_totp`
-(booleans), and only the parts asked for: `password` and `notes` (base64, absent when the blob has
-none) and `uris` (an array, possibly empty, of `uri` in base64 and `match`, a number or `null`).
-**The TOTP secret is never returned**, by any request.
+- `candidates`: a boolean (absent is `false`). The CLI sets it only when its picker can open.
+- `fuzzy`: a boolean (absent is `false`): the CLI's `cli.fuzzy_match`. Ignored without
+  `candidates`.
 
-**Errors.** A blob that cannot be opened fails alone, with these fixed messages:
+With `candidates: true`, when the selection ends in two or more matches, or in no match and at
+least one fuzzy one (`fuzzy: true`), the agent answers, chunked, in place of the error:
 
-| Failure | Code | Message |
+```json
+{"id": 14, "ok": {"final": true, "outcome": "candidates", "exact": 2, "candidates": [
+  {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a02", "name": "ZXhhbXBsZQ==", "username": "Ym9i", "folder": null},
+  {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a03", "name": "ZXhhbXBsZQ==", "username": "Y2Fyb2w=", "folder": null}],
+  "skipped": {"items": 0, "folders": 0, "uris": 0}}}
+```
+
+`candidates` are in the order the menu shows: the exact matches in the order of `item list`, then
+the fuzzy ones in the order of section 6.1. `exact` is the number of exact ones (0 when all are
+fuzzy). Matching and ordering are the agent's; the CLI draws the menu and sends the chosen ID in a
+second request with `selector: {"id": ...}`. The agent keeps nothing between the two; if the item
+is gone meanwhile the second request is `no_match`, and if the vault locked it is `locked`. A
+single exact match is answered directly, with no candidates. The write requests never answer
+candidates and never match fuzzily.
+
+### 6.14 `item-get`
+
+Returns one item, with only the parts its view prints.
+
+```json
+{"id": 15, "type": "item-get", "selector": {"item": "example-unique", "default_match": 0}, "view": "field", "field": "password"}
+{"id": 15, "ok": {"outcome": "item", "value": "ZXhhbXBsZS12YWx1ZQ==", "skipped": {"items": 0, "folders": 0, "uris": 0}}}
+```
+
+- `selector`, and optionally `candidates` and `fuzzy` (6.13).
+- `view`: `human`, `json` or `field`. `field` (required with the view `field`, refused otherwise):
+  `id`, `name`, `username`, `password`, `uri`, `notes` or `folder`.
+- **Answer**, `outcome` `item`:
+  - view `human`: `item` with `id`, `name`, `username`, `has_password`, `uris` (an array of base64
+    strings in the stored order), `folder`, `has_totp`, `notes`. The password is not decrypted.
+  - view `json`: the same and `password` (base64 or `null`), without `has_password`.
+  - view `field`: `value` (base64) alone: that field, `uri` being the first URI. A field the item
+    does not have is `field_absent`, decided before anything of it is decrypted.
+  - Absent values are `null`; `id` is a plain string and the two flags are booleans.
+- A field that cannot be decrypted is `internal`, detail `item_undecryptable`: no partial item.
+- The TOTP secret is never decrypted for this request.
+
+Errors: `locked`, `not_logged_in`, `not_synced`, `no_match`, `ambiguous_match`, `field_absent`,
+`state_unsafe`, `state_unreadable`, `invalid_request`, `too_large`, `internal`. Class: local. It
+restarts the idle timer when answered `ok`.
+
+### 6.15 `item-totp`
+
+Returns the current TOTP code of one item. The agent decrypts the secret, parses it
+(`bitwarden-contracts.md` section 18) and computes the code from its own wall clock. The request
+carries no time, so a peer can only get the current code, and the secret never leaves the agent.
+
+```json
+{"id": 16, "type": "item-totp", "selector": {"item": "example-unique", "default_match": 0}}
+{"id": 16, "ok": {"outcome": "code", "code": "MTIzNDU2", "period": 30, "remaining_secs": 17,
+  "skipped": {"items": 0, "folders": 0, "uris": 0}}}
+```
+
+- `selector`, and optionally `candidates` and `fuzzy` (6.13).
+- `code` is base64 of the code's characters (leading zeros kept; five Steam characters for
+  `steam://`). `period` is in seconds; `remaining_secs` is `period - (unix_seconds mod period)`,
+  from `period` down to 1.
+- An item with no TOTP secret is `field_absent`. A secret in a form `tyr` does not support, or of
+  an unsupported cipherstring type, is `totp_unsupported`. One that cannot be decrypted is
+  `internal`, detail `item_undecryptable`; so is a wall clock before the UNIX epoch (no detail).
+
+Errors: `locked`, `not_logged_in`, `not_synced`, `no_match`, `ambiguous_match`, `field_absent`,
+`totp_unsupported`, `state_unsafe`, `state_unreadable`, `invalid_request`, `too_large`,
+`internal`. Class: local. It restarts the idle timer when a code was computed.
+
+### 6.16 `folder-list`
+
+Lists the folders. Chunked.
+
+```json
+{"id": 17, "type": "folder-list"}
+{"id": 17, "ok": {"final": true, "folders": [{"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3b01", "name": "ZXhhbXBsZQ=="}], "skipped": 0}}
+```
+
+`folders` in the order of `cli-surface.md` section 3.11, `name` in base64. `skipped` is the number
+of folders whose name could not be decrypted. When there is at least one folder and none could be
+decrypted it is `internal`, detail `undecryptable`.
+
+Errors: `locked`, `not_logged_in`, `not_synced`, `state_unsafe`, `state_unreadable`,
+`invalid_request`, `too_large`, `internal`. Class: local. It restarts the idle timer when answered
+`ok`.
+
+### 6.17 The write requests, in common
+
+D3 of #44. Seven requests change the vault on the server. The CLI sends the fields and the secrets;
+the agent selects, applies the refusals, encrypts, sends the request and updates the cache
+(`cli-surface.md` sections 3.18 to 3.26, `local-state.md` section 7, `bitwarden-contracts.md`
+section 21). The generator stays in the CLI: `--generate` arrives as an ordinary `password`.
+
+**Check, prompt, write** (P3 of #192 as corrected with S3 of #193). Every write is two requests of
+the same `type`:
+
+1. **The check**: the request with `"check": true`, the selector and the non-secret fields, and no
+   secret and no stamp. The agent runs every step that needs no secret (the state, the session,
+   the cache, the key when the write needs it, the selection, the refusals, the validation of the
+   fields) and answers `{"stamp": "<account stamp>", "id": "<uuid>"}` (`id` only for a write
+   that selects) or the error. It sends nothing to the server, changes nothing, takes no queue and
+   never answers `state_busy`.
+2. The CLI asks the secrets, if any.
+3. **The write**: the request without `check`, with the same fields, the secrets and `stamp`. The
+   agent keeps nothing from the check: it checks the stamp, then resolves the selector and the
+   refusals again against the cache as it now is.
+
+- A write request whose `stamp` is missing, not a string or stale is `not_logged_in`, detail
+  `account_changed`, with nothing sent (S3). A write therefore always follows a check, also one
+  that asks no secret: the check is what gives the stamp.
+- A secret in a check request is `invalid_request`.
+- **Order of a write in the agent**: the state; the session and the stamp; the cache
+  (`not_synced`); the key, for a write that needs it (`locked`); its place in the queue of the
+  profile (`state_busy` after 45 seconds, [section 8.3](#83-concurrency-inside-the-agent)); the
+  stamp, the selector and the refusals again; the encryption; the request to the server; the
+  cache update. The key is asked for at each use (`TM-MEM-14`): a lock before the encryption is
+  `locked`, and a lock after it does not stop the write.
+- **Which writes need the key**: `item-create`, `item-edit`, `folder-create` and `folder-rename`
+  always; `item-delete`, `item-restore` and `folder-delete` only when a name has to be decrypted
+  (`cli-surface.md` section 3.18).
+
+**Answer of a write**: an object with the fields of its section and `cache`: `updated`, or `stale`
+when the server accepted the write and the cache update or the follow-up sync then failed (the
+CLI exits 0 with the warning of `cli-surface.md` section 8).
+
+**Errors of every write**: `locked`, `not_logged_in`, `not_synced`, `session_expired`,
+`server_unreachable`, `rate_limited`, `write_rejected` (with `synced`, a boolean: whether the sync
+that follows a rejection succeeded), `outcome_unknown`, `state_busy`, `state_unsafe`,
+`state_unreadable`, `usage` (a field the model refuses, detail naming the rule),
+`invalid_request`, `too_large`, `internal`; and those of its section. The classification of the
+server's answers is `cli-surface.md` section 8, by status and structure.
+
+Class: local for a check, network for a write. A write restarts the idle timer when it used the
+key and was answered `ok`; a check when it decrypted something and was answered `ok`.
+
+### 6.18 `item-create`
+
+```json
+{"id": 18, "type": "item-create", "check": true, "name": "example-site", "username": "alice",
+ "uris": [{"uri": "https://example.test", "match": null}], "folder": null}
+{"id": 18, "ok": {"stamp": "ZXhhbXBsZS1zdGFtcA"}}
+{"id": 19, "type": "item-create", "stamp": "ZXhhbXBsZS1zdGFtcA", "name": "example-site",
+ "username": "alice", "uris": [{"uri": "https://example.test", "match": null}], "folder": null,
+ "password": "ZXhhbXBsZS12YWx1ZQ==", "totp": null, "notes": null}
+{"id": 19, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05", "cache": "updated"}}
+```
+
+- `name`: a plain string, required, not empty. `username`: a plain string or `null`. `uris`: an
+  array, possibly empty, of `{"uri": <string>, "match": <0 to 3, 5, or null>}`. `folder`: a folder
+  selector (an ID or a name) or `null`.
+- `password`, `totp`, `notes`: base64 or `null` (6.2). An empty value is `usage`. The agent parses
+  the TOTP secret before it encrypts it and answers `totp_unsupported` for one it refuses, with
+  nothing sent; the CLI has trimmed it and never parses it.
+- The agent makes the item key, encrypts every field under it and builds the body of
+  `cli-surface.md` section 3.20.
+- Answer: `id`, a plain string, or `null` when the server accepted the create with an answer `tyr`
+  could not read.
+
+Own errors: `no_match` and `ambiguous_match` (the folder; `candidates` are folder IDs),
+`totp_unsupported`.
+
+### 6.19 `item-edit`
+
+```json
+{"id": 20, "type": "item-edit", "stamp": "ZXhhbXBsZS1zdGFtcA",
+ "selector": {"item": "example-site", "default_match": 0},
+ "set": {"username": "bob", "add_uris": [], "password": "ZXhhbXBsZS12YWx1ZQ=="},
+ "clear": ["notes"]}
+{"id": 20, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05", "changed": true, "cache": "updated"}}
+```
+
+- `selector` (6.13, without `id`, `candidates` or `fuzzy`).
+- `set`: an object with any of `name`, `username`, `folder` (plain strings), `add_uris` (as `uris`
+  in 6.18) and, in the write request only, `password`, `totp`, `notes` (base64). An absent key
+  leaves the field alone.
+- `clear`: an array of `username`, `password`, `totp`, `notes`, `folder`, `uris`. A field in both
+  `set` and `clear` is `usage`, except `uris` with `add_uris`, which replaces the list. No edit at
+  all is `usage`.
+- In the check request the CLI names the secrets it is going to send in `secrets`, an array of
+  `password`, `totp`, `notes`, so that "no edit at all" and the refusals are decided before a
+  prompt.
+- **The password comparison** runs in the agent (`cli-surface.md` section 3.19): it decrypts the
+  stored password, compares in constant time, zeroizes it, and either leaves the password, its
+  history and its revision date untouched (equal) or moves the old cipherstring into the history
+  (different, or cleared). The dates are the agent's clock. Nothing of the old password crosses
+  the socket.
+- Answer: `id` and `changed`; `changed` is `false` when the only edit was a password equal to the
+  stored one, and nothing was sent.
+
+Own errors: `no_match`, `ambiguous_match` (the item, or the folder of `set.folder`),
+`totp_unsupported`, `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`,
+`item_trashed`, `unsupported_encryption`.
+
+### 6.20 `item-delete`
+
+```json
+{"id": 21, "type": "item-delete", "stamp": "ZXhhbXBsZS1zdGFtcA", "permanent": false,
+ "selector": {"item": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05", "default_match": 0}}
+{"id": 21, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05", "permanent": false, "cache": "updated"}}
+```
+
+`selector` as in 6.19; `permanent`: a boolean (absent is `false`). With `permanent` a URL as
+`item` and a non-null `uri` are `usage`. Answer: `id` and `permanent`.
+
+Own errors: `no_match`, `ambiguous_match`, `organization_item`, `not_a_login`, `item_trashed`.
+
+### 6.21 `item-restore`
+
+```json
+{"id": 22, "type": "item-restore", "stamp": "ZXhhbXBsZS1zdGFtcA", "id_of_item": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05"}
+{"id": 22, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05", "cache": "updated"}}
+```
+
+`id_of_item`: a plain string, a UUID (the request's own `id` is taken). It never needs the key.
+Answer: `id`.
+
+Own errors: `no_match`, `organization_item`, `not_a_login`, `item_not_trashed`.
+
+### 6.22 The folder writes
+
+```json
+{"id": 23, "type": "folder-create", "stamp": "ZXhhbXBsZS1zdGFtcA", "name": "example-folder"}
+{"id": 23, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3b02", "cache": "updated"}}
+{"id": 24, "type": "folder-rename", "stamp": "ZXhhbXBsZS1zdGFtcA", "folder": "example-folder", "new_name": "example-renamed"}
+{"id": 24, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3b02", "cache": "updated"}}
+{"id": 25, "type": "folder-delete", "stamp": "ZXhhbXBsZS1zdGFtcA", "folder": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3b02"}
+{"id": 25, "ok": {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3b02", "cache": "updated"}}
+```
+
+- `name`, `new_name`: plain strings, not empty (`usage`). `folder`: the folder selector of
+  `cli-surface.md` section 3.18, an ID or an exact name.
+- `folder-create` answers `id`, `null` for an unreadable `2xx`; the two others answer the `id` of
+  the folder.
+
+Own errors: `folder_exists` (`folder-create`, `folder-rename`); `no_match` and `ambiguous_match`
+with folder IDs as `candidates` (`folder-rename`, `folder-delete`).
+
+### 6.23 The dialogues, in one place
+
+What the agent keeps between two requests of one command is always **nothing**: no pending
+sign-in, no selection, no prompt state. What ties the steps together is the account stamp and, on
+the CLI side, its own zeroizing buffers. A CLI that disappears at any step leaves nothing behind
+in the agent.
+
+| Dialogue | Requests | Between them |
 | :-- | :-- | :-- |
-| The item key or the `wrapped_cek` cannot be decrypted | as the table of 6.6 | that message, prefixed `item key:` or `wrapped key:` and a space |
-| Not the structure of contracts 22.6 | `invalid_request` | `malformed blob` |
-| An algorithm other than AES-256-GCM, a content version other than `"1"`, another item type | `unsupported` | `unsupported blob` |
-| A header that does not fit the key, or a tag or padding that fails | `invalid_request` | `the blob could not be authenticated` |
+| Sign-in with a second factor | `sign-in` with `check`; `sign-in`; `sign-in` with the code | the CLI holds the master password while the code is typed; the agent holds nothing (6.7) |
+| `vault unlock` | `status`; `unlock`, up to 3 times | the stamp of `status`; a wrong password asks again (`cli-surface.md` section 5) |
+| A read on a locked vault | the read (`locked`, with the stamp); `unlock`, up to 3 times; the read again | the stamp of the `locked` error. A second `locked` is exit 4, with no second prompt |
+| The picker | the read with `candidates: true`; the read with `selector.id` | the menu; no lock is held, and a vault that locked meanwhile answers `locked` |
+| A write | the check (and, on `locked`, the unlock dialogue and the check again); the write | the item secrets are asked here; the stamp of the check |
 
-Request-level errors: `locked`, `invalid_request`, `too_large`, `internal`.
+A wrong master password at `unlock` costs one KDF run and changes nothing. The stamp makes a
+prompt that spanned a sign-out, or a sign-out and a sign-in to another account, end as
+`not_logged_in` with the password not tried and nothing sent (`local-state.md` section 6).
 
-**Limits and timer.** The 1 MiB limit binds the request line and the answer, as in 6.6; the client
-packs items into requests of at most half a line, so that an answer fits, and a blob too large for
-a line at all fails alone without being sent. The idle timer restarts only when at least one blob
-was opened and the answer was sent as `ok`. The timeout is the ordinary 2 seconds.
+### 6.24 The requests of protocol 1
 
-**Zeroization.** The agent zeroizes the content-encryption key and every decrypted buffer after
-use; the CLI zeroizes what it received (`TM-MEM-12`). Nothing of a request or an answer is logged
-(`TM-LEAK-1`).
+D9 of #44, `TM-SOCK-10`. The key-service requests leave the socket; a protocol 2 agent answers
+each with `unsupported` once the story that removes it has landed
+([section 9](#9-the-move-story-by-story)).
 
-### 6.11 Reserved account field
-
-No request has an account field in `v0.1.0`. An optional `account` field is reserved on every
-request so multi-account can arrive as a capability (see section 9). Agents ignore it until that
-capability exists.
+| Request of protocol 1 | What replaces it |
+| :-- | :-- |
+| `unlock` with `kdf`, `email` and `protected_key` | `unlock` with the password and the stamp (6.9): the agent reads the session itself |
+| `password-hash` | nothing on the socket: the hash is computed inside `sign-in` (6.7) and never crosses |
+| `decrypt` | the answers of `item-list`, `item-get`, `folder-list` and the selection of the writes (6.12 to 6.22): only items of the account, only what a command prints |
+| `match-uri` | the `uri` filter of `item-list` and the selector (6.12, 6.13), with `default_match` |
+| `open-blob` | nothing on the socket: the agent opens a blob cipher while it answers a read (6.12 to 6.15) |
+| `totp` | `item-totp` (6.15): by selector, not by a cipherstring the caller supplies |
+| `encrypt` | the write requests (6.18 to 6.22): the agent encrypts what it then sends to the server |
+| `encrypt-compare` (`same_as`) | the password comparison inside `item-edit` (6.19) |
+| `status`, `lock`, `hello` | kept, with the fields of 6.3, 6.4 and 6.10 |
+| the reserved `account` field | `profile` (6.1) |
 
 ## 7. Error codes
 
-Error codes are stable strings. Error messages are for humans, may change, and never contain secret
-material (the rule is owned by #6). Wording shown to the user is owned by #7.
+An error is `{"code": <string>, "message": <string>}` with, for some codes, more fields. Codes are
+stable strings. The message is for the agent's log and for a person who reads the socket; it may
+change and never contains SECRET or PRIVATE data (`TM-LEAK-1`, `TM-LEAK-2`).
 
-| Code              | Meaning                                                              |
-| ----------------- | -------------------------------------------------------------------- |
-| `locked`          | The request needs the user key and the agent is locked.              |
-| `wrong_password`  | The password did not verify against the protected user key.          |
-| `invalid_request` | Malformed, missing fields, wrong types, or sent before `hello`.      |
-| `unsupported`     | Valid request using something the agent does not implement.          |
-| `too_large`       | The request line, or the answer to it, exceeded the maximum length; the connection is closed. |
-| `internal`        | Unexpected agent failure.                                            |
+**The CLI classifies by `code` and `detail`, never by the message text**, and prints its own
+wording (`cli-surface.md` section 8). The codes of a use-case request are the `code` strings of
+the CLI's error document, so the mapping is the identity except for the rows marked below.
 
-Per-request codes are listed in section 6. Every request can return `too_large`, and every request
-can return `invalid_request`.
+| Code | Meaning | More fields |
+| :-- | :-- | :-- |
+| `invalid_request` | Malformed, missing fields, wrong types, bad base64, or sent before `hello`. A bug of the peer: the CLI reports `internal` | |
+| `unsupported` | A request the agent does not implement; a stored KDF or key type it does not support. The CLI reports `agent_version_mismatch` for the first (exit 12) and `unsupported` for the second | |
+| `too_large` | The request line, or one entry of the answer, exceeded the line limit; the connection is closed. The CLI reports `internal` | |
+| `internal` | Unexpected agent failure, or a vault or an item that cannot be decrypted | `detail`: `undecryptable`, `item_undecryptable`, or absent |
+| `locked` | The request needs the user key and the profile is locked. The CLI prompts and unlocks, or reports `vault_locked` | `stamp` |
+| `usage` | A field the model refuses, or a missing server or email | `detail` |
+| `not_logged_in` | No session; or a stale or missing stamp | `detail`: `account_changed`, or absent |
+| `ambiguous_match` | Several matches | `candidates`: the IDs, at least two; `skipped` |
+| `no_match` | No match | `detail`: `id_not_cached` when the selector had the shape of an ID that the cache does not hold (the CLI adds the hint to sync); `skipped` |
+| `server_unreachable` | The server could not be reached or understood | `detail`: `network`, `certificate` or `not_understood` |
+| `write_rejected` | The server refused the write | `synced`: a boolean |
+| `outcome_unknown` | A write was sent and its outcome is not known | `detail`: `signed_out` when a sign-out interrupted it (8.3), or absent |
+| `already_logged_in`, `wrong_password`, `wrong_totp_code`, `unsupported_two_factor`, `client_version_refused`, `session_expired`, `rate_limited`, `sync_failed`, `not_synced`, `field_absent`, `totp_unsupported`, `state_busy`, `state_unsafe`, `state_unreadable`, `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | As the `code` of the same name in `cli-surface.md` section 8 | |
+
+- A `detail` is a stable string from a closed list per code; a CLI that meets one it does not
+  know uses the message of the code without a detail.
+- The codes the CLI raises alone never cross the socket: `prompt_required`, `cancelled`,
+  `agent_unavailable`, `agent_version_mismatch`, `vault_locked`, `config_unsafe`,
+  `config_invalid`, `pinentry_unsafe`, `pinentry_failed`.
+- Every request can return `invalid_request`, `too_large` and `internal`. The codes of each are
+  listed in section 6.
 
 ## 8. Lifecycle
 
+### 8.1 Start, discovery, exit
+
 - **Start.** The agent is started explicitly, by the user or by a service unit they write. The CLI
-  never spawns it. Shipped systemd or launchd units and socket activation are not part of
-  `v0.1.0`. The agent starts locked.
-- **Discovery.** The CLI computes the socket path with the rule in section 3 and connects. There is
-  no registry and no discovery beyond the path.
+  never spawns it (#59). At start it hardens itself, reads `config.toml` once (`TM-DISK-10`;
+  `cli-surface.md` sections 4 and 13), takes the state directory (`local-state.md` section 6) and
+  loads every profile it finds. Every profile starts locked; one with a session starts its
+  background work at once (D5 of #44).
+- **Discovery.** The CLI computes the socket path with the rule in section 3 and connects. There
+  is no registry and no discovery beyond the path.
 - **Absent agent.** If no agent answers (connection refused, no such file, a failed safety check,
-  no answer within the time below, or a closed connection), the CLI fails with a clear error. The
-  CLI waits at most 2 seconds to connect and 2 seconds for each response, except for `unlock` and
-  `password-hash`, where it waits 60 seconds because they run a KDF. A timeout is still "agent not
-  answering". The agent runs one KDF at a time; a second `unlock` or `password-hash` waits its
-  turn. The exit code and the way the user starts the agent are decided in #7.
+  no answer within the bound of 8.2, or a closed connection), the CLI fails with exit 11; for a
+  write that the agent already had, see 8.2. From `v0.4.0` that is every command that touches an
+  account (D13 of #44).
 - **Stale socket.** On start, the agent probes an existing socket file. A live agent answers, so
   the new agent refuses to start. A dead file is replaced. A CLI that finds a dead file treats it
   as an absent agent.
-- **Version mismatch.** Described in section 5: the CLI stops with an error telling the user to
-  restart the agent.
-- **Explicit lock.** `lock` drops the keys immediately; the agent keeps running, locked.
-- **Idle timeout.** The timer starts on a successful `unlock` (also a re-unlock) and restarts as
-  6.6 and 6.7 say. `hello`, `status`, and `password-hash` do not restart it. The agent checks the
-  deadline before every request that reads the lock state, `status` included, and also locks at
-  the deadline when no request arrives. On expiry the agent drops the keys and keeps running in
-  the locked state. The timeout is set when the agent starts (`--idle-timeout`, syntax in
-  `cli-surface.md` section 4) and reported by `status`. Its default is 15 minutes.
-- **Agent exit or crash.** The keys are lost. The next agent starts locked, and the CLI must
-  `unlock` again.
+- **Version mismatch.** Section 5: exit 12 on either side.
+- **Agent exit or crash.** The keys and the tokens in memory are lost (`TM-MEM-5`); exit never
+  waits for a network or a disk operation (`TM-MEM-14`), so a sync or a write in flight is
+  abandoned, and a write already sent may have been applied. The sessions and the caches stay on
+  disk: the next agent starts with every profile locked and signed in.
 
-Because the timer restarts on use, a script that keeps decrypting keeps the agent unlocked
+### 8.2 Time bounds
+
+A request that makes the agent use the network cannot be answered within the 2 seconds of
+protocol 1. Decided in #192 (P8): **the agent enforces the bound of each request and always
+answers with a real outcome; the CLI's own deadline sits above it as a safety net.**
+
+In the agent:
+
+| What | Bound |
+| :-- | :-- |
+| One request to the server | 30 seconds and 64 MiB (`TM-NET-7`) |
+| A sync or a write waiting behind another of its profile | 45 seconds, then `state_busy` (S7 of #193) |
+| A sync | at most 4 requests to the server (a token refresh, `/sync`, and once more each after a `401`): 120 seconds |
+| A write | at most 3 requests (the write, and a refresh and the write again after a `401`) and one follow-up sync where `local-state.md` section 7 asks for one: 210 seconds |
+| A sign-in | its turn at the KDF, the prelogin, the grant and the first sync |
+| A KDF run | one at a time for the whole agent; a second waits its turn |
+
+In the CLI, by the class each request names:
+
+| Class | Requests | The CLI waits |
+| :-- | :-- | :-- |
+| connect | the connection itself | 2 seconds |
+| quick | `hello`, `status`, `account`, `profiles`, `lock` | 2 seconds |
+| local | `sign-out`, the reads, every check | 30 seconds |
+| KDF | `unlock` | 60 seconds |
+| network | `sign-in`, `sync`, every write | 300 seconds |
+
+- The deadline of a chunked answer restarts at each line received.
+- **What the person sees** (P8). The CLI prints nothing for 5 seconds. When a request of the
+  network class is still unanswered then, it writes one line, `waiting for the server...`, to
+  stderr, once per command, and only when stderr is a terminal and `--json` is absent. Nothing is
+  printed on a pipe, and nothing for the other classes.
+- **A CLI that gave up**, or lost the connection (its deadline passed, the agent exited, the
+  person pressed Ctrl-C):
+  - after it had sent a **write** request (not a check): it cannot know whether the write reached
+    the server, so it reports `outcome_unknown`, exit 21;
+  - in every other case: `agent_unavailable`, exit 11. A sync or a sign-in is safe to run again.
+- **The agent does not stop for a CLI that is gone.** A use case that has started runs to its
+  end: a write that was sent is completed and its cache update is made, a sync replaces the
+  cache, a sign-in leaves the profile signed in. The outcome is logged as a code and dropped. A
+  request still waiting in the queue when its connection closes is removed without starting. The
+  agent notices a closed connection only between requests and when it writes.
+
+### 8.3 Concurrency inside the agent
+
+In step with `local-state.md` section 6 (#193, S1, S7, S8, S11), which owns the mechanism: per
+profile, a queue and an account epoch. This section says what a peer observes. Profiles never
+wait for each other (M4), except at the KDF.
+
+- **Only syncs and writes queue** (S1, S7). Per profile they run one at a time, each across its
+  own requests to the server, in the order they arrived. One that has not started 45 seconds
+  after it arrived is answered `state_busy`: it changed nothing and can be sent again unchanged.
+  Nothing else ever answers `state_busy`.
+
+- **A `sync` while a sync runs** joins it and gets its result (6.11). The time already waited
+  counts: the joiner cannot wait longer than that run.
+
+- **A `sync` while a write runs**, **a write while a sync runs**, and **two writes**: the second
+  waits in the queue. The first sync that starts for a group of waiting `sync` requests serves
+  all of them.
+
+- **The background sync** uses the same queue. A tick that finds a sync running or queued for its
+  profile is dropped (that run is the sync), and one that cannot start within 45 seconds counts
+  as skipped, not as a failure. So there are never two syncs of one profile at once, and a cache
+  update is never lost.
+
+- **Reads never queue** (S11): a read sees the cache before a sync or a write, or after it.
+  `status`, `account`, `profiles`, every check, `lock`, `unlock`, `sign-in` and `sign-out` never
+  queue either.
+
+- **A sign-out during a sync or a write** (S1, S8; P13 of #192 as corrected). The sign-out is
+  answered at once. The work in flight belongs to an account epoch that has ended: it sends
+  nothing more to the server and commits nothing to the cache. Its own CLI gets:
+
+  | The interrupted request | Answer |
+  | :-- | :-- |
+  | a `sync`, wherever it was | `not_logged_in` |
+  | a write still queued, or not yet sent to the server | `not_logged_in`: nothing was sent |
+  | a write whose request was sent and is unanswered, or was answered and not yet committed | `outcome_unknown`, detail `signed_out`: the server may hold the change, and no cache is left to show it |
+  | a `sign-in` whose first sync was interrupted | `not_logged_in` |
+
+  A sign-in that follows starts a new epoch; nothing of the old one can write into it.
+
+- **A lock, or the idle timeout, during a read or a write** (`TM-MEM-14`). The key is gone at
+  once. A use case in flight gets `locked` at its next use of the key and answers `locked`
+  (exit 4, with no second prompt); a write that had finished encrypting goes on and completes. A
+  sync is not affected: it uses no key.
+
+- **Two `sign-in` at once** for one profile: the second finds the session and answers
+  `already_logged_in`. **An `unlock` during a `sign-out`**: the stamp check makes it
+  `not_logged_in` (6.9).
+
+- **A token refresh** is single-flight per profile (S10): a write and a sync never refresh at the
+  same time.
+
+### 8.4 The idle timer
+
+`TM-MEM-2`. Each profile has its own timer and its own timeout (`agent.idle_timeout`,
+`cli-surface.md` section 13; default 15 minutes).
+
+- It starts on a successful `unlock` (also a re-unlock) and on a `sign-in` that ended `signed_in`.
+- **It restarts on a successful use of the key by a request**: `item-list`, `item-get`,
+  `item-totp` and `folder-list` answered `ok` (the final line), a candidates answer included; a
+  write answered `ok` that decrypted or encrypted something; a check answered `ok` that decrypted
+  something. A request that failed, and one that used no key (`item-restore`, a delete by ID),
+  does not restart it.
+- **It never restarts on**: `hello`, `status`, `account`, `profiles`, `sync`, `lock`, `sign-out`,
+  a failed `unlock`, and anything the agent does on its own. The background sync and the
+  notification connection use no key and never keep a profile unlocked.
+- The agent checks the deadline before every request that reads the lock state, `status`
+  included, and also locks at the deadline when no request arrives. On expiry it drops the key
+  and the profile stays signed in, with its background work.
+
+Because the timer restarts on use, a script that keeps reading keeps the profile unlocked
 indefinitely.
 
-## 9. Extension path
+## 9. The move, story by story
 
-- `v0.4.0`: sync requests are added as a capability. A connection can subscribe to pushed event
-  lines: objects without a request `id`, which a receiver tells apart from responses by the missing
-  `id`. The CLI-side sync path is removed, per the planned shift in section 2.
-- `v0.5.0`: the SSH agent protocol lives on its own separate socket and the tyr socket carries only
-  tyr's protocol. The SSH agent protocol is specified in the IETF draft
-  `draft-ietf-sshm-ssh-agent` (formerly `draft-miller-ssh-agent`), which uses its own framing and
-  would not mix with JSON lines.
-- Multi-account: the reserved `account` field, announced as a capability.
+`main` works after every story and no release is cut between them (D10 of #44), so the protocol
+is `2` from the first one and stays `2` (P9 of #192). What the socket carries after each:
 
-None of these needs a protocol version bump, because each is a new capability or an ignored field.
+| Story | Adds | Removes | Still served from protocol 1, as the Git history at `v0.3.0` defines them |
+| :-- | :-- | :-- | :-- |
+| #194, the account commands and the sync | protocol `2` in `hello`, the empty capability list; `status` (6.4), `account`, `sign-in`, `sign-out`, `unlock` (6.9), `lock` (6.10), `sync`; `profile` accepted as absent or `default` only; the error codes of section 7 for these | `password-hash`; `unlock` in its old form; the capability names | `decrypt`, `match-uri`, `open-blob`, `totp`, `encrypt` with `same_as`: the read and write commands still run in the CLI and call them |
+| #195, the reads | `item-list`, `item-get`, `item-totp`, `folder-list`, chunked answers, the candidates | `match-uri`, `open-blob`, `totp` | `decrypt` and `encrypt` with `same_as`, for the writes, which still select and encrypt through the CLI |
+| #197, the periodic sync | the live values of `background_sync` in `status` | nothing | as after #195 |
+| #196, the writes | the seven write requests with `check` | `decrypt`, `encrypt` with `same_as`: the last of protocol 1 | nothing. `TM-SOCK-10` holds |
+| #198, the notification sync | the live values of `notifications` in `status` | nothing | nothing |
+| the story of #66 | `profile` with any name, `profiles`, `all` on `lock` and `sign-out` | the refusal of a profile other than `default` | nothing |
 
-## 10. Open points and references
+- **The interim requests** keep their protocol 1 definition unchanged (fields, answers, errors,
+  the 2 second bound, the per-item errors) and are not announced as capabilities: a protocol 2
+  agent of the story serves them and the CLI of the same story calls them. A removed request is
+  answered `unsupported`.
+- From #194 `status` carries every field of 6.4; until #197 `background_sync.state` is `off` with
+  both times `null`, and until #198 `notifications` is `off`.
+- Until #196 the CLI still opens the cache for the commands that have not moved, and the agent
+  and the CLI serialise through the state lock of `v0.3.0` (S6 of #193). An unlock in that
+  interval is the request of 6.9: the CLI takes the stamp from `status`.
+- The order of the stories is #194, #195, #197, #196 (S6 of #193), then #198.
 
-Open points:
+**Not part of `v0.4.0`** (recorded, not designed): event lines pushed by the agent to a
+connection. Protocol 1 planned them as objects without a request `id`; nothing in `v0.4.0`
+subscribes to anything, no line without an `id` is ever sent, and their shape stays unspecified
+until a consumer exists (#67). Chunked answers (4.1) are not events: every line answers a request
+and carries its `id`. Also not part of it: a reload of the configuration, and the CLI starting
+the agent (#59).
 
-- Default idle timeout, socket and directory permissions, peer checks, zeroization, key lifetime,
-  and the rule that error text carries no secrets: #6.
-- Absent-agent exit code, how the user starts the agent, command names, and how the password and
-  TOTP code are prompted: #7.
-- Crate layout and where the protocol types live: #14.
-- Maximum line length: 1 MiB proposed here; adjust only with a stated reason.
+Later: `v0.5.0` puts the SSH agent protocol on its own separate socket (`TM-SSH-1`); the tyr
+socket carries only tyr's protocol. The SSH agent protocol is specified in the IETF draft
+`draft-ietf-sshm-ssh-agent`, which uses its own framing and would not mix with JSON lines.
 
-Risks:
+## 10. Risks and references
 
-- Explicit start only: every first use needs a manual step, so #7 must offer a way to start the
-  agent and a clear error when it is absent.
-- The master password crosses the socket on `unlock` and `password-hash`; its protection rests
-  entirely on the socket rules of #6.
-- `decrypt` is a general decryption service for any process allowed on the socket while unlocked.
-- `encrypt` is the matching encryption service: any same-user process that can reach the socket
-  while the agent is unlocked can encrypt under the unlocked user key (and ask for a wrapped item
-  key). This is no wider than what that process can already do with `decrypt` (`TM-ACTOR-5`); it
-  lets it produce ciphertext, not read any.
-- `same_as` (`encrypt-compare`) tells a same-user process whether a value equals the plaintext of a
-  cipherstring it holds. It can already read that plaintext with `decrypt`, so this is no wider
-  (`TM-ACTOR-5`).
-- `totp` hands the current code of any TOTP cipherstring to any process allowed on the socket while
-  unlocked. This is no wider than `decrypt`, which already returns the seed.
-- A new `tyr` against an agent started before `totp` existed finds no `totp` capability and must
-  tell the user to restart the agent.
-- The code depends on the agent's wall clock: a wrong system clock gives wrong codes with no error.
+Risks (`threat-model.md` section 6 mirrors them):
+
+- **The master password crosses the socket** on `sign-in` and `unlock`, and from `v0.4.0` so do
+  the TOTP code of the second factor, the item secrets of a write and every decrypted value a
+  command prints. Their protection rests entirely on the socket rules of `TM-SOCK-1` to
+  `TM-SOCK-9`.
+- **A same-user process can ask whatever the CLI can** (`TM-ACTOR-5`, `TM-ACTOR-6`). Of an
+  unlocked profile: list the items, read every field and the TOTP code of any item, and create,
+  edit, delete and purge on the server. Of a locked one: the status, the account, the list of
+  profiles, a sync (which makes the agent use the network), a sign-out, and any number of unlock
+  attempts at one KDF run each. With no session: a sign-in to an account of its choice. It can no
+  longer have a ciphertext of its choice decrypted, a plaintext encrypted, a value compared with
+  a ciphertext, a URI matched against patterns of its choice, or a password hash computed
+  (`TM-SOCK-10`).
+- **`item-totp`** hands the current code of any item to such a process while the profile is
+  unlocked, as `totp` did. The code depends on the agent's wall clock: a wrong system clock gives
+  wrong codes with no error.
+- **Check then write is not atomic.** The cache can change between the check and the write; the
+  write resolves again and may then answer `no_match`, `ambiguous_match` or a refusal after the
+  secrets were typed.
+- **A joined sync can be older than the command** (P4): `tyr vault sync` that joins a run may
+  return without a change made a moment before on another device.
+- **A sign-out during a write** can leave a change on the server that no cache shows
+  (`outcome_unknown`).
+- **Chunked answers** end the rule "one request, one answer line": every client of the socket
+  must read `final`.
+- **One version on both ends** (D9): an agent left running across an upgrade serves nothing until
+  it is restarted.
+- **Several profiles in one agent** (#66): one process holds up to 8 keys and 8 token pairs, and
+  one compromise of it reaches every account.
 
 References:
 
-- Epic #1 and issues #6, #7, #14, #15.
+- Epic #44 (D1 to D13), #191 (R1 to R7), #192 (P1 to P16), #193 (S1 to S11), #66 (M1 to M11).
+- `docs/architecture/threat-model.md`: `TM-SOCK-1` to `TM-SOCK-10`, `TM-MEM-1` to `TM-MEM-5`,
+  `TM-MEM-12`, `TM-MEM-14`, `TM-MEM-15`, `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-6`, `TM-NET-7`,
+  `TM-DISK-9`, `TM-DISK-10`.
+- `docs/architecture/cli-surface.md`, `local-state.md`, `crate-layout.md` sections 3 to 5,
+  `bitwarden-contracts.md` sections 7 to 10, 18, 19, 21 and 22.
 - `unix(7)`, Linux manual page, for UNIX stream sockets.
 - XDG Base Directory Specification, for `XDG_RUNTIME_DIR`.
+- RFC 4648, The Base16, Base32, and Base64 Data Encodings.
 - RFC 6238, TOTP: Time-Based One-Time Password Algorithm, and RFC 4226, HOTP.
 - RFC 8259, The JavaScript Object Notation (JSON) Data Interchange Format.
 - JSON Lines (<https://jsonlines.org>) and NDJSON conventions.
