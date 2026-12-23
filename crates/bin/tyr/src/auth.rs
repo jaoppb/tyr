@@ -10,12 +10,14 @@ use std::path::PathBuf;
 
 use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
 use tyr_api::HttpServer;
-use tyr_identity::{SignInRequest, SignedIn, account_status, sign_in, sign_out};
-use tyr_identity_domain::{CaFile, Email, ServerUrl};
+use tyr_identity::{SignInOutcome, SignInRequest, SignedIn, account_status, sign_in, sign_out};
+use tyr_identity_domain::{CaFile, Email, MasterPassword, ServerUrl, TotpCode};
+use tyr_prompt::CredentialPrompt;
 use tyr_store::{RandomDeviceIds, StateDir};
 
 use crate::error::{
-    CliError, from_connect_error, from_sign_in_error, from_sign_out_error, from_state_error,
+    CliError, from_connect_error, from_prompt_error, from_sign_in_error, from_sign_out_error,
+    from_state_error,
 };
 use crate::globals::Globals;
 use crate::output::{AuthLogin, AuthLogout, AuthStatus, warn};
@@ -93,7 +95,7 @@ pub fn auth_logout(
     };
     let mut cleanup = CacheCleanup::new(state.clone());
     let lock = locker(&state);
-    sign_out(&mut state, agent.as_mut(), &mut cleanup, &lock).map_err(|error| {
+    sign_out(&mut state, agent.as_mut(), &mut cleanup, &lock, || ()).map_err(|error| {
         tracing::debug!(%error, "sign-out failed");
         from_sign_out_error(error)
     })?;
@@ -164,7 +166,7 @@ pub fn auth_login(
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let password_stdin = options.password_stdin;
-    let request = login_request(options)?;
+    let mut request = login_request(options)?;
     let mut state = state_dir()?;
     let status = account_status(&state).map_err(from_state_error)?;
     if status.logged_in {
@@ -179,20 +181,43 @@ pub fn auth_login(
         from_connect_error(&error)
     })?;
     let mut prompt = Prompter::choose(globals, password_stdin);
+    if request.email.is_none() && status.account.is_none() {
+        let text = prompt.email().map_err(from_prompt_error)?;
+        request.email = Some(Email::parse(&text).map_err(|_| CliError::email_invalid())?);
+    }
+    let password = MasterPassword::new(
+        prompt
+            .master_password()
+            .map_err(from_prompt_error)?
+            .into_bytes(),
+    );
     let lock = locker(&state);
-    let signed_in = sign_in(
-        request,
-        &mut state,
-        &mut HttpServer::new(),
-        &mut agent,
-        &mut prompt,
-        &mut RandomDeviceIds,
-        &lock,
-    )
-    .map_err(|error| {
-        tracing::debug!(%error, "sign-in failed");
-        from_sign_in_error(error)
-    })?;
+    let mut server = HttpServer::new();
+    let mut attempt = |code: Option<&TotpCode>| {
+        sign_in(
+            request.clone(),
+            &password,
+            code,
+            &mut state,
+            &mut server,
+            &mut agent,
+            &mut RandomDeviceIds,
+            &lock,
+        )
+        .map_err(|error| {
+            tracing::debug!(%error, "sign-in failed");
+            from_sign_in_error(error)
+        })
+    };
+    let mut outcome = attempt(None)?;
+    if matches!(outcome, SignInOutcome::SecondFactorRequired) {
+        let code = TotpCode::new(prompt.totp_code().map_err(from_prompt_error)?.into_text());
+        outcome = attempt(Some(&code))?;
+    }
+    drop(password);
+    let SignInOutcome::SignedIn(signed_in) = outcome else {
+        return Err(CliError::wrong_totp_code());
+    };
     // From here the login is kept whatever the first sync does (`cli-surface.md` section 3.1).
     // The lock is held through the first sync, which never takes it again.
     let SignedIn {

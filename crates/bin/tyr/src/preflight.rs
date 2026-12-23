@@ -6,16 +6,19 @@ use std::io::Write;
 use tyr_agent_client::{BlockingAgent, RequestError};
 use tyr_cipher_json::JsonCipherReader;
 use tyr_identity::{
-    CredentialPrompt, CustodyError, Identity, KeyCustody, LocalState, StateLock, UnlockError,
-    account_status, identity, unlock,
+    CustodyError, Identity, KeyCustody, LocalState, StateLock, UnlockError, account_status,
+    identity, unlock,
 };
+use tyr_identity_domain::MasterPassword;
 use tyr_ipc::LockState;
+use tyr_prompt::{CredentialPrompt, PromptError};
 use tyr_store::StateDir;
 use tyr_vault::load_view;
 use tyr_vault_domain::VaultView;
 
 use crate::error::{
-    CliError, from_load_error, from_request_error, from_state_error, from_unlock_error,
+    CliError, from_load_error, from_prompt_error, from_request_error, from_state_error,
+    from_unlock_error,
 };
 use crate::globals::Globals;
 use crate::lock::connect;
@@ -123,27 +126,64 @@ pub trait UnlockPrompt {
     fn wrong_password(&mut self, _attempt: u32, _total: u32) {}
 }
 
+/// Why one attempt at unlocking failed: asking, or the use case.
+enum Attempt {
+    Prompt(PromptError),
+    Unlock(UnlockError),
+}
+
+/// One attempt: the local state, then the master password, then [`unlock`], which checks under
+/// the state lock that the account is still the one prompted for (`local-state.md` section 6).
+fn unlock_once(
+    state: &impl LocalState,
+    custody: &mut impl KeyCustody,
+    prompt: &mut impl CredentialPrompt,
+    lock: &impl StateLock,
+) -> Result<(), Attempt> {
+    let failed = |error| Attempt::Unlock(UnlockError::State(error));
+    if !account_status(state).map_err(failed)?.logged_in {
+        return Err(Attempt::Unlock(UnlockError::NotSignedIn));
+    }
+    let before = identity(state).map_err(failed)?;
+    let password = MasterPassword::new(
+        prompt
+            .master_password()
+            .map_err(Attempt::Prompt)?
+            .into_bytes(),
+    );
+    let still_current = || identity(state).is_ok_and(|now| now == before);
+    unlock(state, custody, &password, &still_current, lock).map_err(Attempt::Unlock)
+}
+
 /// [`unlock`], asking again after a wrong master password while the prompt allows more attempts.
 /// Any other error, a cancel included, ends the loop.
 ///
 /// # Errors
 ///
-/// As [`unlock`] (each attempt takes the state lock anew); `wrong_password` after the last attempt.
+/// As [`unlock`] and the prompt (each attempt takes the state lock anew); `wrong_password` after
+/// the last attempt.
 pub fn unlock_with_retries<P: CredentialPrompt + UnlockPrompt>(
     state: &impl LocalState,
     custody: &mut impl KeyCustody,
     prompt: &mut P,
     lock: &impl StateLock,
-) -> Result<(), UnlockError> {
+) -> Result<(), CliError> {
     let total = prompt.attempts().max(1);
     let mut attempt = 1;
     loop {
-        match unlock(state, custody, prompt, lock) {
-            Err(UnlockError::Custody(CustodyError::WrongPassword)) if attempt < total => {
+        match unlock_once(state, custody, prompt, lock) {
+            Ok(()) => return Ok(()),
+            Err(Attempt::Unlock(UnlockError::Custody(CustodyError::WrongPassword)))
+                if attempt < total =>
+            {
                 attempt += 1;
                 prompt.wrong_password(attempt, total);
             }
-            other => return other,
+            Err(Attempt::Prompt(error)) => return Err(from_prompt_error(error)),
+            Err(Attempt::Unlock(error)) => {
+                tracing::debug!(%error, "unlock failed");
+                return Err(from_unlock_error(error));
+            }
         }
     }
 }
@@ -187,10 +227,7 @@ pub fn ensure_unlocked<A: LockQuery + KeyCustody>(
     })? {
         LockState::Unlocked => Ok(()),
         LockState::Locked if !prompt_possible => Err(CliError::vault_locked()),
-        LockState::Locked => unlock_with_retries(state, agent, prompt, lock).map_err(|error| {
-            tracing::debug!(%error, "unlock failed");
-            from_unlock_error(error)
-        }),
+        LockState::Locked => unlock_with_retries(state, agent, prompt, lock),
     }
 }
 

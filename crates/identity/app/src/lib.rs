@@ -10,11 +10,11 @@ mod server;
 mod sign_in;
 mod unlock;
 
-pub use server::{
-    CredentialPrompt, DeviceIds, Endpoint, GrantOutcome, PasswordHasher, PromptError, ServerAccess,
-    ServerError,
+pub use server::{DeviceIds, Endpoint, GrantOutcome, PasswordHasher, ServerAccess, ServerError};
+pub use sign_in::{
+    RefreshError, SignInError, SignInOutcome, SignInRequest, SignedIn, check_sign_in,
+    refresh_session, sign_in,
 };
-pub use sign_in::{RefreshError, SignInError, SignInRequest, SignedIn, refresh_session, sign_in};
 pub use unlock::{UnlockError, unlock};
 
 /// Why the local state could not be used. Carries no path and no content.
@@ -233,9 +233,11 @@ impl From<LockError> for SignOutError {
 ///
 /// The order is: no session is [`SignOutError::NotSignedIn`]; with a `custody`, lock; then the
 /// state lock, held until the end; the session is read again (a logout that finished meanwhile
-/// is [`SignOutError::NotSignedIn`]); the `custody` locks again, the one that counts: an unlock
-/// that was waiting for the state lock cannot hand the key back after the logout; then
-/// `cleanup.forget()`; then delete the session, last. An error at any step stops there, so a
+/// is [`SignOutError::NotSignedIn`]); `ending` runs, so that the caller can end what depends on
+/// the session (the account stamp and epoch of the agent, `local-state.md` section 6.5); the
+/// `custody` locks again, the one that counts: an unlock that was waiting for the state lock
+/// cannot hand the key back after the logout; then `cleanup.forget()`; then delete the session,
+/// last. An error at any step stops there, so a
 /// logout that stopped halfway is still logged in and can be run again. The account is never
 /// touched (`TM-MEM-4`).
 ///
@@ -248,6 +250,7 @@ pub fn sign_out(
     mut custody: Option<&mut impl KeyCustody>,
     cleanup: &mut impl SignOutCleanup,
     lock: &impl StateLock,
+    ending: impl FnOnce(),
 ) -> Result<(), SignOutError> {
     if state.load_session()?.is_none() {
         return Err(SignOutError::NotSignedIn);
@@ -259,6 +262,7 @@ pub fn sign_out(
     if state.load_session()?.is_none() {
         return Err(SignOutError::NotSignedIn);
     }
+    ending();
     if let Some(custody) = custody {
         custody.lock()?;
     }

@@ -372,8 +372,9 @@ fn the_sync_rate_limit_has_its_own_message_under_the_same_code() {
 
 #[test]
 fn unlock_errors_map_to_fixed_errors() {
-    use tyr_cli::error::from_unlock_error;
-    use tyr_identity::{CustodyError, PromptError, StateError, UnlockError};
+    use tyr_cli::error::{from_prompt_error, from_unlock_error};
+    use tyr_identity::{CustodyError, StateError, UnlockError};
+    use tyr_prompt::PromptError;
 
     for (error, expected) in [
         (UnlockError::NotSignedIn, CliError::not_logged_in()),
@@ -386,30 +387,6 @@ fn unlock_errors_map_to_fixed_errors() {
             CliError::state_unreadable(),
         ),
         (UnlockError::State(StateError::Io), CliError::internal()),
-        (
-            UnlockError::Prompt(PromptError::Unavailable),
-            CliError::prompt_required(),
-        ),
-        (
-            UnlockError::Prompt(PromptError::Cancelled),
-            CliError::cancelled(),
-        ),
-        (
-            UnlockError::Prompt(PromptError::TooLong),
-            CliError::input_too_long(),
-        ),
-        (
-            UnlockError::Prompt(PromptError::Failed),
-            CliError::internal(),
-        ),
-        (
-            UnlockError::Prompt(PromptError::PinentryUnsafe),
-            CliError::pinentry_unsafe(),
-        ),
-        (
-            UnlockError::Prompt(PromptError::PinentryFailed),
-            CliError::pinentry_failed(),
-        ),
         (
             UnlockError::Custody(CustodyError::Unavailable),
             CliError::agent_unavailable(),
@@ -428,6 +405,16 @@ fn unlock_errors_map_to_fixed_errors() {
         ),
     ] {
         assert_eq!(from_unlock_error(error), expected);
+    }
+    for (error, expected) in [
+        (PromptError::Unavailable, CliError::prompt_required()),
+        (PromptError::Cancelled, CliError::cancelled()),
+        (PromptError::TooLong, CliError::input_too_long()),
+        (PromptError::Failed, CliError::internal()),
+        (PromptError::PinentryUnsafe, CliError::pinentry_unsafe()),
+        (PromptError::PinentryFailed, CliError::pinentry_failed()),
+    ] {
+        assert_eq!(from_prompt_error(error), expected);
     }
     assert_eq!(CliError::cancelled().exit_code(), 130);
     assert_eq!(CliError::input_too_long().exit_code(), 2);

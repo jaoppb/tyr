@@ -2022,8 +2022,6 @@ dependencies = [
  "rustix",
  "thiserror",
  "tracing",
- "tyr-identity",
- "tyr-identity-domain",
  "tyr-vault",
  "tyr-vault-domain",
  "zeroize",

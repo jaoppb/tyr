@@ -3,14 +3,13 @@
 use tyr_agent_client::RequestError;
 use tyr_cli::error::{CliError, ErrorCode};
 use tyr_cli::preflight::{LockQuery, Needs, Probes, UnlockPrompt, ensure_unlocked, run};
-use tyr_identity::{
-    CredentialPrompt, CustodyError, KeyCustody, LocalState, PromptError, StateError,
-};
+use tyr_identity::{CustodyError, KeyCustody, LocalState, StateError};
 use tyr_identity_domain::{
     Account, DeviceId, Email, KdfParams, MasterPassword, ProtectedUserKey, RefreshToken, ServerUrl,
-    Session, TotpCode,
+    Session,
 };
 use tyr_ipc::{ErrorCode as AgentCode, LockState};
+use tyr_prompt::{Code, CredentialPrompt, Password, PromptError};
 
 /// A lock that is always free: these tests are about the check order.
 struct NoLock;
@@ -214,16 +213,16 @@ impl CredentialPrompt for Asker {
     fn email(&mut self) -> Result<String, PromptError> {
         unreachable!()
     }
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+    fn master_password(&mut self) -> Result<Password, PromptError> {
         self.asked += 1;
         let answer = if self.script.is_empty() {
             self.answer.clone()
         } else {
             self.script.remove(0)
         };
-        answer.map(MasterPassword::new)
+        answer.map(Password::new)
     }
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+    fn totp_code(&mut self) -> Result<Code, PromptError> {
         unreachable!()
     }
 }

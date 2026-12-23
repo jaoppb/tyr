@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use tyr_identity::{
-    CredentialPrompt, CustodyError, DeviceIds, Endpoint, GrantOutcome, KeyCustody, LocalState,
-    LockError, PasswordHasher, PromptError, RefreshError, ServerAccess, ServerError, SignInError,
-    SignInRequest, StateError, StateLock, refresh_session, sign_in,
+    CustodyError, DeviceIds, Endpoint, GrantOutcome, KeyCustody, LocalState, LockError,
+    PasswordHasher, RefreshError, ServerAccess, ServerError, SignInError, SignInOutcome,
+    SignInRequest, StateError, StateLock, check_sign_in, refresh_session, sign_in,
 };
 use tyr_identity_domain::{
     AccessToken, Account, CaFile, DeviceId, Email, Kdf, KdfParams, MasterPassword,
@@ -155,6 +155,7 @@ struct Server {
     grants: VecDeque<Result<GrantOutcome, ServerError>>,
     refresh: Result<(&'static str, &'static str), ServerError>,
     calls: Rc<RefCell<Calls>>,
+    ca_file_usable: bool,
 }
 
 impl Server {
@@ -165,6 +166,7 @@ impl Server {
             grants: VecDeque::new(),
             refresh: Ok(("access-2", "refresh-2")),
             calls: Rc::default(),
+            ca_file_usable: true,
         }
     }
 
@@ -185,6 +187,11 @@ fn signed_in() -> GrantOutcome {
 }
 
 impl ServerAccess for Server {
+    fn ca_file_usable(&self, _: &CaFile) -> bool {
+        note(&self.log, "ca_file");
+        self.ca_file_usable
+    }
+
     fn prelogin(&mut self, endpoint: &Endpoint<'_>, email: &Email) -> Result<Kdf, ServerError> {
         note(&self.log, "prelogin");
         self.record(endpoint);
@@ -279,40 +286,6 @@ impl KeyCustody for Agent {
     }
 }
 
-struct Prompt {
-    log: Log,
-    email: Result<&'static str, PromptError>,
-    password: Result<(), PromptError>,
-    code: Result<&'static str, PromptError>,
-}
-
-impl Prompt {
-    fn new(log: &Log) -> Self {
-        Self {
-            log: Rc::clone(log),
-            email: Ok("prompted@example.test"),
-            password: Ok(()),
-            code: Ok("123456"),
-        }
-    }
-}
-
-impl CredentialPrompt for Prompt {
-    fn email(&mut self) -> Result<String, PromptError> {
-        note(&self.log, "ask_email");
-        self.email.map(str::to_owned)
-    }
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
-        note(&self.log, "ask_password");
-        self.password
-            .map(|()| MasterPassword::new(b"synthetic-password".to_vec()))
-    }
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
-        note(&self.log, "ask_code");
-        self.code.map(|code| TotpCode::new(code.to_owned()))
-    }
-}
-
 struct Devices(Log, u32);
 
 impl DeviceIds for Devices {
@@ -328,7 +301,8 @@ struct World {
     state: State,
     server: Server,
     agent: Agent,
-    prompt: Prompt,
+    code: Option<&'static str>,
+    ca_file_usable: bool,
     devices: Devices,
     lock: Lock,
 }
@@ -342,7 +316,8 @@ impl World {
             state,
             server: Server::new(&log),
             agent: Agent::new(&log),
-            prompt: Prompt::new(&log),
+            code: Some("123456"),
+            ca_file_usable: true,
             devices: Devices(Rc::clone(&log), 0),
             lock: Lock {
                 log: Rc::clone(&log),
@@ -353,16 +328,31 @@ impl World {
         }
     }
 
-    fn run(&mut self, request: SignInRequest) -> Result<tyr_identity::SignedIn<()>, SignInError> {
+    fn outcome(&mut self, request: SignInRequest) -> Result<SignInOutcome<()>, SignInError> {
+        self.server.ca_file_usable = self.ca_file_usable;
+        let code = self.code.map(|code| TotpCode::new(code.to_owned()));
         sign_in(
             request,
+            &MasterPassword::new(b"synthetic-password".to_vec()),
+            code.as_ref(),
             &mut self.state,
             &mut self.server,
             &mut self.agent,
-            &mut self.prompt,
             &mut self.devices,
             &self.lock,
         )
+    }
+
+    fn run(&mut self, request: SignInRequest) -> Result<tyr_identity::SignedIn<()>, SignInError> {
+        match self.outcome(request)? {
+            SignInOutcome::SignedIn(signed_in) => Ok(signed_in),
+            SignInOutcome::SecondFactorRequired => panic!("a code was wanted"),
+        }
+    }
+
+    fn check(&mut self, request: SignInRequest) -> Result<(), SignInError> {
+        self.server.ca_file_usable = self.ca_file_usable;
+        check_sign_in(request, &self.state, &self.server)
     }
 
     fn log(&self) -> Vec<String> {
@@ -393,7 +383,6 @@ fn the_steps_run_in_order_and_nothing_is_written_before_the_unlock() {
     assert_eq!(
         world.log(),
         [
-            "ask_password",
             "prelogin",
             "hash",
             "generate",
@@ -492,41 +481,89 @@ fn a_ca_file_flag_replaces_the_stored_one_without_a_server() {
 }
 
 #[test]
-fn a_first_login_without_an_email_asks_for_it() {
+fn a_first_login_without_an_email_needs_one() {
     let mut world = World::new();
-    world.server.grants.push_back(Ok(signed_in()));
     let request = SignInRequest {
         email: None,
         ..first_login()
     };
-    world.run(request).unwrap();
-    assert_eq!(
-        world.server.calls.borrow().emails,
-        ["prompted@example.test"]
-    );
-    assert_eq!(world.log()[0], "ask_email");
+    assert_eq!(world.run(request).unwrap_err(), SignInError::EmailRequired);
+    assert_eq!(world.log(), [] as [String; 0]);
+    nothing_written(&world);
 }
 
 #[test]
-fn an_email_that_cannot_be_asked_or_is_invalid_fails() {
+fn the_check_refuses_what_needs_no_password_and_contacts_nothing() {
     let mut world = World::new();
-    world.prompt.email = Err(PromptError::Unavailable);
+    world.check(first_login()).unwrap();
+    assert_eq!(world.log(), [] as [String; 0]);
+
+    let request = SignInRequest {
+        server: None,
+        ..first_login()
+    };
+    assert_eq!(
+        world.check(request).unwrap_err(),
+        SignInError::ServerRequired
+    );
     let request = SignInRequest {
         email: None,
         ..first_login()
     };
     assert_eq!(
-        world.run(request).unwrap_err(),
-        SignInError::Prompt(PromptError::Unavailable)
+        world.check(request).unwrap_err(),
+        SignInError::EmailRequired
     );
-    let mut world = World::new();
-    world.prompt.email = Ok("not an email");
-    let request = SignInRequest {
-        email: None,
+
+    let ca_file = SignInRequest {
+        ca_file: Some(CaFile::new(PathBuf::from("/new/ca.pem")).unwrap()),
         ..first_login()
     };
-    assert_eq!(world.run(request).unwrap_err(), SignInError::InvalidEmail);
+    world.ca_file_usable = false;
+    assert_eq!(
+        world.check(ca_file).unwrap_err(),
+        SignInError::CaFileUnusable
+    );
+    assert_eq!(world.log(), ["ca_file"]);
+
+    world.state.account = Some(stored_account());
+    world.state.session = Some(Session {
+        refresh_token: RefreshToken::new("refresh-0".to_owned()),
+        kdf: PBKDF2,
+        protected_key: KEY.parse().unwrap(),
+    });
+    assert_eq!(
+        world.check(first_login()).unwrap_err(),
+        SignInError::AlreadySignedIn
+    );
+    assert_eq!(world.log(), ["ca_file"]);
+}
+
+#[test]
+fn a_second_factor_with_no_code_is_asked_for_and_writes_nothing() {
+    let mut world = World::new();
+    world.code = None;
+    world
+        .server
+        .grants
+        .push_back(Ok(GrantOutcome::SecondFactorRequired {
+            totp_offered: true,
+        }));
+    assert!(matches!(
+        world.outcome(first_login()),
+        Ok(SignInOutcome::SecondFactorRequired)
+    ));
     nothing_written(&world);
+    assert!(!world.log().contains(&"unlock".to_owned()));
+    assert!(!world.log().contains(&"acquire".to_owned()));
+}
+
+#[test]
+fn an_account_that_wants_no_second_factor_ignores_the_code() {
+    let mut world = World::new();
+    world.server.grants.push_back(Ok(signed_in()));
+    world.run(first_login()).unwrap();
+    assert_eq!(world.server.calls.borrow().codes, [None]);
 }
 
 #[test]
@@ -560,7 +597,7 @@ fn a_second_factor_without_totp_is_unsupported_and_asks_for_no_code() {
         world.run(first_login()).unwrap_err(),
         SignInError::UnsupportedSecondFactor
     );
-    assert!(!world.log().contains(&"ask_code".to_owned()));
+    assert_eq!(world.server.calls.borrow().codes.len(), 1);
     nothing_written(&world);
 }
 
@@ -642,37 +679,6 @@ fn server_failures_pass_through_at_each_call_and_leave_the_state_alone() {
 }
 
 #[test]
-fn prompt_failures_stop_before_the_network() {
-    for error in [
-        PromptError::Unavailable,
-        PromptError::Cancelled,
-        PromptError::TooLong,
-        PromptError::Failed,
-    ] {
-        let mut world = World::new();
-        world.prompt.password = Err(error);
-        assert_eq!(
-            world.run(first_login()).unwrap_err(),
-            SignInError::Prompt(error)
-        );
-        assert_eq!(world.log(), ["ask_password"]);
-    }
-    let mut world = World::new();
-    world.prompt.code = Err(PromptError::Cancelled);
-    world
-        .server
-        .grants
-        .push_back(Ok(GrantOutcome::SecondFactorRequired {
-            totp_offered: true,
-        }));
-    assert_eq!(
-        world.run(first_login()).unwrap_err(),
-        SignInError::Prompt(PromptError::Cancelled)
-    );
-    nothing_written(&world);
-}
-
-#[test]
 fn an_unknown_kdf_fails_at_the_hash_before_any_grant() {
     let mut world = World::new();
     world.server.kdf = Ok(Kdf::Unknown);
@@ -681,7 +687,7 @@ fn an_unknown_kdf_fails_at_the_hash_before_any_grant() {
         world.run(first_login()).unwrap_err(),
         SignInError::Custody(CustodyError::Unsupported)
     );
-    assert_eq!(world.log(), ["ask_password", "prelogin", "hash"]);
+    assert_eq!(world.log(), ["prelogin", "hash"]);
 }
 
 #[test]
@@ -830,12 +836,12 @@ fn a_login_that_waited_behind_another_is_already_signed_in() {
 }
 
 #[test]
-fn the_lock_is_taken_after_the_prompts_and_the_grant() {
+fn the_lock_is_taken_after_the_grant() {
     let mut world = World::new();
     world.server.grants.push_back(Ok(signed_in()));
     world.run(first_login()).unwrap();
     let log = world.log();
     let at = |name: &str| log.iter().position(|e| e == name).unwrap();
-    assert!(at("ask_password") < at("grant") && at("grant") < at("acquire"));
+    assert!(at("grant") < at("acquire"));
     assert!(at("acquire") < at("unlock"));
 }

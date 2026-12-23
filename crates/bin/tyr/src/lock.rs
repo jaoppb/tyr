@@ -10,9 +10,7 @@ use tyr_agent_client::{BlockingAgent, ConnectError, Unavailable};
 use tyr_identity::{KeyCustody, account_status};
 use tyr_store::StateDir;
 
-use crate::error::{
-    CliError, from_connect_error, from_custody_error, from_state_error, from_unlock_error,
-};
+use crate::error::{CliError, from_connect_error, from_custody_error, from_state_error};
 use crate::globals::Globals;
 use crate::output::{VaultLock, VaultUnlock, warn};
 use crate::preflight::unlock_with_retries;
@@ -65,10 +63,7 @@ pub fn vault_unlock(
     }
     let mut agent = connect(globals, stderr)?;
     let mut prompt = Prompter::choose(globals, password_stdin);
-    unlock_with_retries(&state, &mut agent, &mut prompt, &locker(&state)).map_err(|error| {
-        tracing::debug!(%error, "unlock failed");
-        from_unlock_error(error)
-    })?;
+    unlock_with_retries(&state, &mut agent, &mut prompt, &locker(&state))?;
     VaultUnlock::write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }

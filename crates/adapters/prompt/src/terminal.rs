@@ -4,13 +4,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
+use crate::{Code, Password};
+use crate::{CredentialPrompt, PromptError};
 use rustix::io::Errno;
 use rustix::termios::{
     LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios, tcflush, tcgetattr,
     tcsetattr,
 };
-use tyr_identity::{CredentialPrompt, PromptError};
-use tyr_identity_domain::{MasterPassword, TotpCode};
 use tyr_vault::{ItemSecretError, ItemSecretInput};
 use tyr_vault_domain::Plaintext;
 
@@ -146,12 +146,12 @@ impl CredentialPrompt for Terminal {
         self.ask("Email: ", true)?.into_email()
     }
 
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+    fn master_password(&mut self) -> Result<Password, PromptError> {
         self.ask("Master password: ", false)
             .map(Line::into_password)
     }
 
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+    fn totp_code(&mut self) -> Result<Code, PromptError> {
         self.ask("Two-factor code: ", false)?.into_code()
     }
 }

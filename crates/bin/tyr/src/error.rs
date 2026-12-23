@@ -16,9 +16,10 @@ use std::io::Write;
 use serde::Serialize;
 use tyr_agent_client::{ConnectError, RequestError};
 use tyr_identity::{
-    CustodyError, LockError, PromptError, RefreshError, ServerError, SignInError, SignOutError,
-    StateError, UnlockError,
+    CustodyError, LockError, RefreshError, ServerError, SignInError, SignOutError, StateError,
+    UnlockError,
 };
+use tyr_prompt::PromptError;
 use tyr_vault::{
     CreateError, EditError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError,
     LoadError, SelectError, SelectedWriteError, StoreError, SyncError, TotpError, WriteRefusal,
@@ -745,7 +746,6 @@ pub fn from_unlock_error(error: UnlockError) -> CliError {
         UnlockError::State(error) => from_state_error(error),
         UnlockError::StateBusy => CliError::state_busy(),
         UnlockError::AccountChanged => CliError::account_changed(),
-        UnlockError::Prompt(error) => from_prompt_error(error),
         UnlockError::Custody(error) => from_custody_error(error),
     }
 }
@@ -782,15 +782,15 @@ pub fn from_sign_in_error(error: SignInError) -> CliError {
     match error {
         SignInError::AlreadySignedIn => CliError::already_logged_in(),
         SignInError::ServerRequired => CliError::server_required(),
-        SignInError::InvalidEmail => CliError::email_invalid(),
+        SignInError::CaFileUnusable => CliError::ca_file_invalid(),
         SignInError::State(error) => from_state_error(error),
         SignInError::StateBusy => CliError::state_busy(),
-        SignInError::Prompt(error) => from_prompt_error(error),
         SignInError::Server(error) => from_server_error(error),
         SignInError::WrongPassword => CliError::wrong_password(),
         SignInError::WrongTotpCode => CliError::wrong_totp_code(),
         SignInError::UnsupportedSecondFactor => CliError::unsupported_two_factor(),
-        SignInError::KeyRejected => CliError::internal(),
+        // The CLI asks for the email before it signs in.
+        SignInError::KeyRejected | SignInError::EmailRequired => CliError::internal(),
         SignInError::Custody(error) => from_custody_error(error),
     }
 }

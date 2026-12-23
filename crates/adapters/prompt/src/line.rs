@@ -1,7 +1,7 @@
 //! Turning a line of bytes into the values of the prompt port.
 
-use tyr_identity::PromptError;
-use tyr_identity_domain::{MasterPassword, TotpCode};
+use crate::PromptError;
+use crate::{Code, Password};
 use tyr_vault::ItemSecretError;
 use tyr_vault_domain::Plaintext;
 use zeroize::{Zeroize, Zeroizing};
@@ -40,8 +40,8 @@ impl Line {
     }
 
     /// The password, taken as typed.
-    pub fn into_password(mut self) -> MasterPassword {
-        MasterPassword::new(std::mem::take(&mut *self.0))
+    pub fn into_password(mut self) -> Password {
+        Password::new(std::mem::take(&mut *self.0))
     }
 
     /// The value as given: an item's password, TOTP secret or notes. The CLI trims and checks.
@@ -50,7 +50,7 @@ impl Line {
     }
 
     /// The code, trimmed of ASCII white space.
-    pub fn into_code(mut self) -> Result<TotpCode, PromptError> {
+    pub fn into_code(mut self) -> Result<Code, PromptError> {
         let bytes = std::mem::take(&mut *self.0);
         let (start, end) = bytes
             .iter()
@@ -69,7 +69,7 @@ impl Line {
             Zeroizing::new(error.into_bytes());
             PromptError::Failed
         })?;
-        Ok(TotpCode::new(text))
+        Ok(Code::new(text))
     }
 
     /// The email, as text. PRIVATE, not secret, but the buffer is wiped all the same.

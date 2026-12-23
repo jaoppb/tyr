@@ -3,20 +3,17 @@
 
 use thiserror::Error;
 use tyr_identity_domain::{
-    AccessToken, Account, CaFile, DeviceId, Email, Kdf, MasterPasswordHash, ProtectedUserKey,
-    RefreshToken, ServerUrl, Session,
+    AccessToken, Account, CaFile, DeviceId, Email, Kdf, MasterPassword, MasterPasswordHash,
+    ProtectedUserKey, RefreshToken, ServerUrl, Session, TotpCode,
 };
 
-use crate::server::{
-    CredentialPrompt, DeviceIds, Endpoint, GrantOutcome, PasswordHasher, PromptError, ServerAccess,
-    ServerError,
-};
+use crate::server::{DeviceIds, Endpoint, GrantOutcome, PasswordHasher, ServerAccess, ServerError};
 use crate::{
     CustodyError, KeyCustody, LocalState, LockError, StateError, StateLock, account_status,
 };
 
 /// What the command line asked for, already validated.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SignInRequest {
     /// `--server`.
     pub server: Option<ServerUrl>,
@@ -38,6 +35,15 @@ pub struct SignedIn<G> {
     pub access_token: AccessToken,
 }
 
+/// What a sign-in answered.
+#[derive(Debug)]
+pub enum SignInOutcome<G> {
+    /// The server wants a TOTP code and none was given. Nothing was written.
+    SecondFactorRequired,
+    /// Signed in.
+    SignedIn(SignedIn<G>),
+}
+
 /// Why signing in failed. No variant carries data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SignInError {
@@ -47,18 +53,18 @@ pub enum SignInError {
     /// No server from the request or the state.
     #[error("a server is required")]
     ServerRequired,
-    /// The email asked for on the prompt is not an email.
-    #[error("the email is not valid")]
-    InvalidEmail,
+    /// No email from the request or the state.
+    #[error("an email is required")]
+    EmailRequired,
+    /// The CA file of the request cannot be used.
+    #[error("the CA file is not usable")]
+    CaFileUnusable,
     /// The state could not be used.
     #[error(transparent)]
     State(#[from] StateError),
     /// The state lock was not free within the bound; nothing was given to the agent.
     #[error("another command is changing the state")]
     StateBusy,
-    /// A value could not be asked for.
-    #[error(transparent)]
-    Prompt(#[from] PromptError),
     /// The server could not be used.
     #[error(transparent)]
     Server(ServerError),
@@ -105,13 +111,67 @@ fn resolve_target(
     ))
 }
 
-/// The password grant and, when the account asks for one, the TOTP round (one attempt).
+/// What a request resolves to against the state.
+struct Target {
+    server: ServerUrl,
+    email: Email,
+    ca_file: Option<CaFile>,
+    device_id: Option<DeviceId>,
+}
+
+/// The checks that need no password and contact no server: the state, a session that exists, the
+/// server, the email and the CA file of the request.
+fn target(
+    request: SignInRequest,
+    state: &impl LocalState,
+    server: &impl ServerAccess,
+) -> Result<Target, SignInError> {
+    let status = account_status(state)?;
+    if status.logged_in {
+        return Err(SignInError::AlreadySignedIn);
+    }
+    let stored = status.account;
+    let flagged_ca_file = request.ca_file.clone();
+    let (server_url, ca_file) = resolve_target(request.server, request.ca_file, stored.as_ref())?;
+    let email = match (request.email, &stored) {
+        (Some(email), _) => email,
+        (None, Some(stored)) => stored.email.clone(),
+        (None, None) => return Err(SignInError::EmailRequired),
+    };
+    if flagged_ca_file.is_some_and(|ca_file| !server.ca_file_usable(&ca_file)) {
+        return Err(SignInError::CaFileUnusable);
+    }
+    Ok(Target {
+        server: server_url,
+        email,
+        ca_file,
+        device_id: stored.map(|stored| stored.device_id),
+    })
+}
+
+/// What `auth login` checks before it asks for the password: whether the sign-in would be refused
+/// for a reason that needs no password. Contacts no server and changes nothing.
+///
+/// # Errors
+///
+/// [`SignInError::AlreadySignedIn`], [`SignInError::ServerRequired`],
+/// [`SignInError::EmailRequired`], [`SignInError::CaFileUnusable`] and the state errors.
+pub fn check_sign_in(
+    request: SignInRequest,
+    state: &impl LocalState,
+    server: &impl ServerAccess,
+) -> Result<(), SignInError> {
+    target(request, state, server).map(|_| ())
+}
+
+/// The password grant, and the TOTP round when the account asks for one (one attempt). `None` is a
+/// second factor that is wanted while no code was given.
 fn grant(
     server: &mut impl ServerAccess,
-    prompt: &mut impl CredentialPrompt,
     endpoint: &Endpoint<'_>,
     credentials: (&Email, &MasterPasswordHash, &DeviceId),
-) -> Result<Granted, SignInError> {
+    code: Option<&TotpCode>,
+) -> Result<Option<Granted>, SignInError> {
     let (email, hash, device_id) = credentials;
     let first = server
         .password_grant(endpoint, email, hash, device_id, None)
@@ -124,9 +184,11 @@ fn grant(
             totp_offered: false,
         } => return Err(SignInError::UnsupportedSecondFactor),
         GrantOutcome::SecondFactorRequired { totp_offered: true } => {
-            let code = prompt.totp_code()?;
+            let Some(code) = code else {
+                return Ok(None);
+            };
             server
-                .password_grant(endpoint, email, hash, device_id, Some(&code))
+                .password_grant(endpoint, email, hash, device_id, Some(code))
                 .map_err(|error| match error {
                     ServerError::Rejected => SignInError::WrongTotpCode,
                     other => SignInError::Server(other),
@@ -139,11 +201,11 @@ fn grant(
             access_token,
             refresh_token,
             protected_key,
-        } => Ok(Granted {
+        } => Ok(Some(Granted {
             access_token,
             refresh_token,
             protected_key,
-        }),
+        })),
         GrantOutcome::SecondFactorRequired { .. } => Err(SignInError::WrongTotpCode),
     }
 }
@@ -154,45 +216,45 @@ struct Granted {
     protected_key: ProtectedUserKey,
 }
 
-/// Sign in: nothing is written until the keeper holds the key, so a failure before that leaves
-/// the state as it was. One attempt, no retry.
+/// Sign in: one attempt, no retry. `code` is the second factor, used only when the server asks.
 ///
-/// The state lock is taken after the prompts and the server sign-in and before the key reaches
-/// the keeper; under it no session may exist ([`SignInError::AlreadySignedIn`]). The guard is
-/// returned in [`SignedIn`]; on any error it is released.
+/// Nothing is written until the keeper holds the key, so a failure before that leaves the state
+/// as it was.
+///
+/// The state lock is taken after the server sign-in and before the key reaches the keeper; under
+/// it no session may exist ([`SignInError::AlreadySignedIn`]). The guard is returned in
+/// [`SignedIn`]; on any error it is released.
 ///
 /// # Errors
 ///
 /// [`SignInError`].
-pub fn sign_in<St, Sv, Ag, Pr, Dv, Lk>(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the ports of the use case, each a separate collaborator"
+)]
+pub fn sign_in<St, Sv, Ag, Dv, Lk>(
     request: SignInRequest,
+    password: &MasterPassword,
+    code: Option<&TotpCode>,
     state: &mut St,
     server: &mut Sv,
     agent: &mut Ag,
-    prompt: &mut Pr,
     devices: &mut Dv,
     lock: &Lk,
-) -> Result<SignedIn<Lk::Guard>, SignInError>
+) -> Result<SignInOutcome<Lk::Guard>, SignInError>
 where
     St: LocalState,
     Sv: ServerAccess,
     Ag: PasswordHasher + KeyCustody,
-    Pr: CredentialPrompt,
     Dv: DeviceIds,
     Lk: StateLock,
 {
-    let status = account_status(state)?;
-    if status.logged_in {
-        return Err(SignInError::AlreadySignedIn);
-    }
-    let stored = status.account;
-    let (server_url, ca_file) = resolve_target(request.server, request.ca_file, stored.as_ref())?;
-    let email = match (request.email, &stored) {
-        (Some(email), _) => email,
-        (None, Some(stored)) => stored.email.clone(),
-        (None, None) => Email::parse(&prompt.email()?).map_err(|_| SignInError::InvalidEmail)?,
-    };
-    let password = prompt.master_password()?;
+    let Target {
+        server: server_url,
+        email,
+        ca_file,
+        device_id,
+    } = target(request, state, server)?;
     let endpoint = Endpoint {
         server: &server_url,
         ca_file: ca_file.as_ref(),
@@ -201,13 +263,15 @@ where
         .prelogin(&endpoint, &email)
         .map_err(SignInError::Server)?;
     let hash = agent
-        .password_hash(&password, &email, &kdf)
+        .password_hash(password, &email, &kdf)
         .map_err(SignInError::Custody)?;
-    let device_id = match stored {
-        Some(stored) => stored.device_id,
+    let device_id = match device_id {
+        Some(device_id) => device_id,
         None => devices.generate()?,
     };
-    let granted = grant(server, prompt, &endpoint, (&email, &hash, &device_id))?;
+    let Some(granted) = grant(server, &endpoint, (&email, &hash, &device_id), code)? else {
+        return Ok(SignInOutcome::SecondFactorRequired);
+    };
     drop(hash);
     let Kdf::Known(params) = kdf else {
         return Err(SignInError::Custody(CustodyError::Unsupported));
@@ -217,12 +281,11 @@ where
         return Err(SignInError::AlreadySignedIn);
     }
     agent
-        .unlock(&password, &email, &params, &granted.protected_key)
+        .unlock(password, &email, &params, &granted.protected_key)
         .map_err(|error| match error {
             CustodyError::WrongPassword => SignInError::KeyRejected,
             other => SignInError::Custody(other),
         })?;
-    drop(password);
     let account = Account {
         server: server_url,
         email: email.clone(),
@@ -243,11 +306,11 @@ where
         agent.lock().ok();
         return Err(SignInError::State(error));
     }
-    Ok(SignedIn {
+    Ok(SignInOutcome::SignedIn(SignedIn {
         guard,
         email,
         access_token: granted.access_token,
-    })
+    }))
 }
 
 /// Why refreshing the session failed.

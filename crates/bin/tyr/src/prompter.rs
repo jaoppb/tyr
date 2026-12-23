@@ -2,9 +2,9 @@
 
 use std::io::IsTerminal;
 
-use tyr_identity::{CredentialPrompt, PromptError};
-use tyr_identity_domain::{MasterPassword, TotpCode};
-use tyr_prompt::{Fd0, NoPrompt, Pinentry, Stdin, Terminal};
+use tyr_prompt::{
+    Code, CredentialPrompt, Fd0, NoPrompt, Password, Pinentry, PromptError, Stdin, Terminal,
+};
 use tyr_vault::{ItemSecretError, ItemSecretInput};
 use tyr_vault_domain::Plaintext;
 
@@ -88,7 +88,7 @@ impl CredentialPrompt for Prompter {
         }
     }
 
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+    fn master_password(&mut self) -> Result<Password, PromptError> {
         match self {
             Self::Stdin(prompt) => prompt.master_password(),
             Self::Terminal { terminal, .. } => terminal.master_password(),
@@ -97,7 +97,7 @@ impl CredentialPrompt for Prompter {
         }
     }
 
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+    fn totp_code(&mut self) -> Result<Code, PromptError> {
         match self {
             Self::Stdin(prompt) => prompt.totp_code(),
             Self::Terminal { terminal, .. } => terminal.totp_code(),

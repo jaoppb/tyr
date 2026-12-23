@@ -279,20 +279,22 @@ fn a_totp_account_logs_in_with_the_password_and_the_code_on_stdin() {
     let session = fs::read_to_string(world.state_file("session.json")).unwrap();
     assert!(session.contains(REFRESH));
     assert!(!session.contains(ACCESS), "no access token on disk");
-    // The two requests of the grant carry the same device, and the second the code.
+    // The grant without a code, then, once the code is known, the whole sign-in again: the grant
+    // without a code and the grant with it, the two with the same device (contracts section 10).
     let grants: Vec<Request> = world
         .mock
         .requests()
         .into_iter()
         .filter(|request| request.path == "/identity/connect/token")
         .collect();
-    assert_eq!(grants.len(), 2);
+    assert_eq!(grants.len(), 3);
     assert_eq!(
-        grants[0].form_value("deviceIdentifier"),
-        grants[1].form_value("deviceIdentifier")
+        grants[1].form_value("deviceIdentifier"),
+        grants[2].form_value("deviceIdentifier")
     );
+    assert_eq!(grants[1].form_value("twoFactorToken"), None);
     assert_eq!(
-        grants[1].form_value("twoFactorToken").as_deref(),
+        grants[2].form_value("twoFactorToken").as_deref(),
         Some(CODE)
     );
 }

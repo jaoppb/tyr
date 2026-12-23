@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use tyr_identity::{CredentialPrompt, PromptError};
-use tyr_identity_domain::{MasterPassword, TotpCode};
+use crate::{Code, Password};
+use crate::{CredentialPrompt, PromptError};
 use tyr_vault::{ItemSecretError, ItemSecretInput};
 use tyr_vault_domain::Plaintext;
 
@@ -140,11 +140,11 @@ impl CredentialPrompt for Pinentry {
         Err(PromptError::Unavailable)
     }
 
-    fn master_password(&mut self) -> Result<MasterPassword, PromptError> {
+    fn master_password(&mut self) -> Result<Password, PromptError> {
         self.ask(Question::MasterPassword).map(Line::into_password)
     }
 
-    fn totp_code(&mut self) -> Result<TotpCode, PromptError> {
+    fn totp_code(&mut self) -> Result<Code, PromptError> {
         self.ask(Question::TotpCode)?.into_code()
     }
 }
