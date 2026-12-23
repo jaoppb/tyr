@@ -340,17 +340,32 @@ no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
   rule of #48 that `tyr-agent` never reads the file and never links the crate that does; the source
   of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent starts no child
   process.
-- `TM-DISK-11` (mandatory, `v0.3.0`): The commands that change `session.json`, `account.json` or
-  `vault.json`, or give a key to the agent, MUST take one exclusive advisory lock on the `lock`
-  file of the state directory, MUST read again under it whatever they decided on before, MUST NOT
-  hold it while a prompt is open or take it while holding it, and MUST give up after a bound with
-  a failure that changed nothing (`state_busy`). A pure reader and `vault lock` MUST NOT take it.
-  The lock file is mode `0600` under `TM-DISK-5` and `TM-DISK-7`, holds nothing, and is never
-  deleted. Its purpose is integrity, not confidentiality: it keeps a logout from being undone by a
-  write in flight, two logins from overwriting each other, and an unlock from handing a key back
-  after a logout. `local-state.md` section 6 defines it. From `v0.4.0` the CLI opens nothing in
-  the state directory and takes no lock; the three outcomes above are the agent's to keep, by
-  what `local-state.md` section 6 then says (#193 restates this requirement), inside `TM-MEM-14`.
+- `TM-DISK-11` (mandatory, `v0.3.0`, restated in `v0.4.0`): Three outcomes MUST hold whatever runs
+  at the same time: a logout is never undone by a write, a sync or a token refresh in flight; two
+  logins never overwrite each other; and an unlock, or a write, whose prompt spanned a logout and a
+  login to another account hands over no key and sends nothing. The purpose is integrity, not
+  confidentiality. In `v0.3.0` every command that changed `session.json`, `account.json` or
+  `vault.json`, or gave a key to the agent, kept them by taking one exclusive advisory lock on the
+  `lock` file of the state directory. From `v0.4.0` (#193) the CLI opens nothing in the state
+  directory and takes no lock, and the agent MUST keep them, as `local-state.md` section 6 defines,
+  inside `TM-MEM-14`. **The lock file**: the agent MUST take the exclusive lock on the `lock` file
+  once, when it starts, hold it until it exits, and refuse to start when another process holds it,
+  so that one agent owns a state directory and an older `tyr` cannot change it underneath. The file
+  is mode `0600` under `TM-DISK-5` and `TM-DISK-7`, holds nothing, and is never deleted. **The
+  queue**: syncs and writes of a profile MUST run one at a time, each across its requests to the
+  server, and one that waited past the bound MUST fail having changed and sent nothing
+  (`state_busy`). **The commit and the epoch**: every change of the account, the session, the
+  tokens and the cache of a profile, in memory and on disk, MUST be made under one lock of that
+  profile that is never held across a request to the server, a key derivation or a prompt, and only
+  after checking that no login or logout of that profile happened since the operation began (the
+  account epoch of a profile). A logout MUST advance the epoch before it deletes, and an unlock
+  MUST put a key in the slot only under the epoch it began with. **The stamp**: a request that
+  follows a prompt (an unlock, a write) MUST carry the account stamp of a profile that the CLI was
+  given before the prompt, and the agent MUST refuse one whose stamp is stale or missing. **Who
+  never waits**: `vault lock`, the idle timer, agent exit and the reads MUST NOT take or wait for
+  any of these, and a login, a logout and an unlock MUST NOT wait for a request to the server that
+  another operation is making. Until the last story of the move (#196) the agent takes the `lock`
+  file per operation, with the bound, as a `v0.3.0` command does (`local-state.md` section 10).
 
 The paths and the format of the state files are in `local-state.md`.
 
@@ -711,7 +726,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-DISK-8` | OS keyring for the refresh token | best-effort | Linux, macOS | `not yet` |
 | `TM-DISK-9` | The disk, leak and network rules bind the agent, the only process that opens the state directory and uses the network; the CLI does neither | mandatory | all | `v0.4.0` |
 | `TM-DISK-10` | Refuse an unsafe configuration file or directory; from `v0.4.0` the agent reads it at start, uses the `agent` table only and refuses to start on an unsafe or invalid file | mandatory | all | `v0.2.0`, widened `v0.4.0` |
-| `TM-DISK-11` | State lock: one exclusive advisory lock for the commands that change the account's state or give a key to the agent, bounded wait, `state_busy`; from `v0.4.0` kept by the agent (#193 restates it) | mandatory | all | `v0.3.0`, moved to the agent `v0.4.0` |
+| `TM-DISK-11` | State lock: a logout is not undone by work in flight, two logins do not overwrite each other, nothing is handed over or sent after the account changed during a prompt. `v0.3.0`: one advisory lock taken by each command. From `v0.4.0` in the agent: the `lock` file held for its life (one agent per state directory), syncs and writes of a profile one at a time with a bounded wait (`state_busy`), an account epoch of a profile checked at every commit, an account stamp of a profile on every request after a prompt | mandatory | all | `v0.3.0`, restated `v0.4.0` |
 | `TM-SOCK-1` | Socket directory `0700`, user-owned, no symlink | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-2` | Socket file `0600` under restrictive umask | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-SOCK-3` | Peer UID check on every connection | mandatory | Linux, macOS | `v0.1.0` |
