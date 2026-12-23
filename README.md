@@ -49,8 +49,10 @@ On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-ag
 
 ## First use
 
-`tyr` never starts the agent: you run it yourself, in its own terminal. It holds the key in
-memory only and locks itself after 15 minutes without use (`--idle-timeout` changes that).
+`tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
+in memory only and locks itself after 15 minutes without use (`--idle-timeout` changes that). It
+also signs in, syncs and keeps the session: every `tyr auth` and `tyr vault` command needs it
+running, and ends with exit 11 without it.
 
 ```sh
 # terminal 1: keep the agent running
@@ -68,8 +70,10 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
-Upgrading from 0.2.0 or older: restart `tyr-agent`, then run `tyr vault sync` once; the older
-cache reads as not synced (exit 14). See [the changelog](CHANGELOG.md) for the way back.
+Upgrade `tyr` and `tyr-agent` together and restart the agent: a `tyr` and an agent of different
+versions of the protocol end with exit 12. Upgrading from 0.2.0 or older, also run `tyr vault
+sync` once; the older cache reads as not synced (exit 14) until then. See
+[the changelog](CHANGELOG.md) for the way back.
 
 To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
 plugin can unlock), name a pinentry program by its absolute path:

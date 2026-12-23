@@ -298,9 +298,10 @@ From #194 a real agent in process needs more than Keyring: the harness of `tyr-c
 agent-side crates it wires: `tyr-agent-server`, `tyr-key-bridge`, Identity, Vault, Keyring,
 `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random` and `tyr-cipherstring`, all under
 `[dev-dependencies]` only. A dev-dependency on the `tyr-agent` package is not allowed: nothing
-depends on a binary. The harness therefore repeats the wiring of the four glue ports; the wiring
-of the real binary is covered by `tests/e2e/` and `just acceptance`. The gates read `-e normal`,
-so none of these edges reaches them.
+depends on a binary. The harness therefore includes the wiring file of the binary,
+`crates/bin/tyr-agent/src/wiring.rs`, with `#[path]`, so its agent runs the four glue ports the
+binary runs; what `main.rs` composes around it is covered by `tests/e2e/` and `just acceptance`.
+The gates read `-e normal`, so none of these edges reaches them.
 
 `arch-lint` cannot guard these edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
 `// arch-lint: allow(allow-dep) reason="..."` comment on each such `use` in the test file passes;
