@@ -121,8 +121,9 @@ shorter.
 | 10,000 | 358 ms | 208 ms | 191 ms | 248 ms | 54 MiB |
 | 20,000 | 719 ms | 414 ms | 375 ms | 377 ms | 105 MiB |
 
-With glibc, `item list` and `item get` are faster at 10,000 items (139 ms, and 129 to 132 ms). The difference between these times and section 4.1 is process start,
-IPC, decryption and output, which no store changes.
+With glibc, `item list` and `item get` are faster at 10,000 items (139 ms, and 129 to 132 ms).
+The difference between these times and section 4.1 is process start, IPC, decryption and output,
+which no store changes.
 
 A one-item update from a notification does not exist (D6). A write of `tyr` patches the cache at
 the cost of the "one-item update" columns: the whole file is written again.
