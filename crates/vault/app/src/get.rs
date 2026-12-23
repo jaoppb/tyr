@@ -99,8 +99,8 @@ impl ItemDetail {
         match field {
             Field::Id => Some(self.summary.id.as_str().as_bytes()),
             Field::Name => Some(self.summary.name.as_bytes()),
-            Field::Username => self.summary.username.as_deref().map(str::as_bytes),
-            Field::Folder => self.summary.folder.as_deref().map(str::as_bytes),
+            Field::Username => self.summary.username.as_deref().map(String::as_bytes),
+            Field::Folder => self.summary.folder.as_deref().map(String::as_bytes),
             Field::Password => self.password.as_ref().map(Plaintext::expose_bytes),
             Field::Uri => self.uris.first().map(Plaintext::expose_bytes),
             Field::Notes => self.notes.as_ref().map(Plaintext::expose_bytes),

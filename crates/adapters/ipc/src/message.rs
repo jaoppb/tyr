@@ -17,6 +17,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::framing::{LineBuffer, LineTooLong};
+use crate::read::{ItemGetRequest, ItemListRequest, ItemTotpRequest};
 use crate::secret::SecretBytes;
 
 /// The protocol version this crate speaks.
@@ -78,6 +79,14 @@ pub enum RequestKind {
     },
     /// Sync the vault.
     Sync,
+    /// The login items of the read view.
+    ItemList(ItemListRequest),
+    /// One item.
+    ItemGet(Box<ItemGetRequest>),
+    /// The current code of one item.
+    ItemTotp(Box<ItemTotpRequest>),
+    /// The folders.
+    FolderList,
     /// Decrypt a batch of cipherstrings.
     Decrypt(Decrypt),
     /// The current code of an item's TOTP secret.
@@ -105,6 +114,10 @@ impl RequestKind {
             Self::SignIn(_) => "sign-in",
             Self::SignOut { .. } => "sign-out",
             Self::Sync => "sync",
+            Self::ItemList(_) => "item-list",
+            Self::ItemGet(_) => "item-get",
+            Self::ItemTotp(_) => "item-totp",
+            Self::FolderList => "folder-list",
             Self::Decrypt(_) => "decrypt",
             Self::Totp(_) => "totp",
             Self::MatchUri(_) => "match-uri",
@@ -128,6 +141,10 @@ impl fmt::Debug for RequestKind {
             Self::SignIn(_) => f.write_str("SignIn"),
             Self::SignOut { all } => f.debug_struct("SignOut").field("all", all).finish(),
             Self::Sync => f.write_str("Sync"),
+            Self::ItemList(_) => f.write_str("ItemList"),
+            Self::ItemGet(_) => f.write_str("ItemGet"),
+            Self::ItemTotp(_) => f.write_str("ItemTotp"),
+            Self::FolderList => f.write_str("FolderList"),
             Self::Decrypt(_) => f.write_str("Decrypt"),
             Self::Totp(_) => f.write_str("Totp"),
             Self::MatchUri(_) => f.write_str("MatchUri"),
@@ -731,6 +748,32 @@ fn parse_sign_in(line: &[u8], id: &Id) -> Result<SignIn, InvalidRequest> {
     })
 }
 
+/// A read request whose fields are well typed and follow its rules.
+fn parse_read<T: serde::de::DeserializeOwned>(
+    line: &[u8],
+    is_valid: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    // What is wrong is not reported: the answer is one `invalid_request`.
+    // arch-lint: allow(no-silent-result-drop)
+    serde_json::from_slice(line).ok().filter(is_valid)
+}
+
+/// A request whose body is a plain object of PRIVATE strings.
+#[derive(Serialize)]
+struct ReadLine<'a, T> {
+    id: &'a Id,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(flatten)]
+    body: &'a T,
+}
+
+fn encode_read<T: Serialize>(id: &Id, kind: &str, body: &T) -> Result<LineBuffer, LineTooLong> {
+    let mut line = LineBuffer::new();
+    let result = json(&mut line, &ReadLine { id, kind, body });
+    finish(result, line)
+}
+
 /// Parse one request line (without its newline). Unknown fields are ignored.
 ///
 /// # Errors
@@ -770,6 +813,16 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "status" => RequestKind::Status,
         "account" => RequestKind::Account,
         "sync" => RequestKind::Sync,
+        "folder-list" => RequestKind::FolderList,
+        "item-list" => RequestKind::ItemList(
+            parse_read(line, ItemListRequest::is_valid).ok_or_else(|| bad(&id))?,
+        ),
+        "item-get" => RequestKind::ItemGet(Box::new(
+            parse_read(line, ItemGetRequest::is_valid).ok_or_else(|| bad(&id))?,
+        )),
+        "item-totp" => RequestKind::ItemTotp(Box::new(
+            parse_read(line, ItemTotpRequest::is_valid).ok_or_else(|| bad(&id))?,
+        )),
         "lock" | "sign-out" => parse_all(&kind, envelope.all.as_ref(), profile.as_deref(), &id)?,
         "sign-in" => RequestKind::SignIn(Box::new(parse_sign_in(line, &id)?)),
         "unlock" => RequestKind::Unlock(parse_unlock(line, &id)?),
@@ -843,6 +896,9 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
         }
         RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref()),
         RequestKind::Decrypt(decrypt) => encode_decrypt(&request.id, &decrypt.groups),
+        RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body),
+        RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref()),
+        RequestKind::ItemTotp(body) => encode_read(&request.id, "item-totp", body.as_ref()),
         RequestKind::Totp(totp) => encode_totp(&request.id, totp.item_key.as_deref(), &totp.source),
         RequestKind::OpenBlob(open) => encode_open_blob(&request.id, &open.items),
         RequestKind::MatchUri(request_body) => encode_match_uri(
@@ -900,7 +956,7 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
 
 /// A place the `encrypt` request is written to: the real line, or a counter that only measures
 /// it. One code path writes both, so a measured length is the encoded length.
-trait Sink: Write {
+pub trait Sink: Write {
     /// Write the standard padded base64 of `data`.
     fn base64(&mut self, data: &[u8]) -> io::Result<()>;
 }

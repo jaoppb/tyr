@@ -2001,10 +2001,13 @@ name = "tyr-key-bridge"
 version = "0.3.0"
 dependencies = [
  "serde_json",
+ "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-keyring",
  "tyr-keyring-domain",
+ "tyr-vault",
+ "tyr-vault-domain",
 ]
 
 [[package]]
@@ -2091,6 +2094,7 @@ dependencies = [
  "thiserror",
  "tyr-cipherstring",
  "tyr-vault-domain",
+ "zeroize",
 ]
 
 [[package]]

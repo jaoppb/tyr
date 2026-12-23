@@ -877,7 +877,17 @@ pub fn from_agent_error(
                 CliError::agent_version_mismatch()
             }
         },
-        Code::InvalidRequest | Code::TooLarge | Code::Internal => CliError::internal(),
+        Code::Internal if detail == Some("undecryptable") => CliError::undecryptable(),
+        Code::Internal if detail == Some("item_undecryptable") => CliError::item_undecryptable(),
+        // A selection with several matches carries its IDs, which the read reads itself.
+        Code::InvalidRequest | Code::TooLarge | Code::Internal | Code::AmbiguousMatch => {
+            CliError::internal()
+        }
+        Code::NotSynced => CliError::not_synced(),
+        Code::NoMatch if detail == Some("id_not_cached") => CliError::no_match_unsynced(),
+        Code::NoMatch => CliError::no_match(),
+        Code::FieldAbsent => CliError::field_absent(),
+        Code::TotpUnsupported => CliError::totp_unsupported(),
         Code::Usage => usage_of(detail),
         Code::NotLoggedIn if detail == Some("account_changed") => CliError::account_changed(),
         Code::NotLoggedIn => CliError::not_logged_in(),

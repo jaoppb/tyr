@@ -7,6 +7,7 @@
 mod backend;
 mod connection;
 mod profile;
+mod reads;
 mod state;
 mod usecases;
 

@@ -12,9 +12,9 @@ use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, ITEM_A_ID, ITEM_B_ID, OnDecrypt, RealAgent, StateHome, assert_error, assert_valid,
-    error_of, example, fake_agent, fake_agent_reading, folder, item, json_of, no_socket, plain,
-    scratch, stderr_lines, tyr_stdin, vector_snapshot,
+    FOLDER_ID, ITEM_A_ID, ITEM_B_ID, OnRead, RealAgent, StateHome, assert_error, assert_valid,
+    error_of, example, fake_agent, fake_agent_read, folder, item, json_of, no_socket, plain,
+    scratch, stderr_lines, types, tyr_stdin, vector_snapshot,
 };
 
 /// A real agent, a state directory with a logged-in vector account and its cache.
@@ -220,15 +220,16 @@ fn an_empty_cache_still_checks_the_key() {
 }
 
 #[test]
-fn no_cache_is_exit_14_before_any_socket_is_used() {
+fn no_cache_is_exit_14_once_the_agent_answers() {
     let home = StateHome::new();
     home.seed_vector_account(&vectors::pbkdf2());
+    let agent = RealAgent::start(&home);
     for json in [true, false] {
         let mut args = vec!["--no-prompt", "item", "list"];
         if json {
             args.push("--json");
         }
-        let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"");
+        let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"");
         assert_eq!(out.status.code(), Some(14));
         if json {
             assert_error(&out, "not_synced");
@@ -243,13 +244,14 @@ fn no_cache_is_exit_14_before_any_socket_is_used() {
 }
 
 #[test]
-fn not_logged_in_is_exit_3_before_any_socket_is_used() {
+fn not_logged_in_is_exit_3_once_the_agent_answers() {
     let none = StateHome::new();
     let account_only = StateHome::new();
     account_only.seed_account();
     for home in [&none, &account_only] {
+        let agent = RealAgent::start(home);
         let out = tyr_stdin(
-            no_socket(),
+            &agent.sock(),
             home.path(),
             &["--no-prompt", "item", "list", "--json"],
             &[],
@@ -258,6 +260,21 @@ fn not_logged_in_is_exit_3_before_any_socket_is_used() {
         assert_eq!(out.status.code(), Some(3));
         assert_error(&out, "not_logged_in");
     }
+}
+
+#[test]
+fn with_no_agent_the_state_is_never_looked_at() {
+    // Not logged in: the agent is checked first (D13 of #44).
+    let home = StateHome::new();
+    let out = tyr_stdin(
+        no_socket(),
+        home.path(),
+        &["--no-prompt", "item", "list", "--json"],
+        &[],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(11));
+    assert_error(&out, "agent_unavailable");
 }
 
 #[test]
@@ -295,8 +312,9 @@ fn an_unsafe_or_unreadable_state_is_exit_22() {
         (&unsafe_file, "unsafe"),
         (&corrupt, "unreadable"),
     ] {
+        let agent = RealAgent::start(home);
         let out = tyr_stdin(
-            no_socket(),
+            &agent.sock(),
             home.path(),
             &["--no-prompt", "item", "list", "--json"],
             &[],
@@ -447,11 +465,10 @@ fn a_cache_of_another_accounts_ciphertext_is_exit_1_with_nothing_on_stdout() {
     );
 }
 
-fn scripted(state: &'static str, on_decrypt: OnDecrypt) -> (Output, Vec<String>) {
-    let account = vectors::pbkdf2();
-    let home = synced_home(&account);
+fn scripted(state: &'static str, on_read: OnRead) -> (Output, Vec<String>) {
+    let home = StateHome::new();
     let dir = scratch();
-    let (agent, seen) = fake_agent_reading(&dir, state, on_decrypt);
+    let (agent, seen) = fake_agent_read(&dir, state, on_read);
     let out = tyr_stdin(
         &dir.join("agent.sock"),
         home.path(),
@@ -460,36 +477,28 @@ fn scripted(state: &'static str, on_decrypt: OnDecrypt) -> (Output, Vec<String>)
         b"",
     );
     drop(agent);
-    let seen = seen.lock().unwrap().clone();
+    let seen = types(&seen);
     fs::remove_dir_all(dir).ok();
     (out, seen)
 }
 
 #[test]
-fn request_errors_of_decrypt_map_as_documented() {
+fn request_errors_of_item_list_map_as_documented() {
     for (answer, exit, code) in [
         ("locked", 4, "vault_locked"),
         ("internal", 1, "internal"),
         ("too_large", 1, "internal"),
         ("invalid_request", 1, "internal"),
     ] {
-        let (out, seen) = scripted("unlocked", OnDecrypt::Error(answer));
+        let (out, seen) = scripted("unlocked", OnRead::Error(answer));
         assert_eq!(out.status.code(), Some(exit), "{answer}");
         assert_error(&out, code);
-        // The probe, then the decrypt: no unlock and no second prompt.
-        assert_eq!(seen, ["status", "decrypt"], "{answer}");
+        // One request: with no prompt, no unlock and nothing sent again.
+        assert_eq!(seen, ["item-list"], "{answer}");
     }
-    let (out, _) = scripted("unlocked", OnDecrypt::Close);
+    let (out, _) = scripted("unlocked", OnRead::Close);
     assert_eq!(out.status.code(), Some(11));
     assert_error(&out, "agent_unavailable");
-}
-
-#[test]
-fn a_locked_agent_without_a_prompt_gets_only_the_status_request() {
-    let (out, seen) = scripted("locked", OnDecrypt::Close);
-    assert_eq!(out.status.code(), Some(4));
-    assert_error(&out, "vault_locked");
-    assert_eq!(seen, ["status"]);
 }
 
 #[test]

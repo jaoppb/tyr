@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 use tyr_vault_domain::{ItemId, LoginItem, VaultView};
 
-use crate::list::{ItemSummary, ListError, Row, decode, in_folder, sort_summaries};
+use crate::list::{ItemSummary, ListError, Row, decode, in_folder, lower, sort_summaries};
 use crate::uri::retain_matching;
 use crate::{Decryptor, DefaultMatch, UriMatcher, UriTarget};
 
@@ -294,24 +294,24 @@ pub fn find_candidates<'a>(
         candidates = matched;
     }
     if !found {
-        let wanted = selector.item.to_lowercase();
+        let wanted = lower(&selector.item);
         candidates = decoded
             .rows
             .iter()
-            .filter(|row| row.name.to_lowercase() == wanted)
+            .filter(|row| lower(&row.name) == wanted)
             .collect();
     }
     let (mut candidates, unchecked) = narrow(candidates, selector, agent)?;
     unchecked_uris += unchecked;
     let mut is_fuzzy = false;
     if candidates.is_empty() && fuzzy {
-        let wanted = selector.item.to_lowercase();
+        let wanted = lower(&selector.item);
         let ranked: Vec<&Row<'_>> = decoded
             .rows
             .iter()
             // An exact name was already tried and narrowed away.
-            .filter(|row| row.name.to_lowercase() != wanted)
-            .filter(|row| fuzzy_rank(&row.name.to_lowercase(), &wanted).is_some())
+            .filter(|row| lower(&row.name) != wanted)
+            .filter(|row| fuzzy_rank(&lower(&row.name), &wanted).is_some())
             .collect();
         let (matched, unchecked) = narrow(ranked, selector, agent)?;
         unchecked_uris += unchecked;
@@ -325,9 +325,9 @@ pub fn find_candidates<'a>(
     let mut summaries: Vec<ItemSummary> = candidates.iter().map(|row| row.summary()).collect();
     sort_summaries(&mut summaries);
     if is_fuzzy {
-        let wanted = selector.item.to_lowercase();
+        let wanted = lower(&selector.item);
         // Stable: ties keep the order of `item list`.
-        summaries.sort_by_cached_key(|summary| fuzzy_rank(&summary.name.to_lowercase(), &wanted));
+        summaries.sort_by_cached_key(|summary| fuzzy_rank(&lower(&summary.name), &wanted));
     }
     let offers = summaries
         .into_iter()
@@ -357,14 +357,14 @@ fn narrow<'r, 'a>(
     selector: &Selector,
     agent: &mut (impl Decryptor + UriMatcher),
 ) -> Result<(Vec<&'r Row<'a>>, usize), SelectError> {
-    if let Some(wanted) = selector.username.as_deref().map(str::to_lowercase) {
+    if let Some(wanted) = selector.username.as_deref().map(lower) {
         candidates.retain(|row| {
             row.username
                 .as_ref()
-                .is_some_and(|username| username.to_lowercase() == wanted)
+                .is_some_and(|username| lower(username) == wanted)
         });
     }
-    if let Some(wanted) = selector.folder.as_deref().map(str::to_lowercase) {
+    if let Some(wanted) = selector.folder.as_deref().map(lower) {
         candidates.retain(|row| in_folder(row, &wanted));
     }
     let Some(url) = &selector.uri else {
@@ -389,4 +389,44 @@ pub fn select_item<'a>(
     selector: &Selector,
 ) -> Result<Selection<'a>, SelectError> {
     find_candidates(snapshot, agent, selector, false)?.unattended()
+}
+
+/// The item with exactly `id`, with no narrowing and no fallback to a name: what was chosen in
+/// the picker (`ipc-contract.md` section 6.13).
+///
+/// # Errors
+///
+/// [`SelectError::NoMatch`] when no untrashed item has it, [`SelectError::ItemUndecryptable`]
+/// when its item cannot be decrypted, and the errors of the decrypt request.
+pub fn select_id<'a>(
+    snapshot: &'a VaultView,
+    decryptor: &mut impl Decryptor,
+    id: &ItemId,
+) -> Result<Selection<'a>, SelectError> {
+    let decoded = decode(snapshot, &snapshot.items, decryptor)?;
+    let skipped_items = decoded.skipped_ids.len();
+    let skipped_folders = decoded.skipped_folders;
+    let Some(row) = decoded.rows.iter().find(|row| &row.item.id == id) else {
+        return Err(if decoded.skipped_ids.contains(&id) {
+            SelectError::ItemUndecryptable {
+                skipped_items,
+                skipped_folders,
+            }
+        } else {
+            SelectError::NoMatch {
+                skipped_items,
+                skipped_folders,
+                unchecked_uris: 0,
+            }
+        });
+    };
+    Ok(Selection {
+        item: row.item,
+        summary: row.summary(),
+        has_password: row.has_password,
+        has_totp: row.has_totp,
+        skipped_items,
+        skipped_folders,
+        unchecked_uris: 0,
+    })
 }

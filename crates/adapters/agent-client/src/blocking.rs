@@ -20,8 +20,9 @@ use tyr_vault::{
 use tyr_vault_domain::{Blob, Plaintext};
 
 use crate::{
-    AccountOk, Agent, AgentStatus, ConnectError, RequestError, SignInFields, SignInOk, SyncOk,
-    TotpCode,
+    AccountOk, Agent, AgentStatus, ConnectError, FolderRow, ItemGetOk, ItemGetRequest,
+    ItemListRequest, ItemTotpOk, ItemTotpRequest, RequestError, Row, SignInFields, SignInOk,
+    Skipped, SyncOk, TotpCode,
 };
 
 /// A connected agent that blocks the calling thread on every request.
@@ -60,6 +61,45 @@ impl BlockingAgent {
     /// As [`Agent::on_slow`].
     pub fn on_slow(&mut self, after: Duration, tell: impl FnOnce() + Send + 'static) {
         self.agent.on_slow(after, tell);
+    }
+
+    /// As [`Agent::item_list`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn item_list(
+        &mut self,
+        request: ItemListRequest,
+    ) -> Result<(Vec<Row>, Skipped), RequestError> {
+        self.runtime.block_on(self.agent.item_list(request))
+    }
+
+    /// As [`Agent::folder_list`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn folder_list(&mut self) -> Result<(Vec<FolderRow>, u64), RequestError> {
+        self.runtime.block_on(self.agent.folder_list())
+    }
+
+    /// As [`Agent::item_get`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn item_get(&mut self, request: ItemGetRequest) -> Result<ItemGetOk, RequestError> {
+        self.runtime.block_on(self.agent.item_get(request))
+    }
+
+    /// As [`Agent::item_totp`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn item_totp(&mut self, request: ItemTotpRequest) -> Result<ItemTotpOk, RequestError> {
+        self.runtime.block_on(self.agent.item_totp(request))
     }
 
     /// As [`Agent::status`]. It does not restart the agent's idle timer.

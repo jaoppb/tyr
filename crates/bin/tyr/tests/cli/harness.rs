@@ -8,7 +8,7 @@
 //! - [`error_of`] and [`assert_error`] read the error document, the last line of stderr.
 //! - [`vector_snapshot`] builds a cache from the cipherstrings of a `vectors.json` account, and
 //!   [`StateHome::seed_snapshot`] saves it through the store.
-//! - [`fake_agent_reading`] serves an unlocked `status` and a scripted `decrypt` answer.
+//! - [`fake_agent_read`] serves a `status` and a scripted answer to the read requests.
 //! - [`fake_agent`] serves the `tyr-ipc` handshake and a `status` answer on a scratch socket;
 //!   [`fake_agent_locking`] also answers `lock`, or fails it.
 //!
@@ -755,46 +755,25 @@ impl StateHome {
     }
 }
 
-/// What the scripted reading agent answers to `decrypt`.
-#[derive(Debug, Clone, Copy)]
-pub enum OnDecrypt {
+/// What the scripted agent does with a read request.
+#[derive(Debug, Clone)]
+pub enum OnRead {
     /// Answer an error with this code.
     Error(&'static str),
     /// Close the connection without answering.
     Close,
-    /// Answer every cipherstring with the value `x`.
-    Value,
-}
-
-/// What the scripted agent does when it receives `totp`.
-#[derive(Debug, Clone, Copy)]
-pub enum OnTotp {
-    /// Answer an error with this code.
-    Error(&'static str),
-    /// Close the connection without answering.
-    Close,
-    /// Answer the code `123456`, period 30, 7 seconds left.
-    Code,
+    /// Answer this `ok` payload.
+    Ok(Value),
 }
 
 /// A fake agent speaking protocol 2 on `dir/agent.sock` that answers `status` as `state`
-/// (`"locked"` or `"unlocked"`) and `decrypt` as `on_decrypt` says. It records the type of every
-/// request after `hello`, in order. It closes on `totp`.
-pub fn fake_agent_reading(
+/// (`"locked"` or `"unlocked"`) and `item-list`, `item-get`, `item-totp` and `folder-list` as
+/// `on_read` says. It records every request after `hello`, in order.
+pub fn fake_agent_read(
     dir: &Path,
     state: &'static str,
-    on_decrypt: OnDecrypt,
-) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
-    fake_agent_scripted(dir, state, on_decrypt, OnTotp::Close)
-}
-
-/// [`fake_agent_reading`] with the answer to `totp`.
-pub fn fake_agent_scripted(
-    dir: &Path,
-    state: &'static str,
-    on_decrypt: OnDecrypt,
-    on_totp: OnTotp,
-) -> (JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+    on_read: OnRead,
+) -> (JoinHandle<()>, Arc<Mutex<Vec<Value>>>) {
     let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
@@ -809,41 +788,17 @@ pub fn fake_agent_scripted(
             let id = request["id"].clone();
             let kind = request["type"].as_str().unwrap().to_owned();
             if kind != "hello" {
-                log.lock().unwrap().push(kind.clone());
+                log.lock().unwrap().push(request);
             }
             let answer = match kind.as_str() {
                 "hello" => json!({"id": id, "ok": {
                     "protocol": 2, "build": "0.0.0", "capabilities": []}}),
-                "decrypt" => match on_decrypt {
-                    OnDecrypt::Close => return,
-                    OnDecrypt::Error(code) => {
+                "item-list" | "item-get" | "item-totp" | "folder-list" => match &on_read {
+                    OnRead::Close => return,
+                    OnRead::Error(code) => {
                         json!({"id": id, "error": {"code": code, "message": "m"}})
                     }
-                    OnDecrypt::Value => {
-                        let groups: Vec<Value> = request["groups"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|group| {
-                                let results: Vec<Value> = group["items"]
-                                    .as_array()
-                                    .unwrap()
-                                    .iter()
-                                    .map(|_| json!({"value": "eA=="}))
-                                    .collect();
-                                json!({"results": results})
-                            })
-                            .collect();
-                        json!({"id": id, "ok": {"groups": groups}})
-                    }
-                },
-                "totp" => match on_totp {
-                    OnTotp::Close => return,
-                    OnTotp::Error(code) => {
-                        json!({"id": id, "error": {"code": code, "message": "m"}})
-                    }
-                    OnTotp::Code => json!({"id": id, "ok": {
-                        "code": "123456", "period": 30, "remaining_secs": 7}}),
+                    OnRead::Ok(ok) => json!({"id": id, "ok": ok}),
                 },
                 _ => json!({"id": id, "ok": status_ok(state)}),
             };
@@ -851,6 +806,15 @@ pub fn fake_agent_scripted(
         }
     });
     (handle, seen)
+}
+
+/// The types of the requests a scripted agent recorded.
+pub fn types(seen: &Mutex<Vec<Value>>) -> Vec<String> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|request| request["type"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// The scripted pinentry of `tyr-prompt`'s tests (`fake-pinentry.sh`), the configuration that

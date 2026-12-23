@@ -1,9 +1,9 @@
 //! The read use cases: list the items and the folders of the cache with their names decrypted.
 //!
 //! Only names and usernames are decrypted, never a password, a TOTP seed, notes or a URI. Names
-//! and usernames are PRIVATE (`threat-model.md` section 7): the summaries own ordinary strings
-//! copied from the [`Plaintext`] (whose buffers are wiped on drop), and `Debug` prints
-//! identifiers and counts only.
+//! and usernames are PRIVATE (`threat-model.md` section 7): the summaries own strings that are
+//! wiped on drop, as the lower-cased copies made to compare them are (`TM-MEM-15`), and `Debug`
+//! prints identifiers and counts only.
 
 use core::fmt;
 use std::collections::HashMap;
@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 use tyr_cipherstring::CipherString;
 use tyr_vault_domain::{Content, FolderId, ItemId, LoginItem, Plaintext, VaultView};
+use zeroize::Zeroizing;
 
 use crate::uri::retain_matching;
 use crate::{
@@ -105,12 +106,12 @@ pub struct ItemSummary {
     /// The identifier.
     pub id: ItemId,
     /// The name. PRIVATE.
-    pub name: String,
+    pub name: Zeroizing<String>,
     /// The username. PRIVATE.
-    pub username: Option<String>,
+    pub username: Option<Zeroizing<String>>,
     /// The name of the folder. PRIVATE. `None` when the item has no folder, or when the folder
     /// is unknown or its name could not be decrypted.
-    pub folder: Option<String>,
+    pub folder: Option<Zeroizing<String>>,
 }
 
 impl fmt::Debug for ItemSummary {
@@ -151,7 +152,7 @@ pub struct FolderSummary {
     /// The identifier.
     pub id: FolderId,
     /// The name. PRIVATE.
-    pub name: String,
+    pub name: Zeroizing<String>,
 }
 
 impl fmt::Debug for FolderSummary {
@@ -182,10 +183,19 @@ impl fmt::Debug for FolderList {
 
 type Answers = Vec<Vec<Result<Plaintext, FieldError>>>;
 
+fn owned(text: &str) -> Zeroizing<String> {
+    Zeroizing::new(text.to_owned())
+}
+
+/// The lower-cased copy that a comparison or a sort looks at.
+pub fn lower(text: &str) -> Zeroizing<String> {
+    Zeroizing::new(text.to_lowercase())
+}
+
 /// A usable value: decrypted, and text.
-fn text(answer: &Result<Plaintext, FieldError>) -> Option<String> {
+fn text(answer: &Result<Plaintext, FieldError>) -> Option<Zeroizing<String>> {
     match answer {
-        Ok(plain) => plain.as_utf8().map(str::to_owned),
+        Ok(plain) => plain.as_utf8().map(owned),
         Err(FieldError) => None,
     }
 }
@@ -266,7 +276,7 @@ fn open(
 fn folder_names(
     snapshot: &VaultView,
     first: Option<&Vec<Result<Plaintext, FieldError>>>,
-) -> Vec<Option<String>> {
+) -> Vec<Option<Zeroizing<String>>> {
     match first {
         Some(answers) if !snapshot.folders.is_empty() => answers.iter().map(text).collect(),
         _ => Vec::new(),
@@ -283,9 +293,9 @@ fn folder_group(snapshot: &VaultView) -> Option<DecryptGroup<'_>> {
 /// One item whose key, name and username were decrypted.
 pub struct Row<'a> {
     pub item: &'a LoginItem,
-    pub name: String,
-    pub username: Option<String>,
-    pub folder: Option<String>,
+    pub name: Zeroizing<String>,
+    pub username: Option<Zeroizing<String>>,
+    pub folder: Option<Zeroizing<String>>,
     pub has_password: bool,
     pub has_totp: bool,
 }
@@ -345,11 +355,11 @@ pub fn decode<'a>(
         return Err(ListError::Undecryptable);
     }
     let names = folder_names(snapshot, answers.first());
-    let folder_name: HashMap<&FolderId, Option<&str>> = snapshot
+    let folder_name: HashMap<&FolderId, Option<&Zeroizing<String>>> = snapshot
         .folders
         .iter()
         .zip(&names)
-        .map(|(folder, name)| (&folder.id, name.as_deref()))
+        .map(|(folder, name)| (&folder.id, name.as_ref()))
         .collect();
     let skipped_folders = names.iter().filter(|name| name.is_none()).count();
 
@@ -369,10 +379,11 @@ pub fn decode<'a>(
                 (name, username, held.password.is_some(), held.totp.is_some())
             }),
             Content::Blob(_) => blob_answers.next().flatten().map(|opened| {
-                let name = opened.name.as_utf8().map(str::to_owned);
-                let username = opened.username.as_ref().map_or(Some(None), |value| {
-                    value.as_utf8().map(str::to_owned).map(Some)
-                });
+                let name = opened.name.as_utf8().map(owned);
+                let username = opened
+                    .username
+                    .as_ref()
+                    .map_or(Some(None), |value| value.as_utf8().map(owned).map(Some));
                 (name, username, opened.has_password, opened.has_totp)
             }),
         };
@@ -384,7 +395,7 @@ pub fn decode<'a>(
             .folder_id
             .as_ref()
             .and_then(|id| folder_name.get(id).copied().flatten())
-            .map(str::to_owned);
+            .cloned();
         rows.push(Row {
             item,
             name,
@@ -412,19 +423,24 @@ pub fn in_folder(row: &Row<'_>, wanted: &str) -> bool {
     let by_name = row
         .folder
         .as_ref()
-        .is_some_and(|name| name.to_lowercase() == wanted);
+        .is_some_and(|name| lower(name).as_str() == wanted);
     by_id || by_name
 }
 
 /// The order of every listing: lower-cased name, name, username (none first), ID.
 pub fn sort_summaries(items: &mut [ItemSummary]) {
     items.sort_by(|a, b| {
-        (a.name.to_lowercase(), &a.name, &a.username, a.id.as_str()).cmp(&(
-            b.name.to_lowercase(),
-            &b.name,
-            &b.username,
-            b.id.as_str(),
-        ))
+        lower(&a.name)
+            .as_str()
+            .cmp(lower(&b.name).as_str())
+            .then_with(|| a.name.as_str().cmp(b.name.as_str()))
+            .then_with(|| {
+                a.username
+                    .as_ref()
+                    .map(|name| name.as_str())
+                    .cmp(&b.username.as_ref().map(|name| name.as_str()))
+            })
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
     });
 }
 
@@ -448,19 +464,19 @@ pub fn list_items(
         &snapshot.items
     };
     let decoded = decode(snapshot, items, agent)?;
-    let name_filter = filter.name.as_deref().map(str::to_lowercase);
-    let folder_filter = filter.folder.as_deref().map(str::to_lowercase);
+    let name_filter = filter.name.as_deref().map(lower);
+    let folder_filter = filter.folder.as_deref().map(lower);
     let rows: Vec<&Row<'_>> = decoded
         .rows
         .iter()
         .filter(|row| {
             name_filter
-                .as_deref()
-                .is_none_or(|wanted| row.name.to_lowercase() == wanted)
+                .as_ref()
+                .is_none_or(|wanted| lower(&row.name) == *wanted)
         })
         .filter(|row| {
             folder_filter
-                .as_deref()
+                .as_ref()
                 .is_none_or(|wanted| in_folder(row, wanted))
         })
         .collect();
@@ -511,11 +527,11 @@ pub fn list_folders(
         }
     }
     folders.sort_by(|a, b| {
-        (a.name.to_lowercase(), &a.name, a.id.as_str()).cmp(&(
-            b.name.to_lowercase(),
-            &b.name,
-            b.id.as_str(),
-        ))
+        lower(&a.name)
+            .as_str()
+            .cmp(lower(&b.name).as_str())
+            .then_with(|| a.name.as_str().cmp(b.name.as_str()))
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
     });
     Ok(FolderList { folders, skipped })
 }

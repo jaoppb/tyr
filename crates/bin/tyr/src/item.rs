@@ -1,30 +1,30 @@
 //! `tyr item get` and `tyr item totp` (`cli-surface.md` sections 3.9 and 3.10).
 //!
-//! Both read the cache, select one item through the agent (the names and usernames of the
-//! vault, as `item list`) and then ask for the one thing to print. Neither uses the network or
-//! syncs. Decrypted values reach stdout only (`TM-LEAK-6`) and nothing PRIVATE is logged at any
-//! level (`TM-LEAK-2`); the TOTP seed never reaches this process (`TM-ASSET-1`).
+//! Each is one request to the agent, which selects the item and decrypts what the command
+//! prints; with the picker, a second one for the chosen ID. Neither uses the network or syncs.
+//! Decrypted values reach stdout only (`TM-LEAK-6`) and nothing PRIVATE is logged at any level
+//! (`TM-LEAK-2`); the TOTP seed never reaches this process (`TM-ASSET-1`).
+//!
+//! [`select`] is the selection the writes still make here, over the read view of the cache.
 
 use std::fmt;
 use std::io::Write;
 
-use tyr_agent_client::BlockingAgent;
+use tyr_agent_client::{
+    BlockingAgent, CandidatesOk, FieldName, ItemGetOk, ItemGetRequest, ItemSelector, ItemTotpOk,
+    ItemTotpRequest, Row, Secrecy, View,
+};
 use tyr_prompt::Terminal;
-use tyr_vault::{
-    DefaultMatch, Field, ItemDetail, ItemSummary, SelectError, Selection, Selector, Want,
-    find_candidates, get_item, item_totp, select_item,
-};
-
-use crate::error::{
-    CliError, from_get_error, from_prompt_error, from_select_error, from_totp_error,
-};
-use crate::globals::{Globals, Picker};
-use crate::list::{Read, prepare_read};
-use crate::output::{
-    NewlineFlag, printable, skipped_folders_message, skipped_items_message, unchecked_uris_message,
-    warn, write_item_human, write_item_json, write_totp, write_value,
-};
+use tyr_vault::{DefaultMatch, Field, SelectError, Selection, Selector, select_item};
 use tyr_vault_domain::VaultView;
+
+use crate::error::{CliError, from_prompt_error, from_select_error};
+use crate::globals::{Globals, Picker};
+use crate::list::{read, refused, text, warn_skipped as warn_counts};
+use crate::output::{
+    ItemShown, NewlineFlag, printable, skipped_folders_message, skipped_items_message,
+    unchecked_uris_message, warn, write_item_human, write_item_json, write_totp, write_value,
+};
 
 /// The values that pick an item. All PRIVATE: `Debug` prints none.
 #[derive(Clone)]
@@ -152,97 +152,156 @@ pub(crate) fn select<'a>(
 }
 
 /// A row of the picker: name, username and folder, what there is of them.
-fn row(summary: &ItemSummary) -> String {
-    [
-        Some(&summary.name),
-        summary.username.as_ref(),
-        summary.folder.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|value| printable(value))
-    .collect::<Vec<_>>()
-    .join("  ")
+fn menu_row(row: &Row) -> Result<String, CliError> {
+    let username = row.username.as_ref().map(text).transpose()?;
+    let folder = row.folder.as_ref().map(text).transpose()?;
+    Ok([Some(text(&row.name)?), username, folder]
+        .into_iter()
+        .flatten()
+        .map(printable)
+        .collect::<Vec<_>>()
+        .join("  "))
 }
 
-/// The selection of `item get` and `item totp` only (#43 D10): [`select`], unless `cli.picker`
-/// is on and a person can be asked, on the controlling terminal. Then several matches, or fuzzy
-/// ones with `cli.fuzzy_match`, are offered in the picker.
-fn select_or_pick<'a>(
-    snapshot: &'a VaultView,
-    agent: &mut BlockingAgent,
-    target: ItemTarget,
+/// What the request of `item get` and `item totp` asks besides the selector: candidates, when the
+/// picker can open, and fuzzy ones with `cli.fuzzy_match` (#43 D10).
+fn offering(globals: Globals) -> (bool, bool) {
+    let candidates = globals.picker != Picker::Off
+        && !globals.json
+        && !globals.no_prompt
+        && Terminal::new().can_open();
+    (candidates, candidates && globals.picker == Picker::Fuzzy)
+}
+
+fn wire_selector(target: &ItemTarget) -> ItemSelector {
+    ItemSelector {
+        item: Some(target.item.clone()),
+        username: target.username.clone(),
+        folder: target.folder.clone(),
+        uri: target.uri.clone(),
+        default_match: target.default_match.number(),
+        id: None,
+    }
+}
+
+/// Show the menu and return the selector of the chosen row. The warnings come before it, since it
+/// is erased when it closes.
+fn pick(
+    candidates: &CandidatesOk,
+    target: &ItemTarget,
     globals: Globals,
     stderr: &mut impl Write,
-) -> Result<Selection<'a>, CliError> {
-    let terminal = Terminal::new();
-    if globals.picker == Picker::Off || globals.json || globals.no_prompt || !terminal.can_open() {
-        return select(snapshot, agent, target, globals, stderr);
+) -> Result<ItemSelector, CliError> {
+    warn_counts(candidates.skipped, globals, stderr);
+    let rows = candidates
+        .candidates
+        .iter()
+        .map(menu_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = Terminal::new().pick(&rows).map_err(from_prompt_error)?;
+    let chosen = candidates
+        .candidates
+        .get(index)
+        .ok_or_else(CliError::internal)?;
+    Ok(ItemSelector {
+        default_match: target.default_match.number(),
+        id: Some(chosen.id.clone()),
+        ..ItemSelector::default()
+    })
+}
+
+const fn field_name(field: Field) -> FieldName {
+    match field {
+        Field::Id => FieldName::Id,
+        Field::Name => FieldName::Name,
+        Field::Username => FieldName::Username,
+        Field::Password => FieldName::Password,
+        Field::Uri => FieldName::Uri,
+        Field::Notes => FieldName::Notes,
+        Field::Folder => FieldName::Folder,
     }
-    let selector = selector(target);
-    let candidates = find_candidates(snapshot, agent, &selector, globals.picker == Picker::Fuzzy)
-        .map_err(|error| failed(error, globals, stderr))?;
-    let offered = candidates.summaries().len();
-    if offered == 0 || (offered == 1 && !candidates.fuzzy) {
-        return match candidates.unattended() {
-            Ok(selection) => {
-                warn_selection(&selection, globals, stderr);
-                Ok(selection)
-            }
-            Err(error) => Err(failed(error, globals, stderr)),
-        };
-    }
-    // The warnings come before the menu, which is erased when it closes.
-    warn_skipped(
-        candidates.skipped_items,
-        candidates.skipped_folders,
-        candidates.unchecked_uris,
-        globals,
-        stderr,
-    );
-    let rows: Vec<String> = candidates.summaries().map(row).collect();
-    let index = terminal.pick(&rows).map_err(from_prompt_error)?;
-    candidates.choose(index).ok_or_else(CliError::internal)
 }
 
 /// Run `item get`; `field` is `--field`, none for the whole item.
 ///
 /// # Errors
 ///
-/// The errors of [`prepare_read`]; `no_match` (8), `ambiguous_match` (9), `field_absent` (13),
+/// The errors of [`read`]; `no_match` (8), `ambiguous_match` (9), `field_absent` (13),
 /// `vault_locked` (4) and `agent_unavailable` (11) from the requests, and `internal` when
 /// nothing could be decrypted or a field of the item is damaged.
 pub fn item_get(
     globals: Globals,
-    target: ItemTarget,
+    target: &ItemTarget,
     field: Option<Field>,
     ending: Ending,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let Read {
-        snapshot,
-        mut agent,
-    } = prepare_read(globals, stderr)?;
-    let want = match field {
-        Some(field) => Want::Field(field),
-        None if globals.json => Want::Json,
-        None => Want::Human,
+    let (candidates, fuzzy) = offering(globals);
+    let request = ItemGetRequest {
+        selector: wire_selector(target),
+        view: match field {
+            Some(_) => View::Field,
+            None if globals.json => View::Json,
+            None => View::Human,
+        },
+        field: field.map(field_name),
+        candidates,
+        fuzzy,
     };
-    let detail: ItemDetail = {
-        let selection = select_or_pick(&snapshot, &mut agent, target, globals, stderr)?;
-        get_item(&selection, &mut agent, want).map_err(|error| {
-            tracing::debug!(%error, "get failed");
-            from_get_error(error)
-        })?
-    };
-    let written = match (field, globals.json) {
-        (Some(field), _) => {
-            let value = detail.value(field).ok_or_else(CliError::field_absent)?;
-            write_value(value, ending.flag, ending.stdout_is_terminal, stdout)
+    let (mut answer, mut agent) = read(globals, stderr, |agent| agent.item_get(request.clone()))?;
+    // The menu's answer carried the warnings; the chosen item's repeats them.
+    let warned = matches!(answer, ItemGetOk::Candidates(_));
+    if let ItemGetOk::Candidates(offered) = &answer {
+        let selector = pick(offered, target, globals, stderr)?;
+        // A vault that locked while the menu was open is exit 4, with no second prompt.
+        answer = agent
+            .item_get(ItemGetRequest {
+                selector,
+                candidates: false,
+                fuzzy: false,
+                ..request
+            })
+            .map_err(|error| refused(&error, globals, stderr))?;
+    }
+    let written = match &answer {
+        ItemGetOk::Candidates(_) => return Err(CliError::internal()),
+        ItemGetOk::Value { value, skipped } => {
+            if !warned {
+                warn_counts(*skipped, globals, stderr);
+            }
+            write_value(
+                value.expose_bytes(),
+                ending.flag,
+                ending.stdout_is_terminal,
+                stdout,
+            )
         }
-        (None, true) => write_item_json(&detail, stdout),
-        (None, false) => write_item_human(&detail, globals.colors.out, stdout),
+        ItemGetOk::Item { item, skipped } => {
+            let (password, has_password) = match &item.password {
+                Secrecy::Stored(stored) => (None, *stored),
+                Secrecy::Value(value) => (value.as_ref().map(text).transpose()?, value.is_some()),
+            };
+            let shown = ItemShown {
+                id: &item.id,
+                name: text(&item.name)?,
+                username: item.username.as_ref().map(text).transpose()?,
+                password,
+                uris: item.uris.iter().map(text).collect::<Result<_, _>>()?,
+                folder: item.folder.as_ref().map(text).transpose()?,
+                notes: item.notes.as_ref().map(text).transpose()?,
+                has_totp: item.has_totp,
+                has_password,
+            };
+            if !warned {
+                warn_counts(*skipped, globals, stderr);
+            }
+            if globals.json {
+                write_item_json(&shown, stdout)
+            } else {
+                write_item_human(&shown, globals.colors.out, stdout)
+            }
+        }
     };
     written.map_err(|error| write_failed(&error))
 }
@@ -251,29 +310,49 @@ pub fn item_get(
 ///
 /// # Errors
 ///
-/// As [`item_get`]; `agent_version_mismatch` (12) when the agent does not announce the `totp`
-/// capability, before any decrypt request; `totp_unsupported` (15) when the secret's format is
-/// not supported.
+/// As [`item_get`]; `totp_unsupported` (15) when the secret's format is not supported.
 pub fn item_totp_command(
     globals: Globals,
-    target: ItemTarget,
+    target: &ItemTarget,
     ending: Ending,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let Read {
-        snapshot,
-        mut agent,
-    } = prepare_read(globals, stderr)?;
-    let code = {
-        let selection = select_or_pick(&snapshot, &mut agent, target, globals, stderr)?;
-        item_totp(&selection, &mut agent).map_err(|error| {
-            tracing::debug!(%error, "totp failed");
-            from_totp_error(error)
-        })?
+    let (candidates, fuzzy) = offering(globals);
+    let request = ItemTotpRequest {
+        selector: wire_selector(target),
+        candidates,
+        fuzzy,
     };
+    let (mut answer, mut agent) = read(globals, stderr, |agent| agent.item_totp(request.clone()))?;
+    // The menu's answer carried the warnings; the chosen item's repeats them.
+    let warned = matches!(answer, ItemTotpOk::Candidates(_));
+    if let ItemTotpOk::Candidates(offered) = &answer {
+        let selector = pick(offered, target, globals, stderr)?;
+        answer = agent
+            .item_totp(ItemTotpRequest {
+                selector,
+                candidates: false,
+                fuzzy: false,
+            })
+            .map_err(|error| refused(&error, globals, stderr))?;
+    }
+    let ItemTotpOk::Code {
+        code,
+        period,
+        remaining_secs,
+        skipped,
+    } = &answer
+    else {
+        return Err(CliError::internal());
+    };
+    if !warned {
+        warn_counts(*skipped, globals, stderr);
+    }
     write_totp(
-        &code,
+        text(code)?,
+        *period,
+        *remaining_secs,
         globals.json,
         ending.flag,
         ending.stdout_is_terminal,

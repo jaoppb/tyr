@@ -21,20 +21,23 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
     BlobItem, EncryptGroupShape, EncryptItemShape, Expect, Id, LineBuffer, LineReader, LineTooLong,
-    MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind, Response,
-    SafetyError, SignIn, Step, TotpSource, blob_item_len, check_socket_dir, check_socket_file,
-    decode_response, encode_decrypt, encode_encrypt, encode_match_uri, encode_open_blob,
-    encode_request, encode_sign_in, encode_totp, encode_unlock, encrypt_answer_len,
-    encrypt_request_len, match_group_len, match_overhead_len, open_blob_overhead_len, socket_dir,
+    MAX_CHUNK_LINES, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind,
+    Response, SafetyError, SignIn, Step, TotpSource, blob_item_len, check_socket_dir,
+    check_socket_file, decode_response, encode_decrypt, encode_encrypt, encode_match_uri,
+    encode_open_blob, encode_request, encode_sign_in, encode_totp, encode_unlock,
+    encrypt_answer_len, encrypt_request_len, match_group_len, match_overhead_len,
+    open_blob_overhead_len, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
 pub use tyr_ipc::{
     AccountOk, BackgroundState, BackgroundSync, BlobAnswer, BlobContent, BlobItem as OpenBlobItem,
-    BlobUri, CipherAnswer, DecryptGroup, EncryptGroupAnswer, EncryptGroupRef, EncryptItemRef,
-    EncryptOk, ErrorBody, ErrorCode, ItemAnswer, LockState, MatchAnswer as UriMatchAnswer,
-    MatchEntry, MatchGroup, NotificationState, SealedBlob, SecretBytes, SecretText, SignInOk,
-    StatusOk, SyncFailure, SyncOk, TotpOk as TotpCode,
+    BlobUri, CandidatesOk, CipherAnswer, DecryptGroup, EncryptGroupAnswer, EncryptGroupRef,
+    EncryptItemRef, EncryptOk, ErrorBody, ErrorCode, FieldName, FolderRow, ItemAnswer, ItemContent,
+    ItemGetOk, ItemGetRequest, ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState,
+    MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup, NotificationState, Row, SealedBlob,
+    Secrecy, SecretBytes, SecretText, Selector as ItemSelector, SignInOk, Skipped, StatusOk,
+    SyncFailure, SyncOk, TotpOk as TotpCode, View,
 };
 
 /// Time allowed to connect, and for each response of a quick request and of the interim ones
@@ -126,10 +129,34 @@ pub enum RequestError {
         detail: Option<String>,
         /// The agent's message.
         message: String,
+        /// What a refusal of a read says besides.
+        refusal: Option<Box<Refusal>>,
     },
     /// One cipherstring cannot fit in a request line, so nothing was sent.
     #[error("a value is too large to send to the agent")]
     Oversized,
+}
+
+/// The further fields of a refused read (`ipc-contract.md` section 7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusal {
+    /// On `locked`: the account stamp the unlock needs.
+    pub stamp: Option<Box<str>>,
+    /// On `ambiguous_match`: the IDs.
+    pub candidates: Box<[String]>,
+    /// What was left out of the cache.
+    pub skipped: Option<Skipped>,
+}
+
+impl Refusal {
+    fn of(body: &mut ErrorBody) -> Option<Box<Self>> {
+        let refusal = Self {
+            stamp: body.stamp.take(),
+            candidates: std::mem::take(&mut body.candidates),
+            skipped: body.skipped.take(),
+        };
+        (refusal != Self::default()).then(|| Box::new(refusal))
+    }
 }
 
 /// How long a request of the network class goes unanswered before the caller is told.
@@ -139,6 +166,15 @@ pub const SLOW_AFTER: Duration = Duration::from_secs(5);
 struct Notice {
     after: Duration,
     tell: Box<dyn FnOnce() + Send>,
+}
+
+/// Add a line of candidates to the ones held; whether it was the last.
+fn join(held: &mut CandidatesOk, line: CandidatesOk) -> bool {
+    held.candidates.extend(line.candidates);
+    held.exact = line.exact;
+    held.skipped = line.skipped;
+    held.last = line.last;
+    line.last
 }
 
 /// A connected agent: one connection, `hello` done.
@@ -166,7 +202,8 @@ impl From<Exchange> for RequestError {
             Exchange::Timeout => Self::Timeout,
             Exchange::Closed => Self::Closed,
             Exchange::Protocol(reason) => Self::Protocol(reason),
-            Exchange::Agent(body) => Self::Agent {
+            Exchange::Agent(mut body) => Self::Agent {
+                refusal: Refusal::of(&mut body),
                 code: body.code,
                 detail: body.detail,
                 message: body.message,
@@ -331,15 +368,29 @@ impl Agent {
         expect: Expect,
         limit: Duration,
     ) -> Result<Payload, Exchange> {
+        self.send(line, limit).await?;
+        self.receive(&id, expect, limit).await
+    }
+
+    async fn send(&mut self, line: LineBuffer, limit: Duration) -> Result<(), Exchange> {
         let sent = within(limit, self.writer.write_all(line.as_bytes())).await?;
         // The request line is wiped as soon as it was written.
         drop(line);
-        sent.map_err(|_| Exchange::Closed)?;
+        sent.map_err(|_| Exchange::Closed)
+    }
+
+    /// Read one answer line of the request `id`.
+    async fn receive(
+        &mut self,
+        id: &Id,
+        expect: Expect,
+        limit: Duration,
+    ) -> Result<Payload, Exchange> {
         within(limit, self.read_line()).await??;
         let decoded = decode_response(self.reader.line(), expect);
         self.reader.finish_line();
         let response: Response = decoded.map_err(|_| Exchange::Protocol("malformed response"))?;
-        if response.id.as_ref() != Some(&id) {
+        if response.id.as_ref() != Some(id) {
             return Err(Exchange::Protocol(
                 "the response id does not match the request",
             ));
@@ -348,6 +399,165 @@ impl Agent {
             Outcome::Ok(payload) => Ok(payload),
             Outcome::Error(body) => Err(Exchange::Agent(body)),
         }
+    }
+
+    /// Send a read request and take its answer lines, each within [`LOCAL_TIMEOUT`], until
+    /// `take` says that a line was the last. An error line ends the request and what was taken is
+    /// for the caller to drop. More than [`MAX_CHUNK_LINES`] lines close the connection
+    /// (`ipc-contract.md` section 4.1).
+    async fn chunked(
+        &mut self,
+        kind: RequestKind,
+        expect: Expect,
+        mut take: impl FnMut(Payload) -> Option<bool>,
+    ) -> Result<(), RequestError> {
+        if self.broken {
+            return Err(RequestError::Closed);
+        }
+        let (id, line) = self.encode(kind).map_err(|_| RequestError::Oversized)?;
+        let result = self.lines(&id, line, expect, &mut take).await;
+        match &result {
+            Err(Exchange::Agent(_)) | Ok(()) => {}
+            Err(_) => self.broken = true,
+        }
+        Ok(result?)
+    }
+
+    async fn lines(
+        &mut self,
+        id: &Id,
+        line: LineBuffer,
+        expect: Expect,
+        take: &mut impl FnMut(Payload) -> Option<bool>,
+    ) -> Result<(), Exchange> {
+        self.send(line, LOCAL_TIMEOUT).await?;
+        for _ in 0..MAX_CHUNK_LINES {
+            let payload = self.receive(id, expect, LOCAL_TIMEOUT).await?;
+            if take(payload).ok_or(Exchange::Protocol("unexpected payload"))? {
+                return Ok(());
+            }
+        }
+        Err(Exchange::Protocol("the answer has too many lines"))
+    }
+
+    /// The items `item list` prints, and what was left out.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn item_list(
+        &mut self,
+        request: ItemListRequest,
+    ) -> Result<(Vec<Row>, Skipped), RequestError> {
+        let mut rows = Vec::new();
+        let mut skipped = Skipped::default();
+        self.chunked(
+            RequestKind::ItemList(request),
+            Expect::ItemList,
+            |payload| {
+                let Payload::ItemList(line) = payload else {
+                    return None;
+                };
+                rows.extend(line.items);
+                skipped = line.skipped;
+                Some(line.last)
+            },
+        )
+        .await?;
+        Ok((rows, skipped))
+    }
+
+    /// The folders `folder list` prints, and how many were left out.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn folder_list(&mut self) -> Result<(Vec<FolderRow>, u64), RequestError> {
+        let mut folders = Vec::new();
+        let mut skipped = 0;
+        self.chunked(RequestKind::FolderList, Expect::FolderList, |payload| {
+            let Payload::FolderList(line) = payload else {
+                return None;
+            };
+            folders.extend(line.folders);
+            skipped = line.skipped;
+            Some(line.last)
+        })
+        .await?;
+        Ok((folders, skipped))
+    }
+
+    /// One item, or the candidates of the picker.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn item_get(&mut self, request: ItemGetRequest) -> Result<ItemGetOk, RequestError> {
+        let mut answer: Option<ItemGetOk> = None;
+        self.chunked(
+            RequestKind::ItemGet(Box::new(request)),
+            Expect::ItemGet,
+            |payload| {
+                let Payload::ItemGet(line) = payload else {
+                    return None;
+                };
+                match (&mut answer, line) {
+                    (None, ItemGetOk::Candidates(line)) => {
+                        let last = line.last;
+                        answer = Some(ItemGetOk::Candidates(line));
+                        Some(last)
+                    }
+                    (None, line) => {
+                        answer = Some(line);
+                        Some(true)
+                    }
+                    (Some(ItemGetOk::Candidates(held)), ItemGetOk::Candidates(line)) => {
+                        Some(join(held, line))
+                    }
+                    (Some(_), _) => None,
+                }
+            },
+        )
+        .await?;
+        answer.ok_or(RequestError::Protocol("no answer"))
+    }
+
+    /// The current code of one item, or the candidates of the picker.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn item_totp(
+        &mut self,
+        request: ItemTotpRequest,
+    ) -> Result<ItemTotpOk, RequestError> {
+        let mut answer: Option<ItemTotpOk> = None;
+        self.chunked(
+            RequestKind::ItemTotp(Box::new(request)),
+            Expect::ItemTotp,
+            |payload| {
+                let Payload::ItemTotp(line) = payload else {
+                    return None;
+                };
+                match (&mut answer, line) {
+                    (None, ItemTotpOk::Candidates(line)) => {
+                        let last = line.last;
+                        answer = Some(ItemTotpOk::Candidates(line));
+                        Some(last)
+                    }
+                    (None, line) => {
+                        answer = Some(line);
+                        Some(true)
+                    }
+                    (Some(ItemTotpOk::Candidates(held)), ItemTotpOk::Candidates(line)) => {
+                        Some(join(held, line))
+                    }
+                    (Some(_), _) => None,
+                }
+            },
+        )
+        .await?;
+        answer.ok_or(RequestError::Protocol("no answer"))
     }
 
     /// Ask for the state of the profile.
@@ -622,6 +832,9 @@ impl Agent {
                     code: ErrorCode::TooLarge,
                     detail: None,
                     message: "the blob is too large to send to the agent".to_owned(),
+                    stamp: None,
+                    candidates: Box::default(),
+                    skipped: None,
                 }));
                 start += 1;
                 continue;

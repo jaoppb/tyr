@@ -9,6 +9,10 @@ use thiserror::Error;
 
 use crate::framing::{LineBuffer, LineTooLong};
 use crate::message::{Id, counted, decode_secret};
+use crate::read::{
+    FolderListOk, FolderListWire, ItemGetOk, ItemListOk, ItemListWire, ItemTotpOk, SelectionWire,
+    Skipped, write_folder_list, write_item_get, write_item_list, write_item_totp,
+};
 use crate::secret::{SecretBytes, SecretText};
 
 /// Stable error codes (`ipc-contract.md` section 7).
@@ -53,6 +57,16 @@ pub enum ErrorCode {
     StateUnsafe,
     /// The local state cannot be read.
     StateUnreadable,
+    /// There is no cache.
+    NotSynced,
+    /// No item matches.
+    NoMatch,
+    /// More than one item matches.
+    AmbiguousMatch,
+    /// The item has no such field.
+    FieldAbsent,
+    /// The TOTP secret is in a form that is not supported.
+    TotpUnsupported,
 }
 
 /// The `error` object of a response.
@@ -65,6 +79,35 @@ pub struct ErrorBody {
     /// A stable string from a closed list per code (`ipc-contract.md` section 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// On `locked`: the account stamp the unlock needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Box<str>>,
+    /// On `ambiguous_match`: the IDs, in the order of `item list`.
+    #[serde(default, skip_serializing_if = "no_candidates")]
+    pub candidates: Box<[String]>,
+    /// On an error of a selection: what was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+#[allow(clippy::borrowed_box, reason = "serde calls it with the field's type")]
+fn no_candidates(candidates: &Box<[String]>) -> bool {
+    candidates.is_empty()
+}
+
+impl ErrorBody {
+    /// An error with no other field.
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            detail: None,
+            stamp: None,
+            candidates: Box::default(),
+            skipped: None,
+        }
+    }
 }
 
 /// The `ok` payload of `hello`.
@@ -203,7 +246,7 @@ pub enum SignInOk {
         sync: Option<SyncOk>,
         /// Why the first sync failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sync_error: Option<ErrorBody>,
+        sync_error: Option<Box<ErrorBody>>,
     },
 }
 
@@ -385,6 +428,14 @@ pub enum Payload {
     SignIn(Box<SignInOk>),
     /// The `sync` answer.
     Sync(SyncOk),
+    /// One line of an `item-list` answer.
+    ItemList(ItemListOk),
+    /// One line of a `folder-list` answer.
+    FolderList(FolderListOk),
+    /// One line of an `item-get` answer.
+    ItemGet(ItemGetOk),
+    /// One line of an `item-totp` answer.
+    ItemTotp(ItemTotpOk),
     /// The `decrypt` answer.
     Decrypt(DecryptOk),
     /// The `totp` answer.
@@ -406,6 +457,10 @@ impl fmt::Debug for Payload {
             Self::Account(_) => "Account",
             Self::SignIn(_) => "SignIn",
             Self::Sync(_) => "Sync",
+            Self::ItemList(_) => "ItemList",
+            Self::FolderList(_) => "FolderList",
+            Self::ItemGet(_) => "ItemGet",
+            Self::ItemTotp(_) => "ItemTotp",
             Self::Decrypt(_) => "Decrypt",
             Self::Totp(_) => "Totp",
             Self::MatchUri(_) => "MatchUri",
@@ -452,6 +507,9 @@ impl Response {
                 code,
                 message: message.to_owned(),
                 detail: None,
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
             }),
         }
     }
@@ -575,6 +633,10 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
         Payload::Account(account) => json(line, account),
         Payload::SignIn(sign_in) => json(line, sign_in),
         Payload::Sync(sync) => json(line, sync),
+        Payload::ItemList(answer) => write_item_list(line, answer),
+        Payload::FolderList(answer) => write_folder_list(line, answer),
+        Payload::ItemGet(answer) => write_item_get(line, answer),
+        Payload::ItemTotp(answer) => write_item_totp(line, answer),
         Payload::MatchUri(answer) => json(line, answer),
         Payload::OpenBlob(answer) => write_open_blob_ok(line, answer),
         Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
@@ -689,6 +751,9 @@ pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
         code: ErrorCode::Unsupported,
         detail: None,
         message: UNSUPPORTED_TOTP_MESSAGE.to_owned(),
+        stamp: None,
+        candidates: Box::default(),
+        skipped: None,
     });
     let refusal_len = counted(|counter| write_encrypt_result(counter, &refusal));
     let answer = EncryptOk {
@@ -756,6 +821,14 @@ pub enum Expect {
     SignIn,
     /// The `sync` answer.
     Sync,
+    /// A line of an `item-list` answer.
+    ItemList,
+    /// A line of a `folder-list` answer.
+    FolderList,
+    /// A line of an `item-get` answer.
+    ItemGet,
+    /// A line of an `item-totp` answer.
+    ItemTotp,
     /// The `decrypt` answer.
     Decrypt,
     /// The `totp` answer.
@@ -964,6 +1037,14 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             Expect::Account => Payload::Account(payload(line)?),
             Expect::SignIn => Payload::SignIn(Box::new(payload(line)?)),
             Expect::Sync => Payload::Sync(payload(line)?),
+            Expect::ItemList => Payload::ItemList(payload::<ItemListWire<'_>>(line)?.decode()?),
+            Expect::FolderList => {
+                Payload::FolderList(payload::<FolderListWire<'_>>(line)?.decode()?)
+            }
+            Expect::ItemGet => Payload::ItemGet(payload::<SelectionWire<'_>>(line)?.decode_get()?),
+            Expect::ItemTotp => {
+                Payload::ItemTotp(payload::<SelectionWire<'_>>(line)?.decode_totp()?)
+            }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
             Expect::MatchUri => Payload::MatchUri(payload(line)?),
             Expect::OpenBlob => {
@@ -1087,6 +1168,9 @@ mod tests {
                         code: ErrorCode::InvalidRequest,
                         detail: None,
                         message: "malformed cipherstring".into(),
+                        stamp: None,
+                        candidates: Box::default(),
+                        skipped: None,
                     }),
                 ],
             }],
@@ -1283,6 +1367,9 @@ mod tests {
                 code: ErrorCode::Unsupported,
                 detail: None,
                 message: "unsupported blob".into(),
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
             }),
         ]);
         let line = encode_response(&response).unwrap();
@@ -1356,11 +1443,14 @@ mod tests {
         let failed = SignInOk::SignedIn {
             stamp: "c3RhbXA".to_owned(),
             sync: None,
-            sync_error: Some(ErrorBody {
+            sync_error: Some(Box::new(ErrorBody {
                 code: ErrorCode::ServerUnreachable,
                 message: "m".to_owned(),
                 detail: Some("network".to_owned()),
-            }),
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
+            })),
         };
         let (line, back) = round_trip(Payload::SignIn(Box::new(failed.clone())), Expect::SignIn);
         assert!(line.contains(r#""sync":null"#));

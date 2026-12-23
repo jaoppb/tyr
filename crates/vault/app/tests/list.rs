@@ -273,7 +273,10 @@ fn items_are_ordered_by_lower_name_then_name_then_username_then_id() {
     let got: Vec<(String, Option<String>, String)> = list
         .items
         .iter()
-        .map(|i| (i.name.clone(), i.username.clone(), i.id.as_str().to_owned()))
+        .map(|i| {
+            let username = i.username.as_ref().map(|u| u.to_string());
+            (i.name.to_string(), username, i.id.as_str().to_owned())
+        })
         .collect();
     let expect = |name: &str, user: Option<&str>, n: usize| {
         (name.to_owned(), user.map(str::to_owned), uuid('1', n))
@@ -344,7 +347,7 @@ fn listed(filter: &ItemFilter) -> Vec<String> {
     let snap = fixture(&mut w);
     let mut fake = Fake::new(&w);
     let list = list_items(&snap, &mut fake, filter).unwrap();
-    list.items.iter().map(|i| i.name.clone()).collect()
+    list.items.iter().map(|i| i.name.to_string()).collect()
 }
 
 fn filter(name: Option<&str>, folder: Option<&str>) -> ItemFilter {
@@ -400,7 +403,14 @@ fn the_summaries_carry_the_folder_name_or_none() {
     let pairs: Vec<(&str, Option<&str>, Option<&str>)> = list
         .items
         .iter()
-        .map(|i| (i.name.as_str(), i.username.as_deref(), i.folder.as_deref()))
+        .map(|i| {
+            let username = i.username.as_ref().map(|u| u.as_str());
+            (
+                i.name.as_str(),
+                username,
+                i.folder.as_ref().map(|f| f.as_str()),
+            )
+        })
         .collect();
     assert_eq!(
         pairs,
@@ -459,7 +469,11 @@ fn a_failed_folder_is_counted_and_its_items_stay_with_no_folder_and_select_by_id
     let mut fake = Fake::new(&w);
     let list = list_items(&snap, &mut fake, &ItemFilter::default()).unwrap();
     assert_eq!(list.skipped_folders, 1);
-    let inside = list.items.iter().find(|i| i.name == "inside").unwrap();
+    let inside = list
+        .items
+        .iter()
+        .find(|i| i.name.as_str() == "inside")
+        .unwrap();
     assert_eq!(inside.folder, None);
 
     let mut fake = Fake::new(&w);
@@ -472,7 +486,7 @@ fn a_failed_folder_is_counted_and_its_items_stay_with_no_folder_and_select_by_id
     let folders = list_folders(&snap, &mut fake).unwrap();
     assert_eq!(folders.skipped, 1);
     assert_eq!(folders.folders.len(), 1);
-    assert_eq!(folders.folders[0].name, "fine");
+    assert_eq!(folders.folders[0].name.as_str(), "fine");
 }
 
 #[test]
