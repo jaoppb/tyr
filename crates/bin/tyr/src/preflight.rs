@@ -1,6 +1,7 @@
-//! The check order of `cli-surface.md` section 3.8 after usage (which clap settles first) for the
-//! read and write commands: the local state (the account and the cache), then the agent, then the
-//! key.
+//! The check order of the write commands (`cli-surface.md` section 3.18), after usage.
+//!
+//! The local state (the account and the cache), which they still read here until #196, then the
+//! agent, then the key.
 
 use std::io::Write;
 
@@ -180,13 +181,13 @@ pub fn ensure_unlocked(
     }
 }
 
-/// The probes of the read commands (`item list`, `folder list`, and the commands of #38).
+/// The probes of the write commands, until #196.
 ///
 /// The account probe is the local state step: the state, the account and the session, then the
 /// whole cache through [`load_view`], all before any socket use. The agent probe connects
 /// (never starts the agent) and keeps the connection; the key probe is [`ensure_unlocked`] with
-/// the terminal prompt. After a successful [`run`], [`ReadProbes::finish`] yields what the
-/// command works on.
+/// the terminal prompt. After a successful [`run`], [`ReadProbes::finish_for_write`] yields
+/// what the command works on.
 pub struct ReadProbes<'a, E> {
     state: &'a StateDir,
     globals: Globals,
@@ -235,12 +236,6 @@ impl<'a, E: Write> ReadProbes<'a, E> {
             (Some(snapshot), Some(agent), Some(before)) => Some((snapshot, agent, before)),
             _ => None,
         }
-    }
-
-    /// The cache and the connected agent, when every probe passed.
-    #[must_use]
-    pub fn finish(self) -> Option<(VaultView, BlockingAgent)> {
-        self.snapshot.zip(self.agent)
     }
 }
 

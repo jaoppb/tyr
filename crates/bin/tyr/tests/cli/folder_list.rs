@@ -8,8 +8,8 @@ use serde_json::json;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, OnDecrypt, StateHome, assert_error, assert_valid, error_of, example,
-    fake_agent_reading, folder, json_of, no_socket, scratch, stderr_lines, tyr_stdin,
+    FOLDER_ID, OnRead, RealAgent, StateHome, assert_error, assert_valid, error_of, example,
+    fake_agent_read, folder, json_of, no_socket, scratch, stderr_lines, types, tyr_stdin,
     vector_snapshot,
 };
 use crate::item_list::World;
@@ -114,30 +114,27 @@ fn another_accounts_cache_is_exit_1_with_nothing_on_stdout() {
 
 #[test]
 fn the_checks_run_in_order() {
-    // Not logged in, then not synced, both before any socket is used.
+    // No agent, before anything of the state.
     let home = StateHome::new();
     let args = ["--no-prompt", "folder", "list", "--json"];
     let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"");
+    assert_eq!(out.status.code(), Some(11));
+    // Then, as the agent decides: not logged in, then not synced.
+    let agent = RealAgent::start(&home);
+    let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"");
     assert_eq!(out.status.code(), Some(3));
     home.seed_vector_account(&vectors::pbkdf2());
-    let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"");
+    let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"");
     assert_eq!(out.status.code(), Some(14));
     assert_eq!(error_of(&out), example("error-exit-14-not_synced"));
-    // Synced, no agent.
-    home.seed_snapshot(&vector_snapshot(&vectors::pbkdf2()));
-    let out = tyr_stdin(no_socket(), home.path(), &args, &[], b"");
-    assert_eq!(out.status.code(), Some(11));
 }
 
 #[test]
-fn request_errors_of_decrypt_map_as_documented() {
+fn request_errors_of_folder_list_map_as_documented() {
     for (answer, exit) in [("locked", 4), ("internal", 1), ("too_large", 1)] {
-        let account = vectors::pbkdf2();
         let home = StateHome::new();
-        home.seed_vector_account(&account);
-        home.seed_snapshot(&vector_snapshot(&account));
         let dir = scratch();
-        let (agent, seen) = fake_agent_reading(&dir, "unlocked", OnDecrypt::Error(answer));
+        let (agent, seen) = fake_agent_read(&dir, "unlocked", OnRead::Error(answer));
         let out = tyr_stdin(
             &dir.join("agent.sock"),
             home.path(),
@@ -146,7 +143,7 @@ fn request_errors_of_decrypt_map_as_documented() {
             b"",
         );
         assert_eq!(out.status.code(), Some(exit), "{answer}");
-        assert_eq!(*seen.lock().unwrap(), ["status", "decrypt"]);
+        assert_eq!(types(&seen), ["folder-list"]);
         drop(agent);
         fs::remove_dir_all(dir).ok();
     }

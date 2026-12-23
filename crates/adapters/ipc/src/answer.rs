@@ -9,7 +9,11 @@ use thiserror::Error;
 
 use crate::framing::{LineBuffer, LineTooLong};
 use crate::message::{Id, counted, decode_secret};
-use crate::secret::{SecretBytes, SecretText};
+use crate::read::{
+    FolderListOk, FolderListWire, ItemGetOk, ItemListOk, ItemListWire, ItemTotpOk, SelectionWire,
+    Skipped, write_folder_list, write_item_get, write_item_list, write_item_totp,
+};
+use crate::secret::SecretBytes;
 
 /// Stable error codes (`ipc-contract.md` section 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +57,16 @@ pub enum ErrorCode {
     StateUnsafe,
     /// The local state cannot be read.
     StateUnreadable,
+    /// There is no cache.
+    NotSynced,
+    /// No item matches.
+    NoMatch,
+    /// More than one item matches.
+    AmbiguousMatch,
+    /// The item has no such field.
+    FieldAbsent,
+    /// The TOTP secret is in a form that is not supported.
+    TotpUnsupported,
 }
 
 /// The `error` object of a response.
@@ -65,6 +79,35 @@ pub struct ErrorBody {
     /// A stable string from a closed list per code (`ipc-contract.md` section 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// On `locked`: the account stamp the unlock needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Box<str>>,
+    /// On `ambiguous_match`: the IDs, in the order of `item list`.
+    #[serde(default, skip_serializing_if = "no_candidates")]
+    pub candidates: Box<[String]>,
+    /// On an error of a selection: what was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+#[allow(clippy::borrowed_box, reason = "serde calls it with the field's type")]
+fn no_candidates(candidates: &Box<[String]>) -> bool {
+    candidates.is_empty()
+}
+
+impl ErrorBody {
+    /// An error with no other field.
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            detail: None,
+            stamp: None,
+            candidates: Box::default(),
+            skipped: None,
+        }
+    }
 }
 
 /// The `ok` payload of `hello`.
@@ -203,7 +246,7 @@ pub enum SignInOk {
         sync: Option<SyncOk>,
         /// Why the first sync failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sync_error: Option<ErrorBody>,
+        sync_error: Option<Box<ErrorBody>>,
     },
 }
 
@@ -234,16 +277,6 @@ pub struct GroupAnswer {
 pub struct DecryptOk {
     /// One entry per request group.
     pub groups: Vec<GroupAnswer>,
-}
-
-/// The `ok` payload of `totp`. The code is SECRET: it zeroizes on drop and is never printed.
-pub struct TotpOk {
-    /// The current code.
-    pub code: SecretText,
-    /// The step in seconds.
-    pub period: u32,
-    /// Seconds until the code changes, from `period` down to 1.
-    pub remaining_secs: u32,
 }
 
 /// The answer for one item of `match-uri`.
@@ -385,10 +418,16 @@ pub enum Payload {
     SignIn(Box<SignInOk>),
     /// The `sync` answer.
     Sync(SyncOk),
+    /// One line of an `item-list` answer.
+    ItemList(ItemListOk),
+    /// One line of a `folder-list` answer.
+    FolderList(FolderListOk),
+    /// One line of an `item-get` answer.
+    ItemGet(ItemGetOk),
+    /// One line of an `item-totp` answer.
+    ItemTotp(ItemTotpOk),
     /// The `decrypt` answer.
     Decrypt(DecryptOk),
-    /// The `totp` answer.
-    Totp(TotpOk),
     /// The `match-uri` answer.
     MatchUri(MatchUriOk),
     /// The `open-blob` answer.
@@ -406,8 +445,11 @@ impl fmt::Debug for Payload {
             Self::Account(_) => "Account",
             Self::SignIn(_) => "SignIn",
             Self::Sync(_) => "Sync",
+            Self::ItemList(_) => "ItemList",
+            Self::FolderList(_) => "FolderList",
+            Self::ItemGet(_) => "ItemGet",
+            Self::ItemTotp(_) => "ItemTotp",
             Self::Decrypt(_) => "Decrypt",
-            Self::Totp(_) => "Totp",
             Self::MatchUri(_) => "MatchUri",
             Self::OpenBlob(_) => "OpenBlob",
             Self::Encrypt(_) => "Encrypt",
@@ -452,6 +494,9 @@ impl Response {
                 code,
                 message: message.to_owned(),
                 detail: None,
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
             }),
         }
     }
@@ -575,19 +620,13 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
         Payload::Account(account) => json(line, account),
         Payload::SignIn(sign_in) => json(line, sign_in),
         Payload::Sync(sync) => json(line, sync),
+        Payload::ItemList(answer) => write_item_list(line, answer),
+        Payload::FolderList(answer) => write_folder_list(line, answer),
+        Payload::ItemGet(answer) => write_item_get(line, answer),
+        Payload::ItemTotp(answer) => write_item_totp(line, answer),
         Payload::MatchUri(answer) => json(line, answer),
         Payload::OpenBlob(answer) => write_open_blob_ok(line, answer),
         Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
-        Payload::Totp(totp) => {
-            // The code is digits or characters of the Steam alphabet: no JSON escaping needed.
-            line.write_all(b"{\"code\":\"")?;
-            line.write_all(totp.code.expose_str().as_bytes())?;
-            write!(
-                line,
-                "\",\"period\":{},\"remaining_secs\":{}}}",
-                totp.period, totp.remaining_secs
-            )
-        }
         Payload::Decrypt(decrypt) => {
             line.write_all(b"{\"groups\":[")?;
             for (index, group) in decrypt.groups.iter().enumerate() {
@@ -689,6 +728,9 @@ pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
         code: ErrorCode::Unsupported,
         detail: None,
         message: UNSUPPORTED_TOTP_MESSAGE.to_owned(),
+        stamp: None,
+        candidates: Box::default(),
+        skipped: None,
     });
     let refusal_len = counted(|counter| write_encrypt_result(counter, &refusal));
     let answer = EncryptOk {
@@ -756,10 +798,16 @@ pub enum Expect {
     SignIn,
     /// The `sync` answer.
     Sync,
+    /// A line of an `item-list` answer.
+    ItemList,
+    /// A line of a `folder-list` answer.
+    FolderList,
+    /// A line of an `item-get` answer.
+    ItemGet,
+    /// A line of an `item-totp` answer.
+    ItemTotp,
     /// The `decrypt` answer.
     Decrypt,
-    /// The `totp` answer.
-    Totp,
     /// The `match-uri` answer.
     MatchUri,
     /// The `open-blob` answer.
@@ -781,14 +829,6 @@ struct EmptyOk {}
 #[derive(Deserialize)]
 struct Ok<T> {
     ok: T,
-}
-
-#[derive(Deserialize)]
-struct TotpWire<'a> {
-    #[serde(borrow)]
-    code: &'a str,
-    period: u32,
-    remaining_secs: u32,
 }
 
 #[derive(Deserialize)]
@@ -964,6 +1004,14 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             Expect::Account => Payload::Account(payload(line)?),
             Expect::SignIn => Payload::SignIn(Box::new(payload(line)?)),
             Expect::Sync => Payload::Sync(payload(line)?),
+            Expect::ItemList => Payload::ItemList(payload::<ItemListWire<'_>>(line)?.decode()?),
+            Expect::FolderList => {
+                Payload::FolderList(payload::<FolderListWire<'_>>(line)?.decode()?)
+            }
+            Expect::ItemGet => Payload::ItemGet(payload::<SelectionWire<'_>>(line)?.decode_get()?),
+            Expect::ItemTotp => {
+                Payload::ItemTotp(payload::<SelectionWire<'_>>(line)?.decode_totp()?)
+            }
             Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
             Expect::MatchUri => Payload::MatchUri(payload(line)?),
             Expect::OpenBlob => {
@@ -977,22 +1025,6 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
                 })
             }
             Expect::Encrypt => Payload::Encrypt(decode_encrypt(payload(line)?)?),
-            Expect::Totp => {
-                let wire: TotpWire<'_> = payload(line)?;
-                // A step is at least a second and the remainder runs from the step down to 1.
-                if wire.code.is_empty()
-                    || wire.period == 0
-                    || wire.remaining_secs == 0
-                    || wire.remaining_secs > wire.period
-                {
-                    return Err(MalformedResponse);
-                }
-                Payload::Totp(TotpOk {
-                    code: SecretText::new(wire.code.to_owned()),
-                    period: wire.period,
-                    remaining_secs: wire.remaining_secs,
-                })
-            }
         }),
         _ => return Err(MalformedResponse),
     };
@@ -1087,6 +1119,9 @@ mod tests {
                         code: ErrorCode::InvalidRequest,
                         detail: None,
                         message: "malformed cipherstring".into(),
+                        stamp: None,
+                        candidates: Box::default(),
+                        skipped: None,
                     }),
                 ],
             }],
@@ -1104,58 +1139,6 @@ mod tests {
         let results = &back.groups[0].results;
         assert!(matches!(&results[0], ItemAnswer::Value(v) if v.expose_bytes() == b"example"));
         assert!(matches!(&results[1], ItemAnswer::Error(e) if e.code == ErrorCode::InvalidRequest));
-    }
-
-    #[test]
-    fn the_totp_answer_matches_the_contract_example() {
-        let answer = TotpOk {
-            code: SecretText::new("123456".into()),
-            period: 30,
-            remaining_secs: 17,
-        };
-        let line = encode_response(&Response::ok(Some(Id::Int(7)), Payload::Totp(answer))).unwrap();
-        assert_eq!(
-            text(&line),
-            r#"{"id":7,"ok":{"code":"123456","period":30,"remaining_secs":17}}"#
-        );
-        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Totp).unwrap();
-        let Outcome::Ok(Payload::Totp(back)) = decoded.outcome else {
-            panic!("not a totp answer")
-        };
-        assert_eq!(back.code.expose_str(), "123456");
-        assert_eq!((back.period, back.remaining_secs), (30, 17));
-    }
-
-    #[test]
-    fn the_debug_of_a_totp_answer_shows_no_code() {
-        let answer = TotpOk {
-            code: SecretText::new("123456".into()),
-            period: 30,
-            remaining_secs: 17,
-        };
-        let response = Response::ok(Some(Id::Int(7)), Payload::Totp(answer));
-        let shown = format!("{response:?}");
-        assert!(!shown.contains("123456"), "{shown}");
-        assert!(shown.contains("Totp"));
-    }
-
-    #[test]
-    fn a_totp_answer_out_of_shape_is_malformed() {
-        for line in [
-            &br#"{"id":1,"ok":{"code":"1","period":0,"remaining_secs":1}}"#[..],
-            br#"{"id":1,"ok":{"code":"1","period":30,"remaining_secs":0}}"#,
-            br#"{"id":1,"ok":{"code":"1","period":30,"remaining_secs":31}}"#,
-            br#"{"id":1,"ok":{"code":"","period":30,"remaining_secs":1}}"#,
-            br#"{"id":1,"ok":{"code":1,"period":30,"remaining_secs":1}}"#,
-            br#"{"id":1,"ok":{"period":30,"remaining_secs":1}}"#,
-            br#"{"id":1,"ok":{"code":"1","period":-1,"remaining_secs":1}}"#,
-        ] {
-            assert!(
-                decode_response(line, Expect::Totp).is_err(),
-                "{}",
-                String::from_utf8_lossy(line)
-            );
-        }
     }
 
     #[test]
@@ -1283,6 +1266,9 @@ mod tests {
                 code: ErrorCode::Unsupported,
                 detail: None,
                 message: "unsupported blob".into(),
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
             }),
         ]);
         let line = encode_response(&response).unwrap();
@@ -1356,11 +1342,14 @@ mod tests {
         let failed = SignInOk::SignedIn {
             stamp: "c3RhbXA".to_owned(),
             sync: None,
-            sync_error: Some(ErrorBody {
+            sync_error: Some(Box::new(ErrorBody {
                 code: ErrorCode::ServerUnreachable,
                 message: "m".to_owned(),
                 detail: Some("network".to_owned()),
-            }),
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
+            })),
         };
         let (line, back) = round_trip(Payload::SignIn(Box::new(failed.clone())), Expect::SignIn);
         assert!(line.contains(r#""sync":null"#));

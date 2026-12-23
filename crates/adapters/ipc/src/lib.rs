@@ -8,6 +8,7 @@ mod answer;
 mod duration;
 mod framing;
 mod message;
+mod read;
 mod secret;
 mod socket;
 
@@ -16,7 +17,7 @@ pub use answer::{
     DecryptOk, EncryptGroupAnswer, EncryptGroupShape, EncryptItemShape, EncryptOk, ErrorBody,
     ErrorCode, Expect, GroupAnswer, HelloOk, ItemAnswer, LockState, MalformedResponse, MatchAnswer,
     MatchUriOk, NotificationState, OpenBlobOk, Outcome, Payload, Response, SignInOk, StatusOk,
-    SyncFailure, SyncOk, TotpOk, decode_response, encode_response, encrypt_answer_len,
+    SyncFailure, SyncOk, decode_response, encode_response, encrypt_answer_len,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
@@ -25,11 +26,15 @@ pub use framing::{
 pub use message::{
     BlobItem, Decrypt, DecryptGroup, Encrypt, EncryptGroup, EncryptGroupRef, EncryptItem,
     EncryptItemRef, Id, InvalidRequest, MatchEntry, MatchGroup, MatchUri, OpenBlob,
-    PROTOCOL_VERSION, Request, RequestKind, SealedBlob, SignIn, Totp, TotpSource, Unlock,
-    blob_item_len, decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri,
-    encode_open_blob, encode_request, encode_sign_in, encode_totp, encode_unlock,
-    encrypt_request_len, group_frame_len, item_len, match_group_len, match_overhead_len,
-    open_blob_overhead_len, parse_request,
+    PROTOCOL_VERSION, Request, RequestKind, SealedBlob, SignIn, Unlock, blob_item_len,
+    decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri, encode_open_blob,
+    encode_request, encode_sign_in, encode_unlock, encrypt_request_len, group_frame_len, item_len,
+    match_group_len, match_overhead_len, open_blob_overhead_len, parse_request,
+};
+pub use read::{
+    CandidatesOk, EntryTooLarge, FieldName, FolderListOk, FolderRow, ItemContent, ItemGetOk,
+    ItemGetRequest, ItemListOk, ItemListRequest, ItemTotpOk, ItemTotpRequest, MAX_CHUNK_LINES, Row,
+    Secrecy, Selector, Skipped, View, split_folders, split_rows,
 };
 pub use secret::{SecretBytes, SecretText};
 pub use socket::{

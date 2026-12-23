@@ -74,6 +74,9 @@ fn an_agent_message_is_replaced_by_the_fixed_text() {
             code,
             message: SENTINEL.into(),
             detail: None,
+            stamp: None,
+            candidates: Box::default(),
+            skipped: None,
         };
         let error = tyr_cli::error::from_agent_error(
             tyr_cli::error::Answering::Request,
@@ -245,7 +248,7 @@ mod lists {
 
     use crate::auth_login::vectors::{self, Account};
     use crate::harness::{
-        OnDecrypt, StateHome, fake_agent_reading, plain, scratch, tyr_stdin, vector_snapshot,
+        OnRead, StateHome, fake_agent_read, plain, scratch, tyr_stdin, vector_snapshot,
     };
     use crate::item_list::World;
 
@@ -350,13 +353,13 @@ mod lists {
                 assert_clean(&out, &vectors::argon2id(), true);
             }
         }
-        // A scripted agent that fails the decrypt, with a message that must not be forwarded.
+        // A scripted agent that fails the read, with a message that must not be forwarded.
         for answer in ["locked", "internal", "too_large"] {
             let home = StateHome::new();
             home.seed_vector_account(&account);
             home.seed_snapshot(&vector_snapshot(&account));
             let dir = scratch();
-            let (agent, _) = fake_agent_reading(&dir, "unlocked", OnDecrypt::Error(answer));
+            let (agent, _) = fake_agent_read(&dir, "unlocked", OnRead::Error(answer));
             let out = tyr_stdin(
                 &dir.join("agent.sock"),
                 home.path(),

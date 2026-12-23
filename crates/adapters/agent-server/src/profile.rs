@@ -151,6 +151,9 @@ mod tests {
                 code: tyr_ipc::ErrorCode::Internal,
                 message: String::new(),
                 detail: None,
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
             })))
             .unwrap();
         assert!(profile.running_sync().is_none());

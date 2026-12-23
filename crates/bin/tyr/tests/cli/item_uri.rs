@@ -12,8 +12,8 @@ use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    ITEM_A_ID, OnDecrypt, OnTotp, assert_error, assert_valid, error_of, example,
-    fake_agent_scripted, item, json_of, plain, scratch, stderr_lines, tyr_stdin, vector_snapshot,
+    ITEM_A_ID, OnRead, assert_error, assert_valid, error_of, example, fake_agent_read, item,
+    json_of, plain, scratch, stderr_lines, tyr_stdin, vector_snapshot,
 };
 use crate::item_list::World;
 
@@ -270,12 +270,10 @@ fn the_default_rule_comes_from_the_configuration() {
 }
 
 #[test]
-fn a_url_is_matched_with_one_request() {
+fn a_url_and_the_rule_go_to_the_agent_in_one_request() {
     let state = crate::harness::StateHome::new();
-    state.seed_logged_in();
-    state.seed_snapshot(&vector_snapshot(&vectors::pbkdf2()));
     let dir = scratch();
-    let (handle, seen) = fake_agent_scripted(&dir, "unlocked", OnDecrypt::Value, OnTotp::Close);
+    let (handle, seen) = fake_agent_read(&dir, "unlocked", OnRead::Close);
     let out = tyr_stdin(
         &dir.join("agent.sock"),
         state.path(),
@@ -291,15 +289,12 @@ fn a_url_is_matched_with_one_request() {
         b"",
     );
     drop(handle);
-    // The scripted agent answers `status` to a request it does not know, which is not a
-    // `match-uri` answer: the command fails, but it asked exactly once after the decrypt.
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(11));
     let requests = seen.lock().unwrap().clone();
-    assert_eq!(
-        requests.iter().filter(|kind| *kind == "match-uri").count(),
-        1,
-        "{requests:?}"
-    );
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["type"], "item-list");
+    assert_eq!(requests[0]["uri"], "https://x.example.test/");
+    assert_eq!(requests[0]["default_match"], 0);
 }
 
 #[test]

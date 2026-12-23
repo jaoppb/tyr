@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 
 use tyr_ipc::{
     Decrypt, DecryptOk, Encrypt, EncryptItem, GroupAnswer, ItemAnswer, LineBuffer, LineReader,
-    SecretBytes, SecretText, SignIn, TotpOk, Unlock,
+    SecretBytes, SecretText, SignIn, Unlock,
 };
 use zeroize::ZeroizeOnDrop;
 
@@ -45,7 +45,6 @@ secret!(SignIn);
 secret!(Encrypt);
 secret!(EncryptItem);
 secret!(DecryptOk);
-secret!(TotpOk);
 secret!(GroupAnswer);
 secret!(LineBuffer);
 secret!(LineReader);

@@ -3,7 +3,9 @@
 mod support;
 
 use tyr_vault::ItemFilter;
-use tyr_vault::{DecryptError, SelectError, Selector, find_candidates, list_items, select_item};
+use tyr_vault::{
+    DecryptError, SelectError, Selector, find_candidates, list_items, select_id, select_item,
+};
 use tyr_vault_domain::{ItemId, VaultView};
 
 use support::{Fake, Held, World, item_id, snapshot, uuid};
@@ -179,7 +181,7 @@ fn skipped_entries_are_counted_in_every_outcome() {
     let found = select_item(&snap, &mut fake, &sel(&uuid('1', 2))).unwrap();
     assert_eq!((found.skipped_items, found.skipped_folders), (1, 1));
     assert_eq!(found.summary.folder, None);
-    assert_eq!(found.summary.name, "good");
+    assert_eq!(found.summary.name.as_str(), "good");
 
     let mut fake = Fake::new(&w);
     match select_item(&snap, &mut fake, &sel("nothing")) {
@@ -510,7 +512,7 @@ fn list_uri_keeps_the_items_with_a_matching_uri_and_combines_with_the_other_filt
 fn offered(snap: &VaultView, w: &World, selector: &Selector) -> (bool, Vec<String>) {
     let mut fake = Fake::new(w);
     let candidates = find_candidates(snap, &mut fake, selector, true).unwrap();
-    let names = candidates.summaries().map(|s| s.name.clone()).collect();
+    let names = candidates.summaries().map(|s| s.name.to_string()).collect();
     (candidates.fuzzy, names)
 }
 
@@ -586,4 +588,26 @@ fn fuzzy_candidates_are_narrowed_and_offered_when_narrowing_removed_the_exact_on
         offered(&snap, &w, &selector),
         (true, vec!["GitHub".to_owned()])
     );
+}
+
+#[test]
+fn an_id_selects_exactly_that_item_and_never_falls_back_to_a_name() {
+    let mut w = World::default();
+    let named_like_it = w.item(1, &uuid('1', 2), None, None);
+    let item = w.item(2, "good", None, None);
+    let broken = w.item(3, "bad", None, None);
+    let mut broken = broken;
+    broken.item_key = Some(w.broken());
+    let snap = snapshot(vec![], vec![named_like_it, item.clone(), broken]);
+
+    let mut fake = Fake::new(&w);
+    let chosen = select_id(&snap, &mut fake, &item.id).unwrap();
+    assert_eq!(chosen.item.id, item.id);
+
+    let gone = ItemId::parse(&uuid('1', 9)).unwrap();
+    let mut fake = Fake::new(&w);
+    assert!(matches!(
+        select_id(&snap, &mut fake, &gone),
+        Err(SelectError::NoMatch { .. })
+    ));
 }

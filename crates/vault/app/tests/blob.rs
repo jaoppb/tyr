@@ -41,7 +41,10 @@ fn a_blob_is_listed_beside_the_others_and_asked_for_no_optional_part() {
     let list = list_items(&snap, &mut fake, &ItemFilter::default()).unwrap();
     let names: Vec<&str> = list.items.iter().map(|item| item.name.as_str()).collect();
     assert_eq!(names, ["alpha", "beta"]);
-    assert_eq!(list.items[0].username.as_deref(), Some("alice"));
+    assert_eq!(
+        list.items[0].username.as_ref().map(|u| u.as_str()),
+        Some("alice")
+    );
     assert_eq!(list.skipped_items, 1);
     assert_eq!(fake.blob_calls.len(), 1);
     assert!(
@@ -137,7 +140,7 @@ fn a_blob_is_matched_by_the_agent_and_selected_by_url() {
         &selector("https://one.example".to_owned()),
     )
     .unwrap();
-    assert_eq!(selection.summary.name, "alpha");
+    assert_eq!(selection.summary.name.as_str(), "alpha");
     assert_eq!(fake.uri_calls.len(), 1);
     assert_eq!(fake.uri_calls[0].2[0].len(), 0);
 }

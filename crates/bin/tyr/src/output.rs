@@ -5,7 +5,6 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_ipc::{BackgroundState, BackgroundSync, LockState, NotificationState, StatusOk};
-use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, TotpCode};
 use tyr_vault_domain::Plaintext;
 
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
@@ -526,24 +525,29 @@ pub fn printable(value: &str) -> String {
         .collect()
 }
 
-#[derive(Serialize)]
-struct ItemRow<'a> {
-    id: &'a str,
-    name: &'a str,
-    username: Option<&'a str>,
-    folder: Option<&'a str>,
+/// One listed item: what the agent answered, as text.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ItemLine<'a> {
+    /// The ID.
+    pub id: &'a str,
+    /// The name.
+    pub name: &'a str,
+    /// The username.
+    pub username: Option<&'a str>,
+    /// The folder name.
+    pub folder: Option<&'a str>,
 }
 
 /// The `item_list` document: an array of `id`, `name`, `username`, `folder`.
 #[derive(Debug)]
 pub struct ItemListing<'a> {
-    items: &'a [ItemSummary],
+    items: &'a [ItemLine<'a>],
 }
 
 impl<'a> ItemListing<'a> {
     /// The listing of `items`, in the order given.
     #[must_use]
-    pub const fn new(items: &'a [ItemSummary]) -> Self {
+    pub const fn new(items: &'a [ItemLine<'a>]) -> Self {
         Self { items }
     }
 
@@ -555,48 +559,45 @@ impl<'a> ItemListing<'a> {
     /// The error of writing to `out`.
     pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
-            let rows: Vec<ItemRow<'_>> = self
-                .items
-                .iter()
-                .map(|item| ItemRow {
-                    id: item.id.as_str(),
-                    name: &item.name,
-                    username: item.username.as_deref(),
-                    folder: item.folder.as_deref(),
-                })
-                .collect();
-            return writeln!(out, "{}", serde_json::to_string(&rows).unwrap_or_default());
+            return writeln!(
+                out,
+                "{}",
+                serde_json::to_string(self.items).unwrap_or_default()
+            );
         }
         for item in self.items {
             writeln!(
                 out,
                 "{}  {}  {}  {}",
-                paint(color, DIM, item.id.as_str()),
-                printable(&item.name),
-                printable(item.username.as_deref().unwrap_or("")),
-                printable(item.folder.as_deref().unwrap_or("")),
+                paint(color, DIM, item.id),
+                printable(item.name),
+                printable(item.username.unwrap_or("")),
+                printable(item.folder.unwrap_or("")),
             )?;
         }
         Ok(())
     }
 }
 
-#[derive(Serialize)]
-struct FolderRow<'a> {
-    id: &'a str,
-    name: &'a str,
+/// One listed folder.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct FolderLine<'a> {
+    /// The ID.
+    pub id: &'a str,
+    /// The name.
+    pub name: &'a str,
 }
 
 /// The `folder_list` document: an array of `id`, `name`.
 #[derive(Debug)]
 pub struct FolderListing<'a> {
-    folders: &'a [FolderSummary],
+    folders: &'a [FolderLine<'a>],
 }
 
 impl<'a> FolderListing<'a> {
     /// The listing of `folders`, in the order given.
     #[must_use]
-    pub const fn new(folders: &'a [FolderSummary]) -> Self {
+    pub const fn new(folders: &'a [FolderLine<'a>]) -> Self {
         Self { folders }
     }
 
@@ -608,22 +609,18 @@ impl<'a> FolderListing<'a> {
     /// The error of writing to `out`.
     pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
         if json {
-            let rows: Vec<FolderRow<'_>> = self
-                .folders
-                .iter()
-                .map(|folder| FolderRow {
-                    id: folder.id.as_str(),
-                    name: &folder.name,
-                })
-                .collect();
-            return writeln!(out, "{}", serde_json::to_string(&rows).unwrap_or_default());
+            return writeln!(
+                out,
+                "{}",
+                serde_json::to_string(self.folders).unwrap_or_default()
+            );
         }
         for folder in self.folders {
             writeln!(
                 out,
                 "{}  {}",
-                paint(color, DIM, folder.id.as_str()),
-                printable(&folder.name)
+                paint(color, DIM, folder.id),
+                printable(folder.name)
             )?;
         }
         Ok(())
@@ -706,22 +703,28 @@ const fn escaped_max(len: usize) -> usize {
     len * 6 + 2
 }
 
-/// The `item_get` document.
+/// The item `item get` prints, as text. It is also the `item_get` document.
 #[derive(Serialize)]
-struct ItemDocument<'a> {
-    id: &'a str,
-    name: &'a str,
-    username: Option<&'a str>,
-    password: Option<&'a str>,
-    uris: Vec<&'a str>,
-    folder: Option<&'a str>,
-    notes: Option<&'a str>,
-    has_totp: bool,
-}
-
-/// The text of a value; the callers checked that it is UTF-8 (the use cases fail otherwise).
-fn utf8(plain: &Plaintext) -> &str {
-    plain.as_utf8().map_or("", |text| text)
+pub struct ItemShown<'a> {
+    /// The ID.
+    pub id: &'a str,
+    /// The name.
+    pub name: &'a str,
+    /// The username.
+    pub username: Option<&'a str>,
+    /// The password; the human view never has it.
+    pub password: Option<&'a str>,
+    /// Every URI, in the stored order.
+    pub uris: Vec<&'a str>,
+    /// The folder name.
+    pub folder: Option<&'a str>,
+    /// The notes.
+    pub notes: Option<&'a str>,
+    /// Whether a TOTP secret is stored.
+    pub has_totp: bool,
+    /// Whether a password is stored, for the human view.
+    #[serde(skip)]
+    pub has_password: bool,
 }
 
 /// Write the `item_get` document: one line, the values exact.
@@ -732,36 +735,17 @@ fn utf8(plain: &Plaintext) -> &str {
 /// # Errors
 ///
 /// The error of writing to `out`.
-pub fn write_item_json(detail: &ItemDetail, out: &mut impl Write) -> std::io::Result<()> {
-    let document = ItemDocument {
-        id: detail.summary.id.as_str(),
-        name: &detail.summary.name,
-        username: detail.summary.username.as_deref(),
-        password: detail.password.as_ref().map(utf8),
-        uris: detail.uris.iter().map(utf8).collect(),
-        folder: detail.summary.folder.as_deref(),
-        notes: detail.notes.as_ref().map(utf8),
-        has_totp: detail.has_totp,
-    };
-    let strings = [
-        detail.summary.name.len(),
-        detail.summary.username.as_ref().map_or(0, String::len),
-        detail.summary.folder.as_ref().map_or(0, String::len),
-        detail
-            .password
-            .as_ref()
-            .map_or(0, |p| p.expose_bytes().len()),
-        detail.notes.as_ref().map_or(0, |p| p.expose_bytes().len()),
-    ];
-    let uris: usize = detail
-        .uris
-        .iter()
-        .map(|u| escaped_max(u.expose_bytes().len()))
-        .sum();
-    let capacity =
-        512 + strings.iter().map(|len| escaped_max(*len)).sum::<usize>() + uris + detail.uris.len();
+pub fn write_item_json(item: &ItemShown<'_>, out: &mut impl Write) -> std::io::Result<()> {
+    let optional = [item.username, item.password, item.folder, item.notes];
+    let capacity = 512
+        + [item.id, item.name]
+            .into_iter()
+            .chain(optional.into_iter().flatten())
+            .chain(item.uris.iter().copied())
+            .map(|text| escaped_max(text.len()) + 1)
+            .sum::<usize>();
     let mut buffer = Vec::with_capacity(capacity);
-    serde_json::to_writer(&mut buffer, &document).map_err(std::io::Error::other)?;
+    serde_json::to_writer(&mut buffer, item).map_err(std::io::Error::other)?;
     buffer.push(b'\n');
     write_once(buffer, out)
 }
@@ -812,49 +796,46 @@ fn push_notes(buffer: &mut Vec<u8>, text: &str) {
 ///
 /// The error of writing to `out`.
 pub fn write_item_human(
-    detail: &ItemDetail,
+    item: &ItemShown<'_>,
     color: bool,
     out: &mut impl Write,
 ) -> std::io::Result<()> {
-    let summary = &detail.summary;
-    let mut capacity = 512 + summary.name.len() * 4;
-    capacity += summary.username.as_ref().map_or(0, |v| v.len() * 4);
-    capacity += summary.folder.as_ref().map_or(0, |v| v.len() * 4);
-    capacity += detail
-        .uris
-        .iter()
-        .map(|u| u.expose_bytes().len() * 4 + 16)
-        .sum::<usize>();
-    capacity += detail
-        .notes
-        .as_ref()
-        .map_or(0, |n| n.expose_bytes().len() * 4 + 16);
+    let capacity = 512
+        + std::iter::once(item.name)
+            .chain(
+                [item.username, item.folder, item.notes]
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(item.uris.iter().copied())
+            .map(|text| text.len() * 4 + 16)
+            .sum::<usize>();
     let mut buffer: Vec<u8> = Vec::with_capacity(capacity);
     push_label(&mut buffer, color, "id:");
-    buffer.extend_from_slice(summary.id.as_str().as_bytes());
+    buffer.extend_from_slice(item.id.as_bytes());
     push_label(&mut buffer, color, "\nname:");
-    push_printable(&mut buffer, &summary.name);
-    if let Some(username) = &summary.username {
+    push_printable(&mut buffer, item.name);
+    if let Some(username) = item.username {
         push_label(&mut buffer, color, "\nusername:");
         push_printable(&mut buffer, username);
     }
-    if detail.has_password {
+    if item.has_password {
         push_label(&mut buffer, color, "\npassword:");
         buffer.extend_from_slice(b"********");
     }
-    for uri in &detail.uris {
+    for uri in &item.uris {
         push_label(&mut buffer, color, "\nuri:");
-        push_printable(&mut buffer, utf8(uri));
+        push_printable(&mut buffer, uri);
     }
-    if let Some(folder) = &summary.folder {
+    if let Some(folder) = item.folder {
         push_label(&mut buffer, color, "\nfolder:");
         push_printable(&mut buffer, folder);
     }
     push_label(&mut buffer, color, "\ntotp:");
-    buffer.extend_from_slice(if detail.has_totp { b"yes" } else { b"no" });
-    if let Some(notes) = &detail.notes {
+    buffer.extend_from_slice(if item.has_totp { b"yes" } else { b"no" });
+    if let Some(notes) = item.notes {
         push_label(&mut buffer, color, "\nnotes:");
-        push_notes(&mut buffer, utf8(notes));
+        push_notes(&mut buffer, notes);
     }
     buffer.push(b'\n');
     write_once(buffer, out)
@@ -866,47 +847,50 @@ pub fn write_item_human(
 ///
 /// The error of writing to `out`.
 pub fn write_totp(
-    code: &TotpCode,
+    code: &str,
+    period: u32,
+    remaining_secs: u32,
     json: bool,
     newline: NewlineFlag,
     stdout_is_terminal: bool,
     out: &mut impl Write,
 ) -> std::io::Result<()> {
     if !json {
-        return write_value(code.code.expose_bytes(), newline, stdout_is_terminal, out);
+        return write_value(code.as_bytes(), newline, stdout_is_terminal, out);
     }
-    let text = utf8(&code.code);
     // The agent answers digits or Steam letters; nothing else may be put in a string unescaped.
-    if !text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(std::io::Error::other("unexpected code"));
     }
-    let mut buffer = Vec::with_capacity(96 + text.len());
+    let mut buffer = Vec::with_capacity(96 + code.len());
     buffer.extend_from_slice(br#"{"code":""#);
-    buffer.extend_from_slice(text.as_bytes());
+    buffer.extend_from_slice(code.as_bytes());
     buffer.extend_from_slice(br#"","period":"#);
-    buffer.extend_from_slice(code.period.to_string().as_bytes());
+    buffer.extend_from_slice(period.to_string().as_bytes());
     buffer.extend_from_slice(br#","remaining_secs":"#);
-    buffer.extend_from_slice(code.remaining_secs.to_string().as_bytes());
+    buffer.extend_from_slice(remaining_secs.to_string().as_bytes());
     buffer.extend_from_slice(b"}\n");
     write_once(buffer, out)
 }
 
 #[cfg(test)]
 mod tests {
-    use tyr_vault_domain::{FolderId, ItemId};
-
     use tyr_ipc::SyncFailure;
 
     use super::*;
 
     const ID: &str = "10000001-4f50-4a61-8b72-93a4b5c6d7e8";
 
-    fn summary(name: &str, username: Option<&str>, folder: Option<&str>) -> ItemSummary {
-        ItemSummary {
-            id: ItemId::parse(ID).unwrap(),
-            name: name.to_owned(),
-            username: username.map(str::to_owned),
-            folder: folder.map(str::to_owned),
+    fn summary<'a>(
+        name: &'a str,
+        username: Option<&'a str>,
+        folder: Option<&'a str>,
+    ) -> ItemLine<'a> {
+        ItemLine {
+            id: ID,
+            name,
+            username,
+            folder,
         }
     }
 
@@ -1017,9 +1001,9 @@ mod tests {
         let mut out = Vec::new();
         folders.write(true, false, &mut out).unwrap();
         assert_eq!(out, b"[]\n");
-        let one = [FolderSummary {
-            id: FolderId::parse(ID).unwrap(),
-            name: "x\ny".to_owned(),
+        let one = [FolderLine {
+            id: ID,
+            name: "x\ny",
         }];
         let mut out = Vec::new();
         FolderListing::new(&one)

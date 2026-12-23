@@ -31,11 +31,14 @@ use crate::state::Shared;
 /// What a use-case request answers.
 pub type Reply = Result<Payload, ErrorBody>;
 
-fn failed(code: ErrorCode, message: &str) -> ErrorBody {
+pub fn failed(code: ErrorCode, message: &str) -> ErrorBody {
     ErrorBody {
         code,
         message: message.to_owned(),
         detail: None,
+        stamp: None,
+        candidates: Box::default(),
+        skipped: None,
     }
 }
 
@@ -46,11 +49,11 @@ fn detailed(code: ErrorCode, detail: &str, message: &str) -> ErrorBody {
     }
 }
 
-fn internal() -> ErrorBody {
+pub fn internal() -> ErrorBody {
     failed(ErrorCode::Internal, "the request failed")
 }
 
-fn state_error(error: StateError) -> ErrorBody {
+pub fn state_error(error: StateError) -> ErrorBody {
     match error {
         StateError::Unsafe => failed(ErrorCode::StateUnsafe, "the state is unsafe"),
         StateError::Unreadable | StateError::Io => {
@@ -59,7 +62,7 @@ fn state_error(error: StateError) -> ErrorBody {
     }
 }
 
-fn store_error(error: StoreError) -> ErrorBody {
+pub fn store_error(error: StoreError) -> ErrorBody {
     state_error(match error {
         StoreError::Unsafe => StateError::Unsafe,
         StoreError::Unreadable => StateError::Unreadable,
@@ -155,7 +158,7 @@ fn sync_error(error: SyncError) -> ErrorBody {
 }
 
 /// Run `work` on a blocking thread. It runs to its end even when nobody waits for it.
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, ErrorBody> + Send + 'static,
 ) -> Result<T, ErrorBody> {
     match spawn_blocking(work).await {
@@ -169,7 +172,7 @@ async fn blocking<T: Send + 'static>(
 
 /// The account and whether it is signed in, and the stamp that goes with it: a session and no
 /// stamp draws one, no session and a stamp clears it.
-fn account_and_stamp<B: Backend>(
+pub fn account_and_stamp<B: Backend>(
     backend: &B,
     profile: &Profile,
     state: &B::State,
@@ -421,7 +424,7 @@ fn run_sign_in<B: Backend>(shared: &Shared<B>, request: &SignIn) -> Reply {
     sender.send(Some(first.clone())).ok();
     let (sync, sync_error) = match first {
         Ok(sync) => (Some(sync), None),
-        Err(error) => (None, Some(error)),
+        Err(error) => (None, Some(Box::new(error))),
     };
     Ok(Payload::SignIn(Box::new(SignInOk::SignedIn {
         stamp,

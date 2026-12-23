@@ -128,16 +128,12 @@ expect 0 "$TYR" --help
 expect 0 "$TYR" --version
 
 step "7 read commands with no account, agent absent"
-for noun in item folder; do
-  expect 3 "$TYR" "$noun" list --no-prompt --json
+# The agent decides what a read finds, so with none the state is never looked at.
+for command in "item list" "folder list" "item get x" "item totp x"; do
+  # shellcheck disable=SC2086
+  expect 11 "$TYR" $command --no-prompt --json
   [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
-  grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
-  valid error "$TMP/err"
-done
-for sub in get totp; do
-  expect 3 "$TYR" item "$sub" x --no-prompt --json
-  [ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
-  grep -qF '"code":"not_logged_in"' "$TMP/err" || fail "expected not_logged_in: $(cat "$TMP/err")"
+  grep -qF '"code":"agent_unavailable"' "$TMP/err" || fail "expected agent_unavailable: $(cat "$TMP/err")"
   valid error "$TMP/err"
 done
 

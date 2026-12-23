@@ -208,6 +208,7 @@ fn request_errors_map_as_documented() {
         code: tyr_ipc::ErrorCode::WrongPassword,
         detail: None,
         message: "SENTINEL".into(),
+        refusal: None,
     });
     assert_eq!(
         (refused.code(), refused.exit_code()),
@@ -304,12 +305,27 @@ fn every_code_and_detail_of_the_agent_maps_to_one_error() {
             CliError::wrong_password(),
         ),
         (Request, Agent::InvalidRequest, None, CliError::internal()),
+        (Request, Agent::NotSynced, None, CliError::not_synced()),
+        (Request, Agent::NoMatch, None, CliError::no_match()),
+        (
+            Request,
+            Agent::NoMatch,
+            Some("id_not_cached"),
+            CliError::no_match_unsynced(),
+        ),
+        (Request, Agent::FieldAbsent, None, CliError::field_absent()),
+        (
+            Request,
+            Agent::TotpUnsupported,
+            None,
+            CliError::totp_unsupported(),
+        ),
         (Request, Agent::TooLarge, None, CliError::internal()),
         (
             Request,
             Agent::Internal,
             Some("undecryptable"),
-            CliError::internal(),
+            CliError::undecryptable(),
         ),
         (
             Request,

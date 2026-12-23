@@ -13,15 +13,16 @@ use tyr_ipc::{
     BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
     EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, LineReader, MatchAnswer,
     MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SealedBlob,
-    SecretBytes, SecretText, Step, TotpOk, TotpSource, encode_response, parse_request,
+    SecretBytes, Step, encode_response, parse_request,
 };
 use tyr_keyring::{
     BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
     Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed,
 };
-use tyr_keyring_domain::{BlobItemError, ItemError, Locked, TotpError};
+use tyr_keyring_domain::{BlobItemError, ItemError, Locked};
 
 use crate::backend::Backend;
+use crate::reads::{self, Lines};
 use crate::state::Shared;
 use crate::usecases::{self, Reply};
 
@@ -114,41 +115,51 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
         };
         let closes = outcome.close;
         let confirm = outcome.confirm;
-        let Ok(line) = encode_response(&outcome.response) else {
-            let too_large = Response::error(
-                outcome.response.id.clone(),
-                ErrorCode::TooLarge,
-                "the answer is too large",
-            );
-            write_closing(&mut writer, &too_large).await?;
-            return Ok(());
-        };
-        match confirm {
-            Confirm::No => {}
-            Confirm::Decrypt => {
-                shared.with(tyr_keyring::Keyring::confirm_decrypt);
-                shared.rearm();
+        let mut responses = std::iter::once(outcome.response)
+            .chain(outcome.rest)
+            .peekable();
+        // One line is encoded, written and wiped before the next: the socket paces them.
+        while let Some(response) = responses.next() {
+            let Ok(line) = encode_response(&response) else {
+                let too_large = Response::error(
+                    response.id.clone(),
+                    ErrorCode::TooLarge,
+                    "the answer is too large",
+                );
+                write_closing(&mut writer, &too_large).await?;
+                return Ok(());
+            };
+            // The timer restarts once the final line fits.
+            if responses.peek().is_none() {
+                restart_timer(shared, confirm);
             }
-            Confirm::Totp => {
-                shared.with(tyr_keyring::Keyring::confirm_totp);
-                shared.rearm();
-            }
-            Confirm::OpenBlob => {
-                shared.with(tyr_keyring::Keyring::confirm_open_blobs);
-                shared.rearm();
-            }
-            Confirm::MatchUri => {
-                shared.with(tyr_keyring::Keyring::confirm_match_uri);
-                shared.rearm();
-            }
-            Confirm::Encrypt => {
-                shared.with(tyr_keyring::Keyring::confirm_encrypt);
-                shared.rearm();
-            }
+            writer.write_all(line.as_bytes()).await?;
         }
-        writer.write_all(line.as_bytes()).await?;
         if closes {
             return Ok(());
+        }
+    }
+}
+
+/// Restart the idle timer after a request that used the key.
+fn restart_timer<B: Backend>(shared: &Shared<B>, confirm: Confirm) {
+    match confirm {
+        Confirm::No => {}
+        Confirm::Decrypt => {
+            shared.with(tyr_keyring::Keyring::confirm_decrypt);
+            shared.rearm();
+        }
+        Confirm::OpenBlob => {
+            shared.with(tyr_keyring::Keyring::confirm_open_blobs);
+            shared.rearm();
+        }
+        Confirm::MatchUri => {
+            shared.with(tyr_keyring::Keyring::confirm_match_uri);
+            shared.rearm();
+        }
+        Confirm::Encrypt => {
+            shared.with(tyr_keyring::Keyring::confirm_encrypt);
+            shared.rearm();
         }
     }
 }
@@ -159,7 +170,6 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
 enum Confirm {
     No,
     Decrypt,
-    Totp,
     MatchUri,
     OpenBlob,
     Encrypt,
@@ -169,6 +179,8 @@ enum Confirm {
 /// whether the idle timer restarts.
 struct Answer {
     response: Response,
+    /// The lines of a chunked answer after the first.
+    rest: Vec<Response>,
     close: bool,
     confirm: Confirm,
 }
@@ -177,6 +189,7 @@ impl Answer {
     const fn reply(response: Response) -> Self {
         Self {
             response,
+            rest: Vec::new(),
             close: false,
             confirm: Confirm::No,
         }
@@ -198,6 +211,9 @@ fn item_body(error: ItemError, prefix: &str) -> ErrorBody {
         code: item_code(error),
         message: format!("{prefix}{error}"),
         detail: None,
+        stamp: None,
+        candidates: Box::default(),
+        skipped: None,
     }
 }
 
@@ -249,6 +265,7 @@ fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared<impl Back
         .collect();
     Answer {
         response: Response::ok(id, Payload::Decrypt(DecryptOk { groups: answers })),
+        rest: Vec::new(),
         close: false,
         confirm: if decrypted {
             Confirm::Decrypt
@@ -332,51 +349,17 @@ fn do_open_blob(
                 code: blob_code(error),
                 message: error.to_string(),
                 detail: None,
+                stamp: None,
+                candidates: Box::default(),
+                skipped: None,
             }),
         })
         .collect();
     Answer {
         response: Response::ok(id, Payload::OpenBlob(OpenBlobOk { items })),
+        rest: Vec::new(),
         close: false,
         confirm,
-    }
-}
-
-const fn totp_code(error: TotpError) -> ErrorCode {
-    match error {
-        TotpError::Secret(error) | TotpError::ItemKey(error) => item_code(error),
-        TotpError::Blob(error) => blob_code(error),
-        TotpError::Absent => ErrorCode::InvalidRequest,
-        TotpError::Unsupported => ErrorCode::Unsupported,
-        TotpError::Internal => ErrorCode::Internal,
-    }
-}
-
-fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared<impl Backend>) -> Answer {
-    let item_key = totp.item_key.as_deref();
-    let computed = shared.with(|keyring| match &totp.source {
-        TotpSource::Secret(secret) => keyring.totp(item_key, secret),
-        TotpSource::Blob(blob) => keyring.totp_blob(item_key, blob_parts(blob)),
-    });
-    match computed {
-        Err(Locked) => Answer::reply(Response::error(
-            id,
-            ErrorCode::Locked,
-            "the agent is locked",
-        )),
-        Ok(Err(error)) => Answer::reply(Response::error(id, totp_code(error), &error.to_string())),
-        Ok(Ok(computed)) => Answer {
-            response: Response::ok(
-                id,
-                Payload::Totp(TotpOk {
-                    code: SecretText::new(computed.code.expose_str().to_owned()),
-                    period: computed.period,
-                    remaining_secs: computed.remaining_secs,
-                }),
-            ),
-            close: false,
-            confirm: Confirm::Totp,
-        },
     }
 }
 
@@ -415,6 +398,7 @@ fn do_match_uri(
             } else {
                 Confirm::No
             },
+            rest: Vec::new(),
             response: Response::ok(
                 id,
                 Payload::MatchUri(MatchUriOk {
@@ -471,6 +455,9 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
                         code: ErrorCode::Unsupported,
                         message: error.to_string(),
                         detail: None,
+                        stamp: None,
+                        candidates: Box::default(),
+                        skipped: None,
                     }),
                 })
                 .collect(),
@@ -550,6 +537,7 @@ fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared<impl B
         .collect();
     Answer {
         response: Response::ok(id, Payload::Encrypt(EncryptOk { groups: answers })),
+        rest: Vec::new(),
         close: false,
         confirm,
     }
@@ -573,6 +561,7 @@ async fn answer<B: Backend>(
             *greeted = matches;
             Answer {
                 response: Response::ok(id, Payload::Hello(hello)),
+                rest: Vec::new(),
                 close: !matches,
                 confirm: Confirm::No,
             }
@@ -597,6 +586,17 @@ async fn answer<B: Backend>(
             reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
         }
         RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared)).await),
+        RequestKind::ItemList(request) => {
+            chunked(id, reads::item_list(Arc::clone(shared), request).await)
+        }
+        RequestKind::ItemGet(request) => {
+            chunked(id, reads::item_get(Arc::clone(shared), request).await)
+        }
+        RequestKind::ItemTotp(request) => chunked(
+            id,
+            reads::item_totp_request(Arc::clone(shared), request).await,
+        ),
+        RequestKind::FolderList => chunked(id, reads::folder_list(Arc::clone(shared)).await),
         RequestKind::Unlock(unlock) => reply(
             id,
             usecases::unlock_request(Arc::clone(shared), unlock).await,
@@ -607,7 +607,6 @@ async fn answer<B: Backend>(
             Answer::reply(Response::ok(id, Payload::Empty))
         }
         RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
-        RequestKind::Totp(totp) => do_totp(id, &totp, shared),
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
         RequestKind::OpenBlob(request) => do_open_blob(id, &request, shared),
         RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
@@ -627,6 +626,32 @@ fn served(profile: Option<&str>, kind: &RequestKind) -> bool {
             kind,
             RequestKind::Lock { all: true } | RequestKind::SignOut { all: true }
         )
+}
+
+/// The answer of a read: its lines, or one error. A line that is too large closes the connection.
+fn chunked(id: Option<Id>, outcome: Lines) -> Answer {
+    let lines = match outcome {
+        Ok(lines) => lines,
+        Err(body) => {
+            let close = body.code == ErrorCode::TooLarge;
+            return Answer {
+                close,
+                ..reply(id, Err(body))
+            };
+        }
+    };
+    let mut responses = lines
+        .into_iter()
+        .map(|payload| Response::ok(id.clone(), payload));
+    let Some(response) = responses.next() else {
+        return reply(id, Err(usecases::internal()));
+    };
+    Answer {
+        response,
+        rest: responses.collect(),
+        close: false,
+        confirm: Confirm::Decrypt,
+    }
 }
 
 /// The answer of a use-case request.
@@ -671,23 +696,5 @@ mod tests {
             item_code(ItemError::InvalidKeyLength),
             ErrorCode::InvalidRequest
         );
-    }
-
-    #[test]
-    fn totp_errors_map_to_the_codes_of_the_contract() {
-        assert_eq!(
-            totp_code(TotpError::Secret(ItemError::Malformed)),
-            ErrorCode::InvalidRequest
-        );
-        assert_eq!(
-            totp_code(TotpError::Secret(ItemError::UnknownType)),
-            ErrorCode::Unsupported
-        );
-        assert_eq!(
-            totp_code(TotpError::ItemKey(ItemError::MacMismatch)),
-            ErrorCode::InvalidRequest
-        );
-        assert_eq!(totp_code(TotpError::Unsupported), ErrorCode::Unsupported);
-        assert_eq!(totp_code(TotpError::Internal), ErrorCode::Internal);
     }
 }

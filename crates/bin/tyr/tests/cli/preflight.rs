@@ -93,6 +93,7 @@ fn refusal(code: AgentCode) -> RequestError {
         code,
         detail: None,
         message: "m".to_owned(),
+        refusal: None,
     }
 }
 

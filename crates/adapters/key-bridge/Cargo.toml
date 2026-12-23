@@ -15,6 +15,9 @@ tyr-identity.workspace = true
 tyr-identity-domain.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true
+tyr-cipherstring.workspace = true
+tyr-vault.workspace = true
+tyr-vault-domain.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

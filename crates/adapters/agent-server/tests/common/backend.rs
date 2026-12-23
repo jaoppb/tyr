@@ -17,13 +17,19 @@ use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, CipherRead, CipherReader, Clock, FetchError, Fetched,
     ServerFailure, SnapshotStore, StoreError, TokenError, VaultServer,
 };
-use tyr_vault_domain::{RawCipher, Snapshot, SyncTime};
+use tyr_vault_domain::{Folder, LoginItem, RawCipher, Snapshot, SyncTime};
 
 /// The account and the session the agent finds, shared with the test.
 pub type Store = Arc<Mutex<Option<(Account, Session)>>>;
 
+/// The cache the agent finds: `None` while the vault was never synced.
+pub type Vault = Arc<Mutex<Option<(Vec<Folder>, Vec<LoginItem>)>>>;
+
 /// The fake backend.
-pub struct Nothing(pub Store);
+pub struct Nothing(pub Store, pub Vault);
+
+/// The cache and the reader of it: a stored cipher is the index of its item.
+pub struct Cached(Vault);
 
 pub struct Held(Store);
 
@@ -122,15 +128,28 @@ impl AccountKeyCheck for Empty {
     }
 }
 
-impl CipherReader for Empty {
-    fn read(&self, _: &RawCipher) -> CipherRead {
-        CipherRead::Skipped
+impl CipherReader for Cached {
+    fn read(&self, cipher: &RawCipher) -> CipherRead {
+        let index: usize = cipher.as_str().parse().unwrap();
+        CipherRead::Login(self.0.lock().unwrap().as_ref().unwrap().1[index].clone())
     }
 }
 
-impl SnapshotStore for Empty {
+impl SnapshotStore for Cached {
     fn load(&self) -> Result<Option<Snapshot>, StoreError> {
-        Ok(None)
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(folders, items)| Snapshot {
+                synced_at: SyncTime::EPOCH,
+                user_id: None,
+                folders: folders.clone(),
+                ciphers: (0..items.len())
+                    .map(|index| RawCipher::new(index.to_string()))
+                    .collect(),
+            }))
     }
     fn save(&mut self, _: &Snapshot) -> Result<(), StoreError> {
         Err(StoreError::Io)
@@ -155,8 +174,8 @@ impl Backend for Nothing {
     type Tokens = Empty;
     type Vault = NoServer;
     type KeyCheck = Empty;
-    type Reader = Empty;
-    type Snapshots = Empty;
+    type Reader = Cached;
+    type Snapshots = Cached;
     type Clock = Empty;
 
     fn state(&self) -> Result<Held, StateError> {
@@ -183,11 +202,11 @@ impl Backend for Nothing {
     fn key_check(&self, _: &Session) -> Empty {
         Empty
     }
-    fn reader(&self) -> Empty {
-        Empty
+    fn reader(&self) -> Cached {
+        Cached(Arc::clone(&self.1))
     }
-    fn snapshots(&self) -> Result<Empty, StateError> {
-        Ok(Empty)
+    fn snapshots(&self) -> Result<Cached, StateError> {
+        Ok(Cached(Arc::clone(&self.1)))
     }
     fn clock(&self) -> Empty {
         Empty

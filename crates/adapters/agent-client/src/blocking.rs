@@ -1,6 +1,6 @@
 //! A blocking handle on the agent for the CLI: it owns a current-thread runtime and an [`Agent`],
-//! with a typed call for each account request and, until #195 and #196, Vault's decrypt, encrypt,
-//! URI match and TOTP code ports over the interim requests.
+//! with a typed call for each account request and, until #196, Vault's decrypt, encrypt
+//! and URI match ports over the interim requests.
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,16 +12,16 @@ use tyr_ipc::{
     EncryptItemRef, ErrorCode, ItemAnswer, MatchEntry, MatchGroup, SealedBlob, SecretBytes,
 };
 use tyr_vault::{
-    BlobRequest, CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch,
-    EncryptError, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup, Encryptor,
-    FieldError, FieldKind, MatchError, OpenedBlob, TotpCode as VaultCode, TotpSecret, UriAnswer,
-    UriGroup, UriMatcher,
+    BlobRequest, DecryptError, DecryptGroup, Decryptor, DefaultMatch, EncryptError,
+    EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup, Encryptor, FieldError, FieldKind,
+    MatchError, OpenedBlob, UriAnswer, UriGroup, UriMatcher,
 };
 use tyr_vault_domain::{Blob, Plaintext};
 
 use crate::{
-    AccountOk, Agent, AgentStatus, ConnectError, RequestError, SignInFields, SignInOk, SyncOk,
-    TotpCode,
+    AccountOk, Agent, AgentStatus, ConnectError, FolderRow, ItemGetOk, ItemGetRequest,
+    ItemListRequest, ItemTotpOk, ItemTotpRequest, RequestError, Row, SignInFields, SignInOk,
+    Skipped, SyncOk,
 };
 
 /// A connected agent that blocks the calling thread on every request.
@@ -47,19 +47,48 @@ impl BlockingAgent {
         Ok(Self { agent, runtime })
     }
 
-    /// The current code of an item's TOTP secret, as [`Agent::totp`]. Restarts the agent's idle
-    /// timer when it answers a code.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError`], as [`Agent::totp`].
-    pub fn totp(&mut self, item_key: Option<&str>, secret: &str) -> Result<TotpCode, RequestError> {
-        self.runtime.block_on(self.agent.totp(item_key, secret))
-    }
-
     /// As [`Agent::on_slow`].
     pub fn on_slow(&mut self, after: Duration, tell: impl FnOnce() + Send + 'static) {
         self.agent.on_slow(after, tell);
+    }
+
+    /// As [`Agent::item_list`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn item_list(
+        &mut self,
+        request: ItemListRequest,
+    ) -> Result<(Vec<Row>, Skipped), RequestError> {
+        self.runtime.block_on(self.agent.item_list(request))
+    }
+
+    /// As [`Agent::folder_list`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn folder_list(&mut self) -> Result<(Vec<FolderRow>, u64), RequestError> {
+        self.runtime.block_on(self.agent.folder_list())
+    }
+
+    /// As [`Agent::item_get`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn item_get(&mut self, request: ItemGetRequest) -> Result<ItemGetOk, RequestError> {
+        self.runtime.block_on(self.agent.item_get(request))
+    }
+
+    /// As [`Agent::item_totp`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn item_totp(&mut self, request: ItemTotpRequest) -> Result<ItemTotpOk, RequestError> {
+        self.runtime.block_on(self.agent.item_totp(request))
     }
 
     /// As [`Agent::status`]. It does not restart the agent's idle timer.
@@ -243,41 +272,6 @@ const fn decrypt_error(error: &RequestError) -> DecryptError {
         RequestError::Agent { .. } | RequestError::Protocol(_) | RequestError::Oversized => {
             DecryptError::Failed
         }
-    }
-}
-
-impl CodeSource for BlockingAgent {
-    fn totp(
-        &mut self,
-        item_key: Option<&CipherString>,
-        secret: TotpSecret<'_>,
-    ) -> Result<VaultCode, CodeError> {
-        let key = item_key.map(CipherString::to_wire);
-        let answer = match secret {
-            TotpSecret::Field(secret) => self.totp(key.as_deref(), &secret.to_wire()),
-            TotpSecret::Blob(blob) => self
-                .runtime
-                .block_on(self.agent.totp_blob(key.as_deref(), sealed(blob))),
-        }
-        .map_err(|error| code_error(&error))?;
-        Ok(VaultCode {
-            code: Plaintext::new(answer.code.expose_str().as_bytes().to_vec()),
-            period: answer.period,
-            remaining_secs: answer.remaining_secs,
-        })
-    }
-}
-
-const fn code_error(error: &RequestError) -> CodeError {
-    match error {
-        RequestError::Agent { code, .. } => match code {
-            ErrorCode::Locked => CodeError::Locked,
-            ErrorCode::Unsupported => CodeError::Unsupported,
-            ErrorCode::InvalidRequest => CodeError::Undecryptable,
-            _ => CodeError::Failed,
-        },
-        RequestError::Timeout | RequestError::Closed => CodeError::Unavailable,
-        RequestError::Protocol(_) | RequestError::Oversized => CodeError::Failed,
     }
 }
 

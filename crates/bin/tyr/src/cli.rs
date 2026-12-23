@@ -688,7 +688,7 @@ fn run_item_get(
     }
     item_get(
         globals,
-        ItemTarget {
+        &ItemTarget {
             item: args.item,
             username: args.username,
             folder: args.folder,
@@ -715,7 +715,7 @@ fn run_item_totp(
     let flag = newline_flag(args.newline, args.no_newline, globals.json)?;
     item_totp_command(
         globals,
-        ItemTarget {
+        &ItemTarget {
             item: args.item,
             username: args.username,
             folder: args.folder,

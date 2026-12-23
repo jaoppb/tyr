@@ -114,7 +114,7 @@ fn the_json_mode_returns_every_decrypted_value_in_order() {
     let uris: Vec<_> = d.uris.iter().map(|u| u.as_utf8().unwrap()).collect();
     assert_eq!(uris, ["uri-1-1", "uri-1-2"]);
     assert_eq!(d.notes.as_ref().unwrap().as_utf8(), Some("notes-1"));
-    assert_eq!(d.summary.folder.as_deref(), Some("Work"));
+    assert_eq!(d.summary.folder.as_ref().map(|f| f.as_str()), Some("Work"));
 }
 
 #[test]

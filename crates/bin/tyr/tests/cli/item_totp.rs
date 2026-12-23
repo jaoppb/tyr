@@ -12,8 +12,8 @@ use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    Held, ITEM_A_ID, OnDecrypt, OnTotp, StateHome, assert_error, assert_valid, error_of, example,
-    fake_agent, fake_agent_scripted, item, json_of, no_socket, plain, scratch, stderr_lines,
+    Held, ITEM_A_ID, OnRead, RealAgent, StateHome, assert_error, assert_valid, error_of, example,
+    fake_agent, fake_agent_read, item, json_of, no_socket, plain, scratch, stderr_lines, types,
     tyr_stdin, vector_snapshot,
 };
 use crate::item_list::World;
@@ -162,18 +162,15 @@ fn selection_works_as_for_item_get() {
     assert_eq!(out.status.code(), Some(8));
 }
 
-fn scripted(on_totp: OnTotp, args: &[&str]) -> (Output, Vec<String>) {
-    let account = vectors::pbkdf2();
+fn scripted(on_read: OnRead, args: &[&str]) -> (Output, Vec<String>) {
     let home = StateHome::new();
-    home.seed_vector_account(&account);
-    home.seed_snapshot(&vector_snapshot(&account));
     let dir = scratch();
-    let (agent, seen) = fake_agent_scripted(&dir, "unlocked", OnDecrypt::Value, on_totp);
+    let (agent, seen) = fake_agent_read(&dir, "unlocked", on_read);
     let mut all = vec!["--no-prompt"];
     all.extend(args);
     let out = tyr_stdin(&dir.join("agent.sock"), home.path(), &all, &[], b"");
     drop(agent);
-    let seen = seen.lock().unwrap().clone();
+    let seen = types(&seen);
     fs::remove_dir_all(dir).ok();
     (out, seen)
 }
@@ -182,32 +179,31 @@ const TOTP_ARGS: [&str; 4] = ["--json", "item", "totp", ITEM_A_ID];
 
 #[test]
 fn the_answers_of_the_totp_request_map_as_documented() {
-    let (out, seen) = scripted(OnTotp::Code, &TOTP_ARGS);
+    let code = json!({"outcome": "code", "code": "MTIzNDU2", "period": 30, "remaining_secs": 7,
+        "skipped": {"items": 0, "folders": 0, "uris": 0}});
+    let (out, seen) = scripted(OnRead::Ok(code), &TOTP_ARGS);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         json_of(&out.stdout),
         json!({"code": "123456", "period": 30, "remaining_secs": 7})
     );
-    assert_eq!(seen, ["status", "decrypt", "totp"]);
+    assert_eq!(seen, ["item-totp"]);
     for (answer, exit, code) in [
         ("locked", 4, "vault_locked"),
-        ("unsupported", 15, "totp_unsupported"),
+        ("totp_unsupported", 15, "totp_unsupported"),
+        ("field_absent", 13, "field_absent"),
+        ("no_match", 8, "no_match"),
         ("invalid_request", 1, "internal"),
         ("internal", 1, "internal"),
         ("too_large", 1, "internal"),
     ] {
-        let (out, seen) = scripted(OnTotp::Error(answer), &TOTP_ARGS);
+        let (out, seen) = scripted(OnRead::Error(answer), &TOTP_ARGS);
         assert_eq!(out.status.code(), Some(exit), "{answer}");
         assert_error(&out, code);
         // No second prompt and no unlock.
-        assert_eq!(seen, ["status", "decrypt", "totp"], "{answer}");
+        assert_eq!(seen, ["item-totp"], "{answer}");
     }
-    let (out, _) = scripted(OnTotp::Error("invalid_request"), &TOTP_ARGS);
-    assert_eq!(
-        error_of(&out)["error"]["message"],
-        "the item could not be decrypted. Run: tyr vault sync"
-    );
-    let (out, _) = scripted(OnTotp::Close, &TOTP_ARGS);
+    let (out, _) = scripted(OnRead::Close, &TOTP_ARGS);
     assert_eq!(out.status.code(), Some(11));
     assert_error(&out, "agent_unavailable");
 }
@@ -248,22 +244,24 @@ fn state_and_agent_failures_are_the_same_for_both_commands() {
     let no_cache = StateHome::new();
     no_cache.seed_vector_account(&account);
     let none = StateHome::new();
+    let without_cache = RealAgent::start(&no_cache);
+    let without_account = RealAgent::start(&none);
     for args in both(&["--json"]) {
         let mut all = vec!["--no-prompt"];
         all.extend(args.iter().map(String::as_str));
-        // No vault.json: exit 14, with no socket at all.
-        let out = tyr_stdin(no_socket(), no_cache.path(), &all, &[], b"");
+        // No vault.json: exit 14.
+        let out = tyr_stdin(&without_cache.sock(), no_cache.path(), &all, &[], b"");
         assert_eq!(out.status.code(), Some(14), "{args:?}");
         assert_eq!(error_of(&out), example("error-exit-14-not_synced"));
         // Not logged in: exit 3.
-        let out = tyr_stdin(no_socket(), none.path(), &all, &[], b"");
+        let out = tyr_stdin(&without_account.sock(), none.path(), &all, &[], b"");
         assert_eq!(out.status.code(), Some(3), "{args:?}");
         assert_error(&out, "not_logged_in");
         // No agent: exit 11.
         let out = tyr_stdin(no_socket(), synced.path(), &all, &[], b"");
         assert_eq!(out.status.code(), Some(11), "{args:?}");
         assert_error(&out, "agent_unavailable");
-        // A protocol 2 agent: exit 12.
+        // An agent of another protocol: exit 12.
         let dir = scratch();
         let agent = fake_agent(&dir, 1);
         let out = tyr_stdin(&dir.join("agent.sock"), synced.path(), &all, &[], b"");

@@ -14,3 +14,4 @@ workspace = true
 thiserror.workspace = true
 tyr-cipherstring.workspace = true
 tyr-vault-domain.workspace = true
+zeroize.workspace = true
