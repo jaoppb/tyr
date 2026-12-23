@@ -627,9 +627,9 @@ are kept in memory only.
 
 The regime of sections 4, 6, 7 and 8 holds from #196. The stories land in this order: #194,
 then #195, then #197, then #196. `main` works after each (D10 of #44) and no release is cut in
-between. Until #196 the CLI still patches `vault.json` and refreshes `session.json` for the write commands, so the
-agent cannot own the directory yet: **it behaves as one more `v0.3.0` command** towards the
-files.
+between. Until #196 the CLI still patches `vault.json` and refreshes `session.json` for the
+write commands, so the agent cannot own the directory yet: **it behaves as one more `v0.3.0`
+command** towards the files.
 
 ### 10.1 The rules until #196
 
