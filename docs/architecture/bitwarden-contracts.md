@@ -2383,8 +2383,8 @@ Decided with the maintainer on 2026-12-21 (#148), for `v0.3.0`:
   stored the blobs, and it is read that the server needs nothing else (`validate_content` asks a
   `name` unless `data` is a blob).
 - **Reading blob ciphers** (#152): the agent opens the layers of section 22.6 and returns the
-  content the client asked for (`ipc-contract.md` sections 6.12 to 6.15). The user key of a V2 account and
-  type 7 cipherstrings are #121.
+  content the client asked for (`ipc-contract.md` sections 6.12 to 6.15). The user key of a V2
+  account and type 7 cipherstrings are #121.
 
 ### 22.8 How this section was observed
 
