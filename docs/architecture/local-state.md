@@ -12,8 +12,8 @@ the file half of `TM-MEM-4` of `threat-model.md`. The crates that implement it a
 `tyr-store` (the files and the lock). Examples use synthetic values only (`TM-LEAK-7`).
 
 `v0.3.0` changed `vault.json` (version 3, below) and added the state lock. The cache is read and
-written behind one module of `tyr-store`, so that a later change of its store (spike #150) stays
-cheap.
+written behind one module of `tyr-store`, so that a later change of its store stays cheap. Spike
+#150 looked for a better store and kept JSON ([`state-store.md`](state-store.md)).
 
 The configuration file (`config.toml`) is not state: it is user-authored, holds no secret and
 lives under `XDG_CONFIG_HOME`. `cli-surface.md` section 13 specifies it.
