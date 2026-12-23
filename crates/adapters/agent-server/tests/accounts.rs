@@ -52,3 +52,16 @@ async fn only_the_default_profile_is_served() {
     drop(client);
     running.finish().await;
 }
+
+/// Protocol 2 removed `password-hash`: it is an unknown request now.
+#[tokio::test]
+async fn the_removed_request_of_protocol_1_is_unsupported() {
+    let running = start().await;
+    let mut client = Client::greeted(&running.sock).await;
+    let answer = client
+        .ask(r#"{"id":1,"type":"password-hash","password":"eA=="}"#)
+        .await;
+    assert_eq!(code(&answer), "unsupported");
+    drop(client);
+    running.finish().await;
+}

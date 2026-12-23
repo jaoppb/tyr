@@ -46,6 +46,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
 rustix = { workspace = true, features = ["fs", "pty"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }

@@ -806,3 +806,48 @@ fn a_sync_joins_the_running_one() {
     assert_eq!(first.stdout, second.stdout);
     assert_eq!((refreshes(&mock), syncs(&mock)), (1, 1));
 }
+
+/// `local-state.md` section 10.1, until #196: the sign-out waits for the sync that holds the lock
+/// and then deletes what it wrote.
+#[test]
+fn a_sign_out_during_a_sync_waits_and_leaves_no_cache_and_no_session() {
+    let body = fixture::body();
+    let mock = Behaviour::syncing(move |_| {
+        std::thread::sleep(Duration::from_millis(700));
+        Reply::json(200, &body)
+    })
+    .start();
+    let home = logged_in(&mock);
+    let (path, sock) = (home.path().to_owned(), home.agent.sock());
+    let syncing = std::thread::spawn(move || tyr_state(&sock, &path, &["vault", "sync"]));
+    std::thread::sleep(Duration::from_millis(300));
+    let out = tyr_state(&home.agent.sock(), home.path(), &["auth", "logout"]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+    assert_eq!(syncing.join().unwrap().status.code(), Some(0));
+    assert_eq!(cache(&home), None);
+    assert!(!home.state_dir().join("session.json").exists());
+}
+
+#[test]
+fn a_sign_out_that_gives_up_on_a_running_sync_deletes_nothing() {
+    let body = fixture::body();
+    let mock = Behaviour::syncing(move |_| {
+        std::thread::sleep(Duration::from_millis(1500));
+        Reply::json(200, &body)
+    })
+    .start();
+    let home = Home::waiting(seeded(&mock), SHORT);
+    let (path, sock) = (home.path().to_owned(), home.agent.sock());
+    let syncing = std::thread::spawn(move || tyr_state(&sock, &path, &["vault", "sync"]));
+    std::thread::sleep(Duration::from_millis(400));
+    let out = tyr_state(
+        &home.agent.sock(),
+        home.path(),
+        &["auth", "logout", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(18), "{:?}", stderr_lines(&out));
+    assert_error(&out, "state_busy");
+    assert_eq!(syncing.join().unwrap().status.code(), Some(0));
+    assert!(home.state_dir().join("session.json").exists());
+    assert!(cache(&home).is_some());
+}
