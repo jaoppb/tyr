@@ -28,6 +28,10 @@ Section 22 records a cipher that Vaultwarden `1.38.0` stores as one encrypted bl
 shape, when it appears, what a write does to it, and what `tyr` does. It was observed on
 2026-12-21 on the `1.38.0` image and read at the sources; `VW` moved to `1.38.0` in #149.
 
+Section 23 records the notification channel of Vaultwarden (#190): how a client learns that the
+vault changed without polling. It was observed on the `1.38.0` image and read at the sources on
+2026-12-23.
+
 The pins of section 2 were last moved on 2026-12-21 (#149: `VW` to `1.38.0`; the others on
 2026-12-17, #103). The document was re-verified against them on 2026-12-21 (#129, then #149:
 sections 15.2 and 15.3 say how, and why `VW` did not move the first time) and on 2026-12-23
@@ -47,7 +51,8 @@ Non-goals:
   note, not a contract.
 - Writes on bitwarden.com, organization items, other item types, attachments, sends, and the bulk
   and import endpoints (section 21 leaves them out as well).
-- Notifications, WebSocket and background sync.
+- Background sync scheduling and push relays for mobile devices. The notification channel of
+  Vaultwarden is section 23; bitwarden.com's is not documented.
 - Implementing remember-device (it is documented in section 7.2 only).
 - Key lifetime, zeroization, token and device-identifier storage, attacker assumptions (the threat
   model owns these), exit codes, messages and prompting (the CLI surface document owns these).
@@ -713,6 +718,11 @@ The rows of section 20 were read at the pins and observed on bitwarden.com on th
 | Folder delete unlinks its items, no name uniqueness, no revision check | section 21.12 | `VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs` | 2026-12-23 |
 | Trash, restore and purge: shape in `/sync`, already-in-state answers; retention `TRASH_AUTO_DELETE_DAYS` (read) | section 21.13 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs`, `VW:src/config.rs` | 2026-12-23 (read for retention) |
 | Encrypt direction: item key arrangement of an edit and of a new item (read) | section 21.14 | `CL:libs/common/src/vault/services/cipher.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-23 (read) |
+| Notification hub path, the access token as bearer header or query parameter, no negotiate step, `401` and the disabled `404` | section 23.1 | `VW:src/api/notifications.rs`, `VW:src/auth.rs`, `VW:src/main.rs`, `VW:src/config.rs`, `CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts`, `CL:libs/common/src/platform/services/default-environment.service.ts` | 2026-12-23 |
+| Handshake, MessagePack framing, server ping every 15 s, client timeout 30 s, no server close frame | section 23.2 | `VW:src/api/notifications.rs` | 2026-12-23 |
+| Notification type numbers, payload fields, `ContextId`, which writes announce and which do not, logout reasons | sections 23.3, 23.4 | `VW:src/api/notifications.rs`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs`, `VW:src/api/core/accounts.rs`, `VW:src/api/core/mod.rs`, `CL:libs/common/src/enums/notification-type.enum.ts`, `CL:libs/common/src/enums/push-notification-logout-reason.enum.ts`, `CL:libs/common/src/models/response/notification.response.ts` | 2026-12-23 |
+| Official client: reconnect after 2 to 5 minutes, full sync on connect, handling per type | sections 23.3, 23.7 | `CL:libs/common/src/platform/server-notifications/internal/default-server-notifications.service.ts`, `CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts` | 2026-12-23 |
+| `GET /accounts/revision-date`: milliseconds of the last change | section 23.11 | `VW:src/api/core/accounts.rs`, `CL:libs/common/src/platform/sync/default-sync.service.ts` | 2026-12-23 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and re-runs the vectors. The vectors are regenerated, against the new server,
@@ -2440,3 +2450,325 @@ Sources: `VW1.38:src/api/core/ciphers.rs`, `VW1.38:src/db/models/cipher.rs`,
 `SDK:crates/bitwarden-crypto/src/keys/symmetric_crypto_key.rs`,
 `SDK:crates/bitwarden-crypto/src/keys/utils.rs`,
 `SDK:crates/bitwarden-crypto/src/store/context.rs`.
+
+## 23. Notification channel (Vaultwarden)
+
+How a client of the pinned Vaultwarden learns that the vault changed without polling: the result of
+the spike #190, for the story #198. The channel is optional: a client that cannot use it keeps its
+periodic sync (#44, D11). A notification only schedules one ordinary `/sync` (section 9); nothing is
+fetched or patched per object (D6).
+
+In this section "observed" means observed on 2026-12-23 on `vaultwarden/server:1.38.0` over
+loopback, directly or through a local nginx, with synthetic accounts (the method is section 23.13).
+"Read" means read in the sources at the pins of section 2 and not exercised. `SDK` at its pin has
+no client of this channel (only push-registration models), so nothing here cites it. bitwarden.com
+was not looked at.
+
+### 23.1 The connection
+
+- **URL**: the server's base URL followed by `/notifications/hub`, as a WebSocket: `wss` for an
+  `https` base and `ws` for an `http` base, which `TM-NET-2` allows on loopback only (both
+  observed). A base with a path keeps it: the server mounts the hub under its base path (read), and
+  the official client appends `/notifications` to the configured base URL (read).
+- **Request**: an ordinary HTTP/1.1 upgrade (RFC 6455, version 13). No subprotocol, extension or
+  further header is needed (observed). There is no negotiate step: `POST
+  /notifications/hub/negotiate` is `404` (observed), and the official client skips negotiation
+  (read).
+- **Access token**: `Authorization: Bearer <access token>` on the upgrade, or the query parameter
+  `access_token` (both observed). When both are present the query wins: a bad query value with a
+  good header is `401` (observed). The official client, a browser, uses the query (read). **`tyr`
+  sends the header only**: a reverse proxy logs the request line, token included (observed in the
+  nginx access log).
+
+| Upgrade request | Answer (observed) |
+| :-- | :-- |
+| a valid access token | `101` |
+| no token | `401`, JSON body |
+| empty, malformed or wrongly signed token; a token of another server; a refresh token | `401`, JSON body |
+| an expired token | `401`, JSON body (section 23.5) |
+| a token revoked by a new security stamp, not yet expired | **`101`** |
+| any token, channel disabled (`ENABLE_WEBSOCKET=false`) | `404`, HTML body |
+
+The hub checks the token's signature, issuer and lifetime and nothing else (read). A revoked
+session therefore keeps a connection, and receives notifications, until the client ends it
+(observed: after `security-stamp`, `/api/sync` answered `401` for the old token while the hub
+still accepted it and still delivered). The connection is not evidence of a live session.
+
+Sources: `VW:src/api/notifications.rs` (`websockets_hub`), `VW:src/auth.rs` (`decode_login`,
+`WsAccessTokenHeader`), `VW:src/main.rs`, `VW:src/config.rs`,
+`CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts`,
+`CL:libs/common/src/platform/services/default-environment.service.ts`.
+
+### 23.2 Handshake, framing, keep-alive and close
+
+The protocol is the SignalR hub protocol in its MessagePack form, without negotiation.
+
+1. **Handshake request**: after `101` the client sends one text message holding the JSON object
+   `{"protocol":"messagepack","version":1}` followed by the record separator byte `0x1e`.
+2. **Handshake response**: one binary message of three bytes, `{}` and `0x1e` (observed). The
+   server answers a repeated request again, accepts one without the separator, and gives **no
+   answer at all** to a different protocol, keeping the connection open (all observed; a different
+   version is treated the same, read).
+3. **Notifications**: binary messages. Each holds one or more SignalR messages, each preceded by
+   its length as a base-128 integer, low group first, high bit set on all but the last byte. One
+   SignalR message per WebSocket message was observed; a client reads any number.
+
+The server does not wait for the handshake: a change made between `101` and the handshake request
+was delivered before the handshake response (observed).
+
+A notification is a MessagePack array:
+
+| Index | Content |
+| :-- | :-- |
+| 0 | `1`, the SignalR "invocation" message type |
+| 1 | an empty map (headers) |
+| 2 | nil (no invocation id) |
+| 3 | the string `ReceiveMessage` |
+| 4 | an array of one map with the keys `ContextId`, `Type` and `Payload` |
+
+`ContextId` is a string or nil, `Type` an integer (section 23.3) and `Payload` a map. Dates in a
+payload are the MessagePack timestamp extension (type `-1`). No answer is expected or sent.
+
+**Keep-alive.** The server sends a WebSocket ping frame at once and then every 15 seconds
+(observed). Its payload is the three bytes `02 91 06`, a framed SignalR ping, but it arrives as a
+control frame, not as a data message. The client answers with a pong carrying the same payload.
+The server closes a connection from which it has received nothing for 30 seconds, checking every
+15 (observed: a silent client was closed after 30 seconds; after a silent network drop, within 45
+seconds). Any frame from the client counts (read). A client ping is answered with a pong, and a
+binary SignalR ping is echoed (observed). After the handshake request `tyr` sends nothing but
+pongs and a close frame.
+
+**Client deadline.** `tyr` treats a connection on which no frame has arrived for 45 seconds (three
+server pings) as dropped, and gives the handshake response 30 seconds. Without a deadline a silent
+drop is never noticed: the client saw no error for 90 seconds while the server had already closed
+its side (observed).
+
+**Close.** A client close frame with status `1000` is answered with the same and the connection
+ends (observed). The server sends no close frame of its own: on a missed keep-alive, a restart or a
+kill the client sees the TCP connection end (observed). The server also drops a connection whose
+writes block for 30 seconds or that has 100 updates queued (read).
+
+Sources: `VW:src/api/notifications.rs` (`serve_ws_connection`, `serialize`, `create_update`,
+`queue_update`).
+
+### 23.3 Notification types
+
+The server announces a change to every connection of the user, the writer's own included
+(observed). Another user's connection received nothing (observed). `UserId` is in every payload
+below.
+
+| Type | Name | Sent on (pinned server) | Payload besides `UserId` | `ContextId` | `tyr` |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| 0 | cipher update | update, trash, restore, archive, unarchive of one item (observed) | `Id`, `OrganizationId`, `CollectionIds`, `RevisionDate` | writer | sync |
+| 1 | cipher create | create (observed) | as type 0 | writer | sync |
+| 2 | login delete | permanent delete of one item (observed) | as type 0 | writer | sync |
+| 3 | folder delete | folder delete, also of a folder that holds items (observed) | `Id`, `RevisionDate` | writer | sync |
+| 4 | ciphers | bulk trash, restore, move, archive, unarchive and delete (observed) | `Date` | nil | sync |
+| 5 | vault | import, purge of the vault (observed) | `Date` | nil | sync |
+| 6 | organization keys | organization membership changes (read) | `Date` | nil | ignore |
+| 7 | folder create | folder create (observed) | `Id`, `RevisionDate` | writer | sync |
+| 8 | folder update | folder rename (observed) | `Id`, `RevisionDate` | writer | sync |
+| 9 | cipher delete | never sent by this server (read); the official client treats it as type 2 (read) | as type 0 | | sync |
+| 10 | settings | equivalent-domain settings, KDF change (observed) | `Date` | nil | sync |
+| 11 | logout | security stamp, password change, KDF change, key rotation, account or administrator actions that end sessions (the first three observed) | `Date`, sometimes `Reason` | writer or nil | session |
+| 12, 13, 14 | send create, update, delete | sends (read) | `Id`, `RevisionDate` | | ignore |
+| 15, 16 | authentication request, response | device approval (15 observed, 16 read) | `Id` | writer | ignore |
+| 17 to 29, 100 | | not sent by this server; `100` is its "none" (read) | | | ignore |
+
+One trash, restore, permanent delete, create or update of one item sends one message. A bulk
+request and an import send **one** message of type 4 or 5 whatever their size (observed).
+
+**Changes that are not announced** (observed): the partial update of one item (its folder and its
+favourite flag, `PUT /api/ciphers/<id>/partial`) and a change of the profile name. The first is a
+vault change that only the periodic sync or the next notification finds, so a client of this
+channel still needs its timer and syncs after every (re)connect.
+
+**Logout, type 11.** `Reason` is absent for a plain logout, `0` for a KDF change and `1` for a key
+rotation. After a new security stamp the other device's `/api/sync` was `401` and its refresh `400`
+(observed), so one ordinary sync discovers the ended session by section 8. After a KDF change on
+this server the other device's access and refresh tokens **still worked** (observed). `tyr` does
+not read `Reason`: type 11 only schedules a sync, and the session ends when that sync's token
+refresh is rejected ([cli-surface.md](cli-surface.md) section 9.4).
+
+**The official client** (read) applies types 0 to 3, 7 and 8 to one cached object, runs a full
+sync on 4, 5 and 10, a forced sync and a reconnect on 6, keeps the session on a logout with reason
+`0`, syncs on reason `1`, and logs out otherwise. It drops a message whose `ContextId` is its own
+device identifier, or whose `UserId` is another account. It ignores types it does not know.
+
+Sources: `VW:src/api/notifications.rs` (`UpdateType`, `send_*`, `LogOutReason`),
+`VW:src/api/core/ciphers.rs` (`put_cipher_partial` and the write handlers),
+`VW:src/api/core/folders.rs`, `VW:src/api/core/accounts.rs`, `VW:src/api/core/mod.rs`
+(`post_settings_domains`), `CL:libs/common/src/enums/notification-type.enum.ts`,
+`CL:libs/common/src/enums/push-notification-logout-reason.enum.ts`,
+`CL:libs/common/src/models/response/notification.response.ts`,
+`CL:libs/common/src/platform/server-notifications/internal/default-server-notifications.service.ts`.
+
+### 23.4 A client's own writes
+
+A client does receive the notifications of its own writes (observed). `ContextId` is the device
+identifier (section 4) of the session that made the request, for types 0 to 3, 7, 8, 15 and a
+logout by password change (observed). A client can therefore tell its own write by comparing
+`ContextId` with the device identifier it signs in with. It cannot for types 4, 5 and 10, or for
+a logout with a nil `ContextId`: `ContextId` is nil there (observed).
+
+So the agent can recognise its own write of one item or folder, and not a bulk one.
+[cli-surface.md](cli-surface.md) section 9.4 treats an own write like any other notification and
+leaves it to #198 to skip one that can be told apart by structure. Skipping only ever drops a sync,
+which the server could also do by sending nothing (`TM-NET-8`).
+
+### 23.5 Token expiry while connected
+
+An open connection **outlives its access token** and needs no refresh (observed). One connection
+was held from its upgrade until 11 minutes after the token's expiry, 2 hours and 11 minutes in all
+(the token lives 2 hours, section 6):
+
+| After expiry | Observed, 2 and again 10 minutes after |
+| :-- | :-- |
+| the open connection | still open, pinged every 15 seconds, and delivered the notification of a change made by a second device |
+| `GET /api/sync` with the expired token | `401` |
+| a new upgrade with the expired token | `401`, JSON body |
+
+The server sent nothing to announce the expiry and did not close. It checks the token at the upgrade
+only (23.1, read). Longer than 11 minutes past expiry was not tried.
+
+So `tyr` does not refresh a token for a connection that is open. The sync that a notification
+schedules refreshes it on its `401` (section 8), and every new connection needs a token that is
+still valid. As with a revoked token (23.1), an open connection is no evidence of a live session.
+
+### 23.6 Delivery, latency and bursts (observed)
+
+- On loopback a change made by a second client usually arrived 2 to 5 milliseconds after that
+  client sent its request; a purge, a bulk archive and requests that hash a password took up to 200
+  milliseconds.
+- 50 sequential creates gave 50 messages in order within 170 milliseconds; 20 concurrent creates
+  gave 20 within 30 milliseconds. The server coalesces nothing.
+- The largest message seen was 226 bytes.
+- **Nothing is replayed.** A client that reconnects gets nothing it missed. It must sync after each
+  connection; the official client does (read).
+
+### 23.7 Failure and absence
+
+| Case | What the client sees |
+| :-- | :-- |
+| channel disabled on the server | `404` on the upgrade; sign-in, writes and `/sync` unaffected (observed) |
+| reverse proxy that does not forward `Upgrade` and `Connection` | `404`, the same as disabled (observed) |
+| proxy that refuses the path | its own status, `403` here (observed) |
+| proxy that passes the upgrade | works, TLS included (observed) |
+| proxy whose idle read timeout is below 15 seconds | `101`, then the connection ends (observed with 10 seconds; nginx's default of 60 is above the ping) |
+| server restart or kill | the connection ends with no close frame; connecting while it is down is refused; the same token connects again afterwards, with no replay (observed) |
+| silent network drop | nothing at all: no data, no error; the client's deadline (23.2) is the only signal (observed) |
+
+The official client (read) waits a random 2 to 5 minutes after a failed start or a closed
+connection before it tries again, asks for the current access token at each start, runs a full sync
+on each successful connection, stays connected while the account is locked or unlocked, and
+disconnects when it is signed out or marked inactive. The sync on connection is skipped when the
+revision date of 23.11 is not newer than its last sync. It refuses a notifications URL that is not
+`https`, outside development builds.
+
+### 23.8 Client handling
+
+As in sections 8.1 and 9.1, by status and structure, never by message text. The backoff, the
+debounce and the minimum gap are those of [cli-surface.md](cli-surface.md) section 9.4, and what
+`tyr vault status` shows for a state is in [ipc-contract.md](ipc-contract.md).
+
+| State | When | Result |
+| :-- | :-- | :-- |
+| connected | `101` with a correct `Sec-WebSocket-Accept`, then the handshake response | sync once, then act on notifications |
+| unauthorized | `401` on the upgrade | refresh once (section 8), try once more, then treat as not available; a refused refresh ends the session |
+| not available | any other status (`3xx`, `403`, `404`, `429`, `5xx`, `200`); connection, DNS, TLS or certificate failure; a wrong or missing upgrade header; no handshake response in 30 seconds | keep the timer, retry with backoff; no command fails |
+| dropped | the TCP or TLS connection ends, a close frame, a write error, or no frame for 45 seconds | retry with backoff, and sync after reconnecting |
+| not understood: **closes** | invalid WebSocket framing (a masked server frame, a reserved bit or opcode, invalid UTF-8 in a text frame), a length prefix that does not fit its message, anything over a limit of 23.9 | close, then as dropped |
+| not understood: **ignored** | a text message; a well-framed SignalR message that is not valid MessagePack, not an array, not type `1`, not for `ReceiveMessage`, without an integer `Type`, or with a `Type` that is not "sync" or "session" in 23.3 | drop the message, keep the connection; the periodic sync covers a missed change |
+
+No redirect is followed (`TM-NET-5`), proxy variables are ignored, and the trust roots and the CA
+file are those of section 8.1.
+
+### 23.9 Limits a client imposes
+
+- A WebSocket frame and a whole (reassembled) message are at most **64 KiB** each, nearly 300
+  times the largest observed; the upgrade response headers are bounded too.
+- The MessagePack reader bounds its nesting depth (8 is enough: the deepest observed value is
+  four), and allocates nothing from a declared length.
+- Time (`TM-NET-7`): 30 seconds to connect and receive the upgrade answer, 30 seconds for the
+  handshake response, and after it a complete frame at least every 45 seconds.
+- Of a payload nothing is trusted or used: only `Type`, and `ContextId` for the comparison of
+  23.4. No field selects, fetches or changes an object (D6), and a notification can do no more than
+  schedule a sync, which the minimum gap rate-limits (`TM-NET-8`). Nothing of a payload and no
+  token is logged.
+
+### 23.10 The stop rule (#44, D11)
+
+| Test | Result | Evidence |
+| :-- | :-- | :-- |
+| 1. The channel works against the pinned Vaultwarden over TLS with `rustls` and `aws-lc-rs` only, with an extra CA file, and over `http://` on loopback | **pass** | A probe with `rustls` 0.23.49 (`aws-lc-rs`) and `tungstenite` 0.30.0 got `101`, the handshake response, a ping and a type 7 notification over `wss` with the private CA's file and over `ws` on loopback. With another CA, or the bundled roots only, the handshake failed (`UnknownIssuer`). No `ring`, OpenSSL or `aws-lc-fips-sys` in its tree |
+| 2. Every crate a client needs passes `just deny` and fits `TM-CRYPTO-1` | **pass, with the amendment below** | `cargo deny check` on a copy of the workspace with each candidate added to `tyr-api`: advisories, bans, licences and sources ok. `tungstenite` brings code outside the allowlist, none of it touching a secret |
+| 3. A change notification is identified by structure | **pass** | The integer `Type` of 23.3; no text of a message is read |
+
+#### Candidate crates
+
+| Candidate | Licence | What it adds to `tyr-api`'s normal tree | Verdict |
+| :-- | :-- | :-- | :-- |
+| `tungstenite` 0.30.0, `default-features = false`, `handshake` | MIT OR Apache-2.0 | `data-encoding` (MIT), `sha1` 0.11.0, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`, `const-oid`, `cpufeatures`, `cfg-if`, `libc`, `rand` 0.10.5, `rand_core`, `chacha20`, `getrandom` 0.4.4; only `tungstenite` and `const-oid` are new in `Cargo.lock` | **recommended**; needs the amendment. It takes any `Read + Write` stream, so `tyr` supplies its own `rustls` stream and enables no TLS feature |
+| `tokio-tungstenite` 0.30.0 | MIT | the above, `tokio`, `futures-core`, `futures-sink`, `futures-task`, `futures-util`, `slab` | passes; only if #198 wants an async client |
+| `fastwebsockets` 0.10.0 | Apache-2.0 | `hyper`, `hyper-util`, `rand` 0.8, `rand_chacha`, `sha1` 0.10, `utf-8` and more | not recommended: `hyper`, and older majors of crypto crates (`TM-CRYPTO-5`) |
+| `rmp` 0.8.15 or `rmpv` 1.3.1 (MessagePack) | MIT | `num-traits` | pass; not needed if the reader is `tyr`'s own |
+
+- **Decoder**: the recommendation is a small strict reader of our own, as `tyr-blob` is for CBOR:
+  the message has one shape, and the limits of 23.9 are then ours.
+- **Static musl build**: the probe (`rustls`, `webpki-roots`, `tungstenite`, `rmpv`) built for
+  `x86_64-unknown-linux-musl` as a static PIE with no interpreter and no `NEEDED` entry, 4.50 MB
+  stripped against 4.17 MB for the same TLS client without the two crates (+0.33 MB).
+  `aarch64-unknown-linux-musl` and macOS were not built.
+- **A hand-written client** would add no crate: it needs random masking keys (`getrandom`), SHA-1
+  for `Sec-WebSocket-Accept` (which would have to be exposed by `tyr-crypto`, so the allowlist row
+  of `sha1` widens anyway), and its own RFC 6455 framing, the part most worth not writing.
+
+#### Amendment text for `TM-CRYPTO-1` (#198 applies it with the dependency)
+
+Change the `sha1` row's purpose to: "HMAC-SHA1 for TOTP (RFC 6238), called from `tyr-crypto`;
+and, inside `tungstenite` only, the `Sec-WebSocket-Accept` check of the notification channel
+(RFC 6455 section 4), over public values". Add one row:
+
+| Crate | Purpose in `tyr` | Pin |
+| :-- | :-- | :-- |
+| `rand`, `rand_core`, `chacha20` (transitive, through `tungstenite`) | Frame masking keys (RFC 6455 section 5.3), which are not secrets. No `tyr` crate depends on them directly, and nothing uses them for a key, an IV or an identifier | 0.10, 0.10, 0.10 |
+
+#### Where the client goes
+
+The recommendation confirms the place [crate-layout.md](crate-layout.md) section 6 reserves, inside
+`tyr-api`: it already owns the server origin and the loopback rule, the root sets and the account's
+CA file, the headers and the access token. `tungstenite` is blocking and needs no async runtime, so
+the condition that section names for a new adapter does not arise. A separate crate would have to
+share all of the above. #198 decides.
+
+### 23.11 A cheaper check than `/sync` (read; for a later milestone)
+
+`GET /api/accounts/revision-date`, with the access token, answers a JSON number: the time of the
+account's last change in milliseconds since the Unix epoch. The official client compares it with
+its last sync and skips the download when it is not newer, unless the sync is forced. It moved on
+every write tried, the unannounced ones of 23.3 included (observed). `tyr` calls it in no milestone
+yet, and the `/sync` answer carries no equivalent field that `tyr` relies on.
+
+Sources: `VW:src/api/core/accounts.rs` (`revision_date`),
+`CL:libs/common/src/platform/sync/default-sync.service.ts`.
+
+### 23.12 What the later issues need
+
+- **#198, the timings**: nothing observed contradicts the provisional values of
+  [cli-surface.md](cli-surface.md) section 9.4. The default debounce of 2 seconds is far above the
+  170 milliseconds that 50 sequential creates took (23.6), and the server sends at least every 15
+  seconds, so a connection that lasts shows it quickly.
+- **#198**: 23.1, 23.2, 23.8 and 23.9 are the contract; every row of 23.8 gets a test against a
+  scripted server. Use the header, not the query. Sync after every connection. Keep the periodic
+  sync whatever the channel does (23.3).
+
+### 23.13 How this section was observed
+
+Throwaway containers of `vaultwarden/server:1.38.0` on loopback, and `nginx:1.29-alpine` with one
+server block per proxy case and one with a certificate of a private CA made for the run. A second
+client written for the test made the changes through the API. The listener was a small script that
+printed every frame; the stop-rule probe was a Rust program on the candidate crates. The silent
+drop was a local relay that stopped forwarding. Accounts, passwords, keys and certificates were
+generated for the run; the probe, the containers and the accounts were removed afterwards, and
+nothing of them is in the repository (`TM-LEAK-7`). Not observed: organizations, sends, key
+rotation, emergency access, attachments, IPv6, HTTP/2 to a proxy, and macOS.
