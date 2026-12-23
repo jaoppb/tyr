@@ -50,5 +50,6 @@ rustix = { workspace = true, features = ["fs", "pty"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tyr-agent-server.workspace = true
+tyr-key-bridge.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true

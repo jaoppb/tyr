@@ -91,10 +91,66 @@ pub enum LockState {
 /// The `ok` payload of `status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusOk {
+    /// Whether the profile has a session.
+    pub logged_in: bool,
+    /// The account stamp, `None` with no session.
+    pub stamp: Option<String>,
     /// Whether the agent is locked.
     pub state: LockState,
     /// The idle timeout in seconds.
     pub idle_timeout_secs: u64,
+    /// The `synced_at` of the cache, RFC 3339 UTC.
+    pub last_sync: Option<String>,
+    /// The periodic sync.
+    pub background_sync: BackgroundSync,
+    /// The notification channel.
+    pub notifications: NotificationState,
+}
+
+/// The state of the periodic sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundState {
+    /// The timer runs.
+    On,
+    /// The timer is off, or there is no session.
+    Off,
+    /// The session was rejected.
+    Stopped,
+}
+
+/// The last failed background run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncFailure {
+    /// When it ended, RFC 3339 UTC.
+    pub at: String,
+    /// What a command would have been answered.
+    pub kind: ErrorCode,
+}
+
+/// The periodic sync, as `status` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundSync {
+    /// Whether it runs.
+    pub state: BackgroundState,
+    /// The end of the last successful run.
+    pub last_success: Option<String>,
+    /// The last failed run.
+    pub last_failure: Option<SyncFailure>,
+}
+
+/// The state of the notification channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationState {
+    /// Switched off, or there is no session.
+    Off,
+    /// Being connected.
+    Connecting,
+    /// Connected.
+    Connected,
+    /// The last attempt failed.
+    Unavailable,
 }
 
 /// The `ok` payload of `account`. The server and the email are PRIVATE: `Debug` shows neither.
@@ -1000,8 +1056,17 @@ mod tests {
     #[test]
     fn status_response_round_trips() {
         let status = StatusOk {
+            logged_in: false,
+            stamp: None,
             state: LockState::Locked,
             idle_timeout_secs: 900,
+            last_sync: None,
+            background_sync: BackgroundSync {
+                state: BackgroundState::Off,
+                last_success: None,
+                last_failure: None,
+            },
+            notifications: NotificationState::Off,
         };
         let line = encode_response(&Response::ok(
             Some(Id::Int(2)),
@@ -1010,7 +1075,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             text(&line),
-            r#"{"id":2,"ok":{"state":"locked","idle_timeout_secs":900}}"#
+            concat!(
+                r#"{"id":2,"ok":{"logged_in":false,"stamp":null,"state":"locked","#,
+                r#""idle_timeout_secs":900,"last_sync":null,"#,
+                r#""background_sync":{"state":"off","last_success":null,"last_failure":null},"#,
+                r#""notifications":"off"}}"#
+            )
         );
         let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Status).unwrap();
         let Outcome::Ok(Payload::Status(back)) = decoded.outcome else {

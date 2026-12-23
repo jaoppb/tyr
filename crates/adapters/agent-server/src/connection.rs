@@ -13,20 +13,20 @@ use tokio::task::JoinError;
 use tyr_ipc::{
     BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
     EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, KdfSpec, LineReader,
-    LockState, MatchAnswer, MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request,
-    RequestKind, Response, SealedBlob, SecretBytes, SecretText, StatusOk, Step, TotpOk, TotpSource,
-    encode_response, parse_request,
+    MatchAnswer, MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response,
+    SealedBlob, SecretBytes, SecretText, Step, TotpOk, TotpSource, encode_response, parse_request,
 };
 use tyr_keyring::{
     BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
     Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed, UnlockPlan, password_hash,
 };
 use tyr_keyring_domain::{
-    BlobItemError, ItemError, KdfFailure, KdfParams, LockState as DomainLockState, Locked,
-    TotpError, UnlockError,
+    BlobItemError, ItemError, KdfFailure, KdfParams, Locked, TotpError, UnlockError,
 };
 
+use crate::backend::Backend;
 use crate::state::Shared;
+use crate::usecases::{self, Reply};
 
 /// The capabilities this agent announces in `hello` (`ipc-contract.md` section 5).
 const CAPABILITIES: [&str; 5] = ["totp", "uri-match", "encrypt", "encrypt-compare", "blob"];
@@ -61,7 +61,7 @@ async fn read_line(reader: &mut LineReader, socket: &mut OwnedReadHalf) -> io::R
     }
 }
 
-pub async fn handle(stream: UnixStream, own_uid: u32, shared: Arc<Shared>) {
+pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, shared: Arc<Shared<B>>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
@@ -90,7 +90,7 @@ async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::
     writer.write_all(line.as_bytes()).await
 }
 
-async fn converse(stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
+async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io::Result<()> {
     let (mut read_half, mut writer) = stream.into_split();
     let mut reader = LineReader::new();
     let mut greeted = false;
@@ -246,7 +246,11 @@ fn internal(id: Option<Id>, _: &JoinError) -> Answer {
     ))
 }
 
-async fn do_unlock(id: Option<Id>, unlock: tyr_ipc::Unlock, shared: &Arc<Shared>) -> Answer {
+async fn do_unlock<B: Backend>(
+    id: Option<Id>,
+    unlock: tyr_ipc::Unlock,
+    shared: &Arc<Shared<B>>,
+) -> Answer {
     let Some(params) = kdf_params(unlock.kdf) else {
         return unsupported_kdf(id);
     };
@@ -271,7 +275,7 @@ async fn do_unlock(id: Option<Id>, unlock: tyr_ipc::Unlock, shared: &Arc<Shared>
         Err(error) => internal(id, &error),
         Ok(Err(error)) => unlock_error(id, error),
         Ok(Ok(key)) => {
-            if shared.slot.install(key) {
+            if shared.profile.slot.install(key) {
                 shared.rearm();
                 Answer::reply(Response::ok(id, Payload::Empty))
             } else {
@@ -288,7 +292,7 @@ async fn do_unlock(id: Option<Id>, unlock: tyr_ipc::Unlock, shared: &Arc<Shared>
 async fn do_password_hash(
     id: Option<Id>,
     request: tyr_ipc::PasswordHash,
-    shared: &Arc<Shared>,
+    shared: &Arc<Shared<impl Backend>>,
 ) -> Answer {
     let Some(params) = kdf_params(request.kdf) else {
         return unsupported_kdf(id);
@@ -343,7 +347,7 @@ fn answer_item(result: Result<Plaintext, ItemError>, decrypted: &mut bool) -> It
     }
 }
 
-fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared) -> Answer {
+fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared<impl Backend>) -> Answer {
     let refs: Vec<Group<'_>> = groups
         .iter()
         .map(|group| Group {
@@ -427,7 +431,11 @@ fn blob_content(opened: OpenedBlob) -> BlobContent {
 }
 
 /// Nothing of the request or of the answer is logged (`TM-LEAK-1`).
-fn do_open_blob(id: Option<Id>, request: &tyr_ipc::OpenBlob, shared: &Shared) -> Answer {
+fn do_open_blob(
+    id: Option<Id>,
+    request: &tyr_ipc::OpenBlob,
+    shared: &Shared<impl Backend>,
+) -> Answer {
     let wanted: Vec<BlobRequest<'_>> = request
         .items
         .iter()
@@ -480,7 +488,7 @@ const fn totp_code(error: TotpError) -> ErrorCode {
     }
 }
 
-fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared) -> Answer {
+fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared<impl Backend>) -> Answer {
     let item_key = totp.item_key.as_deref();
     let computed = shared.with(|keyring| match &totp.source {
         TotpSource::Secret(secret) => keyring.totp(item_key, secret),
@@ -508,7 +516,11 @@ fn do_totp(id: Option<Id>, totp: &tyr_ipc::Totp, shared: &Shared) -> Answer {
     }
 }
 
-fn do_match_uri(id: Option<Id>, request: &tyr_ipc::MatchUri, shared: &Shared) -> Answer {
+fn do_match_uri(
+    id: Option<Id>,
+    request: &tyr_ipc::MatchUri,
+    shared: &Shared<impl Backend>,
+) -> Answer {
     let groups: Vec<tyr_keyring::UriGroup<'_>> = request
         .groups
         .iter()
@@ -604,7 +616,7 @@ fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
 
 /// Nothing of the request or of the answer is logged (`TM-LEAK-1`); the decoded plaintext is
 /// wiped when `request` drops, after the answer was made (`TM-MEM-12`).
-fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> Answer {
+fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared<impl Backend>) -> Answer {
     // Every `same_as` is read first: one that is not a type 2 cipherstring fails the request.
     let mut compared = Vec::new();
     for item in request.groups.iter().flat_map(|group| &group.items) {
@@ -680,7 +692,11 @@ fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared) -> An
 }
 
 /// Answer one request.
-async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> Answer {
+async fn answer<B: Backend>(
+    request: Request,
+    greeted: &mut bool,
+    shared: &Arc<Shared<B>>,
+) -> Answer {
     let id = Some(request.id);
     match request.kind {
         RequestKind::Hello { protocol } => {
@@ -702,20 +718,21 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
             ErrorCode::InvalidRequest,
             "send `hello` first",
         )),
-        RequestKind::Status => {
-            let status = shared.with(tyr_keyring::Keyring::report_status);
-            let state = match status.state {
-                DomainLockState::Locked => LockState::Locked,
-                DomainLockState::Unlocked => LockState::Unlocked,
-            };
-            Answer::reply(Response::ok(
-                id,
-                Payload::Status(StatusOk {
-                    state,
-                    idle_timeout_secs: status.idle_timeout.as_secs(),
-                }),
-            ))
+        kind if !served(request.profile.as_deref(), &kind) => Answer::reply(Response::error(
+            id,
+            ErrorCode::Unsupported,
+            "this agent serves the default profile only",
+        )),
+        RequestKind::Status => reply(id, usecases::status(Arc::clone(shared)).await),
+        RequestKind::Account => reply(id, usecases::account(Arc::clone(shared)).await),
+        RequestKind::SignIn(request) => reply(
+            id,
+            usecases::sign_in_request(Arc::clone(shared), request).await,
+        ),
+        RequestKind::SignOut { .. } => {
+            reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
         }
+        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared)).await),
         RequestKind::Unlock(unlock) => do_unlock(id, unlock, shared).await,
         RequestKind::Lock { .. } => {
             shared.with(tyr_keyring::Keyring::lock);
@@ -728,16 +745,36 @@ async fn answer(request: Request, greeted: &mut bool, shared: &Arc<Shared>) -> A
         RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
         RequestKind::OpenBlob(request) => do_open_blob(id, &request, shared),
         RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
-        RequestKind::Account
-        | RequestKind::SignIn(_)
-        | RequestKind::SignOut { .. }
-        | RequestKind::Sync
-        | RequestKind::Other(_) => Answer::reply(Response::error(
+        RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
             "this request is not implemented",
         )),
     }
+}
+
+/// Whether the agent serves this request: the default profile only, and no `all`
+/// (`ipc-contract.md` section 6.1, delivery).
+fn served(profile: Option<&str>, kind: &RequestKind) -> bool {
+    profile.is_none_or(|name| name == "default")
+        && !matches!(
+            kind,
+            RequestKind::Lock { all: true } | RequestKind::SignOut { all: true }
+        )
+}
+
+/// The answer of a use-case request.
+fn reply(id: Option<Id>, outcome: Reply) -> Answer {
+    Answer::reply(match outcome {
+        Ok(payload) => Response::ok(id, payload),
+        Err(body) => {
+            tracing::debug!(code = ?body.code, "request refused");
+            Response {
+                id,
+                outcome: tyr_ipc::Outcome::Error(body),
+            }
+        }
+    })
 }
 
 #[cfg(test)]

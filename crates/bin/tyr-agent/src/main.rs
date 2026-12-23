@@ -1,8 +1,12 @@
 //! `tyr-agent`: the agent composition root. Runs in the foreground, starts locked and serves the
 //! agent socket until `SIGTERM` or `SIGINT`.
 
+mod wiring;
+
+use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
@@ -10,6 +14,13 @@ use tracing::level_filters::LevelFilter;
 use tyr_agent_server::{SystemWallClock, TokioClock};
 use tyr_keyring::{Keyring, RandomFailure, RandomSource};
 use tyr_keyring_domain::IdleTimeout;
+use tyr_store::{LOCK_WAIT, StateDir};
+
+use crate::wiring::Wiring;
+
+/// The variable that shortens the wait for the state lock, in milliseconds, as for `tyr`. For
+/// tests.
+const WAIT_VARIABLE: &str = "TYR_STATE_LOCK_WAIT_MS";
 
 /// The OS random source behind the port of `tyr-keyring`: IVs and new item keys of `encrypt`.
 struct OsRandom;
@@ -32,6 +43,17 @@ struct Args {
 fn parse_idle_timeout(text: &str) -> Result<IdleTimeout, String> {
     let duration = tyr_ipc::parse_duration(text).map_err(|error| error.to_string())?;
     IdleTimeout::new(duration).map_err(|error| error.to_string())
+}
+
+/// The wait the variable asks for, or the bound when it is absent, not a number or over it.
+fn wait_from(value: Option<&OsStr>) -> Duration {
+    let Some(text) = value.and_then(OsStr::to_str) else {
+        return LOCK_WAIT;
+    };
+    match text.parse::<u64>() {
+        Ok(millis) if Duration::from_millis(millis) <= LOCK_WAIT => Duration::from_millis(millis),
+        Ok(_) | Err(_) => LOCK_WAIT,
+    }
 }
 
 /// Level from `TYR_LOG`; an invalid value gives the default and one warning.
@@ -75,7 +97,10 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("cannot start the async runtime: {error}")),
     };
-    runtime.block_on(run(args))
+    let code = runtime.block_on(run(args));
+    // Exit never waits (`TM-MEM-14`): a use case can be inside a request to the server.
+    runtime.shutdown_background();
+    code
 }
 
 async fn run(args: Args) -> ExitCode {
@@ -86,11 +111,18 @@ async fn run(args: Args) -> ExitCode {
         return fail("cannot install the signal handlers");
     };
     let socket = tyr_ipc::socket_path_from_env();
+    // A directory that cannot be resolved does not stop the agent: every request that needs the
+    // state answers it.
+    let wiring = Wiring::new(
+        StateDir::from_env(),
+        wait_from(std::env::var_os(WAIT_VARIABLE).as_deref()),
+    );
     let server = match tyr_agent_server::bind(
         &socket,
         Keyring::new(args.idle_timeout, Arc::new(TokioClock))
             .with_wall_clock(Arc::new(SystemWallClock))
             .with_random_source(Arc::new(OsRandom)),
+        wiring,
     )
     .await
     {
@@ -170,6 +202,17 @@ mod tests {
             HardenFailure::Inspection.message(),
             "cannot deny debugger attach"
         );
+    }
+
+    #[test]
+    fn the_lock_wait_is_45_seconds_unless_the_variable_shortens_it() {
+        assert_eq!(wait_from(None), LOCK_WAIT);
+        assert_eq!(
+            wait_from(Some(OsStr::new("300"))),
+            Duration::from_millis(300)
+        );
+        assert_eq!(wait_from(Some(OsStr::new("45001"))), LOCK_WAIT);
+        assert_eq!(wait_from(Some(OsStr::new("soon"))), LOCK_WAIT);
     }
 
     #[test]

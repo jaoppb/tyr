@@ -12,11 +12,11 @@ mod secret;
 mod socket;
 
 pub use answer::{
-    AccountOk, BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptOk, EncryptGroupAnswer,
-    EncryptGroupShape, EncryptItemShape, EncryptOk, ErrorBody, ErrorCode, Expect, GroupAnswer,
-    HelloOk, ItemAnswer, LockState, MalformedResponse, MatchAnswer, MatchUriOk, OpenBlobOk,
-    Outcome, Payload, Response, SignInOk, StatusOk, SyncOk, TotpOk, decode_response,
-    encode_response, encrypt_answer_len,
+    AccountOk, BackgroundState, BackgroundSync, BlobAnswer, BlobContent, BlobUri, CipherAnswer,
+    DecryptOk, EncryptGroupAnswer, EncryptGroupShape, EncryptItemShape, EncryptOk, ErrorBody,
+    ErrorCode, Expect, GroupAnswer, HelloOk, ItemAnswer, LockState, MalformedResponse, MatchAnswer,
+    MatchUriOk, NotificationState, OpenBlobOk, Outcome, Payload, Response, SignInOk, StatusOk,
+    SyncFailure, SyncOk, TotpOk, decode_response, encode_response, encrypt_answer_len,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{

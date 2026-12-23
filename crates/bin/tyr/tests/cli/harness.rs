@@ -48,6 +48,20 @@ use tyr_vault_domain::{
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 
+/// The wiring of `tyr-agent`, so that the agent in process is the one the binary builds
+/// (`crate-layout.md` section 4).
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+#[path = "../../../tyr-agent/src/wiring.rs"]
+mod wiring;
+
+/// The `ok` payload of a scripted agent's `status`: a session, in the lock state `state`.
+pub fn status_ok(state: &str) -> Value {
+    json!({"logged_in": true, "stamp": "c3RhbXA", "state": state, "idle_timeout_secs": 900,
+        "last_sync": null,
+        "background_sync": {"state": "off", "last_success": null, "last_failure": null},
+        "notifications": "off"})
+}
+
 /// A fresh scratch directory with mode 0700.
 pub fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -250,7 +264,7 @@ pub fn fake_agent_locking(dir: &Path, protocol: u32, on_lock: OnLock) -> JoinHan
                         json!({"id": id, "error": {"code": code, "message": "m"}})
                     }
                 },
-                _ => json!({"id": id, "ok": {"state": "locked", "idle_timeout_secs": 900}}),
+                _ => json!({"id": id, "ok": status_ok("locked")}),
             };
             writeln!(writer, "{answer}").unwrap();
         }
@@ -294,6 +308,8 @@ impl RealAgent {
     pub fn start() -> Self {
         let dir = scratch();
         let sock = dir.join("agent.sock");
+        // A state directory of its own, with no session.
+        let state = dir.join("state");
         let (stop, rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = thread::spawn(move || {
@@ -308,7 +324,8 @@ impl RealAgent {
                 )
                 .with_wall_clock(Arc::new(FixedWall))
                 .with_random_source(Arc::new(UrandomSource));
-                let server = bind(&sock, keyring).await.unwrap();
+                let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), tyr_store::LOCK_WAIT);
+                let server = bind(&sock, keyring, wiring).await.unwrap();
                 ready_tx.send(()).unwrap();
                 server
                     .serve(async {
@@ -382,7 +399,7 @@ pub fn fake_agent_unlocking(dir: &Path, on_unlock: OnUnlock) -> (JoinHandle<()>,
                         }
                     }
                 }
-                _ => json!({"id": id, "ok": {"state": "locked", "idle_timeout_secs": 900}}),
+                _ => json!({"id": id, "ok": status_ok("locked")}),
             };
             writeln!(writer, "{answer}").unwrap();
         }
@@ -802,7 +819,7 @@ pub fn fake_agent_scripted(
                     OnTotp::Code => json!({"id": id, "ok": {
                         "code": "123456", "period": 30, "remaining_secs": 7}}),
                 },
-                _ => json!({"id": id, "ok": {"state": state, "idle_timeout_secs": 900}}),
+                _ => json!({"id": id, "ok": status_ok(state)}),
             };
             writeln!(writer, "{answer}").unwrap();
         }

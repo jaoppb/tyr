@@ -8,6 +8,12 @@
 #[path = "../../../keyring/app/tests/support/mod.rs"]
 mod vectors;
 
+/// The wiring of `tyr-agent`, so that the agent in process is the one the binary builds
+/// (`crate-layout.md` section 4).
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+#[path = "../../../bin/tyr-agent/src/wiring.rs"]
+mod wiring;
+
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
@@ -28,6 +34,8 @@ use tyr_agent_server::{TokioClock, bind};
 use tyr_keyring::{Keyring, WallClock};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_store::{LOCK_WAIT, StateDir};
 use vectors::Account;
 
 /// The wall clock of the agent in these tests: a fixed second, so that codes are known answers.
@@ -70,7 +78,8 @@ async fn start_with(random: Option<Arc<vectors::ScriptedRandom>>) -> Running {
         Some(random) => keyring.with_random_source(random),
         None => keyring,
     };
-    let server = bind(&sock, keyring).await.unwrap();
+    let wiring = wiring::Wiring::new(Ok(StateDir::at(dir.join("state"))), LOCK_WAIT);
+    let server = bind(&sock, keyring, wiring).await.unwrap();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
         let _ = rx.await;

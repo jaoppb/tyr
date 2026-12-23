@@ -12,6 +12,9 @@ use tokio::time::sleep_until;
 use tyr_key_bridge::{KdfTurn, KeySlot};
 use tyr_keyring::{Clock, Keyring, WallClock};
 
+use crate::backend::Backend;
+use crate::profile::Profile;
+
 /// The production clock: the runtime's, so that tests on paused time drive it.
 pub struct TokioClock;
 
@@ -34,26 +37,33 @@ impl WallClock for SystemWallClock {
     }
 }
 
-/// What every connection shares: the key slot, the turn at the KDF and the watcher's wake-up.
-pub struct Shared {
-    pub slot: Arc<KeySlot>,
+/// What every connection shares: the profile entry, the turn at the KDF, the watcher's wake-up and
+/// the ports of the binary.
+pub struct Shared<B> {
+    /// The one profile (`ipc-contract.md` section 6.1).
+    pub profile: Profile,
     /// One KDF at a time (`ipc-contract.md` section 8).
     pub turn: Arc<KdfTurn>,
+    /// The ports of the binary.
+    pub backend: B,
     rearm: Notify,
 }
 
-impl Shared {
-    pub fn new(keyring: Keyring) -> Arc<Self> {
+impl<B: Backend> Shared<B> {
+    pub fn new(keyring: Keyring, backend: B) -> Arc<Self> {
         Arc::new(Self {
-            slot: KeySlot::new(keyring),
+            profile: Profile::new(KeySlot::new(keyring)),
             turn: KdfTurn::new(),
+            backend,
             rearm: Notify::new(),
         })
     }
+}
 
+impl<B> Shared<B> {
     /// Run `use_keyring` with the keyring locked. Never held across an `.await` or a KDF.
     pub fn with<T>(&self, use_keyring: impl FnOnce(&mut Keyring) -> T) -> T {
-        self.slot.with(use_keyring)
+        self.profile.slot.with(use_keyring)
     }
 
     /// Tell the watcher that the deadline moved.
@@ -64,16 +74,16 @@ impl Shared {
 
 /// One task that sleeps until the deadline and locks the keyring then, so that the key is
 /// dropped even when no request arrives (`TM-MEM-2`, `TM-MEM-3`).
-pub fn spawn_watcher(shared: Arc<Shared>) -> JoinHandle<()> {
+pub fn spawn_watcher<B: Send + Sync + 'static>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let deadline = shared.slot.deadline();
+            let deadline = shared.profile.slot.deadline();
             match deadline {
                 None => shared.rearm.notified().await,
                 Some(deadline) => {
                     tokio::select! {
                         () = sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                            if shared.slot.expire_if_due() {
+                            if shared.profile.slot.expire_if_due() {
                                 tracing::info!("idle timeout: locked");
                             }
                         }

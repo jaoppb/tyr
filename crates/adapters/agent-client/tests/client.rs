@@ -111,7 +111,10 @@ async fn reports_the_status_of_a_healthy_agent() {
         let request = conn.request().await.unwrap();
         assert_eq!(request["type"], "status");
         conn.send(&json!({"id": request["id"], "ok": {
-            "state": "locked", "idle_timeout_secs": 900}}))
+            "logged_in": false, "stamp": null, "state": "locked", "idle_timeout_secs": 900,
+            "last_sync": null,
+            "background_sync": {"state": "off", "last_success": null, "last_failure": null},
+            "notifications": "off"}}))
             .await;
     });
     let status = connect(&dir).await.status().await.unwrap();

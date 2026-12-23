@@ -222,7 +222,7 @@ name = "allow-dep:tyr-key-bridge"
 
 [[allow-dep]]
 from = "tyr-agent-server"
-to = ["tyr-ipc", "tyr-keyring-domain", "tyr-keyring", "tyr-key-bridge", "tyr-cipherstring"]
+to = ["tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-key-bridge", "tyr-cipherstring"]
 name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
@@ -232,7 +232,7 @@ name = "allow-dep:tyr-cli"
 
 [[allow-dep]]
 from = "tyr-agent"
-to = ["tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-key-bridge", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
 name = "allow-dep:tyr-agent"
 
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.

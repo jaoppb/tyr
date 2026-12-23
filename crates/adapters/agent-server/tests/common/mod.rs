@@ -6,6 +6,9 @@
 #[path = "../../../../keyring/app/tests/support/mod.rs"]
 pub mod vectors;
 
+// arch-lint: allow(allow-dep) reason="test-only edges"
+pub mod backend;
+
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -89,7 +92,7 @@ pub async fn start() -> Running {
 pub async fn start_with(keyring: Keyring) -> Running {
     let dir = scratch();
     let sock = dir.join("agent.sock");
-    let server = bind(&sock, keyring).await.unwrap();
+    let server = bind(&sock, keyring, backend::Nothing).await.unwrap();
     let probe = server.probe();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
