@@ -288,7 +288,11 @@ impl Background {
     }
 }
 
+/// Nothing is ever armed after a stop: a due wait that may not be taken would have the task spin.
 fn arm(state: &mut State, wait: Duration, now: Moment, draw: u32) {
+    if state.stopped {
+        return;
+    }
     state.due = Some(Due {
         wait: jittered(wait, draw),
         set: now,
@@ -350,5 +354,36 @@ async fn tick<B: Backend>(shared: &Arc<Shared<B>>) {
         shared
             .background
             .dropped(Moment::now(&shared.backend), draw);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The run that rejected the session can end between a tick being taken and being dropped.
+    #[test]
+    fn a_tick_dropped_after_a_stop_arms_nothing() {
+        let hour = Duration::from_hours(1);
+        let background = Background::new(Some(SyncTiming {
+            interval: hour,
+            retry_min: hour,
+            retry_max: hour,
+        }));
+        let now = Moment {
+            monotonic: Instant::now(),
+            wall: 0,
+        };
+        let expired = Err(ErrorBody {
+            code: ErrorCode::SessionExpired,
+            message: String::new(),
+            detail: None,
+            stamp: None,
+            candidates: Box::default(),
+            skipped: None,
+        });
+        background.finished(Trigger::Command, &expired, now, 0);
+        background.dropped(now, 0);
+        assert_eq!(background.sleep(now), None);
     }
 }
