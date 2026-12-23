@@ -607,7 +607,7 @@ fn an_agent_key_is_set_in_its_tables_read_back_and_warns_of_the_restart() {
     }
     assert_eq!(
         fs::read_to_string(home.file()).unwrap(),
-        "[agent]\nidle_timeout = \"5m\"\n\n[agent.sync]\nenabled = false\n\n[agent.sync.retry]\nmax = \"2h\"\nmin = \"90m\"\n"
+        "[agent]\nidle_timeout = \"5m\"\n[agent.sync]\nenabled = false\n[agent.sync.retry]\nmax = \"2h\"\nmin = \"90m\"\n"
     );
     let out = home.run(&["config", "get", "agent.sync.enabled", "--json"]);
     assert_eq!(
