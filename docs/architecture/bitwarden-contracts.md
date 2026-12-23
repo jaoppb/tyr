@@ -1068,7 +1068,7 @@ Source: `VW:src/config.rs` (the settings above) and `VW:src/ratelimit.rs`.
 ## 18. Item TOTP secret formats
 
 `tyr item totp` (#38) prints the current code of a login item's TOTP secret, and the agent computes
-it (#92; `ipc-contract.md` section 6.7). The decrypted secret is the text an official client stores
+it (#92; `ipc-contract.md` section 6.15). The decrypted secret is the text an official client stores
 in the item's TOTP field. This section states which texts `tyr` accepts, how it turns them into a
 code, and where it is stricter than the official clients. Verified on 2026-12-16 at the pins of
 section 2. The server only stores the cipherstring; it never reads the secret, so there is no
@@ -1133,7 +1133,7 @@ Source: `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/serv
 ## 19. URI match rules
 
 `tyr item get`, `tyr item totp` and `tyr item list` (#47) select login items by a URL, and the
-agent decides which items match (`ipc-contract.md` section 6.8). This section states the rules
+agent decides which items match (`ipc-contract.md` section 6.13). This section states the rules
 `tyr` applies, in our own words, and where it differs from the official clients. Verified on
 2026-12-17 at the pins of section 2; nothing was copied. The server stores the rule of each URI as
 sent and never evaluates it, so the rules are client behaviour only.
@@ -2383,8 +2383,8 @@ Decided with the maintainer on 2026-12-21 (#148), for `v0.3.0`:
   stored the blobs, and it is read that the server needs nothing else (`validate_content` asks a
   `name` unless `data` is a blob).
 - **Reading blob ciphers** (#152): the agent opens the layers of section 22.6 and returns the
-  content the client asked for (`ipc-contract.md` section 6.10). The user key of a V2 account and
-  type 7 cipherstrings are #121.
+  content the client asked for (`ipc-contract.md` sections 6.12 to 6.15). The user key of a V2
+  account and type 7 cipherstrings are #121.
 
 ### 22.8 How this section was observed
 
