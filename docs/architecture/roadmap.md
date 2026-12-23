@@ -211,7 +211,7 @@ selects by the exact rules of `cli-surface.md` section 6. #49 waits for #138 and
 for the `config` noun of #48 (shipped in `v0.2.0`): it is not blocked by #48 only.
 
 The story #138 also carries the agent side of the password comparison (`same_as`, `same`, the capability
-`encrypt-compare`, `ipc-contract.md` section 6.9) that #132 designs.
+`encrypt-compare`, `ipc-contract.md` section 6.24) that #132 designs.
 
 ## 6. `v0.4.0`: background sync and server notifications
 
@@ -262,7 +262,8 @@ moves into it.
 | #197 | story | Periodic sync, its status and the `agent` table | #194 |
 | #198 | story | Sync on a server notification | #190, #197 |
 | #199 | task | Background-sync acceptance scenario | #196, #198 |
-| #200 | task | Close out the milestone | #199, #150 |
+| #208 | story | Several profiles in one agent (design: #66) | #66, #198 |
+| #200 | task | Close out the milestone | #199, #150, #208 |
 
 ### Dependency graph
 
@@ -274,7 +275,8 @@ moves into it.
               #194          -> #197 periodic sync
 #190, #197 -> #198 notification sync
 #196, #198 -> #199 acceptance
-#199, #150 -> #200 close-out
+#66 design, #198 -> #208 several profiles
+#199, #150, #208 -> #200 close-out
 ```
 
 `main` builds and passes acceptance after every story: each story removes the old requests and the
@@ -325,7 +327,6 @@ waits on them. They are listed by title; their issues are created once the miles
 - Support Windows
 - Support self-hosted official Bitwarden servers
 - Publish to crates.io and distro packages
-- Support multiple accounts (the reserved `account` field of `ipc-contract.md` section 6.7)
 - Raise desktop notifications from the agent
 
 An item gets a parent epic and a real milestone when it is scheduled.
