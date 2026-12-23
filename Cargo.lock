@@ -1769,6 +1769,7 @@ dependencies = [
  "tyr-api",
  "tyr-cipher-json",
  "tyr-cipherstring",
+ "tyr-config-file",
  "tyr-hardening",
  "tyr-identity",
  "tyr-identity-domain",
@@ -1917,6 +1918,17 @@ dependencies = [
 
 [[package]]
 name = "tyr-config"
+version = "0.3.0"
+dependencies = [
+ "rustix",
+ "thiserror",
+ "toml_edit",
+ "tracing",
+ "tyr-config-file",
+]
+
+[[package]]
+name = "tyr-config-file"
 version = "0.3.0"
 dependencies = [
  "rustix",

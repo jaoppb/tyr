@@ -211,7 +211,7 @@ impl Backend for Nothing {
     fn clock(&self) -> Empty {
         Empty
     }
-    fn stamp_bytes(&self) -> Result<[u8; 16], StampFailure> {
+    fn random_bytes(&self) -> Result<[u8; 16], StampFailure> {
         Ok([7; 16])
     }
 }

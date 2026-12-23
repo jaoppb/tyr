@@ -15,3 +15,4 @@ rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
+tyr-config-file.workspace = true

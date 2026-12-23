@@ -90,10 +90,10 @@ pub trait Backend: Send + Sync + 'static {
     /// The clock of the sync.
     fn clock(&self) -> Self::Clock;
 
-    /// 16 random bytes for an account stamp.
+    /// 16 random bytes, for an account stamp and for the jitter of the timer.
     ///
     /// # Errors
     ///
     /// [`StampFailure`] when the source cannot supply them.
-    fn stamp_bytes(&self) -> Result<[u8; 16], StampFailure>;
+    fn random_bytes(&self) -> Result<[u8; 16], StampFailure>;
 }

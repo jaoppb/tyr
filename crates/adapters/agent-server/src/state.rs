@@ -11,8 +11,10 @@ use tokio::time::sleep_until;
 
 use tyr_key_bridge::{KdfTurn, KeySlot};
 use tyr_keyring::{Clock, Keyring, WallClock};
+use tyr_vault::SyncTiming;
 
 use crate::backend::Backend;
+use crate::background::Background;
 use crate::profile::Profile;
 
 /// The production clock: the runtime's, so that tests on paused time drive it.
@@ -44,16 +46,19 @@ pub struct Shared<B> {
     pub profile: Profile,
     /// One KDF at a time (`ipc-contract.md` section 8).
     pub turn: Arc<KdfTurn>,
+    /// The periodic sync of the profile.
+    pub background: Background,
     /// The ports of the binary.
     pub backend: B,
     rearm: Notify,
 }
 
 impl<B: Backend> Shared<B> {
-    pub fn new(keyring: Keyring, backend: B) -> Arc<Self> {
+    pub fn new(keyring: Keyring, backend: B, sync: Option<SyncTiming>) -> Arc<Self> {
         Arc::new(Self {
             profile: Profile::new(KeySlot::new(keyring)),
             turn: KdfTurn::new(),
+            background: Background::new(sync),
             backend,
             rearm: Notify::new(),
         })

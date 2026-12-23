@@ -101,7 +101,7 @@ pub async fn start_with(keyring: Keyring) -> Running {
     let store = backend::Store::default();
     let vault = backend::Vault::default();
     let backend = backend::Nothing(Arc::clone(&store), Arc::clone(&vault));
-    let server = bind(&sock, keyring, backend).await.unwrap();
+    let server = bind(&sock, keyring, backend, None).await.unwrap();
     let probe = server.probe();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {

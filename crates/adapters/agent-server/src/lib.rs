@@ -5,6 +5,7 @@
 //! `docs/architecture/ipc-contract.md`.
 
 mod backend;
+mod background;
 mod connection;
 mod profile;
 mod reads;
@@ -24,7 +25,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
 use tyr_key_bridge::KeySlot;
 use tyr_keyring::Keyring;
+use tyr_vault::SyncTiming;
 
+use crate::background::{Moment, spawn_scheduler};
 use crate::state::{Shared, spawn_watcher};
 
 pub use backend::{Backend, StampFailure};
@@ -79,10 +82,13 @@ impl StateProbe {
 ///
 /// Returns [`StartError`] when the location is unsafe, a live agent owns the socket or setting
 /// up the directory or socket fails.
+///
+/// `sync` is the timing of the periodic sync, `None` when it is switched off.
 pub async fn bind<B: Backend>(
     path: &Path,
     keyring: Keyring,
     backend: B,
+    sync: Option<SyncTiming>,
 ) -> Result<Server<B>, StartError> {
     let io_error = |source| StartError::Io {
         path: path.to_owned(),
@@ -123,7 +129,7 @@ pub async fn bind<B: Backend>(
     Ok(Server {
         listener,
         path: path.to_owned(),
-        shared: Shared::new(keyring, backend),
+        shared: Shared::new(keyring, backend, sync),
     })
 }
 
@@ -146,6 +152,10 @@ impl<B: Backend> Server<B> {
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {
         let own_uid = current_uid();
         let watcher = spawn_watcher(Arc::clone(&self.shared));
+        self.shared
+            .background
+            .start(Moment::now(&self.shared.backend));
+        let scheduler = spawn_scheduler(Arc::clone(&self.shared));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -164,6 +174,8 @@ impl<B: Backend> Server<B> {
         // The key goes first; a KDF still running finishes on its thread and its result is dropped.
         self.shared.profile.slot.stop();
         watcher.abort();
+        // A sync in flight runs on its own thread and is not waited for (`TM-MEM-14`).
+        scheduler.abort();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = fs::remove_file(&self.path) {

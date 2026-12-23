@@ -153,6 +153,7 @@ async fn a_missing_directory_is_created_with_mode_0700() {
         &sock,
         keyring(),
         common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
+        None,
     )
     .await
     .unwrap();
@@ -178,6 +179,7 @@ async fn a_directory_with_a_looser_mode_is_refused() {
         &dir.join("agent.sock"),
         keyring(),
         common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
+        None,
     )
     .await;
     assert!(matches!(result, Err(StartError::Unsafe(_))));
@@ -194,6 +196,7 @@ async fn a_stale_socket_file_is_replaced() {
         &sock,
         keyring(),
         common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
+        None,
     )
     .await
     .unwrap();
@@ -211,7 +214,8 @@ async fn a_file_that_is_not_a_socket_is_refused() {
         bind(
             &sock,
             keyring(),
-            common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default())
+            common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
+            None
         )
         .await,
         Err(StartError::Unsafe(_))
@@ -227,6 +231,7 @@ async fn a_second_server_on_a_live_socket_refuses() {
         &running.sock,
         keyring(),
         common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
+        None,
     )
     .await;
     assert!(matches!(second, Err(StartError::AlreadyRunning(_))));

@@ -636,7 +636,7 @@ fn run_config(
         ConfigCommand::List => config_list(globals, stdout, stderr),
         ConfigCommand::Get(args) => config_get(globals, &args.key, stdout, stderr),
         ConfigCommand::Set(args) => config_set(globals, &args.key, &args.values, stdout, stderr),
-        ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout),
+        ConfigCommand::Unset(args) => config_unset(globals, &args.key, stdout, stderr),
         ConfigCommand::Path => config_path(globals, stdout),
     }
 }

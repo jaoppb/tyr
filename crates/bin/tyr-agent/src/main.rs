@@ -12,9 +12,11 @@ use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tyr_agent_server::{SystemWallClock, TokioClock};
+use tyr_config_file::agent::{self, AgentSettings, LoadError};
 use tyr_keyring::{Keyring, RandomFailure, RandomSource};
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::{LOCK_WAIT, StateDir};
+use tyr_vault::SyncTiming;
 
 use crate::wiring::Wiring;
 
@@ -31,18 +33,38 @@ impl RandomSource for OsRandom {
     }
 }
 
-/// The agent that holds the vault keys for `tyr`.
+/// The agent that holds the vault keys for `tyr`. Its settings are the `agent` table of
+/// `config.toml`, read once at start.
 #[derive(Debug, Parser)]
 #[command(name = "tyr-agent", version)]
-struct Args {
-    /// How long the agent stays unlocked after its last use: an integer and a unit s, m or h.
-    #[arg(long, value_name = "DURATION", default_value = "15m", value_parser = parse_idle_timeout)]
-    idle_timeout: IdleTimeout,
+struct Args {}
+
+/// The exit code of an unsafe or invalid configuration file, the one `tyr` uses for the same
+/// fault (`cli-surface.md` section 4).
+const CONFIG_EXIT: u8 = 16;
+
+const fn config_message(error: LoadError) -> &'static str {
+    match error {
+        LoadError::Unsafe => {
+            "the configuration file or its directory has unsafe ownership or permissions. \
+             Fix them. Its path: tyr config path"
+        }
+        LoadError::Invalid => {
+            "the configuration file is not valid. Fix it. Its path: tyr config path"
+        }
+    }
 }
 
-fn parse_idle_timeout(text: &str) -> Result<IdleTimeout, String> {
-    let duration = tyr_ipc::parse_duration(text).map_err(|error| error.to_string())?;
-    IdleTimeout::new(duration).map_err(|error| error.to_string())
+/// Read `config.toml`, once (`TM-DISK-10`), and warn about each key that is not known.
+fn settings() -> Result<AgentSettings, LoadError> {
+    let settings = agent::load_from_env(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )?;
+    for key in &settings.unknown {
+        tracing::warn!(%key, "unknown configuration key");
+    }
+    Ok(settings)
 }
 
 /// The wait the variable asks for, or the bound when it is absent, not a number or over it.
@@ -88,8 +110,16 @@ fn main() -> ExitCode {
     if let Err(error) = harden() {
         return fail(error.message());
     }
-    let args = Args::parse();
+    let Args {} = Args::parse();
     init_logging(LevelFilter::INFO);
+    // Before the state and the socket, so that a refused file serves nothing.
+    let settings = match settings() {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("tyr-agent: {}", config_message(error));
+            return ExitCode::from(CONFIG_EXIT);
+        }
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -97,13 +127,21 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("cannot start the async runtime: {error}")),
     };
-    let code = runtime.block_on(run(args));
+    let code = runtime.block_on(run(settings));
     // Exit never waits (`TM-MEM-14`): a use case can be inside a request to the server.
     runtime.shutdown_background();
     code
 }
 
-async fn run(args: Args) -> ExitCode {
+async fn run(settings: AgentSettings) -> ExitCode {
+    let Ok(idle_timeout) = IdleTimeout::new(settings.idle_timeout) else {
+        return fail("the idle timeout is out of range");
+    };
+    let sync = settings.sync.map(|sync| SyncTiming {
+        interval: sync.interval,
+        retry_min: sync.retry_min,
+        retry_max: sync.retry_max,
+    });
     let (Ok(mut sigterm), Ok(mut sigint)) = (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
@@ -119,10 +157,11 @@ async fn run(args: Args) -> ExitCode {
     );
     let server = match tyr_agent_server::bind(
         &socket,
-        Keyring::new(args.idle_timeout, Arc::new(TokioClock))
+        Keyring::new(idle_timeout, Arc::new(TokioClock))
             .with_wall_clock(Arc::new(SystemWallClock))
             .with_random_source(Arc::new(OsRandom)),
         wiring,
+        sync,
     )
     .await
     {
@@ -216,11 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn the_minimum_of_one_second_applies_after_parsing() {
-        assert_eq!(parse_idle_timeout("30s").unwrap().as_secs(), 30);
-        assert_eq!(parse_idle_timeout("15m").unwrap().as_secs(), 900);
-        assert!(parse_idle_timeout("0s").is_err());
-        assert!(parse_idle_timeout("15").is_err());
-        assert!(parse_idle_timeout("99999999999999999999h").is_err());
+    fn each_configuration_failure_has_its_fixed_message_without_a_path() {
+        for error in [LoadError::Unsafe, LoadError::Invalid] {
+            let message = config_message(error);
+            assert!(message.ends_with("Its path: tyr config path"), "{message}");
+            assert!(!message.contains("  "), "{message}");
+        }
     }
 }

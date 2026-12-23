@@ -606,6 +606,8 @@ pub fn from_config_error(error: tyr_config::ConfigError) -> CliError {
     match error {
         tyr_config::ConfigError::Unsafe => CliError::config_unsafe(),
         tyr_config::ConfigError::Invalid => CliError::config_invalid(),
+        // A write only: reading reports such a file as invalid.
+        tyr_config::ConfigError::RetryOrder(min) => crate::usage::retry_order(min),
         tyr_config::ConfigError::Io => CliError::internal(),
     }
 }

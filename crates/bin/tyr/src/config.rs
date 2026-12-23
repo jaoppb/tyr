@@ -146,6 +146,18 @@ pub fn config_get(
         .map_err(|error| write_failed(&error))
 }
 
+/// The warning after a write of a key the agent reads: it reads the file once, at start.
+fn warn_restart(key: Key, globals: Globals, stderr: &mut impl Write) {
+    if matches!(key, Key::Agent(_)) {
+        warn(
+            "restart tyr-agent for this to take effect",
+            globals.json,
+            globals.colors.err,
+            stderr,
+        );
+    }
+}
+
 /// Run `config set <key> <value>`.
 ///
 /// # Errors
@@ -178,6 +190,7 @@ pub fn config_set(
             stderr,
         );
     }
+    warn_restart(key, globals, stderr);
     let written = if key.is_list() {
         Value::List(values.to_vec())
     } else if key.is_bool() {
@@ -198,9 +211,15 @@ pub fn config_set(
 /// # Errors
 ///
 /// As [`config_set`] for the key and the file.
-pub fn config_unset(globals: Globals, name: &str, stdout: &mut impl Write) -> Result<(), CliError> {
+pub fn config_unset(
+    globals: Globals,
+    name: &str,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
     let key = known(name)?;
     tyr_config::unset(&path()?, key).map_err(from_config_write_error)?;
+    warn_restart(key, globals, stderr);
     ConfigUnset::new(key.name())
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))

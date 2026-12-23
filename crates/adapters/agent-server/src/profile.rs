@@ -82,19 +82,28 @@ impl Profile {
         guard(&self.stamp)
     }
 
-    /// The running sync to join, or `None` when none runs.
-    pub fn running_sync(&self) -> Option<SyncReceiver> {
-        guard(&self.running)
+    /// The running sync to join, or a new run registered as the running one: one step, so that
+    /// two callers never both start one. The sender is `Some` for a new run.
+    pub fn join_or_start(&self) -> (Option<SyncSender>, SyncReceiver) {
+        let mut running = guard(&self.running);
+        let in_flight = running
             .as_ref()
             .filter(|receiver| receiver.borrow().is_none() && receiver.has_changed().is_ok())
-            .cloned()
+            .cloned();
+        if let Some(receiver) = in_flight {
+            return (None, receiver);
+        }
+        let (sender, receiver) = watch::channel(None);
+        *running = Some(receiver.clone());
+        drop(running);
+        (Some(sender), receiver)
     }
 
     /// Register a run as the running sync, in place of any earlier one.
-    pub fn start_sync(&self) -> (SyncSender, SyncReceiver) {
+    pub fn replace_sync(&self) -> SyncSender {
         let (sender, receiver) = watch::channel(None);
-        *guard(&self.running) = Some(receiver.clone());
-        (sender, receiver)
+        *guard(&self.running) = Some(receiver);
+        sender
     }
 }
 
@@ -143,9 +152,9 @@ mod tests {
     #[test]
     fn a_run_is_joined_until_it_has_answered_or_is_gone() {
         let profile = profile();
-        assert!(profile.running_sync().is_none());
-        let (sender, _) = profile.start_sync();
-        assert!(profile.running_sync().is_some());
+        let (sender, _) = profile.join_or_start();
+        let sender = sender.unwrap();
+        assert!(profile.join_or_start().0.is_none(), "joined");
         sender
             .send(Some(Err(ErrorBody {
                 code: tyr_ipc::ErrorCode::Internal,
@@ -156,9 +165,8 @@ mod tests {
                 skipped: None,
             })))
             .unwrap();
-        assert!(profile.running_sync().is_none());
-        let (sender, _) = profile.start_sync();
-        drop(sender);
-        assert!(profile.running_sync().is_none());
+        let (sender, _) = profile.join_or_start();
+        drop(sender.unwrap());
+        assert!(profile.join_or_start().0.is_some(), "a gone run is over");
     }
 }

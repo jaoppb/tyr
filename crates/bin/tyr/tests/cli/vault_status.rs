@@ -184,3 +184,40 @@ fn an_unsafe_or_corrupt_cache_is_exit_22_with_empty_stdout() {
             .contains("unreadable")
     );
 }
+
+#[test]
+fn a_failed_background_sync_is_reported_as_the_schema_says() {
+    let account = vectors::pbkdf2();
+    let home = StateHome::new();
+    // Nothing listens on the discard port: the sync at start cannot reach the server.
+    home.seed_logged_in_for(
+        "http://127.0.0.1:9",
+        &account.protected_key,
+        "SYNTHETIC-REFRESH-TOKEN",
+    );
+    let agent = RealAgent::start_syncing(&home);
+    let start = std::time::Instant::now();
+    let document = loop {
+        let out = tyr_state(&agent.sock(), home.path(), &["vault", "status", "--json"]);
+        assert_eq!(out.status.code(), Some(0));
+        let document = json_of(&out.stdout);
+        if document["background_sync"]["last_failure"] != Value::Null {
+            break document;
+        }
+        assert!(start.elapsed().as_secs() < 10, "{document}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_valid("vault_status", &document);
+    assert_eq!(document["background_sync"]["state"], "on");
+    assert_eq!(
+        document["background_sync"]["last_failure"]["kind"],
+        "server_unreachable"
+    );
+    let out = tyr_state(&agent.sock(), home.path(), &["vault", "status"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("background sync: on, last failure ")
+            && text.contains("(server_unreachable)"),
+        "{text}"
+    );
+}
