@@ -13,7 +13,7 @@ use tyr_vault::{SnapshotStore, StoreError};
 use tyr_vault_domain::Snapshot;
 
 use crate::backend::Backend;
-use crate::background::Moment;
+use crate::background::now;
 use crate::state::Shared;
 
 /// What the profile's files hold.
@@ -155,7 +155,7 @@ impl<B: Backend> Shared<B> {
                 let session = files.has_session();
                 *guard(&self.profile.memory.files) = Ok(files);
                 if session {
-                    self.background.start(Moment::now(&self.backend));
+                    self.background.start(now(&self.backend));
                 }
                 Ok(())
             }
@@ -172,7 +172,7 @@ impl<B: Backend> Shared<B> {
         *guard(&self.profile.memory.files) = Err(error);
         self.profile.stamp().fail();
         self.profile.slot.lock();
-        self.background.signed_out();
+        self.background.signed_out(now(&self.backend));
     }
 
     /// Forget the copy in memory, so that the files are read again: what a sign-out that stopped

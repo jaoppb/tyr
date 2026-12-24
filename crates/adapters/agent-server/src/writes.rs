@@ -35,11 +35,11 @@ use tyr_vault::{
 use tyr_vault_domain::{ItemId, Plaintext, Snapshot, VaultView};
 
 use crate::backend::Backend;
-use crate::background::Trigger;
 use crate::connection::Peer;
 use crate::current::Current;
 use crate::memory::View;
 use crate::reads::{default_match, item_undecryptable, locked, select_error, skipped};
+use crate::scheduler::Trigger;
 use crate::state::Shared;
 use crate::usecases::{
     account_and_stamp, account_changed, blocking, busy, detailed, failed, internal, loaded,
@@ -655,7 +655,7 @@ fn send<B: Backend>(
     // schedule as `tyr vault sync` does.
     let resync = || {
         let answer = run_sync(shared, epoch, None);
-        report(shared, epoch, Trigger::Command, &answer);
+        report(shared, epoch, Trigger::Command, None, &answer, || {});
         answer.is_ok()
     };
     let failed_folder = |error| folder_write_error(error, stamp);

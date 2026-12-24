@@ -11,6 +11,7 @@ mod current;
 mod memory;
 mod profile;
 mod reads;
+mod scheduler;
 mod state;
 mod usecases;
 mod writes;
