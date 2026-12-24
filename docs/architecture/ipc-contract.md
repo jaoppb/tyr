@@ -807,7 +807,9 @@ Own errors: `no_match` and `ambiguous_match` (the folder; `candidates` are folde
   (different, or cleared). The dates are the agent's clock. Nothing of the old password crosses
   the socket.
 - Answer: `id` and `changed`; `changed` is `false` when the only edit was a password equal to the
-  stored one, and nothing was sent.
+  stored one, no stored URI lacked a checksum, and nothing was sent. `unverified_uris`, a number
+  present only when above zero: the stored URIs left as they are because their checksum is wrong or
+  they cannot be decrypted (`cli-surface.md` section 3.19).
 
 Own errors: `no_match`, `ambiguous_match` (the item, or the folder of `set.folder`),
 `totp_unsupported`, `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`,

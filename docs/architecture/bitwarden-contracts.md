@@ -375,8 +375,8 @@ one (`VW:src/db/models/cipher.rs`).
 What is skipped, without error: any cipher whose `type` is not 1, any cipher whose
 `organizationId` is not `null`, any cipher whose `deletedDate` is not `null`, and every other
 field. Skipped items are not decrypted. Folders are shown even when empty. Cipher objects also
-carry empty placeholder objects for the other cipher types and an `uriChecksum` per URI; neither
-is used.
+carry empty placeholder objects for the other cipher types and an `uriChecksum` per URI. Neither
+is used by a read; the checksum is what the writes send and complete (section 21.18).
 
 The observed web vault attaches an item key to every new login item it creates, including items
 created through its import tool. So in practice every cipher `v0.1.0` meets carries `key`.
@@ -2192,6 +2192,32 @@ create for "another account's `encryptedFor`" (it is `400` on `1.38.0`). Not obs
 `1.38.0`: `429` on any write, attachments, and an organization item (as before).
 
 Sources: `VW:src/api/core/ciphers.rs`. Observed for every row.
+
+### 21.18 The URI checksum (#220)
+
+Each entry of `login.uris` carries `uriChecksum` beside `uri` and `match`:
+
+- **Value**: the standard base64, padded, of the SHA-256 of the URI's bytes, encrypted as a type 2
+  cipherstring under the key that encrypts the URI. Known answer: `https://test.com` gives
+  `OWk2vQvwYD1nhLZdA+ltrpBWbDa2JmHyjUEWxRZSS8w=`.
+- **What the official clients do with it**: when they decrypt a cipher that has its own `key` (or
+  an account of the newer security state), they drop every URI whose checksum is absent or does
+  not match. A save from such a client then removes the dropped URIs from the server. A cipher with
+  no item key keeps them. Before they encrypt a cipher they compute the checksum of every URI they
+  still hold.
+- **The server** stores and returns the value and reads nothing of it.
+
+Observed on `vaultwarden/server:1.38.0` with `bw` 2026.11.2 on 2026-12-24: an item `tyr` 0.3.0
+created with a URI and no checksum shows `uris: []` in `bw get item`, and after `bw edit item`
+changes only the notes the URI is gone from `/sync`. An update of a cipher in the trash keeps
+`deletedDate` and the attachments.
+
+`tyr` sends a correct checksum with every URI it writes and adds the missing ones of an item it
+updates (`cli-surface.md` section 3.19). It does not check the checksum of what it reads.
+
+Sources: `SDK:crates/bitwarden-vault/src/cipher/login.rs` (`generate_checksum`,
+`is_checksum_valid`), `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` (when they are dropped,
+and computed before encryption). Behaviour observed as above.
 
 ## 22. A cipher stored as one encrypted blob (Vaultwarden 1.38.0)
 

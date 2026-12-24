@@ -280,8 +280,17 @@ fn every_value_is_one_group_under_a_new_key_in_a_fixed_order_and_the_body_is_21_
             (b"the password", FieldKind::Plain),
             (b"JBSWY3DPEHPK3PXP", FieldKind::TotpSecret),
             (b"the notes", FieldKind::Plain),
+            // Each URI and then its checksum, the base64 SHA-256 of it.
             (b"https://one.test", FieldKind::Plain),
+            (
+                b"nXb94OcTZYUf8vYJxBPSEbyRHt5j94OeCW5zwwRFAzM=",
+                FieldKind::Plain
+            ),
             (b"https://two.test", FieldKind::Plain),
+            (
+                b"gbAfVgWASqcFHkzUPeEbZIxzQ2nabYidrqyZgo2T0cs=",
+                FieldKind::Plain
+            ),
         ]
     );
 
@@ -295,7 +304,8 @@ fn every_value_is_one_group_under_a_new_key_in_a_fixed_order_and_the_body_is_21_
             r#"{{"type":1,"key":"{key}","encryptedFor":"{user}","name":"{n0}","notes":"{n4}","#,
             r#""folderId":"{folder}","organizationId":null,"favorite":false,"reprompt":0,"#,
             r#""login":{{"username":"{n1}","password":"{n2}","totp":"{n3}","#,
-            r#""uris":[{{"uri":"{n5}","match":null}},{{"uri":"{n6}","match":5}}]}}}}"#
+            r#""uris":[{{"uri":"{n5}","uriChecksum":"{n6}","match":null}},"#,
+            r#"{{"uri":"{n7}","uriChecksum":"{n8}","match":5}}]}}}}"#
         ),
         key = KEY,
         user = USER,
@@ -307,6 +317,8 @@ fn every_value_is_one_group_under_a_new_key_in_a_fixed_order_and_the_body_is_21_
         n4 = c(14),
         n5 = c(15),
         n6 = c(16),
+        n7 = c(17),
+        n8 = c(18),
     );
     assert_eq!(request.body.as_deref(), Some(expected.as_str()));
     let text = request.body.as_deref().unwrap();

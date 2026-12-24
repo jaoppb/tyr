@@ -491,6 +491,7 @@ struct Done {
     id: Option<String>,
     changed: Option<bool>,
     permanent: Option<bool>,
+    unverified_uris: usize,
     stale: bool,
 }
 
@@ -500,6 +501,7 @@ impl Done {
             id,
             changed: None,
             permanent: None,
+            unverified_uris: 0,
             stale,
         }
     }
@@ -543,6 +545,7 @@ fn apply<B: Backend>(
                 id: done.id,
                 changed: done.changed,
                 permanent: done.permanent,
+                unverified_uris: done.unverified_uris,
                 cache: if done.stale {
                     CacheState::Stale
                 } else {
@@ -643,6 +646,7 @@ fn send<B: Backend>(
             })?;
             Done {
                 changed: Some(edited.changed),
+                unverified_uris: edited.unverified_uris,
                 ..Done::of(resolved.id.clone(), edited.cache_stale)
             }
         }

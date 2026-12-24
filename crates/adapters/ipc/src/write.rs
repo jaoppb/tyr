@@ -145,8 +145,8 @@ pub struct FolderDeleteBody {
     pub folder: String,
 }
 
-fn is_default(set: &EditSet) -> bool {
-    *set == EditSet::default()
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// Which write, with its non-secret fields.
@@ -460,6 +460,9 @@ pub struct WriteOk {
     /// `item-delete`: whether the item was removed for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permanent: Option<bool>,
+    /// `item-edit`: stored URIs left as they are, their checksum wrong or unreadable.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub unverified_uris: usize,
     /// The cache.
     pub cache: CacheState,
 }

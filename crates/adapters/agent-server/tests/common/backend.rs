@@ -17,8 +17,8 @@ use tyr_identity_domain::{
 use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, Applied, CipherAnswers, CipherEditor, CipherIds,
     CipherRead, CipherReader, CipherTargets, CipherUpdate, Clock, FetchError, Fetched,
-    FolderReader, ServerFailure, SnapshotStore, StoreError, TargetFacts, TokenError, VaultServer,
-    WriteFailure, WriteRequest, WriteServer,
+    FolderReader, ServerFailure, SnapshotStore, StoreError, StoredUri, TargetFacts, TokenError,
+    VaultServer, WriteFailure, WriteRequest, WriteServer,
 };
 use tyr_vault_domain::{Folder, ItemId, LoginItem, RawCipher, Snapshot, SyncTime};
 
@@ -177,6 +177,9 @@ impl CipherTargets for Cached {
 impl CipherEditor for Cached {
     fn has_unsupported_encryption(&self, _: &RawCipher) -> bool {
         false
+    }
+    fn stored_uris(&self, _: &RawCipher) -> Option<Vec<StoredUri>> {
+        None
     }
     fn update_body(&self, _: &RawCipher, _: &CipherUpdate<'_>) -> Option<String> {
         None

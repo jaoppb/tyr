@@ -1,0 +1,16 @@
+[package]
+name = "tyr-uri-checksum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64ct.workspace = true
+sha2.workspace = true
+zeroize.workspace = true

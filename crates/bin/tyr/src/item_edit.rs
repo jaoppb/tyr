@@ -22,7 +22,7 @@ use crate::item_input::{EditInput, PasswordSource, Secret, ask_sources};
 use crate::model::Change;
 use crate::output::ItemEdited;
 use crate::prompter::Prompter;
-use crate::writes::{check, send, warn_stale, write_failed};
+use crate::writes::{check, send, warn_stale, warn_unverified, write_failed};
 
 fn text(value: &Typed) -> Result<String, CliError> {
     std::str::from_utf8(value.expose_bytes())
@@ -161,6 +161,7 @@ pub fn item_edit(
     ItemEdited::new(id, changed)
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))?;
+    warn_unverified(written.unverified_uris, globals, stderr);
     warn_stale(written.cache, globals, stderr);
     Ok(())
 }

@@ -700,6 +700,7 @@ mod tests {
             id: None,
             changed: Some(false),
             permanent: None,
+            unverified_uris: 0,
             cache: CacheState::Stale,
         };
         let response = Response::ok(Some(Id::Int(1)), Payload::Write(written.clone()));

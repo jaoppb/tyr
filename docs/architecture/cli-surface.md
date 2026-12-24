@@ -832,9 +832,22 @@ type or a duplicate key is exit 2.
 - Where it is parsed: `crate-layout.md` section 4.
 
 **URIs.** Flags add entries with `match: null`; a per-URI rule exists only in the JSON document.
-Stored entries are never changed, decrypted or reordered: they go back to the server byte for byte
-(`uri`, `match`, `uriChecksum` and anything else), and added ones come after them, with no
-`uriChecksum`. There is no removal of one URI in `v0.3.0`.
+Every URI `tyr` writes carries its `uriChecksum` (`bitwarden-contracts.md` section 21.18). Stored
+entries are never reordered or removed, and added ones come after them. There is no removal of one
+URI.
+
+**Stored checksums**, on every `item edit` that keeps the list (not with `--clear-uris`): the agent
+decrypts each stored URI and its checksum.
+
+- An entry with **no checksum** (absent, `null` or empty: what `tyr` 0.3.0 wrote) gets one. Its
+  other members go back as stored. So an edit that only sets the stored password again on such an
+  item does send the update, with no history entry, and `changed` is `true`.
+- An entry with a **wrong** checksum, or a URI or checksum that cannot be decrypted, goes back byte
+  for byte. It is never recomputed: official clients use the checksum to notice a URI changed
+  behind their back. The command exits 0 with one warning on stderr: `URIs with a wrong or
+  unreadable checksum, left as stored: N. Official Bitwarden clients hide them and delete them when
+  they save the item; replace them with --clear-uris and --add-uri.`
+- A correct entry goes back byte for byte.
 
 **Password history** (D14, `bitwarden-contracts.md` section 21.11), on `item edit` only:
 
@@ -879,11 +892,12 @@ tyr item create --stdin-json
    "notes": "<2.>" or null, "folderId": "<uuid>" or null, "organizationId": null,
    "favorite": false, "reprompt": 0,
    "login": {"username": "<2.>" or null, "password": "<2.>" or null, "totp": "<2.>" or null,
-             "uris": [{"uri": "<2.>", "match": <rule number> or null}]}}
+             "uris": [{"uri": "<2.>", "uriChecksum": "<2.>", "match": <rule number> or null}]}}
   ```
 
   Every `<2.>` is a type 2 cipherstring under the item key. An absent secret, username or note is
-  `null`; `uris` is `[]` when there is none, and a URI has no `uriChecksum`. The CLI wipes its
+  `null`; `uris` is `[]` when there is none, and each URI has its `uriChecksum` (21.18). The CLI
+  wipes its
   buffers as soon as the request is sent and the agent its own as soon as it has encrypted
   (`TM-MEM-12`). The answer's cipher object (21.7) is added to the cache byte for byte.
 
@@ -933,8 +947,8 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
 - **Clearing an empty field** still sends the request. `--clear-password` on an item with no
   password adds no history entry and leaves the revision date alone.
 - **No-op.** Non-secret values are not compared with the stored ones: the request is sent. When
-  the only edit is a password the agent found equal to the stored one, nothing is sent: exit 0,
-  `changed` false, the output of `item edit` below.
+  the only edit is a password the agent found equal to the stored one and no stored URI lacks a
+  checksum (3.19), nothing is sent: exit 0, `changed` false, the output of `item edit` below.
 - **Refusals** (exit 19, section 8) are checked before any prompt, in the order organization item,
   not a login, unreadable format, trashed, unsupported encryption: the last is any string value of
   the stored object, at any depth and unmodelled ones included, that has the shape of a
@@ -1796,7 +1810,8 @@ Steps, in order:
     that adds a URI with a match rule. The other client decrypts each result.
 13. Round trip: after `item edit` of the rich item's password, the other client finds the custom
     fields, `favorite`, `reprompt`, the item key and the earlier history entry unchanged byte for
-    byte, the old password's cipherstring moved into the history, and all of them decrypting.
+    byte, the old password's cipherstring moved into the history, and all of them decrypting. The
+    seeded URIs keep their `uri` and `match` and gain the correct `uriChecksum`.
 14. Conflict: the other client renames an item behind `tyr`'s cache; `item edit` of it is exit 20
     (`write_rejected`), the server's item is untouched, and after `vault sync` the same edit
     succeeds.

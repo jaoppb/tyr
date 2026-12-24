@@ -31,7 +31,7 @@ use tyr_vault::{
 };
 use tyr_vault::{
     Applied, CipherAnswers, CipherEditor, CipherIds, CipherTargets, CipherUpdate, FolderReader,
-    TargetFacts, WriteFailure, WriteRequest, WriteServer,
+    StoredUri, TargetFacts, WriteFailure, WriteRequest, WriteServer,
 };
 use tyr_vault_domain::{Folder, ItemId, RawCipher, Snapshot, SyncTime};
 
@@ -280,6 +280,9 @@ impl CipherTargets for Reader {
 impl CipherEditor for Reader {
     fn has_unsupported_encryption(&self, _: &RawCipher) -> bool {
         false
+    }
+    fn stored_uris(&self, _: &RawCipher) -> Option<Vec<StoredUri>> {
+        None
     }
     fn update_body(&self, _: &RawCipher, _: &CipherUpdate<'_>) -> Option<String> {
         None
