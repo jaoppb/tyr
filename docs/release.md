@@ -26,6 +26,28 @@ A release is a merged version bump. Nobody pushes a tag or publishes a release b
 
 Nothing public is created unless every build, check, attestation and verification passed.
 
+## Maintenance releases
+
+When `main` already holds changes that a fix must not ship with, the fix is released from a
+`release/<major>.<minor>` branch (`release/0.3` is the first, #222).
+
+1. Make the branch from the tag of the release to fix. That releases nothing. The `release` ruleset
+   protects `release/*` with the rules of `main`; it was added by hand and is not in `tools.toml`.
+2. Open one PR into the branch with the backport, the version, its changelog section, the milestone
+   and, if it is not there yet, the branch in the push trigger of `tag-release.yml`. That copy of the
+   workflow is the branch's own: the one on `main` lists only `main`.
+3. **Merging that PR publishes.** The push tags the merge commit and releases it as above, so the
+   merge is the approval.
+4. In a PR to `main`, add the changelog section of the release, take out of `[Unreleased]` what it
+   shipped, and declare its milestone in `tools.toml`.
+
+GitHub marks a new release as the latest. Before a patch of a series older than the newest release,
+make `release.yml` on that branch pass `--latest=false`.
+
+To recover a failed maintenance release, run `Tag Release` with `--ref release/<major>.<minor>`.
+Re-run only the failed jobs of a run whose tag was made: a re-run of all jobs finds the tag and
+skips the release.
+
 ## Recovery
 
 A failed run is re-run from the Actions tab. If the tag exists but the release does not, run
