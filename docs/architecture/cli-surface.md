@@ -125,6 +125,7 @@ possible in every command that takes the lock, and is listed with them.
 | `tyr item edit <item>` | Change fields of a login item | the selectors of `item get`; `--set-name`, `--set-username`, `--set-folder`, `--add-uri`, `--clear-username`, `--clear-password`, `--clear-totp`, `--clear-notes`, `--clear-folder`, `--clear-uris`; the secret flags of `item create`; `--stdin-json` |
 | `tyr item delete <item>` | Move a login item to the trash, or purge it | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--permanent` |
 | `tyr item restore <id>` | Move an item out of the trash | none |
+| `tyr item repair [<item>]` | Add the URI checksums stored items lack | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`; `--all`, `--uri-checksums`; `--dry-run` |
 | `tyr config list` | Every known key with its effective value and source | none |
 | `tyr config get <key>` | The effective value of one key | none |
 | `tyr config set <key> <value>` | Write one key to the configuration file | none |
@@ -587,10 +588,11 @@ Example-Words-Here-Only
 
 ### 3.18 The write commands, in common
 
-`v0.3.0` (#43, designed in #132). Seven commands change the vault on the server: `tyr folder
+`v0.3.0` (#43, designed in #132). Eight commands change the vault on the server: `tyr folder
 create`, `tyr folder rename`, `tyr folder delete`, `tyr item create`, `tyr item edit`, `tyr item
-delete` and `tyr item restore`. They follow the one sequence of `local-state.md` section 6 and the
-rules below. Each is specified in its own section (3.20 to 3.26); the input of `item create` and
+delete`, `tyr item restore` and `tyr item repair`. They follow the one sequence of `local-state.md`
+section 6 and the rules
+below. Each is specified in its own section (3.20 to 3.27); the input of `item create` and
 `item edit` is in 3.19. They are written and tested on the pinned Vaultwarden only
 (`threat-model.md` section 9, "Server scope of writes").
 
@@ -955,6 +957,43 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 - Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 17, 18, 20, 21, 22, 130, 1. JSON:
   `folder_delete`.
 
+### 3.27 `tyr item repair [<item>]`
+
+```text
+tyr item repair [<item>] [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>]
+                [--all | --uri-checksums] [--dry-run]
+```
+
+- Fixes what an earlier version of `tyr` wrote wrong. There is one repair, **URI checksums**:
+  `tyr` 0.3.0 wrote URIs with no `uriChecksum`, so official Bitwarden clients hide them and delete
+  them when they save the item (`bitwarden-contracts.md` section 21.18). `--all`, every repair, is
+  the default; `--uri-checksums` names that one. Giving both is exit 2.
+- **Which items.** With no value, every personal login item of the cache, **the trash included**
+  (an official client can restore an item and then save it). `<item>` (an ID, else a URL, else a
+  name, as in [section 6](#6-item-selection-and-ambiguity)), `--username`, `--folder` and `--uri`
+  keep items, and **every** match is repaired: there is no `ambiguous_match`. A value that keeps
+  nothing is `no_match` (8). Organization items and blob ciphers are never touched. Items added on
+  another device are seen after a sync: run `tyr vault sync` first.
+- Always needs a sign-in, a cache and an unlocked vault (3.18), with no confirmation prompt.
+- **What is written.** One update per affected item, the body of 21.4 with only the missing
+  checksums added; `lastKnownRevisionDate` is the cached `revisionDate`. Password history and
+  `passwordRevisionDate` are untouched. A wrong or unreadable checksum is left as stored (3.19).
+- `--dry-run` reports what would be repaired and sends nothing.
+- **Failures.** An update the server refuses (the item changed since the last sync, say) is
+  reported and the run goes on, after a sync; the exit is 20. Any other failure stops the run, the
+  items not reached are `not_attempted`, and the exit is that failure's (21 for an unknown
+  outcome: run `tyr vault sync` before repairing again). Running it again repairs what is left
+  and has nothing to add to what was repaired.
+- **Output.** `item_repair`:
+  `{"dry_run": false, "items": [{"id": "<uuid>", "missing": 2, "unverified": 0, "result":
+  "repaired"}]}`. Only items with something missing or wrong are listed. `result` is `repaired`,
+  `planned` (dry run), `unverified` (nothing missing, a checksum wrong or unreadable),
+  `unsupported` (the item holds an encryption `tyr` does not write back), `rejected`, `unknown` or
+  `not_attempted`. Human: one line each, `repaired <id>  missing 2, unverified 0`, or `nothing to
+  repair`. When a URI is left unverified, the warning of 3.19 is written on stderr.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 14, 17, 18, 20, 21, 22,
+  130, 1. JSON: `item_repair`.
+
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent [--idle-timeout <DURATION>]`. It stays in the
@@ -1196,6 +1235,7 @@ say. With both off, selection is exactly the rules above.
   | `item edit` | `item_edit`: `id`, `changed` |
   | `item delete` | `item_delete`: `id`, `permanent` |
   | `item restore` | `item_restore`: `id` |
+  | `item repair` | `item_repair`: `dry_run`, `items` of `id`, `missing`, `unverified`, `result` |
   | `folder create` | `folder_create`: `id` (`null` only for an unreadable `2xx`) |
   | `folder rename`, `folder delete` | `folder_rename`, `folder_delete`: `id` |
   | `config list` | `config_list`: array of `key`, `value`, `source` |
@@ -1264,7 +1304,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
 | 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
 | 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync`, and every write command before its request was sent or when the server limits it (the table of the server's answers below) |
-| 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, a folder selector (3.18) |
+| 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, `item repair`, a folder selector (3.18) |
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp`, `item edit`, `item delete`, a folder selector (3.18); `candidates` are item IDs, or folder IDs for a folder |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt`; on a write, an item-secret prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt` or with no prompt possible, or end of input before a wanted stdin line (3.19) |
 | 11 | Agent not answering | `agent_unavailable` | The message prints `tyr-agent` as the command to run |
@@ -1422,9 +1462,9 @@ Wrong-password and wrong-code failures after the first attempt are not retried (
 ## 9. Network and cache behaviour
 
 - `auth login`, `vault sync` and the write commands (`item create`, `item edit`, `item delete`,
-  `item restore`, `folder create`, `folder rename`, `folder delete`) use the network. A write needs
-  it, never works offline, and holds the state lock across its request and its cache update
-  (section 3.18).
+  `item restore`, `item repair`, `folder create`, `folder rename`, `folder delete`) use the network.
+  A write needs it, never works offline, and holds the state lock across its request and its cache
+  update (section 3.18).
 - The read commands (`item list`, `item get`, `item totp`, `folder list`) read the local cache,
   never sync on their own, and work offline. There is no staleness check: whatever the cache holds
   is listed. No cache is exit 14. A write never reads the cache stale on purpose either: it resolves

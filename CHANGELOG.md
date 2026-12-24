@@ -13,6 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   only sets the same password on such an item now sends it. A stored URI whose checksum is wrong or
   unreadable is left as it is, with a warning.
 
+### Added
+
+- `tyr item repair`: adds the missing URI checksums to every item, the trash included, or to the
+  ones `<item>`, `--username`, `--folder` and `--uri` keep; `--dry-run` only reports (#220).
+
 ## [0.3.0] - 2026-12-22
 
 ### Security status

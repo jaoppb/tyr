@@ -17,8 +17,7 @@ use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
     assert_valid, checksum, error_of, example, fake_agent, folder, json_of, no_socket, opened,
-    scratch, stderr_lines,
-    tyr_stdin, vector_snapshot,
+    scratch, stderr_lines, tyr_stdin, vector_snapshot,
 };
 
 pub const NEW_ID: &str = "c0000002-4f50-4a61-8b72-93a4b5c6d7e8";

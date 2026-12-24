@@ -14,6 +14,7 @@ mod get;
 mod item_create;
 mod item_delete;
 mod item_edit;
+mod item_repair;
 mod list;
 mod secrets;
 mod select;
@@ -41,12 +42,15 @@ pub use item_delete::{purge_item, restore_item, trash_item};
 pub use item_edit::{
     Change, CipherEditor, CipherUpdate, EditError, EditedItem, ItemEdit, edit_item,
 };
+pub use item_repair::{Repair, RepairOutcome, RepairedItem, repair_items};
 pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
     list_folders, list_items, load_view,
 };
 pub use secrets::{ItemSecretError, ItemSecretInput};
-pub use select::{Candidates, SelectError, Selection, Selector, find_candidates, select_item};
+pub use select::{
+    Candidates, Matched, SelectError, Selection, Selector, find_candidates, select_all, select_item,
+};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, TotpSecret, item_totp};
 pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};
 pub use uri_checksum::{StoredChecksum, StoredUri};

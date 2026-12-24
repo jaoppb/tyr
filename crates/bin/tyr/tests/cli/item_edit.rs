@@ -44,7 +44,7 @@ fn field(account: &Account, name: &str) -> String {
 
 /// A cipher object with everything `tyr` does not edit, as the server's text. The custom fields
 /// keep their own spacing, so that byte identity is visible.
-fn keyed(account: &Account) -> String {
+pub fn keyed(account: &Account) -> String {
     let custom = format!(
         r#"[ {{"name": "{n}", "value": "{n}", "type": 1, "linkedId": null, "later": {{"x": 1.50}}}} ]"#,
         n = field(account, "notes")
@@ -85,20 +85,20 @@ fn keyless(account: &Account) -> Value {
 }
 
 /// `object` with `change` applied.
-fn with(object: &str, change: impl FnOnce(&mut Value)) -> String {
+pub fn with(object: &str, change: impl FnOnce(&mut Value)) -> String {
     let mut value: Value = serde_json::from_str(object).unwrap();
     change(&mut value);
     value.to_string()
 }
 
 /// A world whose cache holds exactly `ciphers`.
-fn world_of(account: Account, ciphers: &[String], posts: Vec<Post>, seed: &Seed) -> World {
+pub fn world_of(account: Account, ciphers: &[String], posts: Vec<Post>, seed: &Seed) -> World {
     let world = World::build(account, posts, true, seed);
     put(&world, ciphers);
     world
 }
 
-fn put(world: &World, ciphers: &[String]) {
+pub fn put(world: &World, ciphers: &[String]) {
     let mut store = world.home.store();
     let mut snapshot = store.load().unwrap().unwrap();
     snapshot.ciphers = ciphers.iter().cloned().map(RawCipher::new).collect();
@@ -998,7 +998,7 @@ fn with_uris(account: &Account, uris: &Value) -> String {
 }
 
 /// An entry of `uri` with the checksum `of`, when there is one.
-fn entry(account: &Account, uri: &str, of: Option<&str>) -> Value {
+pub fn entry(account: &Account, uri: &str, of: Option<&str>) -> Value {
     let mut entry = json!({"uri": sealed(account, uri), "match": 3, "later": "kept"});
     if let Some(of) = of {
         entry["uriChecksum"] = json!(sealed(account, &checksum(of)));
