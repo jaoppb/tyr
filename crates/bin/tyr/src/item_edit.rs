@@ -32,7 +32,7 @@ use crate::globals::Globals;
 use crate::item::{ItemTarget, select};
 use crate::item_create::generated;
 use crate::item_input::{EditInput, PasswordSource, Secret, Secrets, ask_sources};
-use crate::output::{CACHE_STALE_MESSAGE, ItemEdited, warn};
+use crate::output::{CACHE_STALE_MESSAGE, ItemEdited, warn, warn_unverified};
 use crate::preflight::{self, Needs, ReadProbes};
 use crate::prompter::Prompter;
 use crate::state_lock::locker;
@@ -267,6 +267,7 @@ pub fn item_edit(
     ItemEdited::new(item.id.as_str().to_owned(), edited.changed)
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))?;
+    warn_unverified(edited.unverified_uris, globals, stderr);
     if edited.cache_stale {
         warn(
             CACHE_STALE_MESSAGE,

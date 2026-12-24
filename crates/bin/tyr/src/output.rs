@@ -8,6 +8,7 @@ use tyr_ipc::LockState;
 use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, TotpCode};
 use tyr_vault_domain::Plaintext;
 
+use crate::globals::Globals;
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -414,6 +415,18 @@ impl ItemEdited {
         }
         let verb = if self.changed { "edited" } else { "unchanged" };
         writeln!(out, "{} {}", paint(color, GOOD, verb), self.id)
+    }
+}
+
+/// The warning of stored URIs whose checksum does not fit, which were left as they are.
+pub fn warn_unverified(count: usize, globals: Globals, stderr: &mut impl Write) {
+    if count > 0 {
+        let message = format!(
+            "URIs with a wrong or unreadable checksum, left as stored: {count}. Official Bitwarden \
+             clients hide them and delete them when they save the item; replace them with \
+             --clear-uris and --add-uri."
+        );
+        warn(&message, globals.json, globals.colors.err, stderr);
     }
 }
 

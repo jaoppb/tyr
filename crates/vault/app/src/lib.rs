@@ -19,6 +19,7 @@ mod secrets;
 mod select;
 mod totp;
 mod uri;
+mod uri_checksum;
 mod write;
 mod write_target;
 
@@ -48,6 +49,7 @@ pub use secrets::{ItemSecretError, ItemSecretInput};
 pub use select::{Candidates, SelectError, Selection, Selector, find_candidates, select_item};
 pub use totp::{CodeError, CodeSource, TotpCode, TotpError, TotpSecret, item_totp};
 pub use uri::{DefaultMatch, MatchError, UriAnswer, UriGroup, UriMatcher, UriTarget};
+pub use uri_checksum::{StoredChecksum, StoredUri};
 pub use write::{Applied, Method, WriteError, WriteFailure, WriteRequest, WriteServer, send_write};
 pub use write_target::{
     CipherFormat, CipherTargets, TargetFacts, WriteRefusal, WriteTarget, write_target,

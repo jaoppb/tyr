@@ -16,7 +16,8 @@ use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
-    assert_valid, error_of, example, fake_agent, folder, json_of, no_socket, scratch, stderr_lines,
+    assert_valid, checksum, error_of, example, fake_agent, folder, json_of, no_socket, opened,
+    scratch, stderr_lines,
     tyr_stdin, vector_snapshot,
 };
 
@@ -306,10 +307,19 @@ fn a_create_sends_the_documented_body_and_the_item_is_listed_and_read_at_once() 
         }
         let uris = login["uris"].as_array().unwrap();
         assert_eq!(uris.len(), 2);
-        for uri in uris {
-            assert!(is_type_2(&uri["uri"]));
+        for (uri, plain) in uris
+            .iter()
+            .zip(["https://example.test/login", "https://app.example.test"])
+        {
+            assert!(is_type_2(&uri["uri"]) && is_type_2(&uri["uriChecksum"]));
             assert_eq!(uri["match"], Value::Null);
-            assert!(uri.get("uriChecksum").is_none());
+            // Under the new item key, which the cache now holds: read it back through the agent.
+            let sent = |value: &Value| {
+                let key = body["key"].as_str().unwrap();
+                opened(&world.account, key, value.as_str().unwrap())
+            };
+            assert_eq!(sent(&uri["uri"]), plain);
+            assert_eq!(sent(&uri["uriChecksum"]), checksum(plain));
         }
         let sent = String::from_utf8_lossy(&world.requests("/api/ciphers")[0].body).into_owned();
         for plain in [NAME, PASSWORD, TOTP, "first line", "example.test", "alice"] {

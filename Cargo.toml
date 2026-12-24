@@ -6,6 +6,7 @@ members = [
     "crates/kernel/crypto",
     "crates/kernel/generator",
     "crates/kernel/otp",
+    "crates/kernel/uri-checksum",
     "crates/kernel/uri-match",
     "crates/adapters/cipher-json",
     "crates/adapters/random",
@@ -91,6 +92,7 @@ tyr-otp = { path = "crates/kernel/otp" }
 tyr-prompt = { path = "crates/adapters/prompt" }
 tyr-random = { path = "crates/adapters/random" }
 tyr-store = { path = "crates/adapters/store" }
+tyr-uri-checksum = { path = "crates/kernel/uri-checksum" }
 tyr-uri-match = { path = "crates/kernel/uri-match" }
 tyr-vault = { path = "crates/vault/app" }
 tyr-vault-domain = { path = "crates/vault/domain" }

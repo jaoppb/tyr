@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `tyr item create` and `tyr item edit` send `uriChecksum` with every URI, so official clients keep
+  them (#220). Every `item edit` also adds the checksum to stored URIs that have none; an edit that
+  only sets the same password on such an item now sends it. A stored URI whose checksum is wrong or
+  unreadable is left as it is, with a warning.
+
 ## [0.3.0] - 2026-12-22
 
 ### Security status

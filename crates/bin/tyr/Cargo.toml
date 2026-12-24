@@ -40,6 +40,7 @@ tyr-ipc.workspace = true
 tyr-prompt.workspace = true
 tyr-random.workspace = true
 tyr-store.workspace = true
+tyr-uri-checksum.workspace = true
 tyr-vault.workspace = true
 tyr-vault-domain.workspace = true
 zeroize.workspace = true

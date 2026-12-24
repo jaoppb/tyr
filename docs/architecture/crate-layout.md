@@ -57,6 +57,7 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/kernel/blob` | `tyr-blob` | kernel | agent | the blob format of `bitwarden-contracts.md` section 22.6 (#152): a strict decode-only CBOR reader, the COSE_Key and COSE_Encrypt0 structures and their checks, the padding rule and the version 1 login content; pure, no `tyr-*` dependency and no primitive (AES-256-GCM is `tyr-crypto`'s) |
 | `crates/kernel/generator` | `tyr-generator` | kernel | CLI | the password and passphrase generator of `cli-surface.md` section 3.17 (`v0.3.0`): pure, no `tyr-*` dependency, driven by an open-ended random byte source its caller supplies (a trait or closure, because rejection sampling cannot know how many bytes it needs), with the EFF large word list |
 | `crates/kernel/uri-match` | `tyr-uri-match` | kernel | agent | the URI match rules of `bitwarden-contracts.md` section 19 on plain text: base domain (Public Suffix List), host, starts with, exact, regular expression, never |
+| `crates/kernel/uri-checksum` | `tyr-uri-checksum` | kernel | CLI | the checksum of a login URI (`bitwarden-contracts.md` section 21.18): base64 of SHA-256, computed and compared on plain text; no key and no `tyr-*` dependency (#220) |
 | `crates/identity/domain` | `tyr-identity-domain` | domain | CLI | Identity model |
 | `crates/identity/app` | `tyr-identity` | application | CLI | Identity use cases and ports |
 | `crates/vault/domain` | `tyr-vault-domain` | domain | CLI | Vault model, the zeroizing plaintext of a decrypted field, and the raw cipher: an opaque text newtype, with no JSON in the crate |
@@ -76,8 +77,9 @@ Crates are grouped by context on disk. Directory names do not repeat the `tyr-` 
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | composition root |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | composition root |
 
-That is 24 crates (20 at `v0.2.0`, plus three, plus `tyr-blob` of #152); #132 adds none. `tyr-agent`
-is the minimal agent that `v0.1.0` ships; its split of work with the CLI is `ipc-contract.md`
+That is 25 crates (20 at `v0.2.0`, plus three, plus `tyr-blob` of #152, plus `tyr-uri-checksum` of
+issue #220); #132 adds none. `tyr-agent` is
+the minimal agent that `v0.1.0` ships; its split of work with the CLI is `ipc-contract.md`
 section 2. `tyr-ipc` holds only the protocol types and framing; the message set, framing, socket
 path, and lifecycle are owned by #5.
 
@@ -94,6 +96,7 @@ the domain and the application crate of that context.
 | `tyr-blob` | nothing |
 | `tyr-otp` | nothing |
 | `tyr-uri-match` | nothing |
+| `tyr-uri-checksum` | nothing |
 | `tyr-generator` | nothing |
 | `tyr-random` | nothing |
 | `tyr-crypto` | `tyr-cipherstring` |
@@ -101,7 +104,7 @@ the domain and the application crate of that context.
 | `tyr-vault-domain` | `tyr-cipherstring` |
 | `tyr-keyring-domain` | `tyr-crypto`, `tyr-cipherstring` |
 | `tyr-identity` | `tyr-identity-domain`, `tyr-cipherstring` |
-| `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring` |
+| `tyr-vault` | `tyr-vault-domain`, `tyr-cipherstring`, `tyr-uri-checksum` |
 | `tyr-cipher-json` | Vault, `tyr-cipherstring` |
 | `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match`, `tyr-blob` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
@@ -115,11 +118,12 @@ the domain and the application crate of that context.
 | `tyr-cli` | Identity, Vault, `tyr-api`, `tyr-store`, `tyr-config`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-cipherstring`, `tyr-generator`, `tyr-random`, `tyr-cipher-json` |
 | `tyr-agent` | Keyring, `tyr-agent-server`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
-The table has 65 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
+The table has 66 edges once Identity, Vault, and Keyring are expanded to both crates, counted from
 the table itself. `v0.3.0` adds nine: `tyr-prompt` to the two Vault crates (#132, "The item-secret
 prompts" below) and seven of #131: `tyr-cli` to `tyr-generator`, to `tyr-random` and to
 `tyr-cipher-json`; `tyr-agent` to `tyr-random`; and `tyr-cipher-json` to the two Vault crates and to
-`tyr-cipherstring`. #152 adds one, `tyr-keyring` to `tyr-blob`. The 55 edges before it are what the
+`tyr-cipherstring`. #152 adds one, `tyr-keyring` to `tyr-blob`, and #220 one, `tyr-vault` to
+`tyr-uri-checksum`. The 55 edges before it are what the
 table said at `v0.2.0`; the figure of 53 below was written for #92 (which moved `tyr-otp` to the
 agent side: it removed `tyr-vault` to `tyr-otp` and `tyr-cli` to `tyr-otp` and added `tyr-keyring`
 to `tyr-otp`) and was not kept in step by the later edges to `tyr-uri-match` and `tyr-config`. The
@@ -253,7 +257,8 @@ If the `v0.4.0` shift is dropped, this section and the rule set need a second pa
   `cbc`, `hmac`, `sha2`, `sha1`) and is **replaced by #6's list** when it changes. `tyr-otp` is
   under `crates/kernel/` and uses no primitive crate: it parses secrets and formats codes from a
   digest the caller supplies. The HMAC for TOTP is in `tyr-crypto`, which uses `hmac` and `sha1`
-  (HMAC-SHA1 for TOTP only, as the allowlist says).
+  (HMAC-SHA1 for TOTP only, as the allowlist says). `tyr-uri-checksum` uses `sha2` for the digest of
+  a URI, which takes no key.
 - **`unsafe`.** `[workspace.lints.rust] unsafe_code = "forbid"` stays for every crate but one.
   `tyr-hardening` does not inherit the workspace lints: its own `[lints]` tables repeat them with
   `unsafe_code = "deny"` and add `clippy::undocumented_unsafe_blocks = "deny"`. Exactly three call
@@ -325,6 +330,10 @@ paths = ["crates/kernel/crypto/**"]
 [[scopes]]
 name = "tyr-otp"
 paths = ["crates/kernel/otp/**"]
+
+[[scopes]]
+name = "tyr-uri-checksum"
+paths = ["crates/kernel/uri-checksum/**"]
 
 [[scopes]]
 name = "tyr-uri-match"
@@ -429,6 +438,11 @@ to = []
 name = "allow-dep:tyr-otp"
 
 [[allow-dep]]
+from = "tyr-uri-checksum"
+to = []
+name = "allow-dep:tyr-uri-checksum"
+
+[[allow-dep]]
 from = "tyr-uri-match"
 to = []
 name = "allow-dep:tyr-uri-match"
@@ -460,7 +474,7 @@ name = "allow-dep:tyr-vault-domain"
 
 [[allow-dep]]
 from = "tyr-vault"
-to = ["tyr-vault-domain", "tyr-cipherstring"]
+to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-uri-checksum"]
 name = "allow-dep:tyr-vault"
 
 [[allow-dep]]

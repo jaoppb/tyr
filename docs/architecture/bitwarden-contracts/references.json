@@ -421,7 +421,8 @@
             "2111-password-history-d14",
             "2114-encryption-rules-for-the-component-that-encrypts",
             "213-what-the-official-client-sends",
-            "216-the-revision-rule"
+            "216-the-revision-rule",
+            "2118-the-uri-checksum-220"
           ]
         },
         {
@@ -466,7 +467,8 @@
           "path": "crates/bitwarden-vault/src/cipher/login.rs",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
-            "2111-password-history-d14"
+            "2111-password-history-d14",
+            "2118-the-uri-checksum-220"
           ]
         },
         {
