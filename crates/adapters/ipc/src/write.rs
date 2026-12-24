@@ -5,6 +5,7 @@
 //! into a [`LineBuffer`](crate::LineBuffer) when written (`TM-MEM-12`, `TM-SOCK-7`). No type
 //! here shows a value in `Debug`.
 
+use crate::answer::ErrorCode;
 use std::fmt;
 use std::io::{self, Write as _};
 
@@ -115,6 +116,61 @@ pub struct ItemDeleteBody {
     pub permanent: bool,
 }
 
+/// The `item-repair` fields.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRepairBody {
+    /// The values that keep items; with none, every item. No `id`.
+    pub selector: Selector,
+    /// Report what would be repaired and send nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// What happened to one item of a repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepairResult {
+    /// The missing checksums were added.
+    Repaired,
+    /// A dry run: they would be added.
+    Planned,
+    /// Nothing is missing; a stored URI has a wrong checksum or cannot be read.
+    Unverified,
+    /// Checksums are missing, but the item holds an encryption that is not written back.
+    Unsupported,
+    /// The server refused the update.
+    Rejected,
+    /// No answer says what came of the update.
+    Unknown,
+    /// The run stopped before this item.
+    NotAttempted,
+}
+
+/// One item of a repair report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairRow {
+    /// The item's ID.
+    pub id: String,
+    /// The URIs with no checksum.
+    pub missing: u64,
+    /// The URIs left as stored.
+    pub unverified: u64,
+    /// What happened.
+    pub result: RepairResult,
+}
+
+/// The report of a repair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairOk {
+    /// Whether nothing was to be sent.
+    pub dry_run: bool,
+    /// The items with something to report.
+    pub items: Vec<RepairRow>,
+    /// Why the run ended before the last item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<ErrorCode>,
+}
+
 /// The `item-restore` fields.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRestoreBody {
@@ -158,6 +214,8 @@ pub enum WriteBody {
     ItemEdit(Box<ItemEditBody>),
     /// `item-delete`.
     ItemDelete(Box<ItemDeleteBody>),
+    /// `item-repair`.
+    ItemRepair(Box<ItemRepairBody>),
     /// `item-restore`.
     ItemRestore(ItemRestoreBody),
     /// `folder-create`.
@@ -176,6 +234,7 @@ impl WriteBody {
             Self::ItemCreate(_) => "item-create",
             Self::ItemEdit(_) => "item-edit",
             Self::ItemDelete(_) => "item-delete",
+            Self::ItemRepair(_) => "item-repair",
             Self::ItemRestore(_) => "item-restore",
             Self::FolderCreate(_) => "folder-create",
             Self::FolderRename(_) => "folder-rename",
@@ -307,6 +366,12 @@ pub fn parse(kind: &str, line: &[u8]) -> Option<WriteRequest> {
             let fields: ItemDeleteBody = body(line)?;
             selector_valid(&fields.selector).then(|| WriteBody::ItemDelete(Box::new(fields)))?
         }
+        "item-repair" => {
+            let fields: ItemRepairBody = body(line)?;
+            let selector = &fields.selector;
+            (selector.id.is_none() && matches!(selector.default_match, 0..=3 | 5))
+                .then(|| WriteBody::ItemRepair(Box::new(fields)))?
+        }
         "item-restore" => WriteBody::ItemRestore(body(line)?),
         "folder-create" => WriteBody::FolderCreate(body(line)?),
         "folder-rename" => WriteBody::FolderRename(body(line)?),
@@ -380,6 +445,7 @@ fn write_fields(line: &mut LineBuffer, request: &WriteRequest) -> io::Result<()>
             members(&plain)?
         }
         WriteBody::ItemDelete(fields) => members(fields.as_ref())?,
+        WriteBody::ItemRepair(fields) => members(fields.as_ref())?,
         WriteBody::ItemRestore(fields) => members(fields)?,
         WriteBody::FolderCreate(fields) => members(fields)?,
         WriteBody::FolderRename(fields) => members(fields)?,
@@ -463,6 +529,9 @@ pub struct WriteOk {
     /// `item-edit`: stored URIs left as they are, their checksum wrong or unreadable.
     #[serde(default, skip_serializing_if = "is_default")]
     pub unverified_uris: usize,
+    /// `item-repair`: the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<RepairOk>,
     /// The cache.
     pub cache: CacheState,
 }

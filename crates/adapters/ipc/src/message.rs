@@ -411,8 +411,8 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "lock" | "sign-out" => parse_all(&kind, envelope.all.as_ref(), profile.as_deref(), &id)?,
         "sign-in" => RequestKind::SignIn(Box::new(parse_sign_in(line, &id)?)),
         "unlock" => RequestKind::Unlock(parse_unlock(line, &id)?),
-        "item-create" | "item-edit" | "item-delete" | "item-restore" | "folder-create"
-        | "folder-rename" | "folder-delete" => {
+        "item-create" | "item-edit" | "item-delete" | "item-restore" | "item-repair"
+        | "folder-create" | "folder-rename" | "folder-delete" => {
             RequestKind::Write(Box::new(write::parse(&kind, line).ok_or_else(|| bad(&id))?))
         }
         other => RequestKind::Other(other.to_owned()),

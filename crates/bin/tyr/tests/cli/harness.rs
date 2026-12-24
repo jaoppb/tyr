@@ -1105,6 +1105,25 @@ fn unlocked(account: &crate::auth_login::vectors::Account) -> Keyring {
     keyring
 }
 
+/// `use_it` on the unlocked keyring of `account`, made once: the key derivation is slow.
+fn with_keyring<T>(
+    account: &crate::auth_login::vectors::Account,
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    use_it: impl FnOnce(&mut Keyring) -> T,
+) -> T {
+    thread_local! {
+        // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+        static HELD: std::cell::RefCell<std::collections::HashMap<String, Keyring>> =
+            std::cell::RefCell::default();
+    }
+    HELD.with_borrow_mut(|held| {
+        use_it(
+            held.entry(account.email.clone())
+                .or_insert_with(|| unlocked(account)),
+        )
+    })
+}
+
 /// The plaintext of `cipher` under the wrapped item key `item_key` of the vector account.
 pub fn opened(
     account: &crate::auth_login::vectors::Account,
@@ -1116,7 +1135,9 @@ pub fn opened(
         item_key: Some(item_key),
         items: vec![cipher],
     }];
-    let outcome = unlocked(account).decrypt(&groups).unwrap().remove(0);
+    let outcome = with_keyring(account, |keyring| {
+        keyring.decrypt(&groups).unwrap().remove(0)
+    });
     // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
     let tyr_keyring::GroupOutcome::Items(mut results) = outcome else {
         panic!("the item key did not unwrap");
@@ -1137,7 +1158,9 @@ pub fn sealed(account: &crate::auth_login::vectors::Account, plain: &str) -> Str
             same_as: None,
         }],
     }];
-    let encrypted = unlocked(account).encrypt(&groups).unwrap().unwrap();
+    let encrypted = with_keyring(account, |keyring| {
+        keyring.encrypt(&groups).unwrap().unwrap()
+    });
     // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
     let tyr_keyring::EncryptOutcome::Encrypted { results, .. } = &encrypted.outcomes[0] else {
         panic!("the item key did not unwrap");

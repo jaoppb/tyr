@@ -372,6 +372,25 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
         .ok_or(FolderError::Failed)?;
     // The plaintext is wiped as soon as the body is made (`TM-MEM-12`).
     drop(edit);
+    let cache_stale = send_update(id, body, store, tokens, server, adapter, resync)?;
+    Ok(EditedItem {
+        changed: true,
+        unverified_uris,
+        cache_stale,
+    })
+}
+
+/// Send one update of the item `id` and bring the cache up to date; whether that failed. A
+/// rejected update applied nothing and runs `resync`.
+pub fn send_update<T: AccessTokenSource>(
+    id: &ItemId,
+    body: String,
+    store: &mut impl SnapshotStore,
+    tokens: &mut T,
+    server: &mut impl WriteServer<T::Token>,
+    adapter: &(impl CipherAnswers + CipherIds),
+    resync: impl FnOnce() -> bool,
+) -> Result<bool, FolderError> {
     let request = WriteRequest {
         method: Method::Put,
         path: format!("/api/ciphers/{}", id.as_str()),
@@ -379,16 +398,10 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
     };
     let applied = match send_write(tokens, server, &request) {
         Ok(applied) => applied,
-        Err(WriteError::Rejected) => {
-            return Err(FolderError::Rejected { synced: resync() }.into());
-        }
-        Err(error) => return Err(FolderError::from(error).into()),
+        Err(WriteError::Rejected) => return Err(FolderError::Rejected { synced: resync() }),
+        Err(error) => return Err(error.into()),
     };
-    Ok(EditedItem {
-        changed: true,
-        unverified_uris,
-        cache_stale: settle(&applied, store, adapter, resync),
-    })
+    Ok(settle(&applied, store, adapter, resync))
 }
 
 /// Bring the cache up to date; whether that failed.

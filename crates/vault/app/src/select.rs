@@ -11,7 +11,7 @@ use thiserror::Error;
 use tyr_vault_domain::{ItemId, LoginItem, VaultView};
 use zeroize::Zeroizing;
 
-use crate::list::{ItemSummary, ListError, Row, decode, in_folder, lower, sort_summaries};
+use crate::list::{Decoded, ItemSummary, ListError, Row, decode, in_folder, lower, sort_summaries};
 use crate::uri::retain_matching;
 use crate::{Decryptor, DefaultMatch, UriMatcher, UriTarget};
 
@@ -265,43 +265,8 @@ pub fn find_candidates<'a>(
     let skipped_folders = decoded.skipped_folders;
     let mut unchecked_uris = 0;
 
-    // Not the shape of a UUID is an answer here (a name), not an error to report.
-    // arch-lint: allow(no-silent-result-drop)
-    let by_id: Option<ItemId> = ItemId::parse(&selector.item).ok();
-    let mut candidates: Vec<&Row<'_>> = Vec::new();
-    let mut found = false;
-    if let Some(id) = &by_id {
-        candidates = decoded
-            .rows
-            .iter()
-            .filter(|row| &row.item.id == id)
-            .collect();
-        found = !candidates.is_empty();
-        if !found && decoded.skipped_ids.contains(&id) {
-            return Err(SelectError::ItemUndecryptable {
-                skipped_items,
-                skipped_folders,
-            });
-        }
-    }
-    if !found && selector.item.contains("://") {
-        let target = UriTarget {
-            url: selector.item.clone(),
-            default_match: selector.default_match,
-        };
-        let (matched, unchecked) = retain_matching(decoded.rows.iter().collect(), &target, agent)?;
-        unchecked_uris += unchecked;
-        found = !matched.is_empty();
-        candidates = matched;
-    }
-    if !found {
-        let wanted = lower(&selector.item);
-        candidates = decoded
-            .rows
-            .iter()
-            .filter(|row| lower(&row.name) == wanted)
-            .collect();
-    }
+    let (candidates, unchecked) = named(&decoded, selector, agent)?;
+    unchecked_uris += unchecked;
     let (mut candidates, unchecked) = narrow(candidates, selector, agent)?;
     unchecked_uris += unchecked;
     let mut is_fuzzy = false;
@@ -345,6 +310,110 @@ pub fn find_candidates<'a>(
     Ok(Candidates {
         offers,
         fuzzy: is_fuzzy,
+        skipped_items,
+        skipped_folders,
+        unchecked_uris,
+    })
+}
+
+/// The rows `selector.item` names, before the narrowing values: by ID, else by URL, else by name.
+/// Also the URIs that could not be checked.
+fn named<'r, 'a>(
+    decoded: &'r Decoded<'a>,
+    selector: &Selector,
+    agent: &mut (impl Decryptor + UriMatcher),
+) -> Result<(Vec<&'r Row<'a>>, usize), SelectError> {
+    let skipped_items = decoded.skipped_ids.len();
+    let skipped_folders = decoded.skipped_folders;
+    let mut unchecked_uris = 0;
+    // Not the shape of a UUID is an answer here (a name), not an error to report.
+    // arch-lint: allow(no-silent-result-drop)
+    let by_id: Option<ItemId> = ItemId::parse(&selector.item).ok();
+    let mut candidates: Vec<&Row<'_>> = Vec::new();
+    let mut found = false;
+    if let Some(id) = &by_id {
+        candidates = decoded
+            .rows
+            .iter()
+            .filter(|row| &row.item.id == id)
+            .collect();
+        found = !candidates.is_empty();
+        if !found && decoded.skipped_ids.contains(&id) {
+            return Err(SelectError::ItemUndecryptable {
+                skipped_items,
+                skipped_folders,
+            });
+        }
+    }
+    if !found && selector.item.contains("://") {
+        let target = UriTarget {
+            url: selector.item.clone(),
+            default_match: selector.default_match,
+        };
+        let (matched, unchecked) = retain_matching(decoded.rows.iter().collect(), &target, agent)?;
+        unchecked_uris += unchecked;
+        found = !matched.is_empty();
+        candidates = matched;
+    }
+    if !found {
+        let wanted = lower(&selector.item);
+        candidates = decoded
+            .rows
+            .iter()
+            .filter(|row| lower(&row.name) == wanted)
+            .collect();
+    }
+    Ok((candidates, unchecked_uris))
+}
+
+/// Every item the values of a selector keep.
+pub struct Matched {
+    /// The items, in the order of `item list`.
+    pub ids: Vec<ItemId>,
+    /// Items left out because a field could not be decrypted.
+    pub skipped_items: usize,
+    /// Folders whose name could not be decrypted.
+    pub skipped_folders: usize,
+    /// URIs that could not be decrypted while matching.
+    pub unchecked_uris: usize,
+}
+
+/// Every item `selector` keeps, for a write that goes to all of them: an empty `item` names every
+/// item, and no number of matches is ambiguous.
+///
+/// # Errors
+///
+/// [`SelectError`]; [`SelectError::NoMatch`] when a value was given and nothing matches it.
+pub fn select_all(
+    snapshot: &VaultView,
+    agent: &mut (impl Decryptor + UriMatcher),
+    selector: &Selector,
+) -> Result<Matched, SelectError> {
+    let decoded = decode(snapshot, &snapshot.items, agent)?;
+    let skipped_items = decoded.skipped_ids.len();
+    let skipped_folders = decoded.skipped_folders;
+    let (rows, mut unchecked_uris) = if selector.item.is_empty() {
+        (decoded.rows.iter().collect(), 0)
+    } else {
+        named(&decoded, selector, agent)?
+    };
+    let (rows, unchecked) = narrow(rows, selector, agent)?;
+    unchecked_uris += unchecked;
+    let filtered = !selector.item.is_empty()
+        || selector.username.is_some()
+        || selector.folder.is_some()
+        || selector.uri.is_some();
+    if rows.is_empty() && filtered {
+        return Err(SelectError::NoMatch {
+            skipped_items,
+            skipped_folders,
+            unchecked_uris,
+        });
+    }
+    let mut summaries: Vec<ItemSummary> = rows.iter().map(|row| row.summary()).collect();
+    sort_summaries(&mut summaries);
+    Ok(Matched {
+        ids: summaries.into_iter().map(|summary| summary.id).collect(),
         skipped_items,
         skipped_folders,
         unchecked_uris,

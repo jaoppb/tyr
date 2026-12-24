@@ -1,0 +1,17 @@
+{
+  "dry_run": false,
+  "items": [
+    {
+      "id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05",
+      "missing": 2,
+      "unverified": 0,
+      "result": "repaired"
+    },
+    {
+      "id": "9b1f0f0e-2a4c-4f7d-8c11-5e0a2b7d9c34",
+      "missing": 0,
+      "unverified": 1,
+      "result": "unverified"
+    }
+  ]
+}

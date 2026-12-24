@@ -203,6 +203,7 @@ each is one line. The shape of a successful answer is `{"id": ..., "ok": {...}}`
 | `item-totp` | `item totp` | 6.15 |
 | `folder-list` | `folder list` | 6.16 |
 | `item-create`, `item-edit`, `item-delete`, `item-restore` | the item writes | 6.18 to 6.21 |
+| `item-repair` | add the URI checksums stored items lack | 6.25 |
 | `folder-create`, `folder-rename`, `folder-delete` | the folder writes | 6.22 |
 
 `tyr password generate`, the `config` noun, `--help` and `--version` send nothing (D13 of #44).
@@ -703,7 +704,7 @@ Errors: `locked`, `not_logged_in`, `not_synced`, `state_unsafe`, `state_unreadab
 
 ### 6.17 The write requests, in common
 
-D3 of #44. Seven requests change the vault on the server. The CLI sends the fields and the secrets;
+D3 of #44. Eight requests change the vault on the server. The CLI sends the fields and the secrets;
 the agent selects, applies the refusals, encrypts, sends the request and updates the cache
 (`cli-surface.md` sections 3.18 to 3.26, `local-state.md` section 7, `bitwarden-contracts.md`
 section 21). The generator stays in the CLI: `--generate` arrives as an ordinary `password`.
@@ -732,9 +733,9 @@ the same `type`:
   stamp, the selector and the refusals again; the encryption; the request to the server; the
   cache update. The key is asked for at each use (`TM-MEM-14`): a lock before the encryption is
   `locked`, and a lock after it does not stop the write.
-- **Which writes need the key**: `item-create`, `item-edit`, `folder-create` and `folder-rename`
-  always; `item-delete`, `item-restore` and `folder-delete` only when a name has to be decrypted
-  (`cli-surface.md` section 3.18).
+- **Which writes need the key**: `item-create`, `item-edit`, `item-repair`, `folder-create` and
+  `folder-rename` always; `item-delete`, `item-restore` and `folder-delete` only when a name has to
+  be decrypted (`cli-surface.md` section 3.18).
 
 **What a selection adds.** The check of a write that selects an item also answers `skipped`, as
 6.12 does, when its selection ran; the CLI writes the warnings from it. A `no_match` or an
@@ -896,6 +897,30 @@ each with `unsupported` once the story that removes it has landed
 | `encrypt-compare` (`same_as`) | the password comparison inside `item-edit` (6.19) |
 | `status`, `lock`, `hello` | kept, with the fields of 6.3, 6.4 and 6.10 |
 | the reserved `account` field | `profile` (6.1) |
+
+### 6.25 `item-repair`
+
+```json
+{"id": 30, "type": "item-repair", "check": true, "selector": {"default_match": 0}, "dry_run": false}
+{"id": 30, "ok": {"stamp": "ZXhhbXBsZS1zdGFtcA"}}
+{"id": 31, "type": "item-repair", "stamp": "ZXhhbXBsZS1zdGFtcA",
+ "selector": {"default_match": 0}, "dry_run": false}
+{"id": 31, "ok": {"id": null, "cache": "updated", "repair": {"dry_run": false, "items": [
+  {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a05", "missing": 2, "unverified": 0,
+   "result": "repaired"}]}}}
+```
+
+- `selector` (6.13, without `id`, `candidates` or `fuzzy`; `item` is optional): the values that
+  keep items, all of which are repaired (`cli-surface.md` section 3.28). `dry_run`: a boolean
+  (absent is `false`).
+- A write as in 6.17: it takes the queue of the profile for the whole run, which sends one update
+  per affected item. The client waits up to an hour for the answer.
+- Answer: `repair` with `dry_run`, `items` (`id`; `missing` and `unverified`, numbers; `result`)
+  and `stopped`, the error code that ended the run early, absent when it did not. A run that
+  stopped, or whose updates were refused, is still an `ok` answer: the report is what happened, and
+  the CLI turns it into the exit status.
+
+Own errors: `no_match` (a value keeps no item), `ambiguous_match` (the folder).
 
 ## 7. Error codes
 

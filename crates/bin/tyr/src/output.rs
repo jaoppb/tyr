@@ -400,6 +400,80 @@ impl ItemEdited {
     }
 }
 
+/// One item of the `item_repair` document.
+#[derive(Debug, Serialize)]
+struct RepairLine<'a> {
+    id: &'a str,
+    missing: u64,
+    unverified: u64,
+    result: tyr_ipc::RepairResult,
+}
+
+/// The `item_repair` document: what a repair did, or with `dry_run` would do.
+#[derive(Debug, Serialize)]
+pub struct ItemRepaired<'a> {
+    dry_run: bool,
+    items: Vec<RepairLine<'a>>,
+}
+
+impl<'a> ItemRepaired<'a> {
+    /// The document of the agent's `report`.
+    #[must_use]
+    pub fn new(report: &'a tyr_ipc::RepairOk) -> Self {
+        Self {
+            dry_run: report.dry_run,
+            items: report
+                .items
+                .iter()
+                .map(|item| RepairLine {
+                    id: &item.id,
+                    missing: item.missing,
+                    unverified: item.unverified,
+                    result: item.result,
+                })
+                .collect(),
+        }
+    }
+
+    /// Write the document, or one line per item (`nothing to repair` when there is none), on
+    /// `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        use tyr_ipc::RepairResult as Result;
+        if json {
+            // Structs of strings and numbers always serialize.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        if self.items.is_empty() {
+            return writeln!(out, "nothing to repair");
+        }
+        for item in &self.items {
+            let word = match item.result {
+                Result::Repaired => "repaired",
+                Result::Planned => "would repair",
+                Result::Unverified => "unverified",
+                Result::Unsupported => "unsupported",
+                Result::Rejected => "rejected",
+                Result::Unknown => "unknown",
+                Result::NotAttempted => "not attempted",
+            };
+            writeln!(
+                out,
+                "{} {}  missing {}, unverified {}",
+                paint(color, GOOD, word),
+                item.id,
+                item.missing,
+                item.unverified
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// The warning of an accepted write whose cache could not be brought up to date.
 pub const CACHE_STALE_MESSAGE: &str =
     "the change was saved, but the local cache could not be updated. Run: tyr vault sync";
