@@ -345,6 +345,13 @@ async fn queued_run<B: Backend>(
     held: Option<AccessToken>,
     sender: SyncSender,
 ) {
+    // A profile in the error mode is loaded again first: loading it moves the epoch, and the run
+    // starts under the epoch that results.
+    let worker = Arc::clone(&shared);
+    if let Err(body) = blocking(move || loaded(&worker)).await {
+        // The run records and answers the state's error.
+        tracing::debug!(code = ?body.code, "the state cannot be used");
+    }
     let epoch = shared.profile.stamp().epoch();
     let turn = tokio::time::timeout(
         shared.backend.queue_wait(),
@@ -425,7 +432,7 @@ pub fn run_sync<B: Backend>(
         &mut view,
         &backend.clock(),
     );
-    if !current.is_current() {
+    if current.signed_out() {
         return Err(not_logged_in());
     }
     result.map(|report| answer_of(&report)).map_err(|error| {

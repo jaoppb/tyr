@@ -40,6 +40,11 @@ impl<'a, B: Backend> Current<'a, B> {
         self.shared.profile.stamp().epoch() == self.epoch
     }
 
+    /// Whether that account was signed out, or replaced, since.
+    pub fn signed_out(&self) -> bool {
+        self.shared.profile.stamp().signed_out_since(self.epoch)
+    }
+
     /// Whether a write was sent.
     pub const fn sent(&self) -> bool {
         self.sent.get()

@@ -170,7 +170,7 @@ impl<B: Backend> Shared<B> {
     /// holds the commit lock.
     fn enter_error(&self, error: StateError) {
         *guard(&self.profile.memory.files) = Err(error);
-        self.profile.stamp().end();
+        self.profile.stamp().fail();
         self.profile.slot.lock();
         self.background.signed_out();
     }

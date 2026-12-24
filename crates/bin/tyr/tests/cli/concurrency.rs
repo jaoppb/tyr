@@ -4,6 +4,7 @@
 //! answer. Synthetic values only (`TM-LEAK-7`).
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -391,4 +392,49 @@ fn a_cache_changed_on_disk_under_a_running_agent_is_not_read() {
     let out = world.run(&["--json", "folder", "list"]);
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
     assert_eq!(out.stdout, listed);
+}
+
+/// `local-state.md` section 8.2: a commit that finds the state unsafe puts the profile in the
+/// error mode. The command says so, not that somebody signed out; the key is gone, nothing is
+/// written, and a repaired directory needs no restart.
+#[test]
+fn a_commit_that_finds_the_state_unsafe_enters_the_error_mode() {
+    let world = World::new(Duration::from_secs(30));
+    let directory = world.home.state_dir();
+    let mode = |mode| std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode));
+    let cache = std::fs::read(directory.join("vault.json")).unwrap();
+
+    // A write the server accepted stays a success, with the warning.
+    world.gate.hold("write");
+    let create = world.spawn(CREATE);
+    world.gate.wait_for("write", 1);
+    mode(0o755).unwrap();
+    world.gate.release("write");
+    let out = create.join().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+    let warning = json_of(stderr_lines(&out).last().unwrap().as_bytes());
+    assert_eq!(
+        warning["warning"]["message"],
+        "the change was saved, but the local cache could not be updated. Run: tyr vault sync"
+    );
+    assert_eq!(std::fs::read(directory.join("vault.json")).unwrap(), cache);
+    assert_error(&world.run(SYNC), "state_unsafe");
+
+    mode(0o700).unwrap();
+    let status = world.run(&["--json", "vault", "status"]);
+    assert_eq!(
+        json_of(&status.stdout)["state"],
+        "locked",
+        "the key is gone"
+    );
+
+    // A sync whose commit finds it.
+    world.gate.hold("sync");
+    let sync = world.spawn(SYNC);
+    world.gate.wait_for("sync", 1);
+    mode(0o755).unwrap();
+    world.gate.release("sync");
+    assert_error(&sync.join().unwrap(), "state_unsafe");
+    mode(0o700).unwrap();
+    assert_eq!(world.run(SYNC).status.code(), Some(0));
 }

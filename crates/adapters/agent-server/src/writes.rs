@@ -41,8 +41,8 @@ use crate::memory::View;
 use crate::reads::{default_match, item_undecryptable, locked, select_error, skipped};
 use crate::state::Shared;
 use crate::usecases::{
-    account_and_stamp, account_changed, blocking, busy, detailed, failed, internal, not_logged_in,
-    rate_limited, report, run_sync, store_error, unreachable, usage,
+    account_and_stamp, account_changed, blocking, busy, detailed, failed, internal, loaded,
+    not_logged_in, rate_limited, report, run_sync, store_error, unreachable, usage,
 };
 
 /// The answer of a write request, and whether it used the key, which restarts the idle timer.
@@ -64,6 +64,8 @@ pub async fn write<B: Backend>(
     }
     let worker = Arc::clone(&shared);
     let precheck = blocking(move || {
+        // Loading a profile moves the epoch: the write starts under the one that results.
+        loaded(&worker)?;
         let epoch = worker.profile.stamp().epoch();
         precheck(&worker, &request).map(|()| (request, epoch))
     })
@@ -530,7 +532,7 @@ fn apply<B: Backend>(
     let outcome = send(
         shared, &current, &mut store, body, secrets, &resolved, &mut keys, &stamp,
     );
-    let moved = !current.is_current();
+    let moved = current.signed_out();
     match outcome {
         Ok(done) if current.sent() && (store.was_refused() || (moved && done.stale)) => {
             tracing::debug!(id = ?done.id, "the write was accepted after a sign-out");

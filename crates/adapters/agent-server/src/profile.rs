@@ -25,6 +25,8 @@ pub type SyncReceiver = watch::Receiver<Option<SyncAnswer>>;
 pub struct Stamp {
     value: Option<String>,
     epoch: u64,
+    /// The last move was into the error mode, not a sign-out or a sign-in.
+    failed: bool,
 }
 
 impl Stamp {
@@ -47,15 +49,29 @@ impl Stamp {
     pub fn draw(&mut self, bytes: [u8; 16]) -> String {
         let value = Base64UrlUnpadded::encode_string(&bytes);
         self.value = Some(value.clone());
+        self.failed = false;
         self.moved();
         value
     }
 
-    /// The account this was is gone: a sign-out, or the error mode. The epoch moves whether or
-    /// not there was a stamp, so that all work in flight is stale.
+    /// The account this was is gone: a sign-out, or a sign-in that failed. The epoch moves
+    /// whether or not there was a stamp, so that all work in flight is stale.
     pub fn end(&mut self) {
         self.value = None;
+        self.failed = false;
         self.moved();
+    }
+
+    /// The profile entered the error mode (`local-state.md` section 8.2): all work in flight is
+    /// stale here too, and what it says is the state's error, not a sign-out.
+    pub fn fail(&mut self) {
+        self.end();
+        self.failed = true;
+    }
+
+    /// Whether the account of `epoch` is gone because it was signed out or replaced.
+    pub const fn signed_out_since(&self, epoch: u64) -> bool {
+        self.epoch != epoch && !self.failed
     }
 
     /// No session: no stamp.
