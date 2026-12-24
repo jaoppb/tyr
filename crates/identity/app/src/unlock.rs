@@ -64,18 +64,23 @@ pub fn unlock(
     if !account_status(state)?.logged_in {
         return Err(UnlockError::NotSignedIn);
     }
-    let _held = lock.acquire()?;
     let (Some(account), Some(session)) = (state.load_account()?, state.load_session()?) else {
         return Err(UnlockError::AccountChanged);
     };
     if !still_current() {
         return Err(UnlockError::AccountChanged);
     }
-    custody.unlock(
+    let key = custody.derive(
         password,
         &account.email,
         &session.kdf,
         &session.protected_key,
     )?;
+    let _held = lock.acquire()?;
+    // A logout or another login during the derivation: the key is dropped, unheld.
+    if !account_status(state)?.logged_in || !still_current() {
+        return Err(UnlockError::AccountChanged);
+    }
+    custody.install(key)?;
     Ok(())
 }

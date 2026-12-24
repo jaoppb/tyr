@@ -114,26 +114,35 @@ pub enum CustodyError {
 
 /// Key handover: telling the keeper of the user key to take or drop it.
 pub trait KeyCustody {
-    /// Hand the keeper the password and the protected user key, so it derives and holds the key.
-    /// The password is borrowed; the caller owns it and drops it.
+    /// A derived and verified user key that is not held yet. Dropping it wipes it.
+    type Derived;
+
+    /// Derive the user key from `password` and check it against `protected_key`. The slow part:
+    /// the caller holds no lock (`local-state.md` section 6.5).
     ///
     /// # Errors
     ///
-    /// [`CustodyError::WrongPassword`] when the key does not verify under the password;
-    /// [`CustodyError`] otherwise when the keeper cannot do it.
-    fn unlock(
+    /// [`CustodyError`].
+    fn derive(
         &mut self,
         password: &MasterPassword,
         email: &Email,
         kdf: &KdfParams,
         protected_key: &ProtectedUserKey,
-    ) -> Result<(), CustodyError>;
+    ) -> Result<Self::Derived, CustodyError>;
+
+    /// Hold `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`CustodyError`].
+    fn install(&mut self, key: Self::Derived) -> Result<(), CustodyError>;
 
     /// Drop the key.
     ///
     /// # Errors
     ///
-    /// [`CustodyError`] when the keeper cannot confirm it dropped the key.
+    /// [`CustodyError`].
     fn lock(&mut self) -> Result<(), CustodyError>;
 }
 

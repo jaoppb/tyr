@@ -276,16 +276,18 @@ where
     let Kdf::Known(params) = kdf else {
         return Err(SignInError::Custody(CustodyError::Unsupported));
     };
-    let guard = lock.acquire()?;
-    if account_status(state)?.logged_in {
-        return Err(SignInError::AlreadySignedIn);
-    }
-    agent
-        .unlock(password, &email, &params, &granted.protected_key)
+    // The derivation is the slow part: nothing is locked while it runs.
+    let key = agent
+        .derive(password, &email, &params, &granted.protected_key)
         .map_err(|error| match error {
             CustodyError::WrongPassword => SignInError::KeyRejected,
             other => SignInError::Custody(other),
         })?;
+    let guard = lock.acquire()?;
+    if account_status(state)?.logged_in {
+        return Err(SignInError::AlreadySignedIn);
+    }
+    agent.install(key).map_err(SignInError::Custody)?;
     let account = Account {
         server: server_url,
         email: email.clone(),
