@@ -16,6 +16,8 @@
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "171-registration-without-mail",
             "172-kdf-parameters-at-registration",
+            "2311-a-cheaper-check-than-sync-read-for-a-later-milestone",
+            "233-notification-types",
             "5-prelogin"
           ]
         },
@@ -35,6 +37,7 @@
             "215-what-the-server-does-with-a-field-that-is-absent",
             "216-the-revision-rule",
             "218-classifying-the-answers",
+            "233-notification-types",
             "9-sync"
           ]
         },
@@ -46,7 +49,15 @@
             "211-the-wire-at-a-glance",
             "2112-folders",
             "217-answers-and-the-sync-shape",
-            "218-classifying-the-answers"
+            "218-classifying-the-answers",
+            "233-notification-types"
+          ]
+        },
+        {
+          "path": "src/api/core/mod.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "233-notification-types"
           ]
         },
         {
@@ -79,11 +90,21 @@
           ]
         },
         {
+          "path": "src/api/notifications.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "231-the-connection",
+            "232-handshake-framing-keep-alive-and-close",
+            "233-notification-types"
+          ]
+        },
+        {
           "path": "src/auth.rs",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "171-registration-without-mail",
             "2110-the-account-id-for-encryptedfor",
+            "231-the-connection",
             "4-client-identity-and-device-headers",
             "6-identity-token-password-grant",
             "8-token-refresh"
@@ -100,7 +121,8 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "177-container-settings-the-fixture-relies-on",
-            "2113-trash-restore-and-purge-d8"
+            "2113-trash-restore-and-purge-d8",
+            "231-the-connection"
           ]
         },
         {
@@ -142,6 +164,13 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "218-classifying-the-answers"
+          ]
+        },
+        {
+          "path": "src/main.rs",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "231-the-connection"
           ]
         },
         {
@@ -200,10 +229,31 @@
           ]
         },
         {
+          "path": "libs/common/src/enums/notification-type.enum.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "233-notification-types"
+          ]
+        },
+        {
+          "path": "libs/common/src/enums/push-notification-logout-reason.enum.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "233-notification-types"
+          ]
+        },
+        {
           "path": "libs/common/src/models/domain/domain-service.ts",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "19-uri-match-rules"
+          ]
+        },
+        {
+          "path": "libs/common/src/models/response/notification.response.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "233-notification-types"
           ]
         },
         {
@@ -214,10 +264,34 @@
           ]
         },
         {
+          "path": "libs/common/src/platform/server-notifications/internal/default-server-notifications.service.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "233-notification-types",
+            "237-failure-and-absence"
+          ]
+        },
+        {
+          "path": "libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "231-the-connection",
+            "237-failure-and-absence"
+          ]
+        },
+        {
           "path": "libs/common/src/platform/services/default-environment.service.ts",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
-            "201-hosts"
+            "201-hosts",
+            "231-the-connection"
+          ]
+        },
+        {
+          "path": "libs/common/src/platform/sync/default-sync.service.ts",
+          "sections": [
+            "15-drift-sensitive-values-and-the-pin-bump-rule",
+            "2311-a-cheaper-check-than-sync-read-for-a-later-milestone"
           ]
         },
         {
