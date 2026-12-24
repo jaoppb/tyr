@@ -348,6 +348,7 @@ async fn queued_run<B: Backend>(
     // A profile in the error mode is loaded again first: loading it moves the epoch, and the run
     // starts under the epoch that results.
     let worker = Arc::clone(&shared);
+    // arch-lint: allow(no-error-swallowing)
     if let Err(body) = blocking(move || loaded(&worker)).await {
         // The run records and answers the state's error.
         tracing::debug!(code = ?body.code, "the state cannot be used");
