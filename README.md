@@ -11,7 +11,7 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 afford to lose. What is protected and what is not yet is in the **Security status** section of
 each release and in [the threat model](docs/architecture/threat-model.md).
 
-Version 0.3.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+Version 0.3.1 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
 logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
 items (list, get, the item's TOTP code) and folders, selecting an item by ID, name or URL
 (`--uri`). It creates, edits, trashes, restores and purges login items, creates, renames and

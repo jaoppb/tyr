@@ -1,6 +1,7 @@
 name: Tag Release
 
-# A merged version bump (opened by `tools release bump`) changes the workspace version on main.
+# A merged version bump (opened by `tools release bump`) changes the workspace version on main
+# (or on release/0.3, for a 0.3.x maintenance release).
 # This workflow tags that commit and starts the release (#40, docs/release.md). The tag action
 # (jaoppb/tools, the same flow as that repository's own tag-release.yml) tags only when the push
 # itself changed the version, and never moves a tag. Tags pushed with GITHUB_TOKEN start no
@@ -12,6 +13,8 @@ on:
   push:
     branches:
       - main
+      # Maintenance releases of 0.3.x: a version bump merged here publishes (#222).
+      - release/0.3
     paths:
       - Cargo.toml
   workflow_dispatch:
