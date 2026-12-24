@@ -14,7 +14,8 @@ use crate::auth_login::mock::Reply;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, SHORT_LOCK_WAIT, assert_error, assert_valid,
-    blob_case, error_of, example, fake_agent_scripted, json_of, plain, stderr_lines, tyr_stdin,
+    blob_case, checksum, error_of, example, fake_agent_scripted, json_of, opened, plain, sealed,
+    stderr_lines, tyr_stdin,
 };
 use crate::item_create::{Post, Seed, USER_ID, World};
 
@@ -43,7 +44,7 @@ fn field(account: &Account, name: &str) -> String {
 
 /// A cipher object with everything `tyr` does not edit, as the server's text. The custom fields
 /// keep their own spacing, so that byte identity is visible.
-fn keyed(account: &Account) -> String {
+pub fn keyed(account: &Account) -> String {
     let custom = format!(
         r#"[ {{"name": "{n}", "value": "{n}", "type": 1, "linkedId": null, "later": {{"x": 1.50}}}} ]"#,
         n = field(account, "notes")
@@ -58,7 +59,7 @@ fn keyed(account: &Account) -> String {
             r#""login":{{"username":"{user}","password":"{password}","totp":"{totp}","#,
             r#""passwordRevisionDate":"2025-05-05T00:00:00Z","autofillOnPageLoad":true,"#,
             r#""uri":"{uri}","laterLogin":[1,2],"#,
-            r#""uris":[{{"uri":"{uri}","match":0,"uriChecksum":"{notes}"}}]}}}}"#
+            r#""uris":[{{"uri":"{uri}","match":0,"uriChecksum":"{sum}"}}]}}}}"#
         ),
         id = ID,
         folder = FOLDER_ID,
@@ -71,6 +72,7 @@ fn keyed(account: &Account) -> String {
         password = field(account, "password"),
         totp = field(account, "totp_secret"),
         uri = field(account, "uri"),
+        sum = sealed(account, &checksum(&plain(account, "uri"))),
     )
 }
 
@@ -83,20 +85,20 @@ fn keyless(account: &Account) -> Value {
 }
 
 /// `object` with `change` applied.
-fn with(object: &str, change: impl FnOnce(&mut Value)) -> String {
+pub fn with(object: &str, change: impl FnOnce(&mut Value)) -> String {
     let mut value: Value = serde_json::from_str(object).unwrap();
     change(&mut value);
     value.to_string()
 }
 
 /// A world whose cache holds exactly `ciphers`.
-fn world_of(account: Account, ciphers: &[String], posts: Vec<Post>, seed: &Seed) -> World {
+pub fn world_of(account: Account, ciphers: &[String], posts: Vec<Post>, seed: &Seed) -> World {
     let world = World::build(account, posts, true, seed);
     put(&world, ciphers);
     world
 }
 
-fn put(world: &World, ciphers: &[String]) {
+pub fn put(world: &World, ciphers: &[String]) {
     let mut store = world.home.store();
     let mut snapshot = store.load().unwrap().unwrap();
     snapshot.ciphers = ciphers.iter().cloned().map(RawCipher::new).collect();
@@ -248,7 +250,18 @@ fn each_field_is_set_and_read_back() {
             "a stored URI is not touched"
         );
         assert!(is_type_2(&uris[1]["uri"]) && uris[1]["match"].is_null());
-        assert!(uris[1].get("uriChecksum").is_none());
+        let sent = |value: &Value| {
+            opened(
+                &world.account,
+                &world.account.wrapped_item_key,
+                value.as_str().unwrap(),
+            )
+        };
+        assert_eq!(sent(&uris[1]["uri"]), "https://two.example.test");
+        assert_eq!(
+            sent(&uris[1]["uriChecksum"]),
+            checksum("https://two.example.test")
+        );
         assert_eq!(body["key"], cached["key"], "the item key is not re-wrapped");
     }
 }
@@ -971,4 +984,101 @@ fn an_edit_of_a_blob_item_is_read_only_and_sends_nothing() {
         assert_refused(&world, &out, "read_only_format", 19, &before);
         assert_eq!(error_of(&out), example("error-exit-19-read_only_format"));
     }
+}
+
+const SUMMED: &str = "https://summed.example.test";
+const BARE: &str = "https://bare.example.test";
+const WRONG: &str = "https://wrong.example.test";
+
+/// `keyed` with these entries in `login.uris`.
+fn with_uris(account: &Account, uris: &Value) -> String {
+    with(&keyed(account), |cipher| {
+        cipher["login"]["uris"] = uris.clone();
+    })
+}
+
+/// An entry of `uri` with the checksum `of`, when there is one.
+pub fn entry(account: &Account, uri: &str, of: Option<&str>) -> Value {
+    let mut entry = json!({"uri": sealed(account, uri), "match": 3, "later": "kept"});
+    if let Some(of) = of {
+        entry["uriChecksum"] = json!(sealed(account, &checksum(of)));
+    }
+    entry
+}
+
+/// The three kinds of stored entry: a right checksum, none, a wrong one.
+fn three(account: &Account) -> Value {
+    json!([
+        entry(account, SUMMED, Some(SUMMED)),
+        entry(account, BARE, None),
+        entry(account, WRONG, Some("https://other.example.test")),
+    ])
+}
+
+fn world_with(account: Account, uris: &Value) -> World {
+    let cipher = with_uris(&account, uris);
+    world_of(account, &[cipher], vec![Post::Echo], &Seed::default())
+}
+
+#[test]
+fn an_edit_adds_only_the_missing_checksum_and_warns_about_the_wrong_one() {
+    for account in accounts() {
+        let uris = three(&account);
+        let world = world_with(account, &uris);
+        let out = edit(&world, ID, &["--set-name", NAME], "");
+        ok(&out, ID, true);
+        let warnings = stderr_lines(&out);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("left as stored: 1."), "{warnings:?}");
+
+        let (text, body) = one_body(&world, ID);
+        let sent = body["login"]["uris"].as_array().unwrap();
+        // The right one and the wrong one go back as they were.
+        for at in [0, 2] {
+            assert!(text.contains(&uris[at].to_string()), "entry {at}");
+        }
+        let mut bare = sent[1].clone();
+        let added = bare.as_object_mut().unwrap().remove("uriChecksum").unwrap();
+        assert_eq!(bare, uris[1], "nothing else of the entry changes");
+        let key = &world.account.wrapped_item_key;
+        assert_eq!(
+            opened(&world.account, key, added.as_str().unwrap()),
+            checksum(BARE)
+        );
+    }
+}
+
+#[test]
+fn the_same_password_is_still_sent_while_a_checksum_is_missing_and_not_after() {
+    let account = vectors::pbkdf2();
+    let current = plain(&account, "password");
+    let uris = json!([entry(&account, BARE, None)]);
+    let world = world_with(account, &uris);
+    let stdin = format!("{current}\n");
+    ok(&edit(&world, ID, &["--password-stdin"], &stdin), ID, true);
+    let (_, body) = one_body(&world, ID);
+    assert!(is_type_2(&body["login"]["uris"][0]["uriChecksum"]));
+    // The password is the stored one: no history entry and no new date.
+    let cached: Value = serde_json::from_str(&keyed(&world.account)).unwrap();
+    assert_eq!(body["login"]["password"], cached["login"]["password"]);
+    assert_eq!(body["passwordHistory"], cached["passwordHistory"]);
+    ok(&edit(&world, ID, &["--password-stdin"], &stdin), ID, false);
+    assert_eq!(sent(&world, ID).len(), 1, "nothing more was sent");
+}
+
+#[test]
+fn a_uri_that_cannot_be_decrypted_is_left_and_warned_about_and_clear_uris_looks_at_none() {
+    let account = vectors::pbkdf2();
+    // A cipherstring under the user key in an item with its own key.
+    let uris = json!([{"uri": account.folder_cipher, "match": null}]);
+    let world = world_with(account, &uris);
+    let out = edit(&world, ID, &["--set-name", NAME], "");
+    ok(&out, ID, true);
+    assert_eq!(stderr_lines(&out).len(), 1);
+    let (text, _) = one_body(&world, ID);
+    assert!(text.contains(&uris[0].to_string()));
+
+    let out = edit(&world, ID, &["--clear-uris"], "");
+    ok(&out, ID, true);
+    assert_eq!(stderr_lines(&out), [] as [String; 0]);
 }

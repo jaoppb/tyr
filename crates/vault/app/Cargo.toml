@@ -13,4 +13,5 @@ workspace = true
 [dependencies]
 thiserror.workspace = true
 tyr-cipherstring.workspace = true
+tyr-uri-checksum.workspace = true
 tyr-vault-domain.workspace = true

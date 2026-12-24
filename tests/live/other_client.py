@@ -31,7 +31,9 @@ Environment:
 A failure prints what differs, never a value, a key or a token.
 """
 
+import base64
 import datetime
+import hashlib
 import json
 import os
 import secrets
@@ -178,10 +180,24 @@ def roundtrip(client, cipher_id, snapshot):
     after = client.sync().cipher(cipher_id)
     for field in ("key", "name", "notes", "fields", "favorite", "reprompt", "folderId"):
         check(after.get(field) == before.get(field), f"the edit changed `{field}`")
-    for field in ("username", "totp", "uris"):
+    for field in ("username", "totp"):
         check(
             after["login"].get(field) == before["login"].get(field),
             f"the edit changed `login.{field}`",
+        )
+    key = client.key_of(after)
+    stored, kept = before["login"]["uris"], after["login"]["uris"]
+    check(len(kept) == len(stored), "the edit changed the number of URIs")
+    for old, new in zip(stored, kept):
+        # The seeded entries have no checksum: the edit adds it and touches nothing else (21.18).
+        check(
+            (new["uri"], new.get("match")) == (old["uri"], old.get("match")),
+            "the edit changed a stored URI",
+        )
+        digest = hashlib.sha256(opened(new["uri"], key).encode()).digest()
+        check(
+            opened(new["uriChecksum"], key) == base64.b64encode(digest).decode(),
+            "a stored URI has no correct checksum after the edit",
         )
     check(after["favorite"] is True and after["reprompt"] == 1, "favorite or reprompt was lost")
 
@@ -197,7 +213,6 @@ def roundtrip(client, cipher_id, snapshot):
         "the password revision date did not move",
     )
 
-    key = client.key_of(after)
     check(
         opened(after["login"]["password"], key) == os.environ["TYR_ACC_RICH_NEW_PASSWORD"],
         "the new password differs",

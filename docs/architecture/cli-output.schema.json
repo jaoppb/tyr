@@ -17,6 +17,7 @@
     { "$ref": "#/$defs/folder_list" },
     { "$ref": "#/$defs/item_create" },
     { "$ref": "#/$defs/item_edit" },
+    { "$ref": "#/$defs/item_repair" },
     { "$ref": "#/$defs/item_delete" },
     { "$ref": "#/$defs/item_restore" },
     { "$ref": "#/$defs/folder_create" },
@@ -198,6 +199,38 @@
         "changed": { "type": "boolean" }
       },
       "additionalProperties": false
+    },
+    "item_repair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dry_run", "items"],
+      "properties": {
+        "dry_run": { "type": "boolean" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "missing", "unverified", "result"],
+            "properties": {
+              "id": { "type": "string", "format": "uuid" },
+              "missing": { "type": "integer", "minimum": 0 },
+              "unverified": { "type": "integer", "minimum": 0 },
+              "result": {
+                "enum": [
+                  "repaired",
+                  "planned",
+                  "unverified",
+                  "unsupported",
+                  "rejected",
+                  "unknown",
+                  "not_attempted"
+                ]
+              }
+            }
+          }
+        }
+      }
     },
     "item_delete": {
       "description": "tyr item delete. permanent is true for --permanent (a purge), false for a move to the trash.",

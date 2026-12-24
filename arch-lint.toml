@@ -25,6 +25,10 @@ name = "tyr-otp"
 paths = ["crates/kernel/otp/**"]
 
 [[scopes]]
+name = "tyr-uri-checksum"
+paths = ["crates/kernel/uri-checksum/**"]
+
+[[scopes]]
 name = "tyr-uri-match"
 paths = ["crates/kernel/uri-match/**"]
 
@@ -127,6 +131,11 @@ to = []
 name = "allow-dep:tyr-otp"
 
 [[allow-dep]]
+from = "tyr-uri-checksum"
+to = []
+name = "allow-dep:tyr-uri-checksum"
+
+[[allow-dep]]
 from = "tyr-uri-match"
 to = []
 name = "allow-dep:tyr-uri-match"
@@ -163,7 +172,7 @@ name = "allow-dep:tyr-vault-domain"
 
 [[allow-dep]]
 from = "tyr-vault"
-to = ["tyr-vault-domain", "tyr-cipherstring"]
+to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-uri-checksum"]
 name = "allow-dep:tyr-vault"
 
 [[allow-dep]]

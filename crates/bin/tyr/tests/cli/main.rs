@@ -23,6 +23,7 @@ mod item_delete;
 mod item_edit;
 mod item_get;
 mod item_list;
+mod item_repair;
 mod item_totp;
 mod item_uri;
 mod leak;

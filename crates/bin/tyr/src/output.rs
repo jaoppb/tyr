@@ -5,9 +5,10 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_ipc::LockState;
-use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, TotpCode};
+use tyr_vault::{FolderSummary, ItemDetail, ItemSummary, Repair, RepairOutcome, TotpCode};
 use tyr_vault_domain::Plaintext;
 
+use crate::globals::Globals;
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -414,6 +415,95 @@ impl ItemEdited {
         }
         let verb = if self.changed { "edited" } else { "unchanged" };
         writeln!(out, "{} {}", paint(color, GOOD, verb), self.id)
+    }
+}
+
+/// One item of the `item_repair` document.
+#[derive(Debug, Serialize)]
+struct RepairLine<'a> {
+    id: &'a str,
+    missing: usize,
+    unverified: usize,
+    result: &'static str,
+}
+
+/// The `item_repair` document: what a repair did, or with `dry_run` would do.
+#[derive(Debug, Serialize)]
+pub struct ItemRepaired<'a> {
+    dry_run: bool,
+    items: Vec<RepairLine<'a>>,
+}
+
+impl<'a> ItemRepaired<'a> {
+    /// The document of `repair`.
+    #[must_use]
+    pub fn new(dry_run: bool, repair: &'a Repair) -> Self {
+        Self {
+            dry_run,
+            items: repair
+                .items
+                .iter()
+                .map(|item| RepairLine {
+                    id: item.id.as_str(),
+                    missing: item.missing,
+                    unverified: item.unverified,
+                    result: match item.outcome {
+                        RepairOutcome::Repaired => "repaired",
+                        RepairOutcome::Planned => "planned",
+                        RepairOutcome::Unverified => "unverified",
+                        RepairOutcome::Unsupported => "unsupported",
+                        RepairOutcome::Rejected => "rejected",
+                        RepairOutcome::Unknown => "unknown",
+                        RepairOutcome::NotAttempted => "not_attempted",
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    /// Write the document, or one line per item (`nothing to repair` when there is none), on
+    /// `out`.
+    ///
+    /// # Errors
+    ///
+    /// The error of writing to `out`.
+    pub fn write(&self, json: bool, color: bool, out: &mut impl Write) -> std::io::Result<()> {
+        if json {
+            // Structs of strings and numbers always serialize.
+            // arch-lint: allow(no-silent-result-drop)
+            return writeln!(out, "{}", serde_json::to_string(self).unwrap_or_default());
+        }
+        if self.items.is_empty() {
+            return writeln!(out, "nothing to repair");
+        }
+        for item in &self.items {
+            let word = match item.result {
+                "planned" => "would repair",
+                "not_attempted" => "not attempted",
+                other => other,
+            };
+            writeln!(
+                out,
+                "{} {}  missing {}, unverified {}",
+                paint(color, GOOD, word),
+                item.id,
+                item.missing,
+                item.unverified
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The warning of stored URIs whose checksum does not fit, which were left as they are.
+pub fn warn_unverified(count: usize, globals: Globals, stderr: &mut impl Write) {
+    if count > 0 {
+        let message = format!(
+            "URIs with a wrong or unreadable checksum, left as stored: {count}. Official Bitwarden \
+             clients hide them and delete them when they save the item; replace them with \
+             --clear-uris and --add-uri."
+        );
+        warn(&message, globals.json, globals.colors.err, stderr);
     }
 }
 
