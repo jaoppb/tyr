@@ -30,10 +30,10 @@ pub use tyr_ipc::{
     AccountOk, BackgroundState, BackgroundSync, CacheState, CandidatesOk, CheckOk, ClearField,
     EditSet, ErrorBody, ErrorCode, FieldName, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
     FolderRow, ItemContent, ItemCreateBody, ItemDeleteBody, ItemEditBody, ItemGetOk,
-    ItemGetRequest, ItemListRequest, ItemRestoreBody, ItemTotpOk, ItemTotpRequest, LockState,
-    NotificationState, Row, Secrecy, SecretBytes, SecretField, SecretText, Secrets,
-    Selector as ItemSelector, SignInOk, Skipped, StatusOk, SyncFailure, SyncOk, UriEntry, View,
-    WriteBody, WriteOk, WriteRequest,
+    ItemGetRequest, ItemListRequest, ItemRepairBody, ItemRestoreBody, ItemTotpOk, ItemTotpRequest,
+    LockState, NotificationState, RepairOk, RepairResult, RepairRow, Row, Secrecy, SecretBytes,
+    SecretField, SecretText, Secrets, Selector as ItemSelector, SignInOk, Skipped, StatusOk,
+    SyncFailure, SyncOk, UriEntry, View, WriteBody, WriteOk, WriteRequest,
 };
 
 /// Time allowed to connect, and for each response of a quick request
@@ -160,6 +160,9 @@ impl Refusal {
         (refusal != Self::default()).then(|| Box::new(refusal))
     }
 }
+
+/// How long `item-repair` may take to answer: one update per item.
+pub const REPAIR_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// How long a request of the network class goes unanswered before the caller is told.
 pub const SLOW_AFTER: Duration = Duration::from_secs(5);
@@ -747,7 +750,11 @@ impl Agent {
         })?;
         let answer = {
             let notice = self.notice.take();
-            let mut answer = pin!(self.receive(&id, Expect::Write, NETWORK_TIMEOUT));
+            let limit = match request.body {
+                WriteBody::ItemRepair(_) => REPAIR_TIMEOUT,
+                _ => NETWORK_TIMEOUT,
+            };
+            let mut answer = pin!(self.receive(&id, Expect::Write, limit));
             match notice {
                 None => answer.await,
                 Some(notice) => {

@@ -117,6 +117,8 @@ tyr item delete <item>                                 # to the trash
 tyr item list --trash
 tyr item restore <id>
 tyr item delete <id> --permanent                       # for good, no confirmation
+tyr item repair --dry-run                              # items tyr 0.3.0 wrote wrong, then:
+tyr item repair                                        # add the missing URI checksums
 
 tyr folder create <name>
 tyr folder rename <folder> <new-name>

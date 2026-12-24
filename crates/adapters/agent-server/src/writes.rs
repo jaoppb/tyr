@@ -18,18 +18,19 @@ use tokio::task::spawn_blocking;
 use tyr_identity::LocalState;
 use tyr_ipc::{
     CacheState, CheckOk, ClearField, ErrorBody, ErrorCode, ItemCreateBody, ItemEditBody, Payload,
-    SecretBytes, SecretField, Secrets, Selector as WireSelector, Skipped, UriEntry, WriteBody,
-    WriteOk, WriteRequest,
+    RepairOk, RepairResult, RepairRow, SecretBytes, SecretField, Secrets, Selector as WireSelector,
+    Skipped, UriEntry, WriteBody, WriteOk, WriteRequest,
 };
 use tyr_key_bridge::VaultKeys;
 use tyr_keyring_domain::LockState;
 use tyr_vault::Clock as _;
 use tyr_vault::{
     After, Change, CreateError, EditError, FolderError, FolderSelectError, ItemEdit, LoadError,
-    NewItem, NewUri, SelectedWriteError, Selector, SnapshotStore, Target, TargetError,
-    WriteRefusal, create_folder, create_item, delete_folder, delete_needs_key, delete_target,
-    edit_item, edit_target, folder_by_id, load_view, name_is_taken, purge_item, rename_folder,
-    restore_item, restore_target, select_folder, trash_item,
+    Matched, NewItem, NewUri, Repair, RepairOutcome, SelectedWriteError, Selector, SnapshotStore,
+    Target, TargetError, WriteRefusal, create_folder, create_item, delete_folder, delete_needs_key,
+    delete_target, edit_item, edit_target, folder_by_id, load_view, name_is_taken, purge_item,
+    rename_folder, repair_items, restore_item, restore_target, select_all, select_folder,
+    trash_item,
 };
 use tyr_vault_domain::{ItemId, Plaintext, Snapshot, VaultView};
 
@@ -142,7 +143,10 @@ fn cache<B: Backend>(shared: &Arc<Shared<B>>, body: &WriteBody) -> Result<Cache,
         LoadError::Store(error) => store_error(error),
     })?;
     let snapshot = store.load().map_err(store_error)?.ok_or_else(not_synced)?;
-    let needs_user = matches!(body, WriteBody::ItemCreate(_) | WriteBody::ItemEdit(_));
+    let needs_user = matches!(
+        body,
+        WriteBody::ItemCreate(_) | WriteBody::ItemEdit(_) | WriteBody::ItemRepair(_)
+    );
     if needs_user && snapshot.user_id.is_none() {
         return Err(not_synced());
     }
@@ -170,6 +174,7 @@ fn needs_key<B: Backend>(
     Ok(match body {
         WriteBody::ItemCreate(_)
         | WriteBody::ItemEdit(_)
+        | WriteBody::ItemRepair(_)
         | WriteBody::FolderCreate(_)
         | WriteBody::FolderRename(_) => true,
         WriteBody::ItemRestore(_) => false,
@@ -199,10 +204,19 @@ fn require_unlocked<B: Backend>(shared: &Shared<B>, stamp: &str) -> Result<(), E
 struct Resolved {
     target: Option<Target>,
     id: Option<String>,
+    /// `item-repair`: the items, and what selecting them left out.
+    matched: Option<Matched>,
 }
 
 impl Resolved {
     fn skipped(&self) -> Option<Skipped> {
+        if let Some(matched) = &self.matched {
+            return Some(skipped(
+                matched.skipped_items,
+                matched.skipped_folders,
+                matched.unchecked_uris,
+            ));
+        }
         self.target.as_ref().map(|target| {
             skipped(
                 target.skipped_items,
@@ -290,10 +304,11 @@ fn resolve<B: Backend>(
     let of_target = |target: Target| Resolved {
         id: Some(target.id.as_str().to_owned()),
         target: Some(target),
+        matched: None,
     };
     let of_id = |id: &str| Resolved {
         id: Some(id.to_owned()),
-        target: None,
+        ..Resolved::default()
     };
     let refused = |error| target_error(error, Some(stamp));
     let folder_error = |error| folder_select_error(error, stamp);
@@ -346,6 +361,10 @@ fn resolve<B: Backend>(
             .map_err(refused)?;
             of_target(target)
         }
+        WriteBody::ItemRepair(fields) => Resolved {
+            matched: Some(repaired(cache, &fields.selector, keys, stamp)?),
+            ..Resolved::default()
+        },
         WriteBody::ItemRestore(fields) => {
             let id = item_id(&fields.id_of_item)?;
             restore_target(&cache.snapshot, &id, &reader).map_err(refused)?;
@@ -367,6 +386,36 @@ fn resolve<B: Backend>(
             of_id(id.as_str())
         }
     })
+}
+
+/// The items of an `item-repair`: the trash too, since an official client can restore an item
+/// and then save it.
+fn repaired(
+    cache: &Cache,
+    selector: &WireSelector,
+    keys: &mut VaultKeys,
+    stamp: &str,
+) -> Result<Matched, ErrorBody> {
+    for value in [
+        &selector.item,
+        &selector.username,
+        &selector.folder,
+        &selector.uri,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        filled(value)?;
+    }
+    let view = &cache.view;
+    let all = VaultView {
+        synced_at: view.synced_at,
+        folders: view.folders.clone(),
+        items: view.items.iter().chain(&view.trashed).cloned().collect(),
+        trashed: Vec::new(),
+    };
+    select_all(&all, keys, &wire_selector(selector))
+        .map_err(|error| select_error(error, Some(stamp)))
 }
 
 fn refuse_taken(
@@ -491,6 +540,8 @@ struct Done {
     id: Option<String>,
     changed: Option<bool>,
     permanent: Option<bool>,
+    unverified_uris: usize,
+    repair: Option<RepairOk>,
     stale: bool,
 }
 
@@ -500,6 +551,8 @@ impl Done {
             id,
             changed: None,
             permanent: None,
+            unverified_uris: 0,
+            repair: None,
             stale,
         }
     }
@@ -543,6 +596,8 @@ fn apply<B: Backend>(
                 id: done.id,
                 changed: done.changed,
                 permanent: done.permanent,
+                unverified_uris: done.unverified_uris,
+                repair: done.repair,
                 cache: if done.stale {
                     CacheState::Stale
                 } else {
@@ -643,6 +698,7 @@ fn send<B: Backend>(
             })?;
             Done {
                 changed: Some(edited.changed),
+                unverified_uris: edited.unverified_uris,
                 ..Done::of(resolved.id.clone(), edited.cache_stale)
             }
         }
@@ -657,6 +713,26 @@ fn send<B: Backend>(
             Done {
                 permanent: Some(fields.permanent),
                 ..Done::of(resolved.id.clone(), stale)
+            }
+        }
+        WriteBody::ItemRepair(fields) => {
+            let matched = resolved.matched.as_ref().ok_or_else(internal)?;
+            let repair = repair_items(
+                &matched.ids,
+                fields.dry_run,
+                &backend.clock().now().to_rfc3339(),
+                store,
+                keys,
+                &mut tokens,
+                &mut server,
+                &reader,
+                resync,
+            )
+            .map_err(failed_folder)?;
+            let stale = repair.cache_stale;
+            Done {
+                repair: Some(repair_report(repair, fields.dry_run, stamp)),
+                ..Done::of(None, stale)
             }
         }
         WriteBody::ItemRestore(fields) => {
@@ -710,6 +786,37 @@ fn send<B: Backend>(
             Done::of(Some(changed.id.as_str().to_owned()), changed.cache_stale)
         }
     })
+}
+
+/// The report of a repair as the socket carries it.
+fn repair_report(repair: Repair, dry_run: bool, stamp: &str) -> RepairOk {
+    // A count past `u64` cannot exist.
+    // arch-lint: allow(no-silent-result-drop)
+    let count = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
+    RepairOk {
+        dry_run,
+        stopped: repair
+            .stopped
+            .map(|error| folder_write_error(error, stamp).code),
+        items: repair
+            .items
+            .into_iter()
+            .map(|item| RepairRow {
+                id: item.id.as_str().to_owned(),
+                missing: count(item.missing),
+                unverified: count(item.unverified),
+                result: match item.outcome {
+                    RepairOutcome::Repaired => RepairResult::Repaired,
+                    RepairOutcome::Planned => RepairResult::Planned,
+                    RepairOutcome::Unverified => RepairResult::Unverified,
+                    RepairOutcome::Unsupported => RepairResult::Unsupported,
+                    RepairOutcome::Rejected => RepairResult::Rejected,
+                    RepairOutcome::Unknown => RepairResult::Unknown,
+                    RepairOutcome::NotAttempted => RepairResult::NotAttempted,
+                },
+            })
+            .collect(),
+    }
 }
 
 fn totp_unsupported() -> ErrorBody {

@@ -109,6 +109,18 @@ pub fn send(
     answer.map_err(|error| refused(&error, globals, stderr))
 }
 
+/// The warning of stored URIs whose checksum does not fit, which were left as they are.
+pub fn warn_unverified(count: usize, globals: Globals, stderr: &mut impl Write) {
+    if count > 0 {
+        let message = format!(
+            "URIs with a wrong or unreadable checksum, left as stored: {count}. Official Bitwarden \
+             clients hide them and delete them when they save the item; replace them with \
+             --clear-uris and --add-uri."
+        );
+        warn(&message, globals.json, globals.colors.err, stderr);
+    }
+}
+
 /// The warning of an accepted write whose cache update failed.
 pub fn warn_stale(cache: CacheState, globals: Globals, stderr: &mut impl Write) {
     if cache == CacheState::Stale {

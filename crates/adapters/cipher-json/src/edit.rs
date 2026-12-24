@@ -9,7 +9,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
-use tyr_vault::{Change, CipherEditor, CipherUpdate};
+use tyr_cipherstring::CipherString;
+use tyr_vault::{Change, CipherEditor, CipherUpdate, StoredChecksum, StoredUri};
 use tyr_vault_domain::RawCipher;
 
 use crate::{JsonCipherReader, present};
@@ -163,8 +164,10 @@ fn record_password_change(
     Some(())
 }
 
+/// Add the checksums of `update` to the stored entries, then the new ones. An entry that gets
+/// nothing keeps its text.
 fn edit_uris(login: &mut Members, update: &CipherUpdate<'_>) -> Option<()> {
-    if !update.clear_uris && update.add_uris.is_empty() {
+    if !update.clear_uris && update.add_uris.is_empty() && update.checksums.is_empty() {
         return Some(());
     }
     let mut uris = if update.clear_uris {
@@ -172,15 +175,69 @@ fn edit_uris(login: &mut Members, update: &CipherUpdate<'_>) -> Option<()> {
     } else {
         elements(login.get("uris"))?
     };
-    for (uri, rule) in &update.add_uris {
+    if !update.clear_uris {
+        for (at, checksum) in &update.checksums {
+            let entry = uris.get_mut(*at)?;
+            let mut members = Members::read(entry.get())?;
+            members.put("uriChecksum", raw(string(&checksum.to_wire()))?);
+            *entry = raw(members.write())?;
+        }
+    }
+    for (uri, checksum, rule) in &update.add_uris {
         let rule = rule.map_or_else(|| "null".to_owned(), |rule| rule.number().to_string());
         uris.push(raw(format!(
-            r#"{{"uri":{},"match":{rule}}}"#,
-            string(&uri.to_wire())
+            r#"{{"uri":{},"uriChecksum":{},"match":{rule}}}"#,
+            string(&uri.to_wire()),
+            string(&checksum.to_wire())
         ))?);
     }
     login.put("uris", raw(array(&uris))?);
     Some(())
+}
+
+/// The string at `key` when it is one that holds something; `Err` when it is something else.
+fn text_of(entry: &Members, key: &str) -> Result<Option<String>, ()> {
+    let Some(value) = entry.get(key) else {
+        return Ok(None);
+    };
+    match present(serde_json::from_str::<String>(value.get())) {
+        Some(text) if text.is_empty() => Ok(None),
+        Some(text) => Ok(Some(text)),
+        None => Err(()),
+    }
+}
+
+fn parsed(text: &str) -> Option<CipherString> {
+    present(text.parse())
+}
+
+fn stored_uris(cipher: &RawCipher) -> Option<Vec<StoredUri>> {
+    let object = Members::read(cipher.as_str())?;
+    let Some(login) = object.get("login") else {
+        return Some(Vec::new());
+    };
+    let login = Members::read(login.get())?;
+    let mut stored = Vec::new();
+    for (at, entry) in elements(login.get("uris"))?.iter().enumerate() {
+        if entry.get() == "null" {
+            continue;
+        }
+        let entry = Members::read(entry.get())?;
+        let uri = match text_of(&entry, "uri") {
+            Ok(None) => continue,
+            Ok(Some(text)) => parsed(&text),
+            Err(()) => None,
+        };
+        let checksum = match text_of(&entry, "uriChecksum") {
+            Ok(None) => StoredChecksum::Missing,
+            Ok(Some(text)) => {
+                parsed(&text).map_or(StoredChecksum::Unreadable, StoredChecksum::Present)
+            }
+            Err(()) => StoredChecksum::Unreadable,
+        };
+        stored.push(StoredUri { at, uri, checksum });
+    }
+    Some(stored)
 }
 
 fn body(cipher: &RawCipher, update: &CipherUpdate<'_>) -> Option<String> {
@@ -264,6 +321,10 @@ impl CipherEditor for JsonCipherReader {
         // A parsed tree of ciphertext only; an object that cannot be read is not edited.
         present(serde_json::from_str(cipher.as_str()))
             .is_none_or(|value| any_other_encryption(&value))
+    }
+
+    fn stored_uris(&self, cipher: &RawCipher) -> Option<Vec<StoredUri>> {
+        stored_uris(cipher)
     }
 
     fn update_body(&self, cipher: &RawCipher, update: &CipherUpdate<'_>) -> Option<String> {

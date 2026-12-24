@@ -38,6 +38,7 @@ pub use socket::{
 };
 pub use write::{
     CacheState, CheckOk, ClearField, EditSet, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
-    ItemCreateBody, ItemDeleteBody, ItemEditBody, ItemRestoreBody, SecretField, Secrets, UriEntry,
-    WriteBody, WriteOk, WriteRequest, encode_write,
+    ItemCreateBody, ItemDeleteBody, ItemEditBody, ItemRepairBody, ItemRestoreBody, RepairOk,
+    RepairResult, RepairRow, SecretField, Secrets, UriEntry, WriteBody, WriteOk, WriteRequest,
+    encode_write,
 };

@@ -13,6 +13,7 @@ use tyr_vault_domain::{FolderId, ItemId, Plaintext, RawCipher, UserId};
 
 use crate::cache::put_cipher;
 use crate::folder::{FolderError, FolderSelectError, select_folder};
+use crate::uri_checksum::checksum_plaintext;
 use crate::{
     AccessTokenSource, Applied, CipherIds, Decryptor, DefaultMatch, EncryptField,
     EncryptFieldError, EncryptGroup, EncryptKey, Encryptor, FieldKind, Method, SnapshotStore,
@@ -97,7 +98,8 @@ struct Sealed {
     password: Option<CipherString>,
     totp: Option<CipherString>,
     notes: Option<CipherString>,
-    uris: Vec<CipherString>,
+    /// Each URI with its checksum.
+    uris: Vec<(CipherString, CipherString)>,
 }
 
 /// Encrypt every value of `item` in one group under a new item key.
@@ -122,12 +124,19 @@ fn seal(item: &NewItem, encryptor: &mut impl Encryptor) -> Result<Sealed, Create
             });
         }
     }
-    for uri in &item.uris {
-        fields.push(EncryptField {
-            value: &uri.uri,
-            kind: FieldKind::Plain,
-            same_as: None,
-        });
+    let checksums: Vec<Plaintext> = item
+        .uris
+        .iter()
+        .map(|uri| checksum_plaintext(&uri.uri))
+        .collect();
+    for (uri, checksum) in item.uris.iter().zip(&checksums) {
+        for value in [&uri.uri, checksum] {
+            fields.push(EncryptField {
+                value,
+                kind: FieldKind::Plain,
+                same_as: None,
+            });
+        }
     }
     let groups = [EncryptGroup {
         key: EncryptKey::New,
@@ -155,8 +164,8 @@ fn seal(item: &NewItem, encryptor: &mut impl Encryptor) -> Result<Sealed, Create
     let uris = item
         .uris
         .iter()
-        .map(|_| take())
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|_| Ok((take()?, take()?)))
+        .collect::<Result<Vec<_>, CreateError>>()?;
     Ok(Sealed {
         key,
         name,
@@ -185,9 +194,13 @@ fn body(
         .uris
         .iter()
         .zip(rules)
-        .map(|(uri, rule)| {
+        .map(|((uri, checksum), rule)| {
             let rule = rule.map_or_else(|| "null".to_owned(), |rule| rule.number().to_string());
-            format!(r#"{{"uri":"{}","match":{rule}}}"#, uri.to_wire())
+            format!(
+                r#"{{"uri":"{}","uriChecksum":"{}","match":{rule}}}"#,
+                uri.to_wire(),
+                checksum.to_wire()
+            )
         })
         .collect::<Vec<_>>()
         .join(",");

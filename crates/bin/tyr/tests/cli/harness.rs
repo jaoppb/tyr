@@ -1058,3 +1058,118 @@ pub fn blob_item(id: &str, name: &str, folder: Option<&str>) -> LoginItem {
         }),
     }
 }
+
+/// A random source that repeats itself, so that the same value is sealed to the same text.
+struct SameBytes;
+
+impl RandomSource for SameBytes {
+    fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomFailure> {
+        buffer.fill(7);
+        Ok(())
+    }
+}
+
+/// An unlocked keyring of the vector account, to read and make the values of a cache.
+// arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+fn unlocked(account: &crate::auth_login::vectors::Account) -> Keyring {
+    use crate::auth_login::vectors::Kdf;
+    let kdf = match account.kdf {
+        // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+        Kdf::Pbkdf2 { iterations } => tyr_keyring_domain::KdfParams::Pbkdf2 { iterations },
+        Kdf::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+            // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+        } => tyr_keyring_domain::KdfParams::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+        },
+    };
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    let key = tyr_keyring::derive_user_key(
+        account.password.as_bytes(),
+        &account.email,
+        kdf,
+        &account.protected_key,
+    )
+    .unwrap();
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    let mut keyring = Keyring::new(
+        IdleTimeout::new(Duration::from_mins(15)).unwrap(),
+        Arc::new(TokioClock),
+    )
+    .with_random_source(Arc::new(SameBytes));
+    keyring.unlock(key);
+    keyring
+}
+
+/// `use_it` on the unlocked keyring of `account`, made once: the key derivation is slow.
+fn with_keyring<T>(
+    account: &crate::auth_login::vectors::Account,
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    use_it: impl FnOnce(&mut Keyring) -> T,
+) -> T {
+    thread_local! {
+        // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+        static HELD: std::cell::RefCell<std::collections::HashMap<String, Keyring>> =
+            std::cell::RefCell::default();
+    }
+    HELD.with_borrow_mut(|held| {
+        use_it(
+            held.entry(account.email.clone())
+                .or_insert_with(|| unlocked(account)),
+        )
+    })
+}
+
+/// The plaintext of `cipher` under the wrapped item key `item_key` of the vector account.
+pub fn opened(
+    account: &crate::auth_login::vectors::Account,
+    item_key: &str,
+    cipher: &str,
+) -> String {
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    let groups = [tyr_keyring::Group {
+        item_key: Some(item_key),
+        items: vec![cipher],
+    }];
+    let outcome = with_keyring(account, |keyring| {
+        keyring.decrypt(&groups).unwrap().remove(0)
+    });
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    let tyr_keyring::GroupOutcome::Items(mut results) = outcome else {
+        panic!("the item key did not unwrap");
+    };
+    String::from_utf8(results.remove(0).unwrap().expose_bytes().to_vec()).unwrap()
+}
+
+/// `plain` encrypted under the item key of the vector account.
+pub fn sealed(account: &crate::auth_login::vectors::Account, plain: &str) -> String {
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    let groups = [tyr_keyring::EncryptGroup {
+        // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+        key: tyr_keyring::EncryptKey::Item(&account.wrapped_item_key),
+        // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+        entries: vec![tyr_keyring::EncryptEntry {
+            value: plain.as_bytes(),
+            totp: false,
+            same_as: None,
+        }],
+    }];
+    let encrypted = with_keyring(account, |keyring| {
+        keyring.encrypt(&groups).unwrap().unwrap()
+    });
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    let tyr_keyring::EncryptOutcome::Encrypted { results, .. } = &encrypted.outcomes[0] else {
+        panic!("the item key did not unwrap");
+    };
+    results[0].as_ref().unwrap().to_wire()
+}
+
+/// The checksum a URI must be stored with.
+pub fn checksum(uri: &str) -> String {
+    // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
+    tyr_uri_checksum::uri_checksum(uri.as_bytes()).to_string()
+}

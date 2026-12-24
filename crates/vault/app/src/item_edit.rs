@@ -14,10 +14,12 @@ use tyr_vault_domain::{
 
 use crate::cache::put_cipher;
 use crate::folder::{FolderError, FolderSelectError, select_folder};
+use crate::uri_checksum::{Audit, audit, checksum_plaintext};
 use crate::{
-    AccessTokenSource, Applied, CipherAnswers, CipherIds, CipherRead, CipherReader, Decryptor,
-    DefaultMatch, EncryptField, EncryptFieldError, EncryptGroup, EncryptKey, Encryptor, FieldKind,
-    Method, NewUri, SnapshotStore, WriteError, WriteRequest, WriteServer, send_write,
+    AccessTokenSource, Applied, CipherAnswers, CipherIds, CipherRead, CipherReader, DecryptError,
+    Decryptor, DefaultMatch, EncryptField, EncryptFieldError, EncryptGroup, EncryptKey, Encryptor,
+    FieldKind, Method, NewUri, SnapshotStore, StoredUri, WriteError, WriteRequest, WriteServer,
+    send_write,
 };
 
 /// What happens to one field.
@@ -100,8 +102,10 @@ pub struct CipherUpdate<'a> {
     pub folder: Change<FolderId>,
     /// Empty the URI list before `add_uris`.
     pub clear_uris: bool,
-    /// The URIs to add, each with its match rule.
-    pub add_uris: Vec<(CipherString, Option<DefaultMatch>)>,
+    /// The URIs to add, each with its checksum and match rule.
+    pub add_uris: Vec<(CipherString, CipherString, Option<DefaultMatch>)>,
+    /// The checksums of stored entries that have none, by position in `login.uris`.
+    pub checksums: Vec<(usize, CipherString)>,
     /// The time of the change (RFC 3339, UTC), for the password history.
     pub now: &'a str,
 }
@@ -111,6 +115,9 @@ pub trait CipherEditor {
     /// Whether any string value of the object, at any depth and unmodelled ones included, has the
     /// shape of a cipherstring and is not type 2 (also `true` when the object cannot be read).
     fn has_unsupported_encryption(&self, cipher: &RawCipher) -> bool;
+
+    /// The entries of `login.uris` that have a URI. `None` when the object cannot be read.
+    fn stored_uris(&self, cipher: &RawCipher) -> Option<Vec<StoredUri>>;
 
     /// The body of the update (`bitwarden-contracts.md` section 21.4): the keys of the table,
     /// unedited values byte for byte, the old password moved to the history when it changes.
@@ -143,6 +150,8 @@ impl From<crate::EncryptError> for EditError {
 pub struct EditedItem {
     /// Whether anything was sent.
     pub changed: bool,
+    /// Stored URIs left as they are because their checksum is wrong or they cannot be read.
+    pub unverified_uris: usize,
     /// The server accepted the write but the cache could not be brought up to date.
     pub cache_stale: bool,
 }
@@ -154,7 +163,10 @@ struct Sealed {
     password: Change<CipherString>,
     totp: Change<CipherString>,
     notes: Change<CipherString>,
-    uris: Vec<CipherString>,
+    /// Each added URI with its checksum.
+    uris: Vec<(CipherString, CipherString)>,
+    /// The checksums of stored entries, by position.
+    checksums: Vec<(usize, CipherString)>,
     same_password: bool,
 }
 
@@ -170,12 +182,14 @@ fn sealed_as(
     })
 }
 
-/// Encrypt every new value of `edit` in one group, under the item key or the user key, comparing a
-/// new password with the stored one. No request is made when there is no value to encrypt.
+/// Encrypt every new value of `edit` and the checksums `stored` lacks in one group, under the item
+/// key or the user key, comparing a new password with the stored one. No request is made when there
+/// is no value to encrypt.
 fn seal(
     edit: &ItemEdit,
     item: &LoginItem,
     held: &Fields,
+    stored: &Audit,
     encryptor: &mut impl Encryptor,
 ) -> Result<Sealed, EditError> {
     let field = |value, kind, same_as| EncryptField {
@@ -208,10 +222,20 @@ fn seal(
             .value()
             .map(|value| field(value, FieldKind::Plain, None)),
     );
+    let added: Vec<Plaintext> = edit
+        .add_uris
+        .iter()
+        .map(|uri| checksum_plaintext(&uri.uri))
+        .collect();
+    for (uri, checksum) in edit.add_uris.iter().zip(&added) {
+        fields.push(field(&uri.uri, FieldKind::Plain, None));
+        fields.push(field(checksum, FieldKind::Plain, None));
+    }
     fields.extend(
-        edit.add_uris
+        stored
+            .missing
             .iter()
-            .map(|uri| field(&uri.uri, FieldKind::Plain, None)),
+            .map(|(_, checksum)| field(checksum, FieldKind::Plain, None)),
     );
 
     let (mut results, same_password) = if fields.is_empty() {
@@ -243,8 +267,13 @@ fn seal(
         uris: edit
             .add_uris
             .iter()
-            .map(|_| next())
-            .collect::<Result<_, _>>()?,
+            .map(|_| Ok((next()?, next()?)))
+            .collect::<Result<_, EditError>>()?,
+        checksums: stored
+            .missing
+            .iter()
+            .map(|(at, _)| Ok((*at, next()?)))
+            .collect::<Result<_, EditError>>()?,
         same_password,
     })
 }
@@ -295,10 +324,23 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
         Change::Clear => Change::Clear,
         Change::Set(selector) => Change::Set(select_folder(&snapshot.folders, selector, agent)?),
     };
-    let sealed = seal(&edit, &item, held, agent)?;
-    if sealed.same_password && edit.only_password() {
+    // With the list emptied there is no stored entry to look at.
+    let stored = if edit.clear_uris {
+        Audit::default()
+    } else {
+        let entries = adapter.stored_uris(cipher).ok_or(FolderError::Failed)?;
+        audit(item.item_key.as_ref(), &entries, agent).map_err(|error| match error {
+            DecryptError::Locked => FolderError::Locked,
+            DecryptError::Unavailable => FolderError::Unavailable,
+            DecryptError::Failed => FolderError::Failed,
+        })?
+    };
+    let unverified_uris = stored.unverified;
+    let sealed = seal(&edit, &item, held, &stored, agent)?;
+    if sealed.same_password && edit.only_password() && sealed.checksums.is_empty() {
         return Ok(EditedItem {
             changed: false,
+            unverified_uris,
             cache_stale: false,
         });
     }
@@ -319,8 +361,10 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
         add_uris: sealed
             .uris
             .into_iter()
-            .zip(edit.add_uris.iter().map(|uri| uri.rule))
+            .zip(&edit.add_uris)
+            .map(|((uri, checksum), added)| (uri, checksum, added.rule))
             .collect(),
+        checksums: sealed.checksums,
         now,
     };
     let body = adapter
@@ -328,6 +372,25 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
         .ok_or(FolderError::Failed)?;
     // The plaintext is wiped as soon as the body is made (`TM-MEM-12`).
     drop(edit);
+    let cache_stale = send_update(id, body, store, tokens, server, adapter, resync)?;
+    Ok(EditedItem {
+        changed: true,
+        unverified_uris,
+        cache_stale,
+    })
+}
+
+/// Send one update of the item `id` and bring the cache up to date; whether that failed. A
+/// rejected update applied nothing and runs `resync`.
+pub fn send_update<T: AccessTokenSource>(
+    id: &ItemId,
+    body: String,
+    store: &mut impl SnapshotStore,
+    tokens: &mut T,
+    server: &mut impl WriteServer<T::Token>,
+    adapter: &(impl CipherAnswers + CipherIds),
+    resync: impl FnOnce() -> bool,
+) -> Result<bool, FolderError> {
     let request = WriteRequest {
         method: Method::Put,
         path: format!("/api/ciphers/{}", id.as_str()),
@@ -335,15 +398,10 @@ pub fn edit_item<T: AccessTokenSource, S: SnapshotStore, A: Decryptor + Encrypto
     };
     let applied = match send_write(tokens, server, &request) {
         Ok(applied) => applied,
-        Err(WriteError::Rejected) => {
-            return Err(FolderError::Rejected { synced: resync() }.into());
-        }
-        Err(error) => return Err(FolderError::from(error).into()),
+        Err(WriteError::Rejected) => return Err(FolderError::Rejected { synced: resync() }),
+        Err(error) => return Err(error.into()),
     };
-    Ok(EditedItem {
-        changed: true,
-        cache_stale: settle(&applied, store, adapter, resync),
-    })
+    Ok(settle(&applied, store, adapter, resync))
 }
 
 /// Bring the cache up to date; whether that failed.

@@ -55,4 +55,5 @@ tyr-identity-domain.workspace = true
 tyr-store.workspace = true
 tyr-vault.workspace = true
 tyr-vault-domain.workspace = true
+tyr-uri-checksum.workspace = true
 tyr-random.workspace = true

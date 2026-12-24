@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**Warning for v0.3.0 users:** items whose URIs were written by `tyr` 0.3.0 (`item create`, or `item
+edit` that added a URI) show no URIs in official Bitwarden clients, and saving one there **deletes
+its URIs from the server**. Do not save those items in an official client before they are repaired
+with `tyr item repair` (run `tyr vault sync` first).
+
+### Fixed
+
+- `tyr item create` and `tyr item edit` send `uriChecksum` with every URI, so official clients keep
+  them (#220). Every `item edit` also adds the checksum to stored URIs that have none; an edit that
+  only sets the same password on such an item now sends it. A stored URI whose checksum is wrong or
+  unreadable is left as it is, with a warning.
+
 ### Changed
 
 - **Breaking:** the agent now signs in, syncs and keeps the session. `tyr auth login`, `tyr auth
@@ -49,6 +61,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `tyr item repair`: adds the missing URI checksums to every item, the trash included, or to the
+  ones `<item>`, `--username`, `--folder` and `--uri` keep; `--dry-run` only reports (#220).
 - Background sync: while you are logged in the agent syncs at start and then every hour (locked
   or not), with a doubling retry after a failure. `tyr vault status` reports whether it runs
   (`on`, `off`, `stopped`), the last success and the last failure. A rejected session stops it

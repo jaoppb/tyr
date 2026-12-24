@@ -152,6 +152,7 @@ agent exited, or 300 seconds passed), a write command whose request was already 
 | `tyr item edit <item>` | Change fields of a login item | the selectors of `item get`; `--set-name`, `--set-username`, `--set-folder`, `--add-uri`, `--clear-username`, `--clear-password`, `--clear-totp`, `--clear-notes`, `--clear-folder`, `--clear-uris`; the secret flags of `item create`; `--stdin-json` |
 | `tyr item delete <item>` | Move a login item to the trash, or purge it | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`, `--permanent` |
 | `tyr item restore <id>` | Move an item out of the trash | none |
+| `tyr item repair [<item>]` | Add the URI checksums stored items lack | `--username <NAME>`, `--folder <NAME or ID>`, `--uri <URL>`; `--all`, `--uri-checksums`; `--dry-run` |
 | `tyr config list` | Every known key with its effective value and source | none |
 | `tyr config get <key>` | The effective value of one key | none |
 | `tyr config set <key> <value>` | Write one key to the configuration file | none |
@@ -666,14 +667,14 @@ Example-Words-Here-Only
 
 ### 3.18 The write commands, in common
 
-`v0.3.0` (#43, designed in #132); run by the agent from `v0.4.0` (D3 of #44, #196). Seven commands
+`v0.3.0` (#43, designed in #132); run by the agent from `v0.4.0` (D3 of #44, #196). Eight commands
 change the vault on the server: `tyr folder create`, `tyr folder rename`, `tyr folder delete`,
-`tyr item create`, `tyr item edit`, `tyr item delete` and `tyr item restore`. The CLI validates
-its command line, asks the secrets and generates a password when asked; the agent selects, applies
-the refusals, encrypts, sends the request and updates the cache (`ipc-contract.md` sections 6.17
-to 6.22, `local-state.md` section 7). Each command is specified in its own section (3.20 to
-3.26); the input of `item create` and `item edit` is in 3.19. They are written and tested on the
-pinned Vaultwarden only (`threat-model.md` section 9, "Server scope of writes").
+`tyr item create`, `tyr item edit`, `tyr item delete`, `tyr item restore` and `tyr item repair`. The
+CLI validates its command line, asks the secrets and generates a password when asked; the agent
+selects, applies the refusals, encrypts, sends the request and updates the cache (`ipc-contract.md`
+sections 6.17 to 6.22, `local-state.md` section 7). Each command is specified in its own section
+(3.20 to 3.26, and 3.28); the input of `item create` and `item edit` is in 3.19. They are written
+and tested on the pinned Vaultwarden only (`threat-model.md` section 9, "Server scope of writes").
 
 - **Every write uses the network and none works offline** (section 9): there is no queued write.
   None asks for a confirmation (D8): `item delete` without `--permanent` moves to the trash, and
@@ -832,9 +833,22 @@ type or a duplicate key is exit 2.
 - Where it is parsed: `crate-layout.md` section 4.
 
 **URIs.** Flags add entries with `match: null`; a per-URI rule exists only in the JSON document.
-Stored entries are never changed, decrypted or reordered: they go back to the server byte for byte
-(`uri`, `match`, `uriChecksum` and anything else), and added ones come after them, with no
-`uriChecksum`. There is no removal of one URI in `v0.3.0`.
+Every URI `tyr` writes carries its `uriChecksum` (`bitwarden-contracts.md` section 21.18). Stored
+entries are never reordered or removed, and added ones come after them. There is no removal of one
+URI.
+
+**Stored checksums**, on every `item edit` that keeps the list (not with `--clear-uris`): the agent
+decrypts each stored URI and its checksum.
+
+- An entry with **no checksum** (absent, `null` or empty: what `tyr` 0.3.0 wrote) gets one. Its
+  other members go back as stored. So an edit that only sets the stored password again on such an
+  item does send the update, with no history entry, and `changed` is `true`.
+- An entry with a **wrong** checksum, or a URI or checksum that cannot be decrypted, goes back byte
+  for byte. It is never recomputed: official clients use the checksum to notice a URI changed
+  behind their back. The command exits 0 with one warning on stderr: `URIs with a wrong or
+  unreadable checksum, left as stored: N. Official Bitwarden clients hide them and delete them when
+  they save the item; replace them with --clear-uris and --add-uri.`
+- A correct entry goes back byte for byte.
 
 **Password history** (D14, `bitwarden-contracts.md` section 21.11), on `item edit` only:
 
@@ -879,11 +893,12 @@ tyr item create --stdin-json
    "notes": "<2.>" or null, "folderId": "<uuid>" or null, "organizationId": null,
    "favorite": false, "reprompt": 0,
    "login": {"username": "<2.>" or null, "password": "<2.>" or null, "totp": "<2.>" or null,
-             "uris": [{"uri": "<2.>", "match": <rule number> or null}]}}
+             "uris": [{"uri": "<2.>", "uriChecksum": "<2.>", "match": <rule number> or null}]}}
   ```
 
   Every `<2.>` is a type 2 cipherstring under the item key. An absent secret, username or note is
-  `null`; `uris` is `[]` when there is none, and a URI has no `uriChecksum`. The CLI wipes its
+  `null`; `uris` is `[]` when there is none, and each URI has its `uriChecksum` (21.18). The CLI
+  wipes its
   buffers as soon as the request is sent and the agent its own as soon as it has encrypted
   (`TM-MEM-12`). The answer's cipher object (21.7) is added to the cache byte for byte.
 
@@ -933,8 +948,8 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
 - **Clearing an empty field** still sends the request. `--clear-password` on an item with no
   password adds no history entry and leaves the revision date alone.
 - **No-op.** Non-secret values are not compared with the stored ones: the request is sent. When
-  the only edit is a password the agent found equal to the stored one, nothing is sent: exit 0,
-  `changed` false, the output of `item edit` below.
+  the only edit is a password the agent found equal to the stored one and no stored URI lacks a
+  checksum (3.19), nothing is sent: exit 0, `changed` false, the output of `item edit` below.
 - **Refusals** (exit 19, section 8) are checked before any prompt, in the order organization item,
   not a login, unreadable format, trashed, unsupported encryption: the last is any string value of
   the stored object, at any depth and unmodelled ones included, that has the shape of a
@@ -1052,6 +1067,43 @@ $ tyr auth list
 default  logged in  unlocked  user@example.test  https://vault.example.test
 work  logged out  locked  work@example.test  https://vault.example.test
 ```
+
+### 3.28 `tyr item repair [<item>]`
+
+```text
+tyr item repair [<item>] [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>]
+                [--all | --uri-checksums] [--dry-run]
+```
+
+- Fixes what an earlier version of `tyr` wrote wrong. There is one repair, **URI checksums**:
+  `tyr` 0.3.0 wrote URIs with no `uriChecksum`, so official Bitwarden clients hide them and delete
+  them when they save the item (`bitwarden-contracts.md` section 21.18). `--all`, every repair, is
+  the default; `--uri-checksums` names that one. Giving both is exit 2.
+- **Which items.** With no value, every personal login item of the cache, **the trash included**
+  (an official client can restore an item and then save it). `<item>` (an ID, else a URL, else a
+  name, as in [section 6](#6-item-selection-and-ambiguity)), `--username`, `--folder` and `--uri`
+  keep items, and **every** match is repaired: there is no `ambiguous_match`. A value that keeps
+  nothing is `no_match` (8). Organization items and blob ciphers are never touched. Items added on
+  another device are seen after a sync: run `tyr vault sync` first.
+- Always needs a sign-in, a cache and an unlocked vault (3.18), with no confirmation prompt.
+- **What is written.** One update per affected item, the body of 21.4 with only the missing
+  checksums added; `lastKnownRevisionDate` is the cached `revisionDate`. Password history and
+  `passwordRevisionDate` are untouched. A wrong or unreadable checksum is left as stored (3.19).
+- `--dry-run` reports what would be repaired and sends nothing.
+- **Failures.** An update the server refuses (the item changed since the last sync, say) is
+  reported and the run goes on, after a sync; the exit is 20. Any other failure stops the run, the
+  items not reached are `not_attempted`, and the exit is that failure's (21 for an unknown
+  outcome: run `tyr vault sync` before repairing again). Running it again repairs what is left
+  and has nothing to add to what was repaired.
+- **Output.** `item_repair`:
+  `{"dry_run": false, "items": [{"id": "<uuid>", "missing": 2, "unverified": 0, "result":
+  "repaired"}]}`. Only items with something missing or wrong are listed. `result` is `repaired`,
+  `planned` (dry run), `unverified` (nothing missing, a checksum wrong or unreadable),
+  `unsupported` (the item holds an encryption `tyr` does not write back), `rejected`, `unknown` or
+  `not_attempted`. Human: one line each, `repaired <id>  missing 2, unverified 0`, or `nothing to
+  repair`. When a URI is left unverified, the warning of 3.19 is written on stderr.
+- Exit codes: 2, 3, 4, 5, 6, 7, 8, 9 (a `--folder` value), 10, 11, 12, 14, 17, 18, 20, 21, 22,
+  130, 1. JSON: `item_repair`.
 
 ## 4. Starting the agent
 
@@ -1344,6 +1396,7 @@ say. With both off, selection is exactly the rules above.
   | `item edit` | `item_edit`: `id`, `changed` |
   | `item delete` | `item_delete`: `id`, `permanent` |
   | `item restore` | `item_restore`: `id` |
+  | `item repair` | `item_repair`: `dry_run`, `items` of `id`, `missing`, `unverified`, `result` |
   | `folder create` | `folder_create`: `id` (`null` only for an unreadable `2xx`) |
   | `folder rename`, `folder delete` | `folder_rename`, `folder_delete`: `id` |
   | `config list` | `config_list`: array of `key`, `value`, `source` (`default`, `file`, `env`; `profile` from #66) |
@@ -1434,7 +1487,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
 | 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
 | 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync`, and every write command before its request was sent or when the server limits it (the table of the server's answers below) |
-| 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, a folder selector (3.18) |
+| 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, `item repair`, a folder selector (3.18) |
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp`, `item edit`, `item delete`, a folder selector (3.18); `candidates` are item IDs, or folder IDs for a folder |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt`; on a write, an item-secret prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt` or with no prompt possible, or end of input before a wanted stdin line (3.19) |
 | 11 | Agent not answering | `agent_unavailable` | Every command that touches an account, when no agent answers (D13 of #44; section 3). The message prints `tyr-agent` as the command to run. Also an agent that stopped answering during a command, except a write already sent (21) |
@@ -1619,8 +1672,8 @@ Rewritten for `v0.4.0` (#44, #192).
   (`TM-DISK-9`). `tyr password generate` and the `config` noun use neither the agent nor the
   network.
 - The agent uses the network **for a command**: `auth login`, `vault sync` and the write commands
-  (`item create`, `item edit`, `item delete`, `item restore`, `folder create`, `folder rename`,
-  `folder delete`). A write needs it and never works offline; there is no queued write.
+  (`item create`, `item edit`, `item delete`, `item restore`, `item repair`, `folder create`,
+  `folder rename`, `folder delete`). A write needs it and never works offline; there is no queued write.
 - The agent uses the network **on its own**, for every profile that is logged in: the background
   sync and the notification channel (9.3, 9.4). It does so from its start, while the vault is
   locked and across the idle timeout (D5 of #44): **locked means no key, not no traffic.** What
@@ -1796,7 +1849,8 @@ Steps, in order:
     that adds a URI with a match rule. The other client decrypts each result.
 13. Round trip: after `item edit` of the rich item's password, the other client finds the custom
     fields, `favorite`, `reprompt`, the item key and the earlier history entry unchanged byte for
-    byte, the old password's cipherstring moved into the history, and all of them decrypting.
+    byte, the old password's cipherstring moved into the history, and all of them decrypting. The
+    seeded URIs keep their `uri` and `match` and gain the correct `uriChecksum`.
 14. Conflict: the other client renames an item behind `tyr`'s cache; `item edit` of it is exit 20
     (`write_rejected`), the server's item is untouched, and after `vault sync` the same edit
     succeeds.

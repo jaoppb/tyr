@@ -22,6 +22,7 @@ use crate::item_edit::item_edit;
 use crate::item_input::{
     EditFlags, Flags, from_document, from_edit_document, from_edit_flags, from_flags, read_document,
 };
+use crate::item_repair::{RepairTarget, item_repair};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{vault_lock, vault_unlock};
 use crate::output::NewlineFlag;
@@ -198,6 +199,8 @@ enum ItemCommand {
     Delete(ItemDeleteArgs),
     /// Move an item out of the trash.
     Restore(ItemRestoreArgs),
+    /// Fix what an earlier version of tyr wrote wrong: every item, or the ones the values keep.
+    Repair(ItemRepairArgs),
 }
 
 #[derive(Args)]
@@ -378,6 +381,38 @@ struct ItemEditArgs {
 impl std::fmt::Debug for ItemEditArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ItemEditArgs(..)")
+    }
+}
+
+/// The values are PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+#[derive(Args)]
+struct ItemRepairArgs {
+    /// Repair only this item: its ID, a URL that one of its URIs matches, or its exact name.
+    #[arg(value_name = "ITEM")]
+    item: Option<String>,
+    /// Repair only the items with this username.
+    #[arg(long, value_name = "NAME")]
+    username: Option<String>,
+    /// Repair only the items in this folder (ID or name).
+    #[arg(long, value_name = "NAME or ID")]
+    folder: Option<String>,
+    /// Repair only the items with a URI that matches this URL.
+    #[arg(long, value_name = "URL")]
+    uri: Option<String>,
+    /// Make every kind of repair (the default).
+    #[arg(long, conflicts_with = "uri_checksums")]
+    all: bool,
+    /// Add the missing URI checksums, without which official Bitwarden clients hide the URIs.
+    #[arg(long)]
+    uri_checksums: bool,
+    /// Report what would be repaired and send nothing.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl std::fmt::Debug for ItemRepairArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemRepairArgs(..)")
     }
 }
 
@@ -896,6 +931,20 @@ fn run_item(
             stderr,
         ),
         ItemCommand::Restore(args) => item_restore(globals, &args.id, stdout, stderr),
+        // There is one kind of repair, so `--all` and `--uri-checksums` choose the same.
+        ItemCommand::Repair(args) => item_repair(
+            globals,
+            &RepairTarget {
+                item: args.item,
+                username: args.username,
+                folder: args.folder,
+                uri: args.uri,
+                default_match: globals.default_match,
+            },
+            args.dry_run,
+            stdout,
+            stderr,
+        ),
     }
 }
 

@@ -1911,6 +1911,7 @@ dependencies = [
  "tyr-prompt",
  "tyr-random",
  "tyr-store",
+ "tyr-uri-checksum",
  "tyr-vault",
  "tyr-vault-domain",
  "zeroize",
@@ -2089,6 +2090,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-uri-checksum"
+version = "0.3.0"
+dependencies = [
+ "base64ct",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "tyr-uri-match"
 version = "0.3.0"
 dependencies = [
@@ -2103,6 +2113,7 @@ version = "0.3.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
+ "tyr-uri-checksum",
  "tyr-vault-domain",
  "zeroize",
 ]
