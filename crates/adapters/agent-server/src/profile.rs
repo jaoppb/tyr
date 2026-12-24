@@ -1,5 +1,5 @@
 //! The entry of one profile: its key slot, its account stamp and epoch, its copy of the state,
-//! the queue of its syncs and writes, and the sync that is running. Only the default profile
+//! the queue of its syncs and writes. Only the default profile
 //! exists (`ipc-contract.md` section 6.1).
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -91,7 +91,6 @@ pub struct Profile {
     pub memory: Memory,
     /// The syncs and writes, one at a time, first come first served (6.4).
     pub queue: Arc<tokio::sync::Mutex<()>>,
-    running: Mutex<Option<SyncReceiver>>,
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -109,37 +108,12 @@ impl Profile {
             stamp: Mutex::default(),
             memory: Memory::default(),
             queue: Arc::new(tokio::sync::Mutex::new(())),
-            running: Mutex::new(None),
         }
     }
 
     /// The stamp, locked. Never held across a network call.
     pub fn stamp(&self) -> MutexGuard<'_, Stamp> {
         guard(&self.stamp)
-    }
-
-    /// The running sync to join, or a new run registered as the running one: one step, so that
-    /// two callers never both start one. The sender is `Some` for a new run.
-    pub fn join_or_start(&self) -> (Option<SyncSender>, SyncReceiver) {
-        let mut running = guard(&self.running);
-        let in_flight = running
-            .as_ref()
-            .filter(|receiver| receiver.borrow().is_none() && receiver.has_changed().is_ok())
-            .cloned();
-        if let Some(receiver) = in_flight {
-            return (None, receiver);
-        }
-        let (sender, receiver) = watch::channel(None);
-        *running = Some(receiver.clone());
-        drop(running);
-        (Some(sender), receiver)
-    }
-
-    /// Register a run as the running sync, in place of any earlier one.
-    pub fn replace_sync(&self) -> SyncSender {
-        let (sender, receiver) = watch::channel(None);
-        *guard(&self.running) = Some(receiver);
-        sender
     }
 }
 
@@ -183,27 +157,5 @@ mod tests {
         assert_eq!(profile.stamp().epoch, 3);
         profile.stamp().clear();
         assert_eq!(profile.stamp().epoch, 3, "nothing moved");
-    }
-
-    #[test]
-    fn a_run_is_joined_until_it_has_answered_or_is_gone() {
-        let profile = profile();
-        let (sender, _) = profile.join_or_start();
-        let sender = sender.unwrap();
-        assert!(profile.join_or_start().0.is_none(), "joined");
-        sender
-            .send(Some(Err(ErrorBody {
-                code: tyr_ipc::ErrorCode::Internal,
-                message: String::new(),
-                detail: None,
-                stamp: None,
-                candidates: Box::default(),
-                skipped: None,
-                synced: None,
-            })))
-            .unwrap();
-        let (sender, _) = profile.join_or_start();
-        drop(sender.unwrap());
-        assert!(profile.join_or_start().0.is_some(), "a gone run is over");
     }
 }

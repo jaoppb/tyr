@@ -1,13 +1,16 @@
-//! The periodic sync (`cli-surface.md` sections 9.3 and 9.5) with a scripted wall clock, tokio's
-//! paused monotonic clock and a scripted server: nothing here waits for real time to pass. The
-//! settings are those of the defaults, and the jitter is zero.
+//! The periodic sync (`cli-surface.md` sections 9.3 and 9.5) over the socket, with a scripted wall
+//! clock, tokio's paused monotonic clock and a scripted server. The timing rules themselves are
+//! event tests of the scheduler (`src/scheduler/tests.rs`); these tests show that the agent drives
+//! it. They wait for what they expect, never for a length of time, and every wait has a bound.
 
 mod common;
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64ct::{Base64, Encoding};
 use common::{Client, keyring, scratch, vectors};
@@ -37,8 +40,8 @@ use tyr_vault_domain::{Folder, ItemId, RawCipher, Snapshot, SyncTime};
 
 const HOUR: Duration = Duration::from_hours(1);
 const MINUTE: Duration = Duration::from_mins(1);
-/// A minute short of the interval.
-const SHORT: Duration = Duration::from_mins(59);
+/// The bound of every wait, in real time: only a bug reaches it.
+const LIMIT: Duration = Duration::from_secs(60);
 const START: u64 = 1_768_473_000;
 
 const TIMING: SyncTiming = SyncTiming {
@@ -68,8 +71,6 @@ struct World {
     saves: AtomicUsize,
     snapshot: Mutex<Option<SyncTime>>,
     unsafe_state: AtomicBool,
-    closed: Mutex<bool>,
-    opened: Condvar,
 }
 
 impl World {
@@ -87,16 +88,6 @@ impl World {
 
     fn plan(&self, fetches: &[Fetch]) {
         self.plan.lock().unwrap().extend(fetches);
-    }
-
-    /// Hold every fetch until [`Self::release`].
-    fn hold(&self) {
-        *self.closed.lock().unwrap() = true;
-    }
-
-    fn release(&self) {
-        *self.closed.lock().unwrap() = false;
-        self.opened.notify_all();
     }
 
     fn check(&self) -> Result<(), StateError> {
@@ -222,11 +213,6 @@ struct Vault(Arc<World>);
 impl VaultServer<AccessToken> for Vault {
     fn fetch(&mut self, _: &AccessToken) -> Result<Fetched, FetchError> {
         self.0.fetches.fetch_add(1, Ordering::SeqCst);
-        let mut closed = self.0.closed.lock().unwrap();
-        while *closed {
-            closed = self.0.opened.wait(closed).unwrap();
-        }
-        drop(closed);
         let next = self.0.plan.lock().unwrap().pop_front().unwrap_or(Fetch::Ok);
         let key = match next {
             Fetch::Fail(failure) => return Err(FetchError::Failure(failure)),
@@ -396,11 +382,32 @@ impl Backend for Scripted {
     }
 }
 
-/// Let the scheduler, the runs and the connections go on, without moving either clock.
-async fn settle() {
-    for _ in 0..200 {
-        tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_micros(100));
+/// Run a test on a paused clock. A thread of the agent that never ends does not keep a failed
+/// test running.
+fn paused(test: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let outcome = catch_unwind(AssertUnwindSafe(|| runtime.block_on(test)));
+    runtime.shutdown_background();
+    if let Err(panic) = outcome {
+        resume_unwind(panic);
+    }
+}
+
+/// `future`, or a failed test after [`LIMIT`] of real time, which the paused clock cannot give.
+async fn bounded<T>(future: impl Future<Output = T>) -> T {
+    let (late, deadline) = oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(LIMIT);
+        // The wait is over long ago in a test that passes.
+        late.send(()).ok();
+    });
+    tokio::select! {
+        output = future => output,
+        _ = deadline => panic!("nothing within {LIMIT:?}"),
     }
 }
 
@@ -414,15 +421,14 @@ struct Agent {
 impl Agent {
     async fn start(world: Arc<World>, timing: Option<SyncTiming>) -> Self {
         let sock = scratch().join("agent.sock");
-        let server = bind(&sock, keyring(), Scripted(Arc::clone(&world)), timing)
+        let server = bounded(bind(&sock, keyring(), Scripted(Arc::clone(&world)), timing))
             .await
             .unwrap();
         let (stop, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(server.serve(async {
             let _ = rx.await;
         }));
-        let client = Client::greeted(&sock).await;
-        settle().await;
+        let client = bounded(Client::greeted(&sock)).await;
         Self {
             world,
             client,
@@ -435,23 +441,45 @@ impl Agent {
     async fn pass(&self, by: Duration) {
         self.world.wall.fetch_add(by.as_secs(), Ordering::SeqCst);
         advance(by).await;
-        settle().await;
+    }
+
+    async fn ask(&mut self, line: &str) -> Value {
+        bounded(self.client.ask(line)).await
     }
 
     async fn status(&mut self) -> Value {
-        let answer = self.client.ask(r#"{"id":1,"type":"status"}"#).await;
-        answer["ok"].clone()
+        self.ask(r#"{"id":1,"type":"status"}"#).await["ok"].clone()
     }
 
     async fn sync_answer(&mut self) -> Value {
-        self.client.ask(r#"{"id":2,"type":"sync"}"#).await
+        self.ask(r#"{"id":2,"type":"sync"}"#).await
+    }
+
+    /// Ask for the status until it is as `expected`.
+    async fn status_when(&mut self, expected: impl Fn(&Value) -> bool) -> Value {
+        let started = Instant::now();
+        loop {
+            let status = self.status().await;
+            if expected(&status) {
+                return status;
+            }
+            assert!(started.elapsed() < LIMIT, "still {status}");
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The status once a background run succeeded at `offset` seconds.
+    async fn synced_at(&mut self, offset: u64) -> Value {
+        let at = stamp(offset);
+        self.status_when(|status| status["background_sync"]["last_success"] == at.as_str())
+            .await
     }
 
     async fn finish(self) {
-        self.world.release();
         drop(self.client);
         let _ = self.stop.send(());
-        self.task.await.unwrap();
+        bounded(self.task).await.unwrap();
     }
 }
 
@@ -461,120 +489,100 @@ fn stamp(offset: u64) -> String {
         .to_rfc3339()
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_session_syncs_at_start_and_then_each_interval_while_locked() {
-    let mut agent = Agent::start(World::new(true), Some(TIMING)).await;
-    assert_eq!(agent.world.fetches(), 1, "at start");
-    let status = agent.status().await;
-    assert_eq!(status["state"], "locked");
-    assert_eq!(
-        status["background_sync"],
-        json!({"state": "on", "last_success": stamp(0), "last_failure": null})
-    );
-    agent.pass(SHORT).await;
-    assert_eq!(agent.world.fetches(), 1, "not before the interval");
-    agent.pass(MINUTE).await;
-    assert_eq!(agent.world.fetches(), 2);
-    agent.pass(HOUR).await;
-    assert_eq!(agent.world.fetches(), 3);
-    assert_eq!(agent.world.saves.load(Ordering::SeqCst), 3);
-    agent.finish().await;
+#[test]
+fn a_session_syncs_at_start_and_then_each_interval_while_locked() {
+    paused(async {
+        let mut agent = Agent::start(World::new(true), Some(TIMING)).await;
+        let status = agent.synced_at(0).await;
+        assert_eq!(status["state"], "locked");
+        assert_eq!(
+            status["background_sync"],
+            json!({"state": "on", "last_success": stamp(0), "last_failure": null})
+        );
+        agent.pass(HOUR).await;
+        agent.synced_at(3600).await;
+        agent.pass(HOUR).await;
+        agent.synced_at(7200).await;
+        assert_eq!(agent.world.fetches(), 3);
+        assert_eq!(agent.world.saves.load(Ordering::SeqCst), 3);
+        agent.finish().await;
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn with_no_session_nothing_runs_until_a_sign_in_and_a_sign_out_stops_it() {
-    let mut agent = Agent::start(World::new(false), Some(TIMING)).await;
-    agent.pass(HOUR * 3).await;
-    assert_eq!(agent.world.fetches(), 0);
-    assert_eq!(agent.status().await["background_sync"]["state"], "off");
+#[test]
+fn with_no_session_nothing_runs_until_a_sign_in_and_a_sign_out_stops_it() {
+    paused(async {
+        let mut agent = Agent::start(World::new(false), Some(TIMING)).await;
+        agent.pass(HOUR * 3).await;
+        assert_eq!(agent.status().await["background_sync"]["state"], "off");
+        assert_eq!(agent.world.fetches(), 0);
 
-    let account = vectors::pbkdf2();
-    let sign_in = json!({"id": 3, "type": "sign-in", "server": "https://vault.example.test",
-        "email": account.email, "password": Base64::encode_string(account.password.as_bytes())});
-    let answer = agent.client.ask(&sign_in.to_string()).await;
-    assert_eq!(answer["ok"]["sync"]["items"], 0, "{answer}");
-    assert_eq!(agent.world.fetches(), 1, "the first sync of the sign-in");
-    assert_eq!(agent.status().await["background_sync"]["state"], "on");
-    agent.pass(HOUR).await;
-    assert_eq!(agent.world.fetches(), 2, "the timer of the new session");
+        let account = vectors::pbkdf2();
+        let sign_in = json!({"id": 3, "type": "sign-in", "server": "https://vault.example.test",
+            "email": account.email, "password": Base64::encode_string(account.password.as_bytes())});
+        let answer = agent.ask(&sign_in.to_string()).await;
+        assert_eq!(answer["ok"]["sync"]["items"], 0, "{answer}");
+        assert_eq!(agent.world.fetches(), 1, "the first sync of the sign-in");
+        assert_eq!(agent.status().await["background_sync"]["state"], "on");
+        agent.pass(HOUR).await;
+        agent.synced_at(4 * 3600).await;
+        assert_eq!(agent.world.fetches(), 2, "the timer of the new session");
 
-    let out = agent.client.ask(r#"{"id":4,"type":"sign-out"}"#).await;
-    assert!(out["ok"].is_object(), "{out}");
-    agent.pass(HOUR * 3).await;
-    assert_eq!(agent.world.fetches(), 2);
-    let status = agent.status().await;
-    assert_eq!(
-        status["background_sync"],
-        json!({"state": "off", "last_success": null, "last_failure": null})
-    );
-    agent.finish().await;
+        let out = agent.ask(r#"{"id":4,"type":"sign-out"}"#).await;
+        assert!(out["ok"].is_object(), "{out}");
+        agent.pass(HOUR * 3).await;
+        let status = agent.status().await;
+        assert_eq!(
+            status["background_sync"],
+            json!({"state": "off", "last_success": null, "last_failure": null})
+        );
+        assert_eq!(agent.world.fetches(), 2);
+        agent.finish().await;
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_switched_off_timer_never_runs_and_a_command_still_syncs() {
-    let mut agent = Agent::start(World::new(true), None).await;
-    agent.pass(HOUR * 30).await;
-    assert_eq!(agent.world.fetches(), 0, "not even at start");
-    assert!(agent.sync_answer().await["ok"].is_object());
-    assert_eq!(agent.world.fetches(), 1);
-    assert_eq!(agent.status().await["background_sync"]["state"], "off");
-    agent.finish().await;
+#[test]
+fn a_switched_off_timer_never_runs_and_a_command_still_syncs() {
+    paused(async {
+        let mut agent = Agent::start(World::new(true), None).await;
+        agent.pass(HOUR * 30).await;
+        assert!(agent.sync_answer().await["ok"].is_object());
+        assert_eq!(agent.world.fetches(), 1, "the command's only");
+        assert_eq!(agent.status().await["background_sync"]["state"], "off");
+        agent.finish().await;
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn failures_back_off_keep_the_cache_and_are_reported_until_a_success() {
-    let world = World::new(true);
-    *world.snapshot.lock().unwrap() = Some(SyncTime::EPOCH);
-    world.plan(&[Fetch::Fail(ServerFailure::Unreachable); 3]);
-    let mut agent = Agent::start(world, Some(TIMING)).await;
-    let status = agent.status().await;
-    assert_eq!(
-        status["background_sync"]["last_failure"],
-        json!({"at": stamp(0), "kind": "server_unreachable"})
-    );
-    assert_eq!(
-        status["last_sync"], "1970-01-01T00:00:00Z",
-        "the cache stays"
-    );
-    assert_eq!(status["background_sync"]["state"], "on");
-
-    for (wait, fetches) in [(MINUTE, 2), (MINUTE * 2, 3), (MINUTE * 4, 4)] {
-        agent
-            .pass(wait.checked_sub(Duration::from_secs(1)).unwrap())
+#[test]
+fn a_failed_background_sync_keeps_the_cache_and_is_reported() {
+    paused(async {
+        let world = World::new(true);
+        *world.snapshot.lock().unwrap() = Some(SyncTime::EPOCH);
+        world.plan(&[Fetch::Fail(ServerFailure::Unreachable)]);
+        let mut agent = Agent::start(world, Some(TIMING)).await;
+        let status = agent
+            .status_when(|status| !status["background_sync"]["last_failure"].is_null())
             .await;
-        assert_eq!(agent.world.fetches(), fetches - 1, "not before {wait:?}");
-        agent.pass(Duration::from_secs(1)).await;
-        assert_eq!(agent.world.fetches(), fetches, "after {wait:?}");
-    }
-    let status = agent.status().await;
-    assert_eq!(status["background_sync"]["last_success"], stamp(420));
-    assert_eq!(
-        status["background_sync"]["last_failure"]["at"],
-        stamp(180),
-        "it stays reported after a success"
-    );
-    agent.pass(SHORT).await;
-    assert_eq!(agent.world.fetches(), 4, "a success ends the backoff");
-    agent.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn hours_offline_do_not_spin() {
-    let world = World::new(true);
-    world.plan(&[Fetch::Fail(ServerFailure::RateLimited); 100]);
-    let agent = Agent::start(world, Some(TIMING)).await;
-    for _ in 0..360 {
+        assert_eq!(
+            status["background_sync"]["last_failure"],
+            json!({"at": stamp(0), "kind": "server_unreachable"})
+        );
+        assert_eq!(status["background_sync"]["state"], "on");
+        assert_eq!(
+            status["last_sync"], "1970-01-01T00:00:00Z",
+            "the cache stays"
+        );
         agent.pass(MINUTE).await;
-    }
-    // 1, 2, 4, 8, 16, 32 and then one an hour.
-    assert!(agent.world.fetches() <= 12, "{}", agent.world.fetches());
-    agent.finish().await;
+        agent.synced_at(60).await;
+        agent.finish().await;
+    });
 }
 
 async fn assert_stopped(mut agent: Agent) {
+    let status = agent
+        .status_when(|status| status["background_sync"]["state"] == "stopped")
+        .await;
     let fetches = agent.world.fetches();
-    let status = agent.status().await;
-    assert_eq!(status["background_sync"]["state"], "stopped");
     assert_eq!(
         status["background_sync"]["last_failure"]["kind"],
         "session_expired"
@@ -584,118 +592,67 @@ async fn assert_stopped(mut agent: Agent) {
         "cache readable"
     );
     agent.pass(HOUR * 48).await;
-    assert_eq!(agent.world.fetches(), fetches, "nothing runs any more");
     assert_eq!(
         agent.sync_answer().await["error"]["code"],
         "session_expired"
     );
+    assert!(agent.world.fetches() <= fetches + 1, "the command's only");
     agent.finish().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_rejected_refresh_token_stops_until_the_next_sign_in() {
-    let world = World::new(true);
-    *world.snapshot.lock().unwrap() = Some(SyncTime::EPOCH);
-    world.rejected.store(true, Ordering::SeqCst);
-    assert_stopped(Agent::start(world, Some(TIMING)).await).await;
+#[test]
+fn a_rejected_refresh_token_stops_until_the_next_sign_in() {
+    paused(async {
+        let world = World::new(true);
+        *world.snapshot.lock().unwrap() = Some(SyncTime::EPOCH);
+        world.rejected.store(true, Ordering::SeqCst);
+        assert_stopped(Agent::start(world, Some(TIMING)).await).await;
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_changed_account_key_stops_until_the_next_sign_in() {
-    let world = World::new(true);
-    *world.snapshot.lock().unwrap() = Some(SyncTime::EPOCH);
-    world.plan(&[Fetch::KeyChanged, Fetch::KeyChanged]);
-    assert_stopped(Agent::start(world, Some(TIMING)).await).await;
+#[test]
+fn a_changed_account_key_stops_until_the_next_sign_in() {
+    paused(async {
+        let world = World::new(true);
+        *world.snapshot.lock().unwrap() = Some(SyncTime::EPOCH);
+        world.plan(&[Fetch::KeyChanged, Fetch::KeyChanged]);
+        assert_stopped(Agent::start(world, Some(TIMING)).await).await;
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_command_joins_the_background_run_in_flight() {
-    let world = World::new(true);
-    world.hold();
-    let mut agent = Agent::start(world, Some(TIMING)).await;
-    assert_eq!(agent.world.fetches(), 1);
-    agent.client.send(r#"{"id":2,"type":"sync"}"#).await;
-    settle().await;
-    assert_eq!(agent.world.fetches(), 1, "one run at a time");
-    agent.world.release();
-    let answer = agent.client.next().await.unwrap();
-    assert!(answer["ok"].is_object(), "{answer}");
-    assert_eq!(agent.world.fetches(), 1);
-    assert_eq!(agent.world.saves.load(Ordering::SeqCst), 1);
-    agent.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_tick_during_a_manual_sync_is_dropped_and_its_success_moves_the_timer() {
-    let mut agent = Agent::start(World::new(true), Some(TIMING)).await;
-    agent.pass(SHORT).await;
-    agent.world.hold();
-    agent.client.send(r#"{"id":2,"type":"sync"}"#).await;
-    settle().await;
-    assert_eq!(agent.world.fetches(), 2);
-    agent.pass(MINUTE * 2).await;
-    assert_eq!(agent.world.fetches(), 2, "the tick is dropped");
-    agent.world.release();
-    assert!(agent.client.next().await.unwrap()["ok"].is_object());
-    settle().await;
-    agent.pass(SHORT).await;
-    assert_eq!(
-        agent.world.fetches(),
-        2,
-        "an interval after the manual sync"
-    );
-    agent.pass(MINUTE).await;
-    assert_eq!(agent.world.fetches(), 3);
-    agent.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_manual_sync_that_stood_for_a_tick_starts_the_backoff() {
-    let mut agent = Agent::start(World::new(true), Some(TIMING)).await;
-    agent.pass(SHORT).await;
-    agent.world.hold();
-    agent.world.plan(&[Fetch::Fail(ServerFailure::Unreachable)]);
-    agent.client.send(r#"{"id":2,"type":"sync"}"#).await;
-    settle().await;
-    agent.pass(MINUTE * 2).await;
-    agent.world.release();
-    assert!(agent.client.next().await.unwrap()["error"].is_object());
-    settle().await;
-    agent.pass(MINUTE).await;
-    assert_eq!(agent.world.fetches(), 3);
-    let status = agent.status().await;
-    assert_eq!(status["background_sync"]["last_failure"], Value::Null);
-    agent.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_sync_that_became_due_across_a_suspend_runs_within_a_minute() {
-    let agent = Agent::start(World::new(true), Some(TIMING)).await;
-    // Two hours asleep: the wall clock moves, the monotonic one does not.
-    agent.world.wall.fetch_add(7200, Ordering::SeqCst);
-    advance(MINUTE).await;
-    settle().await;
-    assert_eq!(agent.world.fetches(), 2);
-    agent.finish().await;
+#[test]
+fn a_sync_that_became_due_across_a_suspend_runs_within_a_minute() {
+    paused(async {
+        let mut agent = Agent::start(World::new(true), Some(TIMING)).await;
+        agent.synced_at(0).await;
+        // Two hours asleep: the wall clock moves, the monotonic one does not.
+        agent.world.wall.fetch_add(7200, Ordering::SeqCst);
+        advance(MINUTE).await;
+        agent.synced_at(7200).await;
+        assert_eq!(agent.world.fetches(), 2);
+        agent.finish().await;
+    });
 }
 
 /// `local-state.md` section 8.2: a profile in the error mode syncs nothing and nothing retries
 /// while nobody asks; the request that finds it repaired loads it and starts its background work.
-#[tokio::test(start_paused = true)]
-async fn an_unsafe_state_syncs_nothing_until_a_request_finds_it_repaired() {
-    let world = World::new(true);
-    world.unsafe_state.store(true, Ordering::SeqCst);
-    let mut agent = Agent::start(world, Some(TIMING)).await;
-    agent.pass(HOUR).await;
-    assert_eq!(agent.world.fetches(), 0, "no request");
-    let refused = agent.client.ask(r#"{"id":1,"type":"status"}"#).await;
-    assert_eq!(refused["error"]["code"], "state_unsafe");
+#[test]
+fn an_unsafe_state_syncs_nothing_until_a_request_finds_it_repaired() {
+    paused(async {
+        let world = World::new(true);
+        world.unsafe_state.store(true, Ordering::SeqCst);
+        let mut agent = Agent::start(world, Some(TIMING)).await;
+        agent.pass(HOUR).await;
+        let refused = agent.ask(r#"{"id":1,"type":"status"}"#).await;
+        assert_eq!(refused["error"]["code"], "state_unsafe");
+        assert_eq!(agent.world.fetches(), 0, "no request");
 
-    agent.world.unsafe_state.store(false, Ordering::SeqCst);
-    agent.pass(HOUR).await;
-    assert_eq!(agent.world.fetches(), 0, "nobody asked");
-    assert_eq!(agent.status().await["logged_in"], true);
-    settle().await;
-    assert_eq!(agent.world.fetches(), 1, "the background work started");
-    agent.finish().await;
+        agent.world.unsafe_state.store(false, Ordering::SeqCst);
+        agent.pass(HOUR).await;
+        assert_eq!(agent.world.fetches(), 0, "nobody asked");
+        assert_eq!(agent.status().await["logged_in"], true);
+        agent.synced_at(2 * 3600).await;
+        assert_eq!(agent.world.fetches(), 1, "the background work started");
+        agent.finish().await;
+    });
 }

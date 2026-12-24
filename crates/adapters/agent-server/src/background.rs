@@ -1,87 +1,62 @@
-//! The periodic sync of the profile: what it keeps between runs and the task that starts them
-//! (`cli-surface.md` sections 9.3 and 9.5, `ipc-contract.md` section 8.3). The timing is
-//! `tyr-vault`'s; every run, whoever asked for it, goes through `usecases::start_run`, which
-//! reports its end here. So one place decides when the next sync runs, and never two run at once.
+//! The driver of the scheduler of one profile: it gives the events of the agent to
+//! [`Scheduler`], with the time and the jitter draw, and carries out what comes out
+//! (`cli-surface.md` sections 9.3 and 9.5, `ipc-contract.md` section 8.3). Every run, whoever
+//! asked for it, goes through `usecases::start_run` or the sign-in, and reports its end here. So
+//! one place decides when the next sync runs, and never two run at once.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
-use tyr_ipc::{BackgroundState, BackgroundSync, ErrorBody, ErrorCode, SyncFailure};
-use tyr_vault::{Clock as _, SyncSchedule, SyncTiming, WALL_CHECK, is_due, jittered};
+use tyr_ipc::{BackgroundSync, ErrorCode};
+use tyr_vault::{Clock as _, SyncTiming};
 
 use crate::backend::Backend;
 use crate::memory::Files;
-use crate::profile::SyncAnswer;
+use crate::profile::{SyncAnswer, SyncReceiver, SyncSender};
+use crate::scheduler::{Effect, Event, Moment, RunId, Scheduler, Trigger};
 use crate::state::Shared;
 use crate::usecases::start_run;
 
-/// What started a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Trigger {
-    /// The timer (and, from #198, a notification): nobody waits for it, and `status` reports it.
-    Timer,
-    /// A `sync` request, and the sync inside a write, which moves the schedule in the same way.
-    Command,
-    /// The first sync of a sign-in: the schedule starts from its outcome.
-    Login,
-}
-
-/// The time, on the monotonic clock and on the wall clock (in seconds).
-#[derive(Debug, Clone, Copy)]
-pub struct Moment {
-    monotonic: Instant,
-    wall: u64,
-}
-
-impl Moment {
-    /// Now, with the wall time of the backend.
-    pub fn now<B: Backend>(backend: &B) -> Self {
-        Self {
-            monotonic: tokio::time::Instant::now().into_std(),
-            wall: backend.clock().now().unix_secs(),
-        }
+/// Now, with the wall time of the backend.
+pub fn now<B: Backend>(backend: &B) -> Moment {
+    Moment {
+        monotonic: tokio::time::Instant::now().into_std(),
+        wall: backend.clock().now().unix_secs(),
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Due {
-    wait: Duration,
-    set: Moment,
-}
-
-impl Due {
-    fn elapsed(self, now: Moment) -> (Duration, Duration) {
-        (
-            now.monotonic.saturating_duration_since(self.set.monotonic),
-            Duration::from_secs(now.wall.saturating_sub(self.set.wall)),
-        )
-    }
-
-    fn is_due(self, now: Moment) -> bool {
-        let (monotonic, wall) = self.elapsed(now);
-        is_due(self.wait, monotonic, wall)
-    }
-}
-
-struct State {
-    schedule: SyncSchedule,
-    /// When the next run is due; `None` while one runs, after a stop and with no session.
-    due: Option<Due>,
-    /// The session was rejected: nothing runs until the next sign-in.
-    stopped: bool,
-    /// A tick was dropped for a run in flight, which therefore stands for it.
-    covering: bool,
-    last_success: Option<String>,
-    last_failure: Option<SyncFailure>,
+struct Driver {
+    scheduler: Scheduler,
+    /// Where the answer of the run in flight arrives, for those who join it.
+    receiver: Option<SyncReceiver>,
 }
 
 /// The background state of one profile.
 pub struct Background {
-    /// `None` when `agent.sync.enabled` is `false`: nothing is ever due.
-    state: Option<Mutex<State>>,
+    driver: Mutex<Driver>,
     changed: Notify,
+}
+
+/// The end of a run that has to be reported.
+pub struct Ended<'a> {
+    pub run: Option<RunId>,
+    pub trigger: Trigger,
+    /// `None` when the account it ran for is gone.
+    pub answer: Option<&'a SyncAnswer>,
+}
+
+/// What a request for a sync got.
+pub enum Requested {
+    /// A new run, which the caller has to run and answer.
+    Started {
+        run: RunId,
+        sender: SyncSender,
+        receiver: SyncReceiver,
+    },
+    /// The run in flight.
+    Joined(SyncReceiver),
 }
 
 /// The kind of a failed run, as the log names it.
@@ -97,216 +72,132 @@ const fn kind_name(code: ErrorCode) -> &'static str {
     }
 }
 
-/// The codes `status` may report (`cli-output.schema.json`, `sync_failure_kind`).
-const fn failure_kind(code: ErrorCode) -> ErrorCode {
-    match code {
-        ErrorCode::ServerUnreachable
-        | ErrorCode::RateLimited
-        | ErrorCode::SyncFailed
-        | ErrorCode::SessionExpired
-        | ErrorCode::StateUnsafe
-        | ErrorCode::StateUnreadable => code,
-        _ => ErrorCode::Internal,
-    }
-}
-
 impl Background {
     pub fn new(timing: Option<SyncTiming>) -> Self {
         Self {
-            state: timing.map(|timing| {
-                Mutex::new(State {
-                    schedule: SyncSchedule::new(timing),
-                    due: None,
-                    stopped: false,
-                    covering: false,
-                    last_success: None,
-                    last_failure: None,
-                })
+            driver: Mutex::new(Driver {
+                scheduler: Scheduler::new(timing),
+                receiver: None,
             }),
             changed: Notify::new(),
         }
     }
 
-    fn state(&self) -> Option<MutexGuard<'_, State>> {
-        self.state.as_ref().map(|state| match state.lock() {
+    fn driver(&self) -> MutexGuard<'_, Driver> {
+        match self.driver.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
-        })
+        }
+    }
+
+    /// Give the scheduler one event, then wake the task that waits for the next run.
+    fn send(&self, event: Event, now: Moment) -> Option<Effect> {
+        let effect = self.driver().scheduler.handle(event, now);
+        self.changed.notify_one();
+        effect
     }
 
     /// Run a sync as soon as possible: the start of the agent, and a sign-out that failed.
     pub fn start(&self, now: Moment) {
-        let Some(mut state) = self.state() else {
-            return;
-        };
-        state.due = Some(Due {
-            wait: Duration::ZERO,
-            set: now,
-        });
-        drop(state);
-        self.changed.notify_one();
+        self.send(Event::SessionLoaded, now);
     }
 
-    /// Forget the session: nothing is due and nothing is remembered (sign-out).
-    pub fn signed_out(&self) {
-        let Some(mut state) = self.state() else {
-            return;
-        };
-        state.due = None;
-        state.stopped = false;
-        state.covering = false;
-        state.schedule.succeeded();
-        state.last_success = None;
-        state.last_failure = None;
-        drop(state);
-        self.changed.notify_one();
+    /// Forget the session (sign-out).
+    pub fn signed_out(&self, now: Moment) {
+        self.send(Event::SignedOut, now);
     }
 
-    /// A sign-in ended with its first sync: forget what was, then schedule from its outcome.
-    pub fn signed_in(&self, first: &SyncAnswer, now: Moment, draw: u32) {
-        self.signed_out();
-        let Some(mut state) = self.state() else {
-            return;
-        };
-        let wait = match first {
-            Ok(_) => state.schedule.succeeded(),
-            Err(error) if error.code == ErrorCode::SessionExpired => {
-                state.stopped = true;
-                return;
-            }
-            Err(_) => state.schedule.failed(),
-        };
-        arm(&mut state, wait, now, draw);
-        drop(state);
-        self.changed.notify_one();
-    }
-
-    /// A run ended. A command's success moves the timer as any other does; its failure changes
-    /// nothing, unless it stood for a tick, and a rejected session stops everything.
-    pub fn finished(&self, trigger: Trigger, answer: &SyncAnswer, now: Moment, draw: u32) {
-        let Some(mut state) = self.state() else {
-            return;
-        };
-        let timer = trigger == Trigger::Timer;
-        let covering = std::mem::take(&mut state.covering) || timer;
-        let wait = match answer {
-            Ok(_) => {
-                if timer {
-                    state.last_success = Some(rfc3339(now));
-                }
-                Some(state.schedule.succeeded())
-            }
-            Err(ErrorBody {
-                code: ErrorCode::NotLoggedIn,
-                ..
-            }) => {
-                state.due = None;
-                None
-            }
-            // The lock was not had in time: the run did not happen.
-            Err(ErrorBody {
-                code: ErrorCode::StateBusy,
-                ..
-            }) => (covering || state.due.is_none()).then(|| state.schedule.current()),
-            Err(error) => {
-                if timer {
-                    tracing::warn!(kind = kind_name(error.code), "background sync failed");
-                    state.last_failure = Some(SyncFailure {
-                        at: rfc3339(now),
-                        kind: failure_kind(error.code),
-                    });
-                }
-                if error.code == ErrorCode::SessionExpired {
-                    state.stopped = true;
-                    state.due = None;
-                    None
-                } else {
-                    (covering || state.due.is_none()).then(|| state.schedule.failed())
-                }
-            }
-        };
-        if let Some(wait) = wait
-            && !state.stopped
+    /// Ask for a run with `event`, and keep the channel of a new one in the same step, so that two
+    /// callers never both start one.
+    fn request(&self, event: Event, now: Moment) -> Requested {
+        let mut driver = self.driver();
+        let effect = driver.scheduler.handle(event, now);
+        if let Some(Effect::Join { .. }) = effect
+            && let Some(receiver) = &driver.receiver
         {
-            arm(&mut state, wait, now, draw);
+            return Requested::Joined(receiver.clone());
         }
-        drop(state);
+        let Some(Effect::Start { run, .. }) = effect else {
+            // The scheduler answers a request with a start or a join, and it joins only a run that
+            // was started here, with its receiver.
+            unreachable!("a request starts a run or joins one")
+        };
+        let (sender, receiver) = watch::channel(None);
+        driver.receiver = Some(receiver.clone());
+        drop(driver);
+        self.changed.notify_one();
+        Requested::Started {
+            run,
+            sender,
+            receiver,
+        }
+    }
+
+    /// A `sync` request, or a tick that found a session.
+    pub fn sync_requested(&self, now: Moment) -> Requested {
+        self.request(Event::SyncRequested, now)
+    }
+
+    /// The first sync of a sign-in: it takes the place of any run in flight.
+    pub fn login_started(&self, now: Moment) -> Requested {
+        self.request(Event::LoginStarted, now)
+    }
+
+    /// A tick that found a session: the run it started, or `None` when a run in flight stands for
+    /// it.
+    fn tick_with_session(&self, now: Moment, draw: u32) -> Option<(RunId, SyncSender)> {
+        let mut driver = self.driver();
+        let effect = driver.scheduler.handle(Event::SessionFound { draw }, now);
+        let started = if let Some(Effect::Start { run, .. }) = effect {
+            let (sender, receiver) = watch::channel(None);
+            driver.receiver = Some(receiver);
+            Some((run, sender))
+        } else {
+            None
+        };
+        drop(driver);
+        self.changed.notify_one();
+        started
+    }
+
+    /// A sync ended. `answer` runs in the same step, so that no request joins a run that was
+    /// reported and has not answered yet.
+    pub fn ended(&self, ended: &Ended<'_>, now: Moment, draw: u32, answer: impl FnOnce()) {
+        let outcome = ended.answer.map(|answer| match answer {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.code),
+        });
+        let mut driver = self.driver();
+        let effect = driver.scheduler.handle(
+            Event::Finished {
+                run: ended.run,
+                trigger: ended.trigger,
+                outcome,
+                draw,
+            },
+            now,
+        );
+        if let Some(Effect::ReportFailure(code)) = effect {
+            tracing::warn!(kind = kind_name(code), "background sync failed");
+        }
+        answer();
+        drop(driver);
         self.changed.notify_one();
     }
 
-    /// A tick found a run in flight: that run is the sync. The wait stays armed, so that the
-    /// timer goes on whatever happens to the run.
-    pub fn dropped(&self, now: Moment, draw: u32) {
-        let Some(mut state) = self.state() else {
-            return;
-        };
-        state.covering = true;
-        let wait = state.schedule.current();
-        arm(&mut state, wait, now, draw);
+    /// A run is gone without an answer: it is not joined any more.
+    pub fn abandoned(&self, run: RunId, now: Moment) {
+        self.send(Event::Abandoned { run }, now);
     }
 
-    /// Whether a run is due; taking it leaves nothing due until something arms it again.
-    pub fn take_due(&self, now: Moment) -> bool {
-        let Some(mut state) = self.state() else {
-            return false;
-        };
-        let due = !state.stopped && state.due.is_some_and(|due| due.is_due(now));
-        if due {
-            state.due = None;
-        }
-        due
-    }
-
-    /// How long the task sleeps, `None` when nothing is due: never past the next look at the
-    /// wall clock.
-    fn sleep(&self, now: Moment) -> Option<Duration> {
-        let due = self.state()?.due?;
-        if due.is_due(now) {
-            return Some(Duration::ZERO);
-        }
-        let (monotonic, _) = due.elapsed(now);
-        Some(due.wait.saturating_sub(monotonic).min(WALL_CHECK))
+    fn wait(&self, now: Moment) -> Option<Duration> {
+        self.driver().scheduler.wait(now)
     }
 
     /// What `status` reports.
     pub fn report(&self, logged_in: bool) -> BackgroundSync {
-        let off = BackgroundSync {
-            state: BackgroundState::Off,
-            last_success: None,
-            last_failure: None,
-        };
-        let Some(state) = self.state().filter(|_| logged_in) else {
-            return off;
-        };
-        BackgroundSync {
-            state: if state.stopped {
-                BackgroundState::Stopped
-            } else {
-                BackgroundState::On
-            },
-            last_success: state.last_success.clone(),
-            last_failure: state.last_failure.clone(),
-        }
+        self.driver().scheduler.report(logged_in)
     }
-}
-
-/// Nothing is ever armed after a stop: a due wait that may not be taken would have the task spin.
-fn arm(state: &mut State, wait: Duration, now: Moment, draw: u32) {
-    if state.stopped {
-        return;
-    }
-    state.due = Some(Due {
-        wait: jittered(wait, draw),
-        set: now,
-    });
-}
-
-fn rfc3339(now: Moment) -> String {
-    // The wall time came from a `SyncTime`, so it converts back.
-    let time = tyr_vault_domain::SyncTime::from_unix_secs(now.wall);
-    // arch-lint: allow(no-silent-result-drop)
-    time.unwrap_or(tyr_vault_domain::SyncTime::EPOCH)
-        .to_rfc3339()
 }
 
 /// The random draw of a jitter; no jitter when the source fails.
@@ -322,7 +213,7 @@ pub fn spawn_scheduler<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let background = &shared.background;
         loop {
-            match background.sleep(Moment::now(&shared.backend)) {
+            match background.wait(now(&shared.backend)) {
                 None => background.changed.notified().await,
                 Some(wait) => {
                     tokio::select! {
@@ -331,7 +222,12 @@ pub fn spawn_scheduler<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
                     }
                 }
             }
-            if background.take_due(Moment::now(&shared.backend)) {
+            // Not `send`: a wake changes nothing to wake for.
+            let effect = background
+                .driver()
+                .scheduler
+                .handle(Event::Woke, now(&shared.backend));
+            if effect == Some(Effect::CheckSession) {
                 tick(&shared).await;
             }
         }
@@ -347,42 +243,14 @@ async fn tick<B: Backend>(shared: &Arc<Shared<B>>) {
     if matches!(session, Ok(Ok(false))) {
         return;
     }
-    if !start_run(shared, Trigger::Timer).started {
-        let draw = draw(&shared.backend);
-        shared
-            .background
-            .dropped(Moment::now(&shared.backend), draw);
+    let draw = draw(&shared.backend);
+    let started = shared
+        .background
+        .tick_with_session(now(&shared.backend), draw);
+    if let Some((run, sender)) = started {
+        start_run(shared, Trigger::Timer, None, run, sender);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The run that rejected the session can end between a tick being taken and being dropped.
-    #[test]
-    fn a_tick_dropped_after_a_stop_arms_nothing() {
-        let hour = Duration::from_hours(1);
-        let background = Background::new(Some(SyncTiming {
-            interval: hour,
-            retry_min: hour,
-            retry_max: hour,
-        }));
-        let now = Moment {
-            monotonic: Instant::now(),
-            wall: 0,
-        };
-        let expired = Err(ErrorBody {
-            code: ErrorCode::SessionExpired,
-            message: String::new(),
-            detail: None,
-            stamp: None,
-            candidates: Box::default(),
-            skipped: None,
-            synced: None,
-        });
-        background.finished(Trigger::Command, &expired, now, 0);
-        background.dropped(now, 0);
-        assert_eq!(background.sleep(now), None);
-    }
-}
+mod tests;

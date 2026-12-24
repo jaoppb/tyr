@@ -25,11 +25,12 @@ use tyr_vault::{StoreError, SyncError, SyncReport};
 use tyr_vault_domain::SyncTime;
 
 use crate::backend::Backend;
-use crate::background::{Moment, Trigger, draw};
+use crate::background::{Ended, Requested, draw, now};
 use crate::connection::Peer;
 use crate::current::Current;
 use crate::memory::{Commit, Forget, View};
 use crate::profile::{SyncAnswer, SyncReceiver, SyncSender};
+use crate::scheduler::{RunId, Trigger};
 use crate::state::Shared;
 
 /// What a use-case request answers.
@@ -297,41 +298,54 @@ async fn joined(mut receiver: SyncReceiver) -> Reply {
 /// so that it ends when the CLI is gone (P4 of #192). A caller that closes its connection stops
 /// waiting, and a run nobody waits for any more does not start.
 pub async fn sync<B: Backend>(shared: Arc<Shared<B>>, peer: &Peer) -> Reply {
-    let run = start_run(&shared, Trigger::Command);
+    let receiver = match shared.background.sync_requested(now(&shared.backend)) {
+        Requested::Joined(receiver) => receiver,
+        Requested::Started {
+            run,
+            sender,
+            receiver,
+        } => {
+            start_run(&shared, Trigger::Command, None, run, sender);
+            receiver
+        }
+    };
     tokio::select! {
-        reply = joined(run.receiver) => reply,
+        reply = joined(receiver) => reply,
         () = peer.closed() => Err(internal()),
     }
 }
 
-/// The run of the profile: a new one, or the one in flight.
-pub struct Run {
-    /// Whether this call started it.
-    pub started: bool,
-    /// Where its answer arrives.
-    pub receiver: SyncReceiver,
+/// A run as its task holds it: one that is dropped before it ended is not joined any more.
+struct Registered<B: Backend> {
+    shared: Arc<Shared<B>>,
+    run: RunId,
+    ended: bool,
 }
 
-/// Join the run of the profile, or start one, which waits for its turn and answers those that
-/// wait for it. A run that was joined keeps the trigger it was started with.
-pub fn start_run<B: Backend>(shared: &Arc<Shared<B>>, trigger: Trigger) -> Run {
-    let (sender, receiver) = shared.profile.join_or_start();
-    let Some(sender) = sender else {
-        return Run {
-            started: false,
-            receiver,
-        };
-    };
-    drop(tokio::spawn(queued_run(
-        Arc::clone(shared),
-        trigger,
-        None,
-        sender,
-    )));
-    Run {
-        started: true,
-        receiver,
+impl<B: Backend> Drop for Registered<B> {
+    fn drop(&mut self) {
+        if !self.ended {
+            let at = now(&self.shared.backend);
+            self.shared.background.abandoned(self.run, at);
+        }
     }
+}
+
+/// Run `run` as a task of its own, which waits for its turn and answers those that wait for it.
+/// A run that was joined keeps the trigger it was started with.
+pub fn start_run<B: Backend>(
+    shared: &Arc<Shared<B>>,
+    trigger: Trigger,
+    held: Option<AccessToken>,
+    run: RunId,
+    sender: SyncSender,
+) {
+    let registered = Registered {
+        shared: Arc::clone(shared),
+        run,
+        ended: false,
+    };
+    drop(tokio::spawn(queued_run(registered, trigger, held, sender)));
 }
 
 /// One run: its turn in the queue, within the bound, then the sync on a blocking thread.
@@ -340,11 +354,12 @@ pub fn start_run<B: Backend>(shared: &Arc<Shared<B>>, trigger: Trigger) -> Run {
     reason = "the turn is held until the run has ended"
 )]
 async fn queued_run<B: Backend>(
-    shared: Arc<Shared<B>>,
+    mut registered: Registered<B>,
     trigger: Trigger,
     held: Option<AccessToken>,
     sender: SyncSender,
 ) {
+    let shared = Arc::clone(&registered.shared);
     // A profile in the error mode is loaded again first: loading it moves the epoch, and the run
     // starts under the epoch that results.
     let worker = Arc::clone(&shared);
@@ -384,26 +399,42 @@ async fn queued_run<B: Backend>(
             }
         }
     };
-    report(&shared, epoch, trigger, &answer);
-    // Nobody may be left to hear it.
-    // arch-lint: allow(no-silent-result-drop)
-    sender.send(Some(answer)).ok();
+    report(
+        &shared,
+        epoch,
+        trigger,
+        Some(registered.run),
+        &answer,
+        || {
+            // Nobody may be left to hear it.
+            // arch-lint: allow(no-silent-result-drop)
+            sender.send(Some(answer.clone())).ok();
+        },
+    );
+    // Only now: a panic up to here leaves the run abandoned, not in flight for ever.
+    registered.ended = true;
 }
 
-/// Tell the timer how a run ended, unless the account it ran for is gone: then the background
-/// state was reset already.
-pub fn report<B: Backend>(shared: &Shared<B>, epoch: u64, trigger: Trigger, answer: &SyncAnswer) {
+/// Tell the scheduler how a sync ended, and then `answer` it. A sync of an account that is gone
+/// says nothing about the schedule: the background state was reset already.
+pub fn report<B: Backend>(
+    shared: &Shared<B>,
+    epoch: u64,
+    trigger: Trigger,
+    run: Option<RunId>,
+    answer: &SyncAnswer,
+    respond: impl FnOnce(),
+) {
     let jitter = draw(&shared.backend);
-    let now = Moment::now(&shared.backend);
-    let _commit = shared.commit_lock();
-    if shared.profile.stamp().epoch() != epoch {
-        return;
-    }
-    if trigger == Trigger::Login {
-        shared.background.signed_in(answer, now, jitter);
-    } else {
-        shared.background.finished(trigger, answer, now, jitter);
-    }
+    let at = now(&shared.backend);
+    let commit = shared.commit_lock();
+    let ended = Ended {
+        run,
+        trigger,
+        answer: (shared.profile.stamp().epoch() == epoch).then_some(answer),
+    };
+    shared.background.ended(&ended, at, jitter, respond);
+    drop(commit);
 }
 
 /// One sync of the account of `epoch`, in the turn the caller has. An account that is gone, at
@@ -456,14 +487,15 @@ pub async fn sign_in_request<B: Backend>(shared: Arc<Shared<B>>, request: Box<Si
     };
     // A run that started before this commit is another session's: this one takes its place, and
     // asks for a turn like any sync.
-    let sender = shared.profile.replace_sync();
-    let receiver = sender.subscribe();
-    drop(tokio::spawn(queued_run(
-        Arc::clone(&shared),
-        Trigger::Login,
-        Some(access_token),
+    let Requested::Started {
+        run,
         sender,
-    )));
+        receiver,
+    } = shared.background.login_started(now(&shared.backend))
+    else {
+        return Err(internal());
+    };
+    start_run(&shared, Trigger::Login, Some(access_token), run, sender);
     let (sync, sync_error) = match joined(receiver).await {
         Ok(Payload::Sync(sync)) => (Some(sync), None),
         Ok(_) => return Err(internal()),
@@ -537,7 +569,7 @@ fn run_sign_in<B: Backend>(
     } = signed_in;
     let bytes = backend.random_bytes().map_err(|_| internal())?;
     let stamp = shared.profile.stamp().draw(bytes);
-    shared.background.signed_out();
+    shared.background.signed_out(now(&shared.backend));
     drop(guard);
     Ok(Committed::SignedIn {
         stamp,
@@ -627,7 +659,7 @@ pub async fn sign_out_request<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
             &Commit(&shared),
             || {
                 shared.profile.stamp().end();
-                shared.background.signed_out();
+                shared.background.signed_out(now(&shared.backend));
                 ended = true;
             },
         );

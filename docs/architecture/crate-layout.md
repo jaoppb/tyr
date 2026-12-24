@@ -279,8 +279,12 @@ This is the layout of `v0.3.0`; it holds until #196.
   calls makes the next one answer "locked".
 - **The timing of the background sync** is a pure policy in `tyr-vault` on its clock port: given
   the time, the last outcome and what was asked (the timer, a notification, a command), it
-  answers when the next sync runs. `tyr-agent-server` owns the task that waits and calls it. The
-  values are `cli-surface.md`'s (#192).
+  answers when the next sync runs. The values are `cli-surface.md`'s (#192).
+- **The scheduler of `tyr-agent-server`** is a state machine over that policy (module
+  `scheduler`): an event with the time goes in, at most one effect comes out. It owns which run is
+  in flight and when the next one is due, and it reads no clock, waits for nothing and spawns
+  nothing. A thin driver (module `background`) owns the task that waits, gives it the events and
+  carries out the effects. The events and effects are listed in the module's documentation.
 - **The settings** of the `agent` table are not a port of a context: `tyr-agent` reads them once
   and passes the values on as plain arguments.
 
