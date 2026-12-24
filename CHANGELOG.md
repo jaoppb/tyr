@@ -23,8 +23,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   have never synced or the state is unsafe, where they ended with exit 3, 14 or 22.
 - `tyr auth login` runs one KDF, or two when a second factor is wanted. The `--ca-file` is read by
   the agent.
-- A logout waits up to 45 seconds for a sync or a change that is running, and may end with exit 18
-  (`state_busy`). Two `tyr vault sync` at once share one run.
+- `tyr item create`, `edit`, `delete`, `restore` and `tyr folder create`, `rename`, `delete` are run
+  by the agent: it selects, encrypts, sends the request and updates the cache, and `tyr` opens no
+  state file and makes no request to the server. The agent is checked first, also by a command
+  that names its item or folder by ID, which worked with no agent: without one they end with exit
+  11. A locked vault is still enough for those.
+- A write that `tyr` sent to the agent is completed by it also when `tyr` is killed; a `tyr` that
+  loses the agent after sending it ends with exit 21 (`outcome_unknown`).
+- **Breaking:** the agent takes the lock of the state directory when it starts and holds it: a
+  second `tyr-agent` on the same directory refuses to start (exit 1). It reads the files once, so
+  changes made to them under a running agent are not seen.
+- `tyr auth logout` never waits. A sync or a change it interrupts ends as not logged in, or as
+  `outcome_unknown` when the change was already on its way to the server. Only `tyr vault sync`
+  and the write commands answer exit 18 (`state_busy`). Two `tyr vault sync` at once share one
+  run.
+- A `--server` or `--email` that is not acceptable is refused by the agent: with no agent `tyr auth
+  login` ends with exit 11 where it ended with exit 2.
 - **Breaking:** `tyr-agent --idle-timeout` is removed: the agent exits 2 on it. Set
   `agent.idle_timeout` in `config.toml` (`tyr config set agent.idle_timeout 5m`) and edit a
   service unit that passes the flag.
