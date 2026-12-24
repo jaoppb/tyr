@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{decrypt_line, keyring_with, start_with, unlocked, vectors};
+use common::{FOLDERS, cache_folder, keyring_with, start_with, unlocked, vectors};
 use serde_json::json;
 use tokio::time::advance;
 
@@ -21,10 +21,6 @@ async fn settle() {
 async fn pass(secs: u64) {
     advance(Duration::from_secs(secs)).await;
     settle().await;
-}
-
-fn folder(account: &vectors::Account) -> String {
-    decrypt_line(&json!([{"items": [account.folder_cipher]}]))
 }
 
 #[tokio::test(start_paused = true)]
@@ -44,13 +40,14 @@ async fn unlocked_just_before_the_deadline_and_locked_at_it_with_no_request() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_decrypt_that_decrypted_something_moves_the_deadline() {
+async fn a_read_that_decrypted_something_moves_the_deadline() {
     let account = vectors::pbkdf2();
     let running = start_with(keyring_with(TIMEOUT)).await;
     let mut client = unlocked(&running, &account).await;
+    cache_folder(&running, &account);
     pass(60).await;
-    let answer = client.ask(&folder(&account)).await;
-    assert!(answer["ok"].is_object());
+    let answer = client.ask(FOLDERS).await;
+    assert!(answer["ok"].is_object(), "{answer}");
     pass(60).await; // t = 120: past the first deadline
     assert!(running.probe.holds_key());
     assert_eq!(client.status().await, "unlocked");
@@ -70,20 +67,8 @@ async fn requests_that_must_not_restart_the_timer_do_not() {
     pass(40).await;
     assert!(client.ask(common::HELLO).await["ok"].is_object());
     assert_eq!(client.status().await, "unlocked");
-    let empty = client.ask(&decrypt_line(&json!([]))).await;
-    assert_eq!(empty["ok"], json!({"groups": []}));
-    let empty_group = client.ask(&decrypt_line(&json!([{"items": []}]))).await;
-    assert!(empty_group["ok"].is_object());
-    let failed = client
-        .ask(&decrypt_line(&json!([{"items": ["garbage", "2.a|b|c"]}])))
-        .await;
-    assert_eq!(
-        failed["ok"]["groups"][0]["results"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let refused = client.ask(FOLDERS).await;
+    assert_eq!(refused["error"]["code"], "not_synced");
     pass(59).await; // t = 99
     assert!(running.probe.holds_key());
     pass(1).await; // t = 100: the deadline of the unlock, untouched by all of the above
@@ -99,7 +84,8 @@ async fn after_the_timeout_requests_see_a_locked_agent() {
     let mut client = unlocked(&running, &account).await;
     pass(TIMEOUT).await;
     assert_eq!(client.status().await, "locked");
-    let answer = client.ask(&folder(&account)).await;
+    cache_folder(&running, &account);
+    let answer = client.ask(FOLDERS).await;
     assert_eq!(answer["error"]["code"], "locked");
     drop(client);
     running.finish().await;

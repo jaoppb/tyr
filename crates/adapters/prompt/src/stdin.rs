@@ -5,8 +5,7 @@ use std::os::fd::AsFd;
 
 use crate::{Code, Password};
 use crate::{CredentialPrompt, PromptError};
-use tyr_vault::{ItemSecretError, ItemSecretInput};
-use tyr_vault_domain::Plaintext;
+use crate::{ItemSecretError, ItemSecretInput, Typed};
 use zeroize::Zeroizing;
 
 use crate::MAX_NOTES;
@@ -81,7 +80,7 @@ impl<R: Read> Stdin<R> {
     /// notes can be several lines. No byte at all is unavailable; more than [`MAX_NOTES`] bytes
     /// is too long. Read byte by byte into a buffer of fixed capacity that never reallocates
     /// (`TM-MEM-12`).
-    fn rest(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn rest(&mut self) -> Result<Typed, ItemSecretError> {
         // The room for a final `\r\n` that is dropped.
         let capacity = MAX_NOTES + 2;
         let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
@@ -111,22 +110,20 @@ impl<R: Read> Stdin<R> {
         if bytes.len() > MAX_NOTES {
             return Err(ItemSecretError::TooLong);
         }
-        Ok(Plaintext::new(std::mem::take(&mut *bytes)))
+        Ok(Typed::new(std::mem::take(&mut *bytes)))
     }
 }
 
 impl<R: Read> ItemSecretInput for Stdin<R> {
-    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
-        self.line()
-            .map(Line::into_plaintext)
-            .map_err(item_secret_error)
+    fn password(&mut self) -> Result<Typed, ItemSecretError> {
+        self.line().map(Line::into_typed).map_err(item_secret_error)
     }
 
-    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn totp_secret(&mut self) -> Result<Typed, ItemSecretError> {
         self.password()
     }
 
-    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn notes(&mut self) -> Result<Typed, ItemSecretError> {
         self.rest()
     }
 }
@@ -164,15 +161,15 @@ impl CredentialPrompt for NoPrompt {
 }
 
 impl ItemSecretInput for NoPrompt {
-    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn password(&mut self) -> Result<Typed, ItemSecretError> {
         Err(ItemSecretError::Unavailable)
     }
 
-    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn totp_secret(&mut self) -> Result<Typed, ItemSecretError> {
         Err(ItemSecretError::Unavailable)
     }
 
-    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn notes(&mut self) -> Result<Typed, ItemSecretError> {
         Err(ItemSecretError::Unavailable)
     }
 }

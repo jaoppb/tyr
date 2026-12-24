@@ -8,10 +8,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use tyr_config::{Effective, KEYS, Key, Loaded, Value};
-use tyr_vault::DefaultMatch;
 
 use crate::error::{CliError, from_config_error, from_config_write_error};
 use crate::globals::{Globals, Picker, PinentrySettings};
+use crate::model::DefaultMatch;
 use crate::output::{
     ConfigEntry, ConfigPath, ConfigSet, ConfigUnset, printable, warn, write_config_list,
 };

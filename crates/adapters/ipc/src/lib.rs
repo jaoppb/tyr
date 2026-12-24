@@ -11,25 +11,20 @@ mod message;
 mod read;
 mod secret;
 mod socket;
+mod write;
 
 pub use answer::{
-    AccountOk, BackgroundState, BackgroundSync, BlobAnswer, BlobContent, BlobUri, CipherAnswer,
-    DecryptOk, EncryptGroupAnswer, EncryptGroupShape, EncryptItemShape, EncryptOk, ErrorBody,
-    ErrorCode, Expect, GroupAnswer, HelloOk, ItemAnswer, LockState, MalformedResponse, MatchAnswer,
-    MatchUriOk, NotificationState, OpenBlobOk, Outcome, Payload, Response, SignInOk, StatusOk,
-    SyncFailure, SyncOk, decode_response, encode_response, encrypt_answer_len,
+    AccountOk, BackgroundState, BackgroundSync, ErrorBody, ErrorCode, Expect, HelloOk, LockState,
+    MalformedResponse, NotificationState, Outcome, Payload, Response, SignInOk, StatusOk,
+    SyncFailure, SyncOk, decode_response, encode_response,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
     Fragment, LineBuffer, LineReader, LineTooLong, MAX_LINE_BYTES, Step, extend_line,
 };
 pub use message::{
-    BlobItem, Decrypt, DecryptGroup, Encrypt, EncryptGroup, EncryptGroupRef, EncryptItem,
-    EncryptItemRef, Id, InvalidRequest, MatchEntry, MatchGroup, MatchUri, OpenBlob,
-    PROTOCOL_VERSION, Request, RequestKind, SealedBlob, SignIn, Unlock, blob_item_len,
-    decrypt_overhead_len, encode_decrypt, encode_encrypt, encode_match_uri, encode_open_blob,
-    encode_request, encode_sign_in, encode_unlock, encrypt_request_len, group_frame_len, item_len,
-    match_group_len, match_overhead_len, open_blob_overhead_len, parse_request,
+    Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, SignIn, Unlock, encode_request,
+    encode_sign_in, encode_unlock, parse_request,
 };
 pub use read::{
     CandidatesOk, EntryTooLarge, FieldName, FolderListOk, FolderRow, ItemContent, ItemGetOk,
@@ -40,4 +35,9 @@ pub use secret::{SecretBytes, SecretText};
 pub use socket::{
     SafetyError, check_socket_dir, check_socket_file, current_uid, resolve_socket_path, socket_dir,
     socket_path_from_env,
+};
+pub use write::{
+    CacheState, CheckOk, ClearField, EditSet, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
+    ItemCreateBody, ItemDeleteBody, ItemEditBody, ItemRestoreBody, SecretField, Secrets, UriEntry,
+    WriteBody, WriteOk, WriteRequest, encode_write,
 };

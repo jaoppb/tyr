@@ -2,22 +2,25 @@
 //! drive. The requests that use the network are tested with the real adapters in `tyr-cli`.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tyr_agent_server::{Backend, StampFailure};
 use tyr_cipherstring::CipherString;
 use tyr_identity::{
     DeviceIds, Endpoint, GrantOutcome, LocalState, LockError, ServerAccess, ServerError,
-    SignOutCleanup, StateError, StateLock,
+    StateError, StateLock,
 };
 use tyr_identity_domain::{
     AccessToken, Account, CaFile, DeviceId, Email, Kdf, MasterPasswordHash, RefreshToken, Session,
     TotpCode,
 };
 use tyr_vault::{
-    AccessTokenSource, AccountKeyCheck, CipherRead, CipherReader, Clock, FetchError, Fetched,
-    ServerFailure, SnapshotStore, StoreError, TokenError, VaultServer,
+    AccessTokenSource, AccountKeyCheck, Applied, CipherAnswers, CipherEditor, CipherIds,
+    CipherRead, CipherReader, CipherTargets, CipherUpdate, Clock, FetchError, Fetched,
+    FolderReader, ServerFailure, SnapshotStore, StoreError, TargetFacts, TokenError, VaultServer,
+    WriteFailure, WriteRequest, WriteServer,
 };
-use tyr_vault_domain::{Folder, LoginItem, RawCipher, Snapshot, SyncTime};
+use tyr_vault_domain::{Folder, ItemId, LoginItem, RawCipher, Snapshot, SyncTime};
 
 /// The account and the session the agent finds, shared with the test.
 pub type Store = Arc<Mutex<Option<(Account, Session)>>>;
@@ -100,12 +103,6 @@ impl DeviceIds for Empty {
     }
 }
 
-impl SignOutCleanup for Empty {
-    fn forget(&mut self) -> Result<(), StateError> {
-        Ok(())
-    }
-}
-
 impl AccessTokenSource for Empty {
     type Token = AccessToken;
     fn current(&mut self) -> Result<AccessToken, TokenError> {
@@ -159,6 +156,45 @@ impl SnapshotStore for Cached {
     }
 }
 
+impl WriteServer<AccessToken> for NoServer {
+    fn send(&mut self, _: &AccessToken, _: &WriteRequest) -> Result<Applied, WriteFailure> {
+        Err(WriteFailure::Unreachable)
+    }
+}
+
+impl CipherIds for Cached {
+    fn id(&self, _: &RawCipher) -> Option<ItemId> {
+        None
+    }
+}
+
+impl CipherTargets for Cached {
+    fn facts(&self, _: &RawCipher) -> Option<TargetFacts> {
+        None
+    }
+}
+
+impl CipherEditor for Cached {
+    fn has_unsupported_encryption(&self, _: &RawCipher) -> bool {
+        false
+    }
+    fn update_body(&self, _: &RawCipher, _: &CipherUpdate<'_>) -> Option<String> {
+        None
+    }
+}
+
+impl CipherAnswers for Cached {
+    fn cipher(&self, _: &[u8]) -> Option<(ItemId, RawCipher)> {
+        None
+    }
+}
+
+impl FolderReader for Empty {
+    fn folder(&self, _: &[u8]) -> Option<Folder> {
+        None
+    }
+}
+
 impl Clock for Empty {
     fn now(&self) -> SyncTime {
         SyncTime::EPOCH
@@ -170,11 +206,12 @@ impl Backend for Nothing {
     type Lock = Free;
     type Server = NoServer;
     type Devices = Empty;
-    type Cleanup = Empty;
-    type Tokens = Empty;
+    type Tokens<S: LocalState> = Empty;
     type Vault = NoServer;
+    type Writer = NoServer;
     type KeyCheck = Empty;
     type Reader = Cached;
+    type Folders = Empty;
     type Snapshots = Cached;
     type Clock = Empty;
 
@@ -184,19 +221,25 @@ impl Backend for Nothing {
     fn lock(&self) -> Result<Free, StateError> {
         Ok(Free)
     }
+    fn sweep(&self) -> Result<(), StateError> {
+        Ok(())
+    }
+    fn queue_wait(&self) -> Duration {
+        Duration::from_secs(45)
+    }
     fn server(&self) -> NoServer {
         NoServer
     }
     fn devices(&self) -> Empty {
         Empty
     }
-    fn cleanup(&self) -> Result<Empty, StateError> {
-        Ok(Empty)
-    }
-    fn tokens(&self, _: Option<AccessToken>) -> Result<Empty, StateError> {
-        Ok(Empty)
+    fn tokens<S: LocalState>(&self, _: S, _: Option<AccessToken>) -> Empty {
+        Empty
     }
     fn vault_server(&self, _: &Account) -> NoServer {
+        NoServer
+    }
+    fn writer(&self, _: &Account) -> NoServer {
         NoServer
     }
     fn key_check(&self, _: &Session) -> Empty {
@@ -204,6 +247,9 @@ impl Backend for Nothing {
     }
     fn reader(&self) -> Cached {
         Cached(Arc::clone(&self.1))
+    }
+    fn folders(&self) -> Empty {
+        Empty
     }
     fn snapshots(&self) -> Result<Cached, StateError> {
         Ok(Cached(Arc::clone(&self.1)))

@@ -6,13 +6,12 @@ use std::path::PathBuf;
 
 use crate::{Code, Password};
 use crate::{CredentialPrompt, PromptError};
+use crate::{ItemSecretError, ItemSecretInput, Typed};
 use rustix::io::Errno;
 use rustix::termios::{
     LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios, tcflush, tcgetattr,
     tcsetattr,
 };
-use tyr_vault::{ItemSecretError, ItemSecretInput};
-use tyr_vault_domain::Plaintext;
 
 use crate::line::{Line, item_secret_error};
 
@@ -157,21 +156,21 @@ impl CredentialPrompt for Terminal {
 }
 
 impl ItemSecretInput for Terminal {
-    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn password(&mut self) -> Result<Typed, ItemSecretError> {
         self.ask("Password: ", false)
-            .map(Line::into_plaintext)
+            .map(Line::into_typed)
             .map_err(item_secret_error)
     }
 
-    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn totp_secret(&mut self) -> Result<Typed, ItemSecretError> {
         self.ask("TOTP secret: ", false)
-            .map(Line::into_plaintext)
+            .map(Line::into_typed)
             .map_err(item_secret_error)
     }
 
-    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn notes(&mut self) -> Result<Typed, ItemSecretError> {
         self.ask("Notes: ", false)
-            .map(Line::into_plaintext)
+            .map(Line::into_typed)
             .map_err(item_secret_error)
     }
 }

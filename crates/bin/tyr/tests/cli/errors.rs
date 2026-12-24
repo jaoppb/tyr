@@ -2,14 +2,13 @@
 //! `cli-examples/error-exit-*.json`, and the agent errors map as `cli-surface.md` section 8.
 
 use serde_json::json;
-use tyr_agent_client::{ConnectError, RequestError, Unavailable};
+use tyr_agent_client::{ConnectError, Refusal, RequestError, Unavailable};
+use tyr_cli::error::from_write_error;
 use tyr_cli::error::{
-    Answering, CliError, ErrorCode, ItemId, from_agent_error, from_connect_error, from_get_error,
-    from_list_error, from_load_error, from_request_error, from_select_error, from_totp_error,
-    report,
+    Answering, CliError, ErrorCode, ItemId, from_agent_error, from_connect_error,
+    from_request_error, report,
 };
-use tyr_vault::{GetError, ListError, LoadError, SelectError, StoreError, TotpError};
-use tyr_vault_domain::ItemId as VaultItemId;
+use tyr_ipc::ErrorCode as Code;
 
 use crate::harness::{assert_error, assert_valid, example, json_of, no_socket, tyr};
 
@@ -269,23 +268,6 @@ fn the_state_errors_have_their_own_codes_with_exit_22() {
     }
 }
 
-#[test]
-fn state_and_custody_errors_map_to_fixed_errors() {
-    use tyr_cli::error::{from_state_error, from_store_error};
-    use tyr_identity::StateError;
-
-    assert_eq!(
-        from_state_error(StateError::Unsafe),
-        CliError::state_unsafe()
-    );
-    assert_eq!(
-        from_state_error(StateError::Unreadable),
-        CliError::state_unreadable()
-    );
-    assert_eq!(from_state_error(StateError::Io), CliError::internal());
-    assert_eq!(from_store_error(StoreError::Io), CliError::internal());
-}
-
 /// `ipc-contract.md` section 7: the identity, but for the rows it marks.
 #[test]
 #[allow(
@@ -507,104 +489,97 @@ fn prompt_errors_map_to_fixed_errors() {
     assert_eq!(CliError::input_too_long().exit_code(), 2);
 }
 
-#[test]
-fn load_errors_map_to_fixed_errors() {
-    assert_eq!(
-        from_load_error(LoadError::NotSynced),
-        CliError::not_synced()
-    );
-    for (error, expected) in [
-        (StoreError::Unsafe, CliError::state_unsafe()),
-        (StoreError::Unreadable, CliError::state_unreadable()),
-        (StoreError::Io, CliError::internal()),
-    ] {
-        assert_eq!(from_load_error(LoadError::Store(error)), expected);
-    }
-    assert_eq!(CliError::not_synced().exit_code(), 14);
+fn refused(code: Code, detail: Option<&str>, refusal: Refusal) -> CliError {
+    from_write_error(&RequestError::Agent {
+        code,
+        detail: detail.map(str::to_owned),
+        message: "m".to_owned(),
+        refusal: Some(Box::new(refusal)),
+    })
 }
 
+/// The messages of a refused write: `detail` and `synced` pick the sentence, never the code.
 #[test]
-fn list_errors_map_to_fixed_errors() {
+fn a_refused_write_maps_to_the_sentence_of_the_write() {
+    let none = Refusal::default;
+    let synced = |synced| Refusal {
+        synced: Some(synced),
+        ..Refusal::default()
+    };
+    let two = || Refusal {
+        candidates: [FIRST.to_owned(), SECOND.to_owned()].into(),
+        ..Refusal::default()
+    };
     for (error, expected) in [
-        (ListError::Locked, CliError::vault_locked()),
-        (ListError::Unavailable, CliError::agent_unavailable()),
-        (ListError::Failed, CliError::internal()),
-        (ListError::Undecryptable, CliError::undecryptable()),
-    ] {
-        assert_eq!(from_list_error(error), expected);
-    }
-    let undecryptable = CliError::undecryptable();
-    assert_eq!(undecryptable.code(), ErrorCode::Internal);
-    assert_eq!(
-        undecryptable.message(),
-        "the vault could not be decrypted with the key the agent holds. Run: tyr vault lock, then tyr vault unlock"
-    );
-}
-
-#[test]
-fn selection_errors_map_to_fixed_errors() {
-    let first = VaultItemId::parse(FIRST).unwrap();
-    let second = VaultItemId::parse(SECOND).unwrap();
-    for (error, expected) in [
-        (SelectError::Locked, CliError::vault_locked()),
-        (SelectError::Unavailable, CliError::agent_unavailable()),
-        (SelectError::Failed, CliError::internal()),
-        (SelectError::Undecryptable, CliError::undecryptable()),
         (
-            SelectError::ItemUndecryptable {
-                skipped_items: 1,
-                skipped_folders: 0,
-            },
-            CliError::item_undecryptable(),
+            refused(Code::WriteRejected, None, synced(true)),
+            CliError::write_rejected_synced(),
         ),
         (
-            SelectError::NoMatch {
-                skipped_items: 0,
-                skipped_folders: 2,
-                unchecked_uris: 1,
-            },
-            CliError::no_match(),
+            refused(Code::WriteRejected, None, synced(false)),
+            CliError::write_rejected(),
         ),
         (
-            SelectError::Ambiguous {
-                candidates: vec![first, second],
-                skipped_items: 0,
-                skipped_folders: 0,
-                unchecked_uris: 0,
-            },
+            refused(Code::NoMatch, Some("folder"), none()),
+            CliError::no_folder_match(),
+        ),
+        (
+            refused(Code::NoMatch, Some("id_not_cached"), none()),
+            CliError::no_match_unsynced(),
+        ),
+        (
+            refused(Code::AmbiguousMatch, Some("folder"), two()),
+            CliError::ambiguous_folders(id(FIRST), id(SECOND), vec![]),
+        ),
+        (
+            refused(Code::AmbiguousMatch, None, two()),
             CliError::ambiguous_match(id(FIRST), id(SECOND), vec![]),
         ),
+        (
+            refused(Code::ServerUnreachable, Some("network"), none()),
+            CliError::write_unreachable(),
+        ),
+        (
+            refused(Code::ServerUnreachable, Some("certificate"), none()),
+            CliError::certificate_rejected(),
+        ),
+        (
+            refused(Code::RateLimited, None, none()),
+            CliError::write_rate_limited(),
+        ),
+        (
+            refused(Code::TotpUnsupported, None, none()),
+            CliError::totp_unsupported_write(),
+        ),
+        (
+            refused(Code::OutcomeUnknown, Some("signed_out"), none()),
+            CliError::outcome_unknown(),
+        ),
+        (
+            refused(Code::Usage, Some("empty"), none()),
+            CliError::empty_value(),
+        ),
+        (
+            refused(Code::FolderExists, None, none()),
+            CliError::folder_exists(),
+        ),
+        (
+            refused(Code::OrganizationItem, None, none()),
+            CliError::organization_item(),
+        ),
+        (
+            refused(Code::StateBusy, None, none()),
+            CliError::state_busy(),
+        ),
+        (
+            from_write_error(&RequestError::Unconfirmed),
+            CliError::outcome_unknown(),
+        ),
+        (
+            from_write_error(&RequestError::Closed),
+            CliError::agent_unavailable(),
+        ),
     ] {
-        assert_eq!(from_select_error(error), expected);
+        assert_eq!(error, expected);
     }
-}
-
-#[test]
-fn get_and_totp_errors_map_to_fixed_errors() {
-    for (error, expected) in [
-        (GetError::Locked, CliError::vault_locked()),
-        (GetError::Unavailable, CliError::agent_unavailable()),
-        (GetError::Failed, CliError::internal()),
-        (GetError::FieldAbsent, CliError::field_absent()),
-        (GetError::ItemUndecryptable, CliError::item_undecryptable()),
-    ] {
-        assert_eq!(from_get_error(error), expected);
-    }
-    for (error, expected) in [
-        (TotpError::FieldAbsent, CliError::field_absent()),
-        (TotpError::Locked, CliError::vault_locked()),
-        (TotpError::Unavailable, CliError::agent_unavailable()),
-        (TotpError::Unsupported, CliError::totp_unsupported()),
-        (TotpError::Undecryptable, CliError::item_undecryptable()),
-        (TotpError::Failed, CliError::internal()),
-    ] {
-        assert_eq!(from_totp_error(error), expected);
-    }
-    assert_eq!(CliError::totp_unsupported().exit_code(), 15);
-    let damaged = CliError::item_undecryptable();
-    assert_eq!(damaged.code(), ErrorCode::Internal);
-    assert_eq!(
-        damaged.message(),
-        "the item could not be decrypted. Run: tyr vault sync"
-    );
 }

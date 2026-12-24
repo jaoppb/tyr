@@ -10,8 +10,8 @@ use crate::auth_login::mock::Reply;
 use crate::auth_login::vectors::{self, Account};
 use crate::folder_create::{NEW_ID, Post, TYPED, World, fixed, html};
 use crate::harness::{
-    FOLDER_ID, ITEM_A_ID, SHORT_LOCK_WAIT, assert_error, assert_valid, error_of, example, folder,
-    item, json_of, no_socket, raw_login, stderr_lines, tyr_stdin, vector_snapshot,
+    FOLDER_ID, ITEM_A_ID, assert_error, assert_valid, error_of, example, folder, item, json_of,
+    no_socket, raw_login, stderr_lines, tyr_stdin, vector_snapshot,
 };
 
 fn accounts() -> [Account; 2] {
@@ -245,7 +245,7 @@ fn synced_after_delete(account: &Account) -> Reply {
 }
 
 #[test]
-fn a_delete_by_id_needs_no_agent_and_no_key_and_the_cache_comes_from_the_sync() {
+fn a_delete_by_id_needs_no_key_and_the_cache_comes_from_the_sync() {
     for account in accounts() {
         let sync = synced_after_delete(&account);
         let world = World::build(
@@ -257,9 +257,9 @@ fn a_delete_by_id_needs_no_agent_and_no_key_and_the_cache_comes_from_the_sync() 
         );
         let before = world.cache();
         assert_eq!(before["folders"].as_array().unwrap().len(), 1);
-        // No agent runs for this command at all, and the vault was never unlocked.
+        // The vault was never unlocked: the ID of a cached folder needs no key.
         let out = tyr_stdin(
-            no_socket(),
+            &world.agent.sock(),
             world.home.path(),
             &["--no-prompt", "--json", "folder", "delete", FOLDER_ID],
             &[],
@@ -384,31 +384,6 @@ fn an_accepted_delete_whose_sync_fails_is_exit_0_with_the_warning_and_the_old_ca
         "the change was saved, but the local cache could not be updated. Run: tyr vault sync"
     );
     assert_eq!(world.cache_text(), before);
-}
-
-#[test]
-fn a_delete_against_a_held_lock_is_state_busy_and_its_own_follow_up_sync_does_not_wait() {
-    let world = World::new(vectors::pbkdf2(), fixed(Reply::text(200, "text/plain", "")));
-    let guard = world.home.hold_lock();
-    let before = world.cache_text();
-    let out = world.run_with(
-        &["--no-prompt", "--json", "folder", "delete", FOLDER_ID],
-        "",
-        &SHORT_LOCK_WAIT,
-    );
-    assert_error(&out, "state_busy");
-    assert_eq!(out.status.code(), Some(18));
-    assert!(world.mock.requests().is_empty(), "nothing was sent");
-    assert_eq!(world.cache_text(), before);
-    drop(guard);
-    // End to end with a bound of 300 ms: the sync inside the command takes no second lock.
-    let out = world.run_with(
-        &["--no-prompt", "--json", "folder", "delete", FOLDER_ID],
-        "",
-        &SHORT_LOCK_WAIT,
-    );
-    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
-    assert_eq!(world.requests("/api/sync").len(), 1);
 }
 
 #[test]

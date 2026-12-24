@@ -12,11 +12,11 @@ use std::io::Read;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
-use tyr_vault::{Change, DefaultMatch, ItemSecretError, ItemSecretInput};
-use tyr_vault_domain::Plaintext;
+use tyr_prompt::{ItemSecretError, ItemSecretInput, Typed};
 use zeroize::Zeroizing;
 
 use crate::error::{CliError, from_item_secret_error};
+use crate::model::{Change, DefaultMatch};
 
 /// The largest `--stdin-json` document, in bytes.
 pub const MAX_DOCUMENT: usize = 64 * 1024;
@@ -35,7 +35,7 @@ pub enum Secret {
     /// Read from stdin.
     Stdin,
     /// Given in the document, already validated.
-    Given(Plaintext),
+    Given(Typed),
 }
 
 /// Where the password comes from.
@@ -49,13 +49,13 @@ pub enum PasswordSource {
     /// Made by the generator with its defaults.
     Generate,
     /// Given in the document, already validated.
-    Given(Plaintext),
+    Given(Typed),
 }
 
 /// One URI and its own rule, `None` for the default rule.
 pub struct UriInput {
     /// The URI.
-    pub uri: Plaintext,
+    pub uri: Typed,
     /// The rule.
     pub rule: Option<DefaultMatch>,
 }
@@ -63,9 +63,9 @@ pub struct UriInput {
 /// What `item create` was asked to make. Nothing prints.
 pub struct CreateInput {
     /// The name.
-    pub name: Plaintext,
+    pub name: Typed,
     /// The username.
-    pub username: Option<Plaintext>,
+    pub username: Option<Typed>,
     /// The URIs, in order.
     pub uris: Vec<UriInput>,
     /// The folder, by name or ID.
@@ -112,11 +112,11 @@ pub struct Flags {
     pub notes_stdin: bool,
 }
 
-fn text(value: String) -> Result<Plaintext, CliError> {
+fn text(value: String) -> Result<Typed, CliError> {
     if value.is_empty() {
         return Err(CliError::empty_value());
     }
-    Ok(Plaintext::new(value.into_bytes()))
+    Ok(Typed::new(value.into_bytes()))
 }
 
 /// The input of the field flags. An empty value is a usage error.
@@ -234,18 +234,18 @@ fn rule(name: &str) -> Option<DefaultMatch> {
     }
 }
 
-fn given(value: Sensitive) -> Plaintext {
+fn given(value: Sensitive) -> Typed {
     let mut inner = value.0;
-    Plaintext::new(std::mem::take(&mut *inner).into_bytes())
+    Typed::new(std::mem::take(&mut *inner).into_bytes())
 }
 
 /// What `item edit` was asked to change. Nothing prints.
 #[derive(Default)]
 pub struct EditInput {
     /// The new name.
-    pub name: Option<Plaintext>,
+    pub name: Option<Typed>,
     /// The username.
-    pub username: Change<Plaintext>,
+    pub username: Change<Typed>,
     /// The folder, by name or ID.
     pub folder: Change<String>,
     /// The password.
@@ -336,7 +336,7 @@ fn change<T>(set: Option<T>, clear: bool) -> Change<T> {
     }
 }
 
-fn nothing_to_edit() -> CliError {
+pub(crate) fn nothing_to_edit() -> CliError {
     CliError::usage("nothing to edit. Run: tyr item edit --help".to_owned())
 }
 
@@ -558,14 +558,14 @@ pub fn from_document(bytes: &[u8]) -> Result<CreateInput, CliError> {
     })
 }
 
-fn checked(value: &Plaintext, limit: usize, too_long: CliError) -> Result<(), CliError> {
+fn checked(value: &Typed, limit: usize, too_long: CliError) -> Result<(), CliError> {
     if value.expose_bytes().is_empty() {
         return Err(CliError::empty_value());
     }
     if value.expose_bytes().len() > limit {
         return Err(too_long);
     }
-    if value.as_utf8().is_none() {
+    if std::str::from_utf8(value.expose_bytes()).is_err() {
         return Err(CliError::not_text());
     }
     Ok(())
@@ -576,7 +576,7 @@ fn checked(value: &Plaintext, limit: usize, too_long: CliError) -> Result<(), Cl
 /// # Errors
 ///
 /// `usage`.
-pub fn validate_password(value: Plaintext) -> Result<Plaintext, CliError> {
+pub fn validate_password(value: Typed) -> Result<Typed, CliError> {
     checked(&value, MAX_SECRET, CliError::input_too_long())?;
     Ok(value)
 }
@@ -586,8 +586,8 @@ pub fn validate_password(value: Plaintext) -> Result<Plaintext, CliError> {
 /// # Errors
 ///
 /// `usage`.
-pub fn validate_totp(value: Plaintext) -> Result<Plaintext, CliError> {
-    let trimmed = Plaintext::new(value.expose_bytes().trim_ascii().to_vec());
+pub fn validate_totp(value: Typed) -> Result<Typed, CliError> {
+    let trimmed = Typed::new(value.expose_bytes().trim_ascii().to_vec());
     drop(value);
     checked(&trimmed, MAX_SECRET, CliError::input_too_long())?;
     Ok(trimmed)
@@ -598,7 +598,7 @@ pub fn validate_totp(value: Plaintext) -> Result<Plaintext, CliError> {
 /// # Errors
 ///
 /// `usage`.
-pub fn validate_notes(value: Plaintext) -> Result<Plaintext, CliError> {
+pub fn validate_notes(value: Typed) -> Result<Typed, CliError> {
     checked(&value, MAX_NOTES, CliError::notes_too_long())?;
     Ok(value)
 }
@@ -606,11 +606,11 @@ pub fn validate_notes(value: Plaintext) -> Result<Plaintext, CliError> {
 /// The three secrets of an item, as asked for.
 pub struct Secrets {
     /// The password.
-    pub password: Option<Plaintext>,
+    pub password: Option<Typed>,
     /// The TOTP secret, trimmed.
-    pub totp: Option<Plaintext>,
+    pub totp: Option<Typed>,
     /// The notes.
-    pub notes: Option<Plaintext>,
+    pub notes: Option<Typed>,
 }
 
 /// Ask for every secret not already in hand: password, TOTP secret, notes, each once.
@@ -625,7 +625,7 @@ pub fn ask_secrets(
     input: &mut CreateInput,
     stdin: &mut impl ItemSecretInput,
     prompt: &mut impl ItemSecretInput,
-    generate: impl FnOnce() -> Result<Plaintext, CliError>,
+    generate: impl FnOnce() -> Result<Typed, CliError>,
 ) -> Result<Secrets, CliError> {
     ask_sources(
         std::mem::replace(&mut input.password, PasswordSource::Absent),
@@ -648,7 +648,7 @@ pub fn ask_sources(
     notes: Secret,
     stdin: &mut impl ItemSecretInput,
     prompt: &mut impl ItemSecretInput,
-    generate: impl FnOnce() -> Result<Plaintext, CliError>,
+    generate: impl FnOnce() -> Result<Typed, CliError>,
 ) -> Result<Secrets, CliError> {
     let from = |error: ItemSecretError, notes: bool| from_item_secret_error(error, notes);
     let password = match password {
@@ -767,13 +767,13 @@ mod tests {
     struct Source(&'static str);
 
     impl ItemSecretInput for Source {
-        fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
-            Ok(Plaintext::new(self.0.as_bytes().to_vec()))
+        fn password(&mut self) -> Result<Typed, ItemSecretError> {
+            Ok(Typed::new(self.0.as_bytes().to_vec()))
         }
-        fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+        fn totp_secret(&mut self) -> Result<Typed, ItemSecretError> {
             self.password()
         }
-        fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+        fn notes(&mut self) -> Result<Typed, ItemSecretError> {
             self.password()
         }
     }
@@ -823,7 +823,7 @@ mod tests {
         })
         .unwrap();
         let secrets = ask_secrets(&mut input, &mut Source("x"), &mut Source("x"), || {
-            Ok(Plaintext::new(b"generated".to_vec()))
+            Ok(Typed::new(b"generated".to_vec()))
         })
         .unwrap();
         assert_eq!(secrets.password.unwrap().expose_bytes(), b"generated");

@@ -17,12 +17,12 @@ use tyr_identity_domain::{
     Session as Stored,
 };
 use tyr_ipc::{
-    BackgroundState, CipherAnswer, DecryptGroup, EncryptGroupRef, EncryptItemRef, ErrorCode,
-    Expect, Id, ItemAnswer, ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState, Outcome,
-    Payload, Request, RequestKind, SecretBytes, Selector, SignIn, SignInOk, StatusOk,
-    decode_response, encode_decrypt, encode_encrypt, encode_request, encode_sign_in, encode_unlock,
+    BackgroundState, CacheState, ErrorCode, Expect, FolderCreateBody, Id, ItemListRequest,
+    ItemTotpOk, ItemTotpRequest, LockState, Outcome, Payload, Request, RequestKind, SecretBytes,
+    Secrets, Selector, SignIn, SignInOk, StatusOk, WriteBody, WriteRequest, decode_response,
+    encode_request, encode_sign_in, encode_unlock, encode_write,
 };
-use tyr_store::{LOCK_WAIT, StateDir, StateLocker};
+use tyr_store::{StateDir, StateLocker};
 use tyr_vault::SnapshotStore;
 use tyr_vault_domain::{RawCipher, Snapshot, SyncTime};
 
@@ -692,11 +692,38 @@ fn the_reads_over_the_real_agent_answer_and_the_logs_hold_nothing_of_them() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A write over the real agent: the check, the write, what the server got, and a log at `trace`
+/// that holds none of the values (`TM-LEAK-1`, `TM-LEAK-4`, `TM-MEM-12`).
 #[test]
-fn encrypt_over_the_real_agent_uses_the_os_source_and_the_logs_hold_no_plaintext_or_cipherstring() {
+fn a_write_over_the_real_agent_sends_ciphertext_only_and_the_logs_hold_no_secret() {
     let account = vectors::pbkdf2();
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&bodies);
+    let body = fixture::body_with_profile_key(Some(&account.protected_key));
+    let mock = Mock::start(move |request: &Sent| match request.path.as_str() {
+        "/identity/connect/token" => Reply::json(
+            200,
+            &json!({"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": 7200,
+                "token_type": "Bearer"})
+            .to_string(),
+        ),
+        "/api/folders" => {
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request.body).into_owned());
+            Reply::json(
+                200,
+                r#"{"id":"0a1b2c3d-0000-4000-8000-00000000000a","name":"2.x|y|z",
+                    "revisionDate":"2026-01-15T10:30:00Z"}"#,
+            )
+        }
+        path if path.starts_with("/api/sync") => Reply::json(200, &body),
+        _ => Reply::json(404, "{}"),
+    });
     let dir = scratch();
-    seed(&dir, &account, "https://vault.example.test");
+    seed(&dir, &account, &mock.http_url());
+    seed_cache(&dir, &account, vectors::totp::PBKDF2_STEAM);
+    configure(&dir, "[agent.sync]\nenabled = false\n", 0o600);
     let sock = dir.join("agent.sock");
     let child = command(&dir, &sock)
         .env("TYR_LOG", "trace")
@@ -704,66 +731,33 @@ fn encrypt_over_the_real_agent_uses_the_os_source_and_the_logs_hold_no_plaintext
         .spawn()
         .unwrap();
     wait_for_socket(&sock);
-
     let mut session = Session::open(&sock);
     session.unlock(&account);
 
-    // The same plaintext twice, in one request and in another: four cipherstrings, all different.
-    let plain = "an example value for the log check";
-    let item = EncryptItemRef {
-        value: plain.as_bytes(),
-        totp: false,
-        same_as: None,
+    let name = "SENTINEL-FOLDER-NAME";
+    let write = |check: bool, stamp: Option<String>| WriteRequest {
+        check,
+        stamp,
+        body: WriteBody::FolderCreate(FolderCreateBody {
+            name: name.to_owned(),
+        }),
+        secrets: Secrets::default(),
     };
-    let group = || EncryptGroupRef {
-        item_key: None,
-        new_item_key: false,
-        items: vec![item, item],
+    let line = session.next(|id| encode_write(&id, &write(true, None)).unwrap());
+    let Outcome::Ok(Payload::Check(check)) = session.answer(&line, Expect::Check) else {
+        panic!("not a check answer")
     };
-    let mut ciphers: Vec<String> = Vec::new();
-    for _ in 0..2 {
-        let line = session.next(|id| encode_encrypt(&id, &[group()]).unwrap());
-        let Outcome::Ok(Payload::Encrypt(answer)) = session.answer(&line, Expect::Encrypt) else {
-            panic!("not an encrypt answer")
-        };
-        for result in &answer.groups[0].results {
-            let CipherAnswer::Cipher(text) = result else {
-                panic!("an error result")
-            };
-            ciphers.push(text.clone());
-        }
-    }
-    let mut distinct = ciphers.clone();
-    distinct.sort();
-    distinct.dedup();
-    assert_eq!(distinct.len(), 4, "a fresh IV for every value");
+    let line = session.next(|id| encode_write(&id, &write(false, Some(check.stamp))).unwrap());
+    let Outcome::Ok(Payload::Write(written)) = session.answer(&line, Expect::Write) else {
+        panic!("not a write answer")
+    };
+    assert_eq!(written.cache, CacheState::Updated);
+    let sent = bodies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].starts_with(r#"{"name":"2."#), "{}", sent[0]);
+    assert!(!sent[0].contains(name));
 
-    // Each one decrypts to the plaintext through `decrypt`.
-    let line = session.next(|id| {
-        encode_decrypt(
-            &id,
-            &[DecryptGroup {
-                item_key: None,
-                items: ciphers.clone(),
-            }],
-        )
-        .unwrap()
-    });
-    let Outcome::Ok(Payload::Decrypt(back)) = session.answer(&line, Expect::Decrypt) else {
-        panic!("not a decrypt answer")
-    };
-    for result in &back.groups[0].results {
-        let ItemAnswer::Value(value) = result else {
-            panic!("an error result")
-        };
-        assert_eq!(value.expose_bytes(), plain.as_bytes());
-    }
-
-    let kill = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(kill.success());
+    terminate(&child);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let log = String::from_utf8_lossy(&output.stderr);
@@ -771,11 +765,7 @@ fn encrypt_over_the_real_agent_uses_the_os_source_and_the_logs_hold_no_plaintext
         log.contains("listening"),
         "the agent logged at trace: {log}"
     );
-    for secret in ciphers
-        .iter()
-        .map(String::as_str)
-        .chain([plain, "YW4gZXhhbXBsZSB2YWx1ZQ"])
-    {
+    for secret in [name, account.password.as_str(), ACCESS, REFRESH] {
         assert!(!log.contains(secret), "the log holds {secret}: {log}");
     }
     fs::remove_dir_all(dir).unwrap();
@@ -1023,27 +1013,51 @@ fn sigterm_stops_the_agent_while_its_start_sync_waits_for_the_server() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A command of the CLI that holds the state lock (a write, until #196) is never run over: the
-/// start sync sends nothing until the lock is free (`local-state.md` section 10.3).
+/// `local-state.md` section 6.1: the lock is held for the agent's life, so a second agent on the
+/// same directory, or one started while an older `tyr` command holds it, refuses to start.
 #[test]
-fn the_start_sync_waits_for_a_command_that_holds_the_state_lock() {
+fn a_second_agent_on_the_same_state_directory_refuses_to_start() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let mut first = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let other = dir.join("other.sock");
+    let output = command(&dir, &other)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("another tyr-agent, or an older tyr command, is using the state directory"),
+        "{error}"
+    );
+    assert!(!other.exists(), "nothing is served");
+
+    // The lock goes with the process: the next agent takes it, also after a kill.
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let mut next = agent(&dir, &other, &[]);
+    wait_for_socket(&other);
+    let older = StateLocker::new(StateDir::at(dir.join("xdg").join("tyr")), Duration::ZERO);
+    assert!(older.acquire().is_err(), "an older tyr waits behind it");
+    terminate(&next);
+    assert!(next.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Section 8.1: the temporary files a killed process left are removed at the start.
+#[test]
+fn leftover_temporary_files_are_removed_at_start() {
     let account = vectors::pbkdf2();
     let dir = scratch();
-    let seen = Seen::default();
-    let mock = rotating_server(&account, &dir, &seen, |_| {});
-    seed(&dir, &account, &mock.http_url());
-    let locker = StateLocker::new(StateDir::at(dir.join("xdg").join("tyr")), LOCK_WAIT);
-    let held = locker.acquire().unwrap();
+    seed(&dir, &account, "https://vault.example.test");
+    let leftover = dir.join("xdg").join("tyr").join(".vault.json.tmp.1");
+    fs::write(&leftover, b"x").unwrap();
     let sock = dir.join("agent.sock");
     let mut child = agent(&dir, &sock, &[]);
     wait_for_socket(&sock);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(mock.connections(), 0);
-    drop(held);
-    let mut session = Session::open(&sock);
-    until_status(&mut session, |status| {
-        status.background_sync.last_success.is_some()
-    });
+    assert!(!leftover.exists());
     terminate(&child);
     assert!(child.wait().unwrap().success());
     fs::remove_dir_all(dir).unwrap();

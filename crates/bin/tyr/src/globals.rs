@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use tyr_vault::DefaultMatch;
+use crate::model::DefaultMatch;
 
 /// What every command receives, computed once in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

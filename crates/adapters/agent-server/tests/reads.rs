@@ -79,6 +79,7 @@ fn under_user_key(account: &vectors::Account, n: usize, totp: &str) -> LoginItem
 
 fn cache(running: &Running, folders: Vec<Folder>, items: Vec<LoginItem>) {
     *running.vault.lock().unwrap() = Some((folders, items));
+    running.probe.forget_state();
 }
 
 fn totp_of(n: usize) -> String {

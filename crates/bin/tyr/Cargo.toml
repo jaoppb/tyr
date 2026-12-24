@@ -28,20 +28,12 @@ tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["json"] }
 tyr-agent-client.workspace = true
-tyr-api.workspace = true
-tyr-cipher-json.workspace = true
-tyr-cipherstring.workspace = true
 tyr-config.workspace = true
 tyr-generator.workspace = true
 tyr-hardening.workspace = true
-tyr-identity.workspace = true
-tyr-identity-domain.workspace = true
 tyr-ipc.workspace = true
 tyr-prompt.workspace = true
 tyr-random.workspace = true
-tyr-store.workspace = true
-tyr-vault.workspace = true
-tyr-vault-domain.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
@@ -55,3 +47,12 @@ tyr-agent-server.workspace = true
 tyr-key-bridge.workspace = true
 tyr-keyring.workspace = true
 tyr-keyring-domain.workspace = true
+tyr-api.workspace = true
+tyr-cipher-json.workspace = true
+tyr-cipherstring.workspace = true
+tyr-identity.workspace = true
+tyr-identity-domain.workspace = true
+tyr-store.workspace = true
+tyr-vault.workspace = true
+tyr-vault-domain.workspace = true
+tyr-random.workspace = true

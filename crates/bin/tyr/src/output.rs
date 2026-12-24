@@ -5,7 +5,7 @@ use std::io::Write;
 
 use serde::Serialize;
 use tyr_ipc::{BackgroundState, BackgroundSync, LockState, NotificationState, StatusOk};
-use tyr_vault_domain::Plaintext;
+use zeroize::Zeroizing;
 
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
 
@@ -652,8 +652,8 @@ impl NewlineFlag {
 
 /// Write `buffer` once. The buffer is wiped on drop (`TM-MEM-12`).
 fn write_once(buffer: Vec<u8>, out: &mut impl Write) -> std::io::Result<()> {
-    let buffer = Plaintext::new(buffer);
-    out.write_all(buffer.expose_bytes())?;
+    let buffer = Zeroizing::new(buffer);
+    out.write_all(&buffer)?;
     out.flush()
 }
 

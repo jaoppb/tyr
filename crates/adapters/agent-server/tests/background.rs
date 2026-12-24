@@ -19,7 +19,7 @@ use tyr_agent_server::{Backend, StampFailure, bind};
 use tyr_cipherstring::CipherString;
 use tyr_identity::{
     DeviceIds, Endpoint, GrantOutcome, LocalState, LockError, ServerAccess, ServerError,
-    SignOutCleanup, StateError, StateLock,
+    StateError, StateLock,
 };
 use tyr_identity_domain::{
     AccessToken, Account, CaFile, DeviceId, Email, Kdf, KdfParams, MasterPasswordHash,
@@ -29,7 +29,11 @@ use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, CipherRead, CipherReader, Clock, FetchError, Fetched,
     ServerFailure, SnapshotStore, StoreError, SyncTiming, TokenError, VaultServer,
 };
-use tyr_vault_domain::{RawCipher, Snapshot, SyncTime};
+use tyr_vault::{
+    Applied, CipherAnswers, CipherEditor, CipherIds, CipherTargets, CipherUpdate, FolderReader,
+    TargetFacts, WriteFailure, WriteRequest, WriteServer,
+};
+use tyr_vault_domain::{Folder, ItemId, RawCipher, Snapshot, SyncTime};
 
 const HOUR: Duration = Duration::from_hours(1);
 const MINUTE: Duration = Duration::from_mins(1);
@@ -63,7 +67,6 @@ struct World {
     fetches: AtomicUsize,
     saves: AtomicUsize,
     snapshot: Mutex<Option<SyncTime>>,
-    busy: AtomicBool,
     unsafe_state: AtomicBool,
     closed: Mutex<bool>,
     opened: Condvar,
@@ -146,16 +149,12 @@ impl LocalState for State {
     }
 }
 
-struct Lock(Arc<World>);
+struct Lock;
 
 impl StateLock for Lock {
     type Guard = ();
     fn acquire(&self) -> Result<(), LockError> {
-        if self.0.busy.load(Ordering::SeqCst) {
-            Err(LockError::Busy)
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 }
 
@@ -199,15 +198,6 @@ struct Devices;
 impl DeviceIds for Devices {
     fn generate(&mut self) -> Result<DeviceId, StateError> {
         Ok(DeviceId::parse("0a1b2c3d-0000-4000-8000-0123456789ab").unwrap())
-    }
-}
-
-struct Cleanup(Arc<World>);
-
-impl SignOutCleanup for Cleanup {
-    fn forget(&mut self) -> Result<(), StateError> {
-        *self.0.snapshot.lock().unwrap() = None;
-        Ok(())
     }
 }
 
@@ -269,6 +259,45 @@ impl CipherReader for Reader {
     }
 }
 
+impl WriteServer<AccessToken> for Vault {
+    fn send(&mut self, _: &AccessToken, _: &WriteRequest) -> Result<Applied, WriteFailure> {
+        unreachable!("no write is sent")
+    }
+}
+
+impl CipherIds for Reader {
+    fn id(&self, _: &RawCipher) -> Option<ItemId> {
+        None
+    }
+}
+
+impl CipherTargets for Reader {
+    fn facts(&self, _: &RawCipher) -> Option<TargetFacts> {
+        None
+    }
+}
+
+impl CipherEditor for Reader {
+    fn has_unsupported_encryption(&self, _: &RawCipher) -> bool {
+        false
+    }
+    fn update_body(&self, _: &RawCipher, _: &CipherUpdate<'_>) -> Option<String> {
+        None
+    }
+}
+
+impl CipherAnswers for Reader {
+    fn cipher(&self, _: &[u8]) -> Option<(ItemId, RawCipher)> {
+        None
+    }
+}
+
+impl FolderReader for Reader {
+    fn folder(&self, _: &[u8]) -> Option<Folder> {
+        None
+    }
+}
+
 struct Cache(Arc<World>);
 
 impl SnapshotStore for Cache {
@@ -306,11 +335,12 @@ impl Backend for Scripted {
     type Lock = Lock;
     type Server = Server;
     type Devices = Devices;
-    type Cleanup = Cleanup;
-    type Tokens = Tokens;
+    type Tokens<S: LocalState> = Tokens;
     type Vault = Vault;
+    type Writer = Vault;
     type KeyCheck = KeyCheck;
     type Reader = Reader;
+    type Folders = Reader;
     type Snapshots = Cache;
     type Clock = Wall;
 
@@ -319,7 +349,13 @@ impl Backend for Scripted {
         Ok(State(Arc::clone(&self.0)))
     }
     fn lock(&self) -> Result<Lock, StateError> {
-        Ok(Lock(Arc::clone(&self.0)))
+        Ok(Lock)
+    }
+    fn sweep(&self) -> Result<(), StateError> {
+        Ok(())
+    }
+    fn queue_wait(&self) -> Duration {
+        Duration::from_secs(45)
     }
     fn server(&self) -> Server {
         Server
@@ -327,19 +363,22 @@ impl Backend for Scripted {
     fn devices(&self) -> Devices {
         Devices
     }
-    fn cleanup(&self) -> Result<Cleanup, StateError> {
-        Ok(Cleanup(Arc::clone(&self.0)))
-    }
-    fn tokens(&self, _: Option<AccessToken>) -> Result<Tokens, StateError> {
-        Ok(Tokens(Arc::clone(&self.0)))
+    fn tokens<S: LocalState>(&self, _: S, _: Option<AccessToken>) -> Tokens {
+        Tokens(Arc::clone(&self.0))
     }
     fn vault_server(&self, _: &Account) -> Vault {
+        Vault(Arc::clone(&self.0))
+    }
+    fn writer(&self, _: &Account) -> Vault {
         Vault(Arc::clone(&self.0))
     }
     fn key_check(&self, _: &Session) -> KeyCheck {
         KeyCheck
     }
     fn reader(&self) -> Reader {
+        Reader
+    }
+    fn folders(&self) -> Reader {
         Reader
     }
     fn snapshots(&self) -> Result<Cache, StateError> {
@@ -627,38 +666,6 @@ async fn a_failed_manual_sync_that_stood_for_a_tick_starts_the_backoff() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_tick_behind_a_write_that_holds_the_lock_is_skipped_not_failed() {
-    let mut agent = Agent::start(World::new(true), Some(TIMING)).await;
-    agent.world.busy.store(true, Ordering::SeqCst);
-    agent.pass(HOUR).await;
-    assert_eq!(agent.world.fetches(), 1, "nothing was sent");
-    let status = agent.status().await;
-    assert_eq!(status["background_sync"]["last_failure"], Value::Null);
-    agent.world.busy.store(false, Ordering::SeqCst);
-    agent.pass(HOUR).await;
-    assert_eq!(agent.world.fetches(), 2, "the timer goes on");
-    agent.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unsafe_state_is_recorded_and_retried_until_it_is_repaired() {
-    let world = World::new(true);
-    world.unsafe_state.store(true, Ordering::SeqCst);
-    let mut agent = Agent::start(world, Some(TIMING)).await;
-    agent.pass(MINUTE).await;
-    assert_eq!(agent.world.fetches(), 0, "no request");
-    agent.world.unsafe_state.store(false, Ordering::SeqCst);
-    agent.pass(MINUTE * 2).await;
-    assert_eq!(agent.world.fetches(), 1, "without a request of a command");
-    let status = agent.status().await;
-    assert_eq!(
-        status["background_sync"]["last_failure"]["kind"],
-        "state_unsafe"
-    );
-    agent.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_sync_that_became_due_across_a_suspend_runs_within_a_minute() {
     let agent = Agent::start(World::new(true), Some(TIMING)).await;
     // Two hours asleep: the wall clock moves, the monotonic one does not.
@@ -666,5 +673,26 @@ async fn a_sync_that_became_due_across_a_suspend_runs_within_a_minute() {
     advance(MINUTE).await;
     settle().await;
     assert_eq!(agent.world.fetches(), 2);
+    agent.finish().await;
+}
+
+/// `local-state.md` section 8.2: a profile in the error mode syncs nothing and nothing retries
+/// while nobody asks; the request that finds it repaired loads it and starts its background work.
+#[tokio::test(start_paused = true)]
+async fn an_unsafe_state_syncs_nothing_until_a_request_finds_it_repaired() {
+    let world = World::new(true);
+    world.unsafe_state.store(true, Ordering::SeqCst);
+    let mut agent = Agent::start(world, Some(TIMING)).await;
+    agent.pass(HOUR).await;
+    assert_eq!(agent.world.fetches(), 0, "no request");
+    let refused = agent.client.ask(r#"{"id":1,"type":"status"}"#).await;
+    assert_eq!(refused["error"]["code"], "state_unsafe");
+
+    agent.world.unsafe_state.store(false, Ordering::SeqCst);
+    agent.pass(HOUR).await;
+    assert_eq!(agent.world.fetches(), 0, "nobody asked");
+    assert_eq!(agent.status().await["logged_in"], true);
+    settle().await;
+    assert_eq!(agent.world.fetches(), 1, "the background work started");
     agent.finish().await;
 }

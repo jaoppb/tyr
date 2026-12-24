@@ -14,13 +14,8 @@ use std::fmt;
 use std::io::Write;
 
 use serde::Serialize;
-use tyr_agent_client::{ConnectError, RequestError};
-use tyr_identity::{LockError, RefreshError, ServerError, StateError};
-use tyr_prompt::PromptError;
-use tyr_vault::{
-    CreateError, EditError, FolderError, FolderSelectError, GetError, ItemSecretError, ListError,
-    LoadError, SelectError, SelectedWriteError, StoreError, TotpError, WriteRefusal,
-};
+use tyr_agent_client::{ConnectError, Refusal, RequestError};
+use tyr_prompt::{ItemSecretError, PromptError};
 
 use crate::style::{ERROR, paint};
 
@@ -596,6 +591,7 @@ pub fn from_request_in(answering: Answering, error: &RequestError) -> CliError {
             from_agent_error(answering, *code, detail.as_deref())
         }
         RequestError::Protocol(_) | RequestError::Oversized => CliError::internal(),
+        RequestError::Unconfirmed => CliError::outcome_unknown(),
     }
 }
 
@@ -622,89 +618,6 @@ pub fn from_config_write_error(error: tyr_config::ConfigError) -> CliError {
     }
 }
 
-/// Map the failure of a folder write. The cause is never forwarded and nothing typed is echoed
-/// (`TM-LEAK-2`).
-#[must_use]
-pub fn from_folder_error(error: FolderError) -> CliError {
-    match error {
-        FolderError::NotSynced => CliError::not_synced(),
-        FolderError::Exists => CliError::folder_exists(),
-        FolderError::Locked => CliError::vault_locked(),
-        FolderError::Unavailable => CliError::agent_unavailable(),
-        FolderError::Unsupported => CliError::agent_version_mismatch(),
-        FolderError::Failed | FolderError::Unreadable => CliError::internal(),
-        FolderError::NotSignedIn => CliError::not_logged_in(),
-        FolderError::SessionExpired => CliError::session_expired(),
-        FolderError::Rejected { synced: true } => CliError::write_rejected_synced(),
-        FolderError::Rejected { synced: false } => CliError::write_rejected(),
-        FolderError::RateLimited => CliError::write_rate_limited(),
-        FolderError::Unreachable => CliError::write_unreachable(),
-        FolderError::Certificate => CliError::certificate_rejected(),
-        FolderError::OutcomeUnknown => CliError::outcome_unknown(),
-        FolderError::State(error) => from_store_error(error),
-    }
-}
-
-/// Map the refusal of a write, decided from the cache alone.
-#[must_use]
-pub fn from_refusal(refusal: WriteRefusal) -> CliError {
-    match refusal {
-        WriteRefusal::OrganizationItem => CliError::organization_item(),
-        WriteRefusal::NotALogin => CliError::not_a_login(),
-        WriteRefusal::UnreadableFormat => CliError::unreadable_format(),
-        WriteRefusal::ReadOnlyFormat => CliError::read_only_format(),
-        WriteRefusal::ItemTrashed => CliError::item_trashed(),
-        WriteRefusal::ItemNotTrashed => CliError::item_not_trashed(),
-    }
-}
-
-/// Map the failure of a folder write by selector.
-#[must_use]
-pub fn from_selected_write_error(error: SelectedWriteError) -> CliError {
-    match error {
-        SelectedWriteError::Write(error)
-        | SelectedWriteError::Select(FolderSelectError::Agent(error)) => from_folder_error(error),
-        SelectedWriteError::Select(FolderSelectError::NoMatch) => CliError::no_folder_match(),
-        SelectedWriteError::Select(FolderSelectError::Ambiguous(candidates)) => {
-            let mut ids = Vec::with_capacity(candidates.len());
-            for id in &candidates {
-                match ItemId::parse(id.as_str()) {
-                    Ok(id) => ids.push(id),
-                    Err(InvalidItemId) => return CliError::internal(),
-                }
-            }
-            let mut ids = ids.into_iter();
-            match (ids.next(), ids.next()) {
-                (Some(first), Some(second)) => {
-                    CliError::ambiguous_folders(first, second, ids.collect())
-                }
-                _ => CliError::internal(),
-            }
-        }
-    }
-}
-
-/// Map the failure of an item edit, as that of a create.
-#[must_use]
-pub fn from_edit_error(error: EditError) -> CliError {
-    match error {
-        EditError::Select(error) => from_selected_write_error(SelectedWriteError::Select(error)),
-        EditError::TotpUnsupported => CliError::totp_unsupported_write(),
-        EditError::Write(error) => from_folder_error(error),
-    }
-}
-
-/// Map the failure of an item create. The cause is never forwarded and nothing typed is echoed
-/// (`TM-LEAK-2`).
-#[must_use]
-pub fn from_create_error(error: CreateError) -> CliError {
-    match error {
-        CreateError::Select(error) => from_selected_write_error(SelectedWriteError::Select(error)),
-        CreateError::TotpUnsupported => CliError::totp_unsupported_write(),
-        CreateError::Write(error) => from_folder_error(error),
-    }
-}
-
 /// Map a failure to get an item secret. What was typed is never forwarded. `notes` is whether
 /// the secret was the notes, which have a limit of their own.
 #[must_use]
@@ -720,25 +633,6 @@ pub fn from_item_secret_error(error: ItemSecretError, notes: bool) -> CliError {
     }
 }
 
-/// Map a failure to take the state lock: the bound passing is `state_busy`.
-#[must_use]
-pub fn from_lock_error(error: LockError) -> CliError {
-    match error {
-        LockError::Busy => CliError::state_busy(),
-        LockError::State(error) => from_state_error(error),
-    }
-}
-
-/// Map a failure of the local state to an error. The cause is never forwarded (`TM-LEAK-2`).
-#[must_use]
-pub fn from_state_error(error: StateError) -> CliError {
-    match error {
-        StateError::Unsafe => CliError::state_unsafe(),
-        StateError::Unreadable => CliError::state_unreadable(),
-        StateError::Io => CliError::internal(),
-    }
-}
-
 /// Map a failure to ask for a value to an error. What was typed is never forwarded.
 #[must_use]
 pub fn from_prompt_error(error: PromptError) -> CliError {
@@ -749,114 +643,6 @@ pub fn from_prompt_error(error: PromptError) -> CliError {
         PromptError::Failed => CliError::internal(),
         PromptError::PinentryUnsafe => CliError::pinentry_unsafe(),
         PromptError::PinentryFailed => CliError::pinentry_failed(),
-    }
-}
-
-/// Map a failure of the server to an error at login. The server's text is never forwarded.
-#[must_use]
-pub fn from_server_error(error: ServerError) -> CliError {
-    match error {
-        ServerError::RateLimited => CliError::rate_limited(),
-        ServerError::Unreachable => CliError::login_unreachable(),
-        ServerError::Certificate => CliError::certificate_rejected(),
-        ServerError::ClientVersionRefused => CliError::client_version_refused(),
-        // A `400` is read by the use case; one that reaches here has no known meaning.
-        ServerError::Rejected | ServerError::NotUnderstood => CliError::answer_not_understood(),
-    }
-}
-
-/// Map a failure of the vault cache to an error. The cause is never forwarded (`TM-LEAK-2`).
-#[must_use]
-pub fn from_store_error(error: StoreError) -> CliError {
-    match error {
-        StoreError::Unsafe => CliError::state_unsafe(),
-        StoreError::Unreadable => CliError::state_unreadable(),
-        StoreError::Io => CliError::internal(),
-    }
-}
-
-/// Map a failure to load the cache to an error. The cause is never forwarded (`TM-LEAK-2`).
-#[must_use]
-pub fn from_load_error(error: LoadError) -> CliError {
-    match error {
-        LoadError::NotSynced => CliError::not_synced(),
-        LoadError::Store(error) => from_store_error(error),
-    }
-}
-
-/// Map a failed list to an error. Nothing the agent said is forwarded (`TM-LEAK-3`).
-#[must_use]
-pub fn from_list_error(error: ListError) -> CliError {
-    match error {
-        ListError::Locked => CliError::vault_locked(),
-        ListError::Unavailable => CliError::agent_unavailable(),
-        ListError::Failed => CliError::internal(),
-        ListError::Undecryptable => CliError::undecryptable(),
-    }
-}
-
-/// Map a failed selection to an error. No name is ever forwarded (`TM-LEAK-2`).
-#[must_use]
-pub fn from_select_error(error: SelectError) -> CliError {
-    match error {
-        SelectError::Locked => CliError::vault_locked(),
-        SelectError::Unavailable => CliError::agent_unavailable(),
-        SelectError::Failed => CliError::internal(),
-        SelectError::Undecryptable => CliError::undecryptable(),
-        SelectError::ItemUndecryptable { .. } => CliError::item_undecryptable(),
-        SelectError::NoMatch { .. } => CliError::no_match(),
-        SelectError::Ambiguous { candidates, .. } => {
-            let mut ids = Vec::with_capacity(candidates.len());
-            for id in &candidates {
-                match ItemId::parse(id.as_str()) {
-                    Ok(id) => ids.push(id),
-                    Err(InvalidItemId) => return CliError::internal(),
-                }
-            }
-            let mut ids = ids.into_iter();
-            match (ids.next(), ids.next()) {
-                (Some(first), Some(second)) => {
-                    CliError::ambiguous_match(first, second, ids.collect())
-                }
-                _ => CliError::internal(),
-            }
-        }
-    }
-}
-
-/// Map a failed read of the chosen item to an error.
-#[must_use]
-pub fn from_get_error(error: GetError) -> CliError {
-    match error {
-        GetError::Locked => CliError::vault_locked(),
-        GetError::Unavailable => CliError::agent_unavailable(),
-        GetError::Failed => CliError::internal(),
-        GetError::FieldAbsent => CliError::field_absent(),
-        GetError::ItemUndecryptable => CliError::item_undecryptable(),
-    }
-}
-
-/// Map a failed TOTP code to an error. Nothing the agent said is forwarded (`TM-LEAK-3`).
-#[must_use]
-pub fn from_totp_error(error: TotpError) -> CliError {
-    match error {
-        TotpError::FieldAbsent => CliError::field_absent(),
-        TotpError::Locked => CliError::vault_locked(),
-        TotpError::Unavailable => CliError::agent_unavailable(),
-        TotpError::Unsupported => CliError::totp_unsupported(),
-        TotpError::Undecryptable => CliError::item_undecryptable(),
-        TotpError::Failed => CliError::internal(),
-    }
-}
-
-/// Map a failed token refresh to an error.
-#[must_use]
-pub fn from_refresh_error(error: RefreshError) -> CliError {
-    match error {
-        RefreshError::NotSignedIn => CliError::not_logged_in(),
-        RefreshError::SessionExpired => CliError::session_expired(),
-        RefreshError::Server(error) => from_server_error(error),
-        RefreshError::State(error) => from_state_error(error),
     }
 }
 
@@ -909,6 +695,16 @@ pub fn from_agent_error(
         Code::StateBusy => CliError::state_busy(),
         Code::StateUnsafe => CliError::state_unsafe(),
         Code::StateUnreadable => CliError::state_unreadable(),
+        Code::WriteRejected => CliError::write_rejected(),
+        Code::OutcomeUnknown => CliError::outcome_unknown(),
+        Code::OrganizationItem => CliError::organization_item(),
+        Code::NotALogin => CliError::not_a_login(),
+        Code::UnreadableFormat => CliError::unreadable_format(),
+        Code::ReadOnlyFormat => CliError::read_only_format(),
+        Code::ItemTrashed => CliError::item_trashed(),
+        Code::ItemNotTrashed => CliError::item_not_trashed(),
+        Code::UnsupportedEncryption => CliError::unsupported_encryption(),
+        Code::FolderExists => CliError::folder_exists(),
     }
 }
 
@@ -935,5 +731,57 @@ fn unreachable_of(answering: Answering, detail: Option<&str>) -> CliError {
 impl fmt::Display for ItemId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// The candidates of an `ambiguous_match` answer, of items or of folders.
+pub(crate) fn ambiguous(candidates: &[String], folders: bool) -> CliError {
+    let ids: Result<Vec<ItemId>, _> = candidates.iter().map(|id| ItemId::parse(id)).collect();
+    // An ID that is not one is an answer outside the contract.
+    // arch-lint: allow(no-silent-result-drop)
+    let mut ids = ids.ok().unwrap_or_default().into_iter();
+    match (ids.next(), ids.next()) {
+        (Some(first), Some(second)) if folders => {
+            CliError::ambiguous_folders(first, second, ids.collect())
+        }
+        (Some(first), Some(second)) => CliError::ambiguous_match(first, second, ids.collect()),
+        _ => CliError::internal(),
+    }
+}
+
+/// Map a refused check or write (`cli-surface.md` section 8). `synced` and `detail` only pick
+/// the message of a code. The agent's message is never forwarded (`TM-LEAK-3`).
+#[must_use]
+pub fn from_write_error(error: &RequestError) -> CliError {
+    use tyr_ipc::ErrorCode as Code;
+    let RequestError::Agent {
+        code,
+        detail,
+        refusal,
+        ..
+    } = error
+    else {
+        return from_request_error(error);
+    };
+    let detail = detail.as_deref();
+    let none = Refusal::default();
+    // A refusal with no further field says nothing more.
+    // arch-lint: allow(no-silent-result-drop)
+    let refusal = refusal.as_deref().unwrap_or(&none);
+    let folder = detail == Some("folder");
+    match code {
+        Code::WriteRejected if refusal.synced == Some(true) => CliError::write_rejected_synced(),
+        Code::NoMatch if folder => CliError::no_folder_match(),
+        Code::AmbiguousMatch => ambiguous(&refusal.candidates, folder),
+        Code::ServerUnreachable if detail == Some("certificate") => {
+            CliError::certificate_rejected()
+        }
+        Code::ServerUnreachable => CliError::write_unreachable(),
+        Code::RateLimited => CliError::write_rate_limited(),
+        Code::TotpUnsupported => CliError::totp_unsupported_write(),
+        Code::Usage if detail == Some("empty") => CliError::empty_value(),
+        Code::Usage if detail == Some("no_edit") => crate::item_input::nothing_to_edit(),
+        Code::Usage if detail == Some("permanent_by_url") => crate::usage::permanent_by_url(),
+        _ => from_agent_error(Answering::Request, *code, detail),
     }
 }

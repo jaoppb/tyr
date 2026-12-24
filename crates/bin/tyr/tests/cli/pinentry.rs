@@ -6,7 +6,6 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
-use std::time::Duration;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
@@ -23,6 +22,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
         Self::waiting(tyr_store::LOCK_WAIT)
     }
 
@@ -236,13 +236,6 @@ fn no_lock_is_held_while_the_prompt_is_open_and_an_unchanged_state_unlocks() {
     let unlock = unlock_in_background(&world);
     world.pinentry.wait_for_prompt(1);
     // The prompt is open: the lock is free, so a `vault sync` or a logout is not delayed.
-    drop(
-        world
-            .home
-            .store()
-            .lock(Duration::from_millis(300))
-            .expect("the unlock holds no lock while its prompt is open"),
-    );
     type_password(&fifo, &world.account.password);
     let out = unlock.join().unwrap();
     assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
@@ -278,26 +271,5 @@ fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_no_unlock()
         "{message}"
     );
     // The agent was never asked to unlock, whatever key it holds for the new account.
-    assert_eq!(world.state(), "locked");
-}
-
-#[test]
-fn an_unlock_against_a_held_lock_is_state_busy_after_the_prompt_and_hands_no_key() {
-    let world = World::waiting(std::time::Duration::from_millis(300));
-    world.pinentry.answer_always(&world.account.password);
-    let guard = world.home.hold_lock();
-    let config = world.pinentry.config_home();
-    let out = tyr_stdin(
-        &world.agent.sock(),
-        world.home.path(),
-        &["vault", "unlock", "--json"],
-        &[("XDG_CONFIG_HOME", &config)],
-        b"",
-    );
-    assert_error(&out, "state_busy");
-    assert_eq!(out.status.code(), Some(18));
-    // It asked first: the lock is taken after the prompt.
-    assert_eq!(world.pinentry.runs(), 1);
-    drop(guard);
     assert_eq!(world.state(), "locked");
 }

@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, spawn_blocking};
-use tyr_identity::LocalState;
 use tyr_ipc::{BackgroundState, BackgroundSync, ErrorBody, ErrorCode, SyncFailure};
 use tyr_vault::{Clock as _, SyncSchedule, SyncTiming, WALL_CHECK, is_due, jittered};
 
 use crate::backend::Backend;
+use crate::memory::Files;
 use crate::profile::SyncAnswer;
 use crate::state::Shared;
 use crate::usecases::start_run;
@@ -22,8 +22,10 @@ use crate::usecases::start_run;
 pub enum Trigger {
     /// The timer (and, from #198, a notification): nobody waits for it, and `status` reports it.
     Timer,
-    /// A `sync` request.
+    /// A `sync` request, and the sync inside a write, which moves the schedule in the same way.
     Command,
+    /// The first sync of a sign-in: the schedule starts from its outcome.
+    Login,
 }
 
 /// The time, on the monotonic clock and on the wall clock (in seconds).
@@ -340,11 +342,7 @@ pub fn spawn_scheduler<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
 async fn tick<B: Backend>(shared: &Arc<Shared<B>>) {
     let reader = Arc::clone(shared);
     // Read without the lock: a state that cannot be read makes the run, which records why.
-    let session = spawn_blocking(move || {
-        let state = reader.backend.state()?;
-        state.load_session().map(|session| session.is_some())
-    })
-    .await;
+    let session = spawn_blocking(move || reader.files(Files::has_session)).await;
     // A panicked read is an unreadable state: the run says so.
     if matches!(session, Ok(Ok(false))) {
         return;
@@ -381,6 +379,7 @@ mod tests {
             stamp: None,
             candidates: Box::default(),
             skipped: None,
+            synced: None,
         });
         background.finished(Trigger::Command, &expired, now, 0);
         background.dropped(now, 0);

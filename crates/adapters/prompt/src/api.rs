@@ -5,7 +5,7 @@
 use std::fmt;
 
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Why a value could not be asked for. Carries no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -119,4 +119,84 @@ pub trait CredentialPrompt {
     ///
     /// [`PromptError`].
     fn totp_code(&mut self) -> Result<Code, PromptError>;
+}
+
+/// A value typed or piped for an item: its password, TOTP secret or notes. Wiped when dropped;
+/// `Debug` shows none of it.
+pub struct Typed(Zeroizing<Vec<u8>>);
+
+impl Typed {
+    /// Take ownership of `bytes`.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn expose_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes, moved out with no copy, still to be wiped by the new owner.
+    #[must_use]
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut *self.0)
+    }
+}
+
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Typed(..)")
+    }
+}
+
+/// Why a secret of an item could not be had. No variant carries data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ItemSecretError {
+    /// There is nothing to ask on: no terminal, no input, or prompting is off.
+    #[error("no prompt is possible")]
+    Unavailable,
+    /// The person cancelled.
+    #[error("cancelled")]
+    Cancelled,
+    /// The value is longer than the limit.
+    #[error("the input is too long")]
+    TooLong,
+    /// The configured pinentry program has unsafe ownership or permissions.
+    #[error("the pinentry program is unsafe")]
+    PinentryUnsafe,
+    /// The configured pinentry program could not be used.
+    #[error("the pinentry program could not be used")]
+    PinentryFailed,
+    /// Any other failure.
+    #[error("the prompt failed")]
+    Failed,
+}
+
+/// Where the secrets of an item come from. Each method is called at most once per command.
+///
+/// A value is returned as it was given; the limits, the trimming of a TOTP secret and the refusal of
+/// an empty value are the caller's.
+pub trait ItemSecretInput {
+    /// The new password, as given (never trimmed).
+    ///
+    /// # Errors
+    ///
+    /// [`ItemSecretError`].
+    fn password(&mut self) -> Result<Typed, ItemSecretError>;
+
+    /// The TOTP secret, as given.
+    ///
+    /// # Errors
+    ///
+    /// [`ItemSecretError`].
+    fn totp_secret(&mut self) -> Result<Typed, ItemSecretError>;
+
+    /// The notes, as given.
+    ///
+    /// # Errors
+    ///
+    /// [`ItemSecretError`].
+    fn notes(&mut self) -> Result<Typed, ItemSecretError>;
 }

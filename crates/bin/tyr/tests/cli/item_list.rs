@@ -8,9 +8,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 
 use serde_json::{Value, json};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault_domain::VaultView;
 
-use tyr_vault_domain::{ItemId, LoginItem};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::ItemId;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::LoginItem;
 
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
@@ -625,6 +629,7 @@ fn a_cache_of_version_1_or_2_is_not_synced_exit_14_and_another_version_is_unread
         let file = world.home.state_dir().join("vault.json");
         fs::write(&file, text).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        world.home.reload();
         for args in [["item", "list", "--json"], ["item", "list", "--trash"]] {
             let out = world.run(&args);
             assert_eq!(out.status.code(), Some(exit), "{text}");

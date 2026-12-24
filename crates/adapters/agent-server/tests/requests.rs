@@ -1,10 +1,10 @@
-//! `unlock`, `lock` and `decrypt` over a real socket with the vectors of
+//! `unlock` and `lock` over a real socket with the vectors of
 //! `bitwarden-contracts/vectors.json`, both accounts at their full KDF parameters, and the
 //! negative cases. Synthetic values only (`TM-LEAK-7`).
 
 mod common;
 
-use common::{Client, decrypt_line, result_value, start, unlock_line, unlocked, vectors};
+use common::{Client, FOLDERS, cache_folder, start, unlock_line, unlocked, vectors};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tyr_identity_domain::KdfParams;
@@ -14,16 +14,6 @@ fn code(answer: &Value) -> &str {
     answer["error"]["code"]
         .as_str()
         .unwrap_or_else(|| panic!("no error in {answer}"))
-}
-
-fn class_code(class: &str) -> (&'static str, &'static str) {
-    match class {
-        "mac_mismatch" => ("invalid_request", "MAC mismatch"),
-        "unsupported_type" => ("unsupported", "unsupported cipherstring type"),
-        "unknown_type" => ("unsupported", "unknown cipherstring type"),
-        "malformed" => ("invalid_request", "malformed cipherstring"),
-        other => panic!("unknown class {other}"),
-    }
 }
 
 #[tokio::test]
@@ -143,149 +133,6 @@ async fn invalid_unlock_requests_are_refused() {
 }
 
 #[tokio::test]
-async fn decrypt_matches_the_vectors_for_both_accounts() {
-    for account in [vectors::pbkdf2(), vectors::argon2id()] {
-        let running = start().await;
-        let mut client = unlocked(&running, &account).await;
-
-        let folder = client
-            .ask(&decrypt_line(&json!([{"items": [account.folder_cipher]}])))
-            .await;
-        assert_eq!(folder["id"], 6);
-        let results = &folder["ok"]["groups"][0]["results"];
-        assert_eq!(result_value(&results[0]), Ok(account.folder_plain.clone()));
-
-        let ciphers: Vec<&String> = account.item_fields.iter().map(|f| &f.1).collect();
-        let fields = client
-            .ask(&decrypt_line(&json!([
-                {"item_key": account.wrapped_item_key, "items": ciphers}])))
-            .await;
-        let results = fields["ok"]["groups"][0]["results"].as_array().unwrap();
-        assert_eq!(results.len(), account.item_fields.len());
-        for ((name, _, plain), result) in account.item_fields.iter().zip(results) {
-            assert_eq!(result_value(result), Ok(plain.clone()), "{name}");
-        }
-
-        // An item-key field sent without its item key fails the MAC.
-        let wrong = client
-            .ask(&decrypt_line(
-                &json!([{"items": [account.under_user_key_rejected]}]),
-            ))
-            .await;
-        let error = &wrong["ok"]["groups"][0]["results"][0]["error"];
-        assert_eq!(error["code"], "invalid_request");
-        assert_eq!(error["message"], "MAC mismatch");
-
-        // Several groups, in order, each with its own key.
-        let both = client
-            .ask(&decrypt_line(&json!([
-                {"item_key": null, "items": [account.folder_cipher]},
-                {"item_key": account.wrapped_item_key, "items": [account.item_fields[0].1]},
-                {"items": []}])))
-            .await;
-        let groups = both["ok"]["groups"].as_array().unwrap();
-        assert_eq!(groups.len(), 3);
-        assert_eq!(
-            result_value(&groups[0]["results"][0]),
-            Ok(account.folder_plain.clone())
-        );
-        assert_eq!(
-            result_value(&groups[1]["results"][0]),
-            Ok(account.item_fields[0].2.clone())
-        );
-        assert_eq!(groups[2]["results"], json!([]));
-        drop(client);
-        running.finish().await;
-    }
-}
-
-#[tokio::test]
-async fn every_negative_vector_is_refused_with_its_code() {
-    for account in [vectors::pbkdf2(), vectors::argon2id()] {
-        let running = start().await;
-        let mut client = unlocked(&running, &account).await;
-        for negative in &account.user_negatives {
-            let answer = client
-                .ask(&decrypt_line(&json!([{"items": [negative.cipherstring]}])))
-                .await;
-            let error = &answer["ok"]["groups"][0]["results"][0]["error"];
-            let (expected, message) = class_code(&negative.class);
-            assert_eq!(error["code"], expected, "{}", negative.name);
-            assert_eq!(error["message"], message, "{}", negative.name);
-        }
-        for negative in &account.item_negatives {
-            let answer = client
-                .ask(&decrypt_line(&json!([
-                    {"item_key": account.wrapped_item_key, "items": [negative.cipherstring]}])))
-                .await;
-            let error = &answer["ok"]["groups"][0]["results"][0]["error"];
-            let (expected, message) = class_code(&negative.class);
-            assert_eq!(error["code"], expected, "{}", negative.name);
-            assert_eq!(error["message"], message, "{}", negative.name);
-        }
-        drop(client);
-        running.finish().await;
-    }
-}
-
-#[tokio::test]
-async fn a_bad_item_key_fails_its_group_with_a_prefixed_message_and_no_other() {
-    let account = vectors::pbkdf2();
-    let running = start().await;
-    let mut client = unlocked(&running, &account).await;
-    let answer = client
-        .ask(&decrypt_line(&json!([
-            {"item_key": "2.bad", "items": [account.folder_cipher, "x"]},
-            {"item_key": account.under_user_key_rejected, "items": [account.folder_cipher]},
-            {"items": [account.folder_cipher]}])))
-        .await;
-    let groups = answer["ok"]["groups"].as_array().unwrap();
-    for result in groups[0]["results"].as_array().unwrap() {
-        assert_eq!(result["error"]["code"], "invalid_request");
-        assert_eq!(
-            result["error"]["message"],
-            "item key: malformed cipherstring"
-        );
-    }
-    assert_eq!(groups[0]["results"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        groups[1]["results"][0]["error"]["message"],
-        "item key: MAC mismatch"
-    );
-    assert_eq!(
-        result_value(&groups[2]["results"][0]),
-        Ok(account.folder_plain)
-    );
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn decrypt_while_locked_fails_as_a_whole_and_an_empty_batch_is_valid_unlocked() {
-    let account = vectors::pbkdf2();
-    let running = start().await;
-    let mut client = Client::greeted(&running.sock).await;
-    let locked = client.ask(&decrypt_line(&json!([]))).await;
-    assert_eq!(code(&locked), "locked");
-    let answer = client
-        .try_unlock(&running, &account, &account.password)
-        .await;
-    assert_eq!(answer["ok"], json!({}));
-    let empty = client.ask(&decrypt_line(&json!([]))).await;
-    assert_eq!(empty["ok"], json!({"groups": []}));
-    let bad = client
-        .ask(&json!({"id": 6, "type": "decrypt", "groups": [{"items": [1]}]}).to_string())
-        .await;
-    assert_eq!(code(&bad), "invalid_request");
-    let bad = client
-        .ask(&json!({"id": 6, "type": "decrypt"}).to_string())
-        .await;
-    assert_eq!(code(&bad), "invalid_request");
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
 async fn lock_drops_the_key_and_a_second_lock_succeeds() {
     let account = vectors::pbkdf2();
     let running = start().await;
@@ -295,50 +142,9 @@ async fn lock_drops_the_key_and_a_second_lock_succeeds() {
     assert!(!running.probe.holds_key());
     assert_eq!(client.status().await, "locked");
     assert_eq!(client.ask(lock).await, json!({"id": 4, "ok": {}}));
-    let answer = client
-        .ask(&decrypt_line(&json!([{"items": [account.folder_cipher]}])))
-        .await;
+    cache_folder(&running, &account);
+    let answer = client.ask(FOLDERS).await;
     assert_eq!(code(&answer), "locked");
-    drop(client);
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn re_unlock_replaces_the_key_and_a_failed_one_keeps_it() {
-    let (first, second) = (vectors::pbkdf2(), vectors::argon2id());
-    let running = start().await;
-    let mut client = unlocked(&running, &first).await;
-
-    // A failed re-unlock still decrypts the first account's vector.
-    let failed = client
-        .try_unlock(&running, &second, "not the password")
-        .await;
-    assert_eq!(code(&failed), "wrong_password");
-    let kept = client
-        .ask(&decrypt_line(&json!([{"items": [first.folder_cipher]}])))
-        .await;
-    assert_eq!(
-        result_value(&kept["ok"]["groups"][0]["results"][0]),
-        Ok(first.folder_plain.clone())
-    );
-
-    // A good one replaces it.
-    let replaced = client.try_unlock(&running, &second, &second.password).await;
-    assert_eq!(replaced["ok"], json!({}));
-    let old = client
-        .ask(&decrypt_line(&json!([{"items": [first.folder_cipher]}])))
-        .await;
-    assert_eq!(
-        old["ok"]["groups"][0]["results"][0]["error"]["message"],
-        "MAC mismatch"
-    );
-    let new = client
-        .ask(&decrypt_line(&json!([{"items": [second.folder_cipher]}])))
-        .await;
-    assert_eq!(
-        result_value(&new["ok"]["groups"][0]["results"][0]),
-        Ok(second.folder_plain)
-    );
     drop(client);
     running.finish().await;
 }
@@ -352,7 +158,7 @@ async fn a_request_line_over_one_mib_is_answered_too_large_then_closed() {
         .writer
         .write_all(
             format!(
-                r#"{{"id": 7, "type": "decrypt", "groups": [{{"items": ["{}"#,
+                r#"{{"id": 7, "type": "folder-list", "x": "{}"#,
                 "a".repeat(MAX_LINE_BYTES)
             )
             .as_bytes(),
@@ -361,23 +167,6 @@ async fn a_request_line_over_one_mib_is_answered_too_large_then_closed() {
         .unwrap();
     let answer = client.next().await.expect("too_large answer");
     assert_eq!(code(&answer), "too_large");
-    assert!(client.next().await.is_none(), "the connection is closed");
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn an_answer_over_one_mib_is_too_large_with_the_id_and_the_connection_closes() {
-    let account = vectors::pbkdf2();
-    let running = start().await;
-    let mut client = unlocked(&running, &account).await;
-    // 200,000 junk items fit in the request line (4 bytes each) and answer with about 17 MiB.
-    let items = vec!["x"; 200_000];
-    let line = decrypt_line(&json!([{"items": items}]));
-    assert!(line.len() < MAX_LINE_BYTES);
-    let answer = client.ask(&line).await;
-    assert_eq!(code(&answer), "too_large");
-    assert_eq!(answer["id"], 6, "the id is echoed");
-    assert!(answer["ok"].is_null(), "no partial results");
     assert!(client.next().await.is_none(), "the connection is closed");
     running.finish().await;
 }
@@ -411,14 +200,37 @@ async fn pipelined_requests_in_one_write_are_all_answered_in_order() {
         "{}\n{}\n{}\n",
         r#"{"id": 20, "type": "status"}"#,
         r#"{"id": 21, "type": "lock"}"#,
-        decrypt_line(&json!([])),
+        r#"{"id": 6, "type": "folder-list"}"#,
     );
     client.writer.write_all(burst.as_bytes()).await.unwrap();
     assert_eq!(client.next().await.unwrap()["id"], 20);
     assert_eq!(client.next().await.unwrap()["id"], 21);
     let last = client.next().await.unwrap();
     assert_eq!(last["id"], 6);
-    assert_eq!(code(&last), "locked");
+    assert_eq!(code(&last), "not_logged_in");
+    drop(client);
+    running.finish().await;
+}
+
+/// D9 of #44, `TM-SOCK-10`: the key-service requests of protocol 1 are gone.
+#[tokio::test]
+async fn the_requests_of_protocol_1_are_unsupported() {
+    let account = vectors::pbkdf2();
+    let running = start().await;
+    let mut client = unlocked(&running, &account).await;
+    for name in [
+        "decrypt",
+        "encrypt",
+        "encrypt-compare",
+        "match-uri",
+        "open-blob",
+        "totp",
+        "password-hash",
+    ] {
+        let line = json!({"id": 8, "type": name, "groups": [], "items": []}).to_string();
+        let answer = client.ask(&line).await;
+        assert_eq!(code(&answer), "unsupported", "{name}");
+    }
     drop(client);
     running.finish().await;
 }

@@ -7,10 +7,13 @@
 mod backend;
 mod background;
 mod connection;
+mod current;
+mod memory;
 mod profile;
 mod reads;
 mod state;
 mod usecases;
+mod writes;
 
 use std::fs::{self, DirBuilder};
 use std::future::Future;
@@ -22,12 +25,14 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::task::spawn_blocking;
+use tyr_identity::LockError;
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
 use tyr_key_bridge::KeySlot;
 use tyr_keyring::Keyring;
 use tyr_vault::SyncTiming;
 
-use crate::background::{Moment, spawn_scheduler};
+use crate::background::spawn_scheduler;
 use crate::state::{Shared, spawn_watcher};
 
 pub use backend::{Backend, StampFailure};
@@ -43,6 +48,13 @@ pub enum StartError {
     /// A live agent already owns the socket.
     #[error("another agent is already listening on {}", .0.display())]
     AlreadyRunning(PathBuf),
+    /// Another process holds the lock of the state directory: a second agent on the same
+    /// directory, or an older `tyr` command.
+    #[error(
+        "another tyr-agent, or an older tyr command, is using the state directory. Stop it, then \
+         start tyr-agent again."
+    )]
+    StateHeld,
     /// The socket or its directory could not be set up.
     #[error("cannot set up {}: {source}", path.display())]
     Io {
@@ -62,13 +74,24 @@ pub struct Server<B> {
 
 /// A read-only view of the keyring state, for tests that watch the key without sending a request.
 #[derive(Clone)]
-pub struct StateProbe(Arc<KeySlot>);
+pub struct StateProbe {
+    slot: Arc<KeySlot>,
+    forget: Arc<dyn Fn() + Send + Sync>,
+}
 
 impl StateProbe {
     /// Whether the agent holds the user key, without reading the clock or applying the deadline.
     #[must_use]
     pub fn holds_key(&self) -> bool {
-        self.0.holds_key()
+        self.slot.holds_key()
+    }
+
+    /// Forget the copy of the state, so that the next request reads the files again. For tests
+    /// whose fake files change under a running agent; the binary never calls it, since memory is
+    /// the authority (`local-state.md` section 4).
+    #[doc(hidden)]
+    pub fn forget_state(&self) {
+        (self.forget)();
     }
 }
 
@@ -120,6 +143,26 @@ pub async fn bind<B: Backend>(
         Err(other) => return Err(other.into()),
     }
 
+    // The state is taken and read before anything is served (`local-state.md` section 8.1). A
+    // state error does not stop the start: the requests report it.
+    let shared = Shared::new(keyring, backend, sync);
+    let loading = Arc::clone(&shared);
+    let held = spawn_blocking(move || {
+        if matches!(loading.hold_directory(), Err(LockError::Busy)) {
+            return false;
+        }
+        // A state error stops nothing: the requests that need the state report it.
+        // arch-lint: allow(no-error-swallowing)
+        if let Err(error) = loading.load() {
+            tracing::debug!(%error, "the state cannot be used");
+        }
+        true
+    })
+    .await;
+    if !matches!(held, Ok(true)) {
+        return Err(StartError::StateHeld);
+    }
+
     // A socket file is created with mode 0777 minus the umask, so umask 0177 makes it 0600 from
     // the moment it exists (TM-SOCK-2). Set after the directory step, which needs the owner bits.
     let previous = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o177));
@@ -129,7 +172,7 @@ pub async fn bind<B: Backend>(
     Ok(Server {
         listener,
         path: path.to_owned(),
-        shared: Shared::new(keyring, backend, sync),
+        shared,
     })
 }
 
@@ -137,7 +180,11 @@ impl<B: Backend> Server<B> {
     /// A view of the keyring state that does not send a request.
     #[must_use]
     pub fn probe(&self) -> StateProbe {
-        StateProbe(Arc::clone(&self.shared.profile.slot))
+        let shared = Arc::clone(&self.shared);
+        StateProbe {
+            slot: Arc::clone(&self.shared.profile.slot),
+            forget: Arc::new(move || shared.unload()),
+        }
     }
 
     /// Run `use_keyring` on the keyring in its resident slot, under its mutex. The slot's address
@@ -152,9 +199,6 @@ impl<B: Backend> Server<B> {
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {
         let own_uid = current_uid();
         let watcher = spawn_watcher(Arc::clone(&self.shared));
-        self.shared
-            .background
-            .start(Moment::now(&self.shared.backend));
         let scheduler = spawn_scheduler(Arc::clone(&self.shared));
         tokio::pin!(shutdown);
         loop {

@@ -68,8 +68,8 @@ rust-fmt:
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
-    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge) '
-    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|store|cipher-json) '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|aws-lc-rs|aws-lc-sys) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
     ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|ring) '
     ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '

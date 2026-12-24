@@ -1,4 +1,4 @@
-//! Vault's [`Decryptor`], [`UriMatcher`] and [`CodeSource`] on a slot.
+//! Vault's [`Decryptor`], [`Encryptor`], [`UriMatcher`] and [`CodeSource`] on a slot.
 //!
 //! Each call takes the key for that call alone, so a lock between two calls makes the next one
 //! answer "locked" (`TM-MEM-14`). No call restarts the idle timer: the server does, once, when the
@@ -7,17 +7,23 @@
 use std::sync::Arc;
 
 use tyr_cipherstring::CipherString;
-use tyr_keyring::{BlobParts, BlobRequest as KeyringBlob, Group, GroupOutcome, UriEntry};
+use tyr_keyring::{
+    BlobParts, BlobRequest as KeyringBlob, Comparison, EncryptEntry,
+    EncryptGroup as KeyringEncrypt, EncryptKey as KeyringKey, EncryptOutcome, Group, GroupOutcome,
+    UriEntry,
+};
 use tyr_keyring_domain::{BlobItemError, ItemError, Locked, TotpError as KeyringTotpError};
 use tyr_vault::{
     BlobRequest, CodeError, CodeSource, DecryptError, DecryptGroup, Decryptor, DefaultMatch,
-    FieldError, MatchError, OpenedBlob, TotpCode, TotpSecret, UriAnswer, UriGroup, UriMatcher,
+    EncryptError, EncryptFieldError, EncryptGroup, EncryptKey, EncryptedGroup, Encryptor,
+    FieldError, FieldKind, MatchError, OpenedBlob, TotpCode, TotpSecret, UriAnswer, UriGroup,
+    UriMatcher,
 };
 use tyr_vault_domain::{Blob, Plaintext};
 
 use crate::slot::KeySlot;
 
-/// The read ports of Vault on one slot.
+/// The ports of Vault on one slot.
 #[derive(Debug, Clone)]
 pub struct VaultKeys {
     slot: Arc<KeySlot>,
@@ -253,5 +259,114 @@ impl CodeSource for VaultKeys {
             period: computed.period,
             remaining_secs: computed.remaining_secs,
         })
+    }
+}
+
+/// One group as Keyring takes it, with the values it compares against already parsed.
+struct HeldGroup<'a> {
+    item_key: Option<String>,
+    new_key: bool,
+    values: Vec<(&'a [u8], bool, Option<Comparison>)>,
+}
+
+impl Encryptor for VaultKeys {
+    fn encrypt(
+        &mut self,
+        groups: &[EncryptGroup<'_>],
+    ) -> Result<Vec<EncryptedGroup>, EncryptError> {
+        let held: Vec<HeldGroup<'_>> = groups
+            .iter()
+            .map(|group| {
+                let values = group
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let same_as = match field.same_as {
+                            // A stored value that is not type 2 cannot be compared.
+                            Some(stored) => Some(
+                                Comparison::parse(&stored.to_wire()).ok_or(EncryptError::Failed)?,
+                            ),
+                            None => None,
+                        };
+                        let totp = field.kind == FieldKind::TotpSecret;
+                        Ok((field.value.expose_bytes(), totp, same_as))
+                    })
+                    .collect::<Result<_, EncryptError>>()?;
+                Ok(HeldGroup {
+                    item_key: match group.key {
+                        EncryptKey::Item(wrapped) => Some(wrapped.to_wire()),
+                        EncryptKey::User | EncryptKey::New => None,
+                    },
+                    new_key: matches!(group.key, EncryptKey::New),
+                    values,
+                })
+            })
+            .collect::<Result<_, EncryptError>>()?;
+        let refs: Vec<KeyringEncrypt<'_>> = held
+            .iter()
+            .map(|group| KeyringEncrypt {
+                key: match (&group.item_key, group.new_key) {
+                    (_, true) => KeyringKey::New,
+                    (Some(wrapped), false) => KeyringKey::Item(wrapped),
+                    (None, false) => KeyringKey::User,
+                },
+                entries: group
+                    .values
+                    .iter()
+                    .map(|(value, totp, same_as)| EncryptEntry {
+                        value,
+                        totp: *totp,
+                        same_as: same_as.as_ref(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let encrypted = self
+            .slot
+            .with(|keyring| keyring.encrypt(&refs))
+            .map_err(|Locked| EncryptError::Locked)?
+            .map_err(|_| EncryptError::Failed)?;
+        Ok(encrypted
+            .outcomes
+            .into_iter()
+            .zip(groups)
+            .map(|(outcome, group)| match outcome {
+                EncryptOutcome::ItemKeyFailed(_) => EncryptedGroup {
+                    item_key: None,
+                    results: group
+                        .fields
+                        .iter()
+                        .map(|_| Err(EncryptFieldError::Failed))
+                        .collect(),
+                    same: Vec::new(),
+                },
+                EncryptOutcome::Encrypted {
+                    item_key,
+                    results,
+                    same,
+                } => EncryptedGroup {
+                    item_key,
+                    results: results
+                        .into_iter()
+                        .zip(&group.fields)
+                        .map(|(result, field)| {
+                            result.map_err(|_| {
+                                if field.kind == FieldKind::TotpSecret {
+                                    EncryptFieldError::UnsupportedTotp
+                                } else {
+                                    EncryptFieldError::Failed
+                                }
+                            })
+                        })
+                        .collect(),
+                    same: same
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, same)| **same == Some(true))
+                        .map(|(index, _)| index)
+                        .collect(),
+                },
+            })
+            .collect())
     }
 }

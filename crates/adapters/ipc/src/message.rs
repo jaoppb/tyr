@@ -1,5 +1,4 @@
-//! Requests of the protocol, version 2 (`ipc-contract.md` sections 4 to 7), and until #196 the
-//! interim requests of version 1 that the write commands still send.
+//! Requests of the protocol, version 2 (`ipc-contract.md` sections 4 to 7).
 //!
 //! No line that carries a secret passes through `serde_json::Value`, an untagged enum or a
 //! flattened struct: the secret fields are borrowed from the line, decoded into the zeroizing
@@ -10,7 +9,6 @@ use std::io::{self, Write};
 
 use base64ct::{Base64, Encoding};
 use serde::de::IgnoredAny;
-use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -19,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::framing::{LineBuffer, LineTooLong};
 use crate::read::{ItemGetRequest, ItemListRequest, ItemTotpRequest};
 use crate::secret::SecretBytes;
+use crate::write::{self, WriteRequest, encode_write};
 
 /// The protocol version this crate speaks.
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -87,14 +86,8 @@ pub enum RequestKind {
     ItemTotp(Box<ItemTotpRequest>),
     /// The folders.
     FolderList,
-    /// Decrypt a batch of cipherstrings.
-    Decrypt(Decrypt),
-    /// Which items have a URI that matches a URL.
-    MatchUri(MatchUri),
-    /// Open blob ciphers.
-    OpenBlob(OpenBlob),
-    /// Encrypt a batch of plaintext values.
-    Encrypt(Encrypt),
+    /// One of the seven writes (`ipc-contract.md` section 6.17), its check included.
+    Write(Box<WriteRequest>),
     /// Any other `type` string: well formed, answered by the agent according to what it implements.
     Other(String),
 }
@@ -116,10 +109,7 @@ impl RequestKind {
             Self::ItemGet(_) => "item-get",
             Self::ItemTotp(_) => "item-totp",
             Self::FolderList => "folder-list",
-            Self::Decrypt(_) => "decrypt",
-            Self::MatchUri(_) => "match-uri",
-            Self::OpenBlob(_) => "open-blob",
-            Self::Encrypt(_) => "encrypt",
+            Self::Write(write) => write.body.type_name(),
             Self::Other(name) => name,
         }
     }
@@ -142,10 +132,7 @@ impl fmt::Debug for RequestKind {
             Self::ItemGet(_) => f.write_str("ItemGet"),
             Self::ItemTotp(_) => f.write_str("ItemTotp"),
             Self::FolderList => f.write_str("FolderList"),
-            Self::Decrypt(_) => f.write_str("Decrypt"),
-            Self::MatchUri(_) => f.write_str("MatchUri"),
-            Self::OpenBlob(_) => f.write_str("OpenBlob"),
-            Self::Encrypt(_) => f.write_str("Encrypt"),
+            Self::Write(write) => write.fmt(f),
             Self::Other(name) => f.debug_tuple("Other").field(name).finish(),
         }
     }
@@ -175,195 +162,6 @@ pub struct SignIn {
     pub totp_code: Option<SecretBytes>,
     /// Only check what needs no password.
     pub check: bool,
-}
-
-/// The two strings of a blob cipher's `data` that the agent opens (`bitwarden-contracts.md`
-/// section 22.6). `Debug` shows neither.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SealedBlob {
-    /// The wrapped content-encryption key.
-    pub wrapped_cek: String,
-    /// The envelope, standard base64.
-    pub envelope: String,
-}
-
-impl fmt::Debug for SealedBlob {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SealedBlob(..)")
-    }
-}
-
-/// One URI of a `match-uri` group: the cipherstring and its rule number as the server sent it.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct MatchEntry {
-    /// The URI cipherstring.
-    pub uri: String,
-    /// The rule number; `None` is `null` (the default rule).
-    #[serde(rename = "match")]
-    pub rule: Option<i64>,
-}
-
-/// One item of a `match-uri` request: its wrapped key and its URIs.
-#[derive(Clone, PartialEq, Eq)]
-pub struct MatchGroup {
-    /// The wrapped item key; `None` means the user key.
-    pub item_key: Option<String>,
-    /// The URIs; empty, and not sent, for a blob.
-    pub uris: Vec<MatchEntry>,
-    /// A blob cipher instead of `uris`.
-    pub blob: Option<SealedBlob>,
-}
-
-/// A group on the wire has `uris` or `blob`, never both.
-impl Serialize for MatchGroup {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        if let Some(item_key) = &self.item_key {
-            map.serialize_entry("item_key", item_key)?;
-        }
-        match &self.blob {
-            Some(blob) => map.serialize_entry("blob", blob)?,
-            None => map.serialize_entry("uris", &self.uris)?,
-        }
-        map.end()
-    }
-}
-
-impl fmt::Debug for MatchEntry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MatchEntry")
-            .field("rule", &self.rule)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for MatchGroup {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MatchGroup")
-            .field("uris", &self.uris.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// The `match-uri` request (`ipc-contract.md` section 6.8). `Debug` shows counts only: the target
-/// is PRIVATE.
-#[derive(Clone, PartialEq, Eq)]
-pub struct MatchUri {
-    /// The URL to match, plain text.
-    pub target: String,
-    /// The rule of a URI with no rule: 0, 1, 2, 3 or 5.
-    pub default_match: u8,
-    /// One entry per item.
-    pub groups: Vec<MatchGroup>,
-}
-
-impl fmt::Debug for MatchUri {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MatchUri")
-            .field("groups", &self.groups.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// One blob of an `open-blob` request: its key, the strings and the optional parts wanted.
-/// `Debug` shows the flags only.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct BlobItem {
-    /// The wrapped item key; `None` means the user key.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_key: Option<String>,
-    /// The blob.
-    pub blob: SealedBlob,
-    /// Return the password.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub password: bool,
-    /// Return the URIs.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub uris: bool,
-    /// Return the notes.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub notes: bool,
-}
-
-impl fmt::Debug for BlobItem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BlobItem")
-            .field("password", &self.password)
-            .field("uris", &self.uris)
-            .field("notes", &self.notes)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The `open-blob` request (`ipc-contract.md` section 6.10).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenBlob {
-    /// The blobs.
-    pub items: Vec<BlobItem>,
-}
-
-/// The `decrypt` request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decrypt {
-    /// The batch.
-    pub groups: Vec<DecryptGroup>,
-}
-
-/// One group of a `decrypt` request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecryptGroup {
-    /// The wrapped item key; `None` means the user key.
-    pub item_key: Option<String>,
-    /// The cipherstrings.
-    pub items: Vec<String>,
-}
-
-/// One value of an `encrypt` group: the plaintext bytes and whether they are a TOTP secret.
-pub struct EncryptItem {
-    /// The plaintext bytes.
-    pub value: SecretBytes,
-    /// `kind: "totp"`: parse the value as a TOTP secret before it is encrypted.
-    pub totp: bool,
-    /// `same_as`: a cipherstring to compare the value with (`encrypt-compare`).
-    pub same_as: Option<String>,
-}
-
-/// One group of an `encrypt` request.
-pub struct EncryptGroup {
-    /// The wrapped item key; `None` means the user key (unless `new_item_key`).
-    pub item_key: Option<String>,
-    /// Make a fresh item key and return it wrapped.
-    pub new_item_key: bool,
-    /// The values.
-    pub items: Vec<EncryptItem>,
-}
-
-/// The `encrypt` request (`ipc-contract.md` section 6.9). It holds plaintext, so it has no
-/// `Clone`, `Debug` or `Display` (`TM-MEM-8`).
-pub struct Encrypt {
-    /// The batch.
-    pub groups: Vec<EncryptGroup>,
-}
-
-/// A value of an `encrypt` request, borrowed for encoding.
-#[derive(Clone, Copy)]
-pub struct EncryptItemRef<'a> {
-    /// The plaintext bytes.
-    pub value: &'a [u8],
-    /// Whether the value is a TOTP secret.
-    pub totp: bool,
-    /// A cipherstring to compare the value with; SECRET.
-    pub same_as: Option<&'a str>,
-}
-
-/// A group of an `encrypt` request, borrowed for encoding.
-pub struct EncryptGroupRef<'a> {
-    /// The wrapped item key, when one is supplied.
-    pub item_key: Option<&'a str>,
-    /// Make a fresh item key.
-    pub new_item_key: bool,
-    /// The values.
-    pub items: Vec<EncryptItemRef<'a>>,
 }
 
 /// A line that is not a valid request. Answered with `invalid_request`.
@@ -420,104 +218,6 @@ struct SignInWire<'a> {
     check: Option<bool>,
 }
 
-#[derive(Deserialize)]
-struct GroupWire {
-    item_key: Option<String>,
-    items: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct BlobItemWire {
-    item_key: Option<String>,
-    blob: SealedBlob,
-    #[serde(default, deserialize_with = "strict_bool")]
-    password: bool,
-    #[serde(default, deserialize_with = "strict_bool")]
-    uris: bool,
-    #[serde(default, deserialize_with = "strict_bool")]
-    notes: bool,
-}
-
-#[derive(Deserialize)]
-struct OpenBlobWire {
-    items: Vec<BlobItemWire>,
-}
-
-#[derive(Deserialize)]
-struct MatchEntryWire {
-    uri: String,
-    #[serde(default, rename = "match")]
-    rule: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct MatchGroupWire {
-    #[serde(default)]
-    item_key: Option<String>,
-    uris: Option<Vec<MatchEntryWire>>,
-    blob: Option<SealedBlob>,
-}
-
-#[derive(Deserialize)]
-struct MatchUriWire {
-    target: String,
-    default_match: i64,
-    groups: Vec<MatchGroupWire>,
-}
-
-#[derive(Deserialize)]
-struct DecryptWire {
-    groups: Vec<GroupWire>,
-}
-
-/// `new_item_key`: absent or a JSON boolean; `null` and any other type are refused.
-fn strict_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    bool::deserialize(deserializer)
-}
-
-/// `kind`: absent or the string `"totp"`; `null` and any other value are refused.
-fn totp_kind<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    let kind = <&str>::deserialize(deserializer)?;
-    if kind == "totp" {
-        Ok(true)
-    } else {
-        Err(serde::de::Error::custom("unknown kind"))
-    }
-}
-
-/// `same_as`: absent or a string; `null` and any other type are refused.
-fn some_string<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-struct EncryptItemWire<'a> {
-    #[serde(borrow)]
-    value: &'a str,
-    #[serde(default, deserialize_with = "totp_kind")]
-    kind: bool,
-    #[serde(default, deserialize_with = "some_string")]
-    same_as: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct EncryptGroupWire<'a> {
-    #[serde(default)]
-    item_key: Option<String>,
-    #[serde(default, deserialize_with = "strict_bool")]
-    new_item_key: bool,
-    #[serde(borrow)]
-    items: Vec<EncryptItemWire<'a>>,
-}
-
-#[derive(Deserialize)]
-struct EncryptWire<'a> {
-    #[serde(borrow)]
-    groups: Vec<EncryptGroupWire<'a>>,
-}
-
 const BAD_FIELDS: &str = "a field is missing, has the wrong type, or is not valid base64";
 
 /// Decode standard padded base64 into a zeroizing buffer of exact size. `None` when the text is
@@ -533,83 +233,6 @@ pub fn decode_secret(text: &str) -> Option<SecretBytes> {
     let length = decoded.len();
     buffer.truncate(length);
     Some(SecretBytes::from_zeroizing(buffer))
-}
-
-/// Read a `match-uri` request: the default rule must be 0 to 3 or 5, and no field may be of
-/// another type.
-fn parse_match_uri(line: &[u8], id: &Id) -> Result<MatchUri, InvalidRequest> {
-    let bad = |id: &Id| InvalidRequest {
-        id: Some(id.clone()),
-        message: BAD_FIELDS,
-    };
-    let wire: MatchUriWire = serde_json::from_slice(line).map_err(|_| bad(id))?;
-    // A default that is not a `u8` is as invalid as one outside 0 to 3 and 5: one error below.
-    // arch-lint: allow(no-silent-result-drop)
-    let number = u8::try_from(wire.default_match).ok();
-    let default_match = number
-        .filter(|number| matches!(number, 0..=3 | 5))
-        .ok_or_else(|| bad(id))?;
-    let groups = wire
-        .groups
-        .into_iter()
-        .map(|group| {
-            // A group has its URIs or its blob, never both and never neither.
-            if group.uris.is_some() == group.blob.is_some() {
-                return Err(bad(id));
-            }
-            Ok(MatchGroup {
-                item_key: group.item_key,
-                uris: group
-                    .uris
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| MatchEntry {
-                        uri: entry.uri,
-                        rule: entry.rule,
-                    })
-                    .collect(),
-                blob: group.blob,
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(MatchUri {
-        target: wire.target,
-        default_match,
-        groups,
-    })
-}
-
-/// Read an `encrypt` request. Every value is decoded straight into a zeroizing buffer.
-fn parse_encrypt(line: &[u8], id: &Id) -> Result<Encrypt, InvalidRequest> {
-    let bad = || InvalidRequest {
-        id: Some(id.clone()),
-        message: BAD_FIELDS,
-    };
-    let wire: EncryptWire<'_> = serde_json::from_slice(line).map_err(|_| bad())?;
-    let mut groups = Vec::with_capacity(wire.groups.len());
-    for group in wire.groups {
-        if group.new_item_key && group.item_key.is_some() {
-            return Err(bad());
-        }
-        // A fresh key cannot have encrypted the old value.
-        if group.new_item_key && group.items.iter().any(|item| item.same_as.is_some()) {
-            return Err(bad());
-        }
-        let mut items = Vec::with_capacity(group.items.len());
-        for item in group.items {
-            items.push(EncryptItem {
-                value: decode_secret(item.value).ok_or_else(bad)?,
-                totp: item.kind,
-                same_as: item.same_as,
-            });
-        }
-        groups.push(EncryptGroup {
-            item_key: group.item_key,
-            new_item_key: group.new_item_key,
-            items,
-        });
-    }
-    Ok(Encrypt { groups })
 }
 
 /// Whether `name` is a profile name: 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with
@@ -788,37 +411,10 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "lock" | "sign-out" => parse_all(&kind, envelope.all.as_ref(), profile.as_deref(), &id)?,
         "sign-in" => RequestKind::SignIn(Box::new(parse_sign_in(line, &id)?)),
         "unlock" => RequestKind::Unlock(parse_unlock(line, &id)?),
-        "decrypt" => {
-            let wire: DecryptWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
-            RequestKind::Decrypt(Decrypt {
-                groups: wire
-                    .groups
-                    .into_iter()
-                    .map(|group| DecryptGroup {
-                        item_key: group.item_key,
-                        items: group.items,
-                    })
-                    .collect(),
-            })
+        "item-create" | "item-edit" | "item-delete" | "item-restore" | "folder-create"
+        | "folder-rename" | "folder-delete" => {
+            RequestKind::Write(Box::new(write::parse(&kind, line).ok_or_else(|| bad(&id))?))
         }
-        "open-blob" => {
-            let wire: OpenBlobWire = serde_json::from_slice(line).map_err(|_| bad(&id))?;
-            RequestKind::OpenBlob(OpenBlob {
-                items: wire
-                    .items
-                    .into_iter()
-                    .map(|item| BlobItem {
-                        item_key: item.item_key,
-                        blob: item.blob,
-                        password: item.password,
-                        uris: item.uris,
-                        notes: item.notes,
-                    })
-                    .collect(),
-            })
-        }
-        "match-uri" => RequestKind::MatchUri(parse_match_uri(line, &id)?),
-        "encrypt" => RequestKind::Encrypt(parse_encrypt(line, &id)?),
         other => RequestKind::Other(other.to_owned()),
     };
     Ok(Request { id, kind, profile })
@@ -845,37 +441,10 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
             encode_unlock(&request.id, &unlock.password, unlock.stamp.as_deref())
         }
         RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref()),
-        RequestKind::Decrypt(decrypt) => encode_decrypt(&request.id, &decrypt.groups),
         RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body),
         RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref()),
         RequestKind::ItemTotp(body) => encode_read(&request.id, "item-totp", body.as_ref()),
-        RequestKind::OpenBlob(open) => encode_open_blob(&request.id, &open.items),
-        RequestKind::MatchUri(request_body) => encode_match_uri(
-            &request.id,
-            &request_body.target,
-            request_body.default_match,
-            &request_body.groups,
-        ),
-        RequestKind::Encrypt(encrypt) => {
-            let groups: Vec<EncryptGroupRef<'_>> = encrypt
-                .groups
-                .iter()
-                .map(|group| EncryptGroupRef {
-                    item_key: group.item_key.as_deref(),
-                    new_item_key: group.new_item_key,
-                    items: group
-                        .items
-                        .iter()
-                        .map(|item| EncryptItemRef {
-                            value: item.value.expose_bytes(),
-                            totp: item.totp,
-                            same_as: item.same_as.as_deref(),
-                        })
-                        .collect(),
-                })
-                .collect();
-            encode_encrypt(&request.id, &groups)
-        }
+        RequestKind::Write(write) => encode_write(&request.id, write),
         kind => {
             let mut line = LineBuffer::new();
             let result = (|| {
@@ -922,158 +491,6 @@ impl Sink for Counter {
         self.0 += data.len().div_ceil(3) * 4;
         Ok(())
     }
-}
-
-const ENCRYPT_TAIL: &[u8] = b"]}\n";
-
-fn write_encrypt_head<W: Write>(writer: &mut W, id: &Id) -> io::Result<()> {
-    writer.write_all(b"{\"id\":")?;
-    json(writer, id)?;
-    writer.write_all(b",\"type\":\"encrypt\",\"groups\":[")
-}
-
-fn write_encrypt_groups<W: Sink>(writer: &mut W, groups: &[EncryptGroupRef<'_>]) -> io::Result<()> {
-    for (index, group) in groups.iter().enumerate() {
-        if index > 0 {
-            writer.write_all(b",")?;
-        }
-        writer.write_all(b"{")?;
-        if let Some(key) = group.item_key {
-            writer.write_all(b"\"item_key\":")?;
-            json(writer, key)?;
-            writer.write_all(b",")?;
-        }
-        if group.new_item_key {
-            writer.write_all(b"\"new_item_key\":true,")?;
-        }
-        writer.write_all(b"\"items\":[")?;
-        for (position, item) in group.items.iter().enumerate() {
-            if position > 0 {
-                writer.write_all(b",")?;
-            }
-            writer.write_all(b"{\"value\":\"")?;
-            writer.base64(item.value)?;
-            writer.write_all(b"\"")?;
-            if item.totp {
-                writer.write_all(b",\"kind\":\"totp\"")?;
-            }
-            if let Some(same_as) = item.same_as {
-                writer.write_all(b",\"same_as\":")?;
-                json(writer, same_as)?;
-            }
-            writer.write_all(b"}")?;
-        }
-        writer.write_all(GROUP_TAIL)?;
-    }
-    Ok(())
-}
-
-/// Encode an `encrypt` request straight from the plaintext bytes into a zeroizing line. An absent
-/// item key and a false `new_item_key` are omitted.
-///
-/// # Errors
-///
-/// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_encrypt(id: &Id, groups: &[EncryptGroupRef<'_>]) -> Result<LineBuffer, LineTooLong> {
-    let mut line = LineBuffer::new();
-    let result = (|| {
-        write_encrypt_head(&mut line, id)?;
-        write_encrypt_groups(&mut line, groups)?;
-        line.write_all(&ENCRYPT_TAIL[..ENCRYPT_TAIL.len() - 1])
-    })();
-    finish(result, line)
-}
-
-/// The exact length in bytes of the line [`encode_encrypt`] writes, newline included, whether or
-/// not it passes the limit.
-#[must_use]
-pub fn encrypt_request_len(id: &Id, groups: &[EncryptGroupRef<'_>]) -> usize {
-    let mut counter = Counter(0);
-    // The counter never fails; serialising an id or a string cannot either.
-    // arch-lint: allow(no-silent-result-drop)
-    let _ = write_encrypt_head(&mut counter, id)
-        .and_then(|()| write_encrypt_groups(&mut counter, groups));
-    counter.0 + ENCRYPT_TAIL.len()
-}
-
-fn write_open_blob_head<W: Write>(writer: &mut W, id: &Id) -> io::Result<()> {
-    writer.write_all(b"{\"id\":")?;
-    json(writer, id)?;
-    writer.write_all(b",\"type\":\"open-blob\",\"items\":[")
-}
-
-const OPEN_BLOB_TAIL: &[u8] = b"]}\n";
-
-/// Encode an `open-blob` request. An absent item key and a false flag are omitted.
-///
-/// # Errors
-///
-/// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_open_blob(id: &Id, items: &[BlobItem]) -> Result<LineBuffer, LineTooLong> {
-    let mut line = LineBuffer::new();
-    let result = (|| {
-        write_open_blob_head(&mut line, id)?;
-        for (index, item) in items.iter().enumerate() {
-            if index > 0 {
-                line.write_all(b",")?;
-            }
-            json(&mut line, item)?;
-        }
-        line.write_all(&OPEN_BLOB_TAIL[..OPEN_BLOB_TAIL.len() - 1])
-    })();
-    finish(result, line)
-}
-
-/// Bytes of an `open-blob` request line outside its items.
-#[must_use]
-pub fn open_blob_overhead_len(id: &Id) -> usize {
-    counted(|counter| write_open_blob_head(counter, id)) + OPEN_BLOB_TAIL.len()
-}
-
-/// Bytes of one item of an `open-blob` request.
-#[must_use]
-pub fn blob_item_len(item: &BlobItem) -> usize {
-    counted(|counter| json(counter, item))
-}
-
-fn write_match_head<W: Write>(
-    writer: &mut W,
-    id: &Id,
-    target: &str,
-    default_match: u8,
-) -> io::Result<()> {
-    writer.write_all(b"{\"id\":")?;
-    json(writer, id)?;
-    writer.write_all(b",\"type\":\"match-uri\",\"target\":")?;
-    json(writer, target)?;
-    write!(writer, ",\"default_match\":{default_match},\"groups\":[")
-}
-
-const MATCH_TAIL: &[u8] = b"]}\n";
-
-/// Encode a `match-uri` request. An absent item key is omitted from the line.
-///
-/// # Errors
-///
-/// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_match_uri(
-    id: &Id,
-    target: &str,
-    default_match: u8,
-    groups: &[MatchGroup],
-) -> Result<LineBuffer, LineTooLong> {
-    let mut line = LineBuffer::new();
-    let result = (|| {
-        write_match_head(&mut line, id, target, default_match)?;
-        for (index, group) in groups.iter().enumerate() {
-            if index > 0 {
-                line.write_all(b",")?;
-            }
-            json(&mut line, group)?;
-        }
-        line.write_all(&MATCH_TAIL[..MATCH_TAIL.len() - 1])
-    })();
-    finish(result, line)
 }
 
 /// Encode a `sign-in` request, borrowing the secrets.
@@ -1138,53 +555,6 @@ pub fn encode_unlock(
     finish(result, line)
 }
 
-fn write_decrypt_head<W: Write>(writer: &mut W, id: &Id) -> io::Result<()> {
-    writer.write_all(b"{\"id\":")?;
-    json(writer, id)?;
-    writer.write_all(b",\"type\":\"decrypt\",\"groups\":[")
-}
-
-const DECRYPT_TAIL: &[u8] = b"]}\n";
-
-fn write_group_head<W: Write>(writer: &mut W, item_key: Option<&str>) -> io::Result<()> {
-    writer.write_all(b"{")?;
-    if let Some(key) = item_key {
-        writer.write_all(b"\"item_key\":")?;
-        json(writer, key)?;
-        writer.write_all(b",")?;
-    }
-    writer.write_all(b"\"items\":[")
-}
-
-const GROUP_TAIL: &[u8] = b"]}";
-
-/// Encode a `decrypt` request. An absent item key is omitted from the line.
-///
-/// # Errors
-///
-/// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_decrypt(id: &Id, groups: &[DecryptGroup]) -> Result<LineBuffer, LineTooLong> {
-    let mut line = LineBuffer::new();
-    let result = (|| {
-        write_decrypt_head(&mut line, id)?;
-        for (index, group) in groups.iter().enumerate() {
-            if index > 0 {
-                line.write_all(b",")?;
-            }
-            write_group_head(&mut line, group.item_key.as_deref())?;
-            for (position, item) in group.items.iter().enumerate() {
-                if position > 0 {
-                    line.write_all(b",")?;
-                }
-                json(&mut line, item)?;
-            }
-            line.write_all(GROUP_TAIL)?;
-        }
-        line.write_all(&DECRYPT_TAIL[..DECRYPT_TAIL.len() - 1])
-    })();
-    finish(result, line)
-}
-
 pub struct Counter(pub usize);
 
 impl Write for Counter {
@@ -1196,46 +566,6 @@ impl Write for Counter {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-pub fn counted(write: impl FnOnce(&mut Counter) -> io::Result<()>) -> usize {
-    let mut counter = Counter(0);
-    // The counter never fails; serialising a string or an id cannot either.
-    // arch-lint: allow(no-silent-result-drop)
-    let _ = write(&mut counter);
-    counter.0
-}
-
-/// Bytes of a `decrypt` request line outside its groups: the head, the tail and the newline.
-/// Groups are separated by one comma each.
-#[must_use]
-pub fn decrypt_overhead_len(id: &Id) -> usize {
-    counted(|counter| write_decrypt_head(counter, id)) + DECRYPT_TAIL.len()
-}
-
-/// Bytes of a `match-uri` request line outside its groups: the head with the target, the tail and
-/// the newline. Groups are separated by one comma each.
-#[must_use]
-pub fn match_overhead_len(id: &Id, target: &str, default_match: u8) -> usize {
-    counted(|counter| write_match_head(counter, id, target, default_match)) + MATCH_TAIL.len()
-}
-
-/// Bytes of one group of a `match-uri` request.
-#[must_use]
-pub fn match_group_len(group: &MatchGroup) -> usize {
-    counted(|counter| json(counter, group))
-}
-
-/// Bytes of a group with no items: its frame, including the item key when there is one.
-#[must_use]
-pub fn group_frame_len(item_key: Option<&str>) -> usize {
-    counted(|counter| write_group_head(counter, item_key)) + GROUP_TAIL.len()
-}
-
-/// Bytes of one item inside a group: the quoted cipherstring. Items are separated by one comma.
-#[must_use]
-pub fn item_len(item: &str) -> usize {
-    counted(|counter| json(counter, item))
 }
 
 #[cfg(test)]
@@ -1309,10 +639,20 @@ mod tests {
     }
 
     #[test]
-    fn the_removed_request_of_protocol_1_is_unknown() {
-        let request =
-            parse_request(br#"{"id":1,"type":"password-hash","password":"YQ=="}"#).unwrap();
-        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "password-hash"));
+    fn the_removed_requests_of_protocol_1_are_unknown() {
+        for name in [
+            "decrypt",
+            "encrypt",
+            "encrypt-compare",
+            "match-uri",
+            "open-blob",
+            "totp",
+            "password-hash",
+        ] {
+            let line = format!(r#"{{"id":1,"type":"{name}","password":"YQ=="}}"#);
+            let request = parse_request(line.as_bytes()).unwrap();
+            assert!(matches!(request.kind, RequestKind::Other(ref kind) if kind == name));
+        }
     }
 
     #[test]
@@ -1323,7 +663,7 @@ mod tests {
             br#"{"id":9,"type":"unlock","password":"not base64!"}"#,
             br#"{"id":9,"type":"unlock","password":"YQ"}"#,
             br#"{"id":9,"type":"unlock","password":"YQ\/="}"#,
-            br#"{"id":9,"type":"decrypt","groups":[{"items":[1]}]}"#,
+            br#"{"id":9,"type":"item-create","name":"n","password":5}"#,
         ];
         for line in cases {
             let error = parse_request(line)
@@ -1336,82 +676,6 @@ mod tests {
                 String::from_utf8_lossy(line)
             );
         }
-    }
-
-    #[test]
-    fn decrypt_round_trips_and_omits_an_absent_item_key() {
-        let groups = vec![
-            DecryptGroup {
-                item_key: None,
-                items: vec!["2.a|b|c".into(), "x".into()],
-            },
-            DecryptGroup {
-                item_key: Some("2.k|k|k".into()),
-                items: vec![],
-            },
-        ];
-        let encoded = encode_decrypt(&Id::Int(6), &groups).unwrap();
-        assert_eq!(
-            text(&encoded),
-            r#"{"id":6,"type":"decrypt","groups":[{"items":["2.a|b|c","x"]},{"item_key":"2.k|k|k","items":[]}]}"#
-        );
-        let request = parse_request(encoded.as_bytes().trim_ascii_end()).unwrap();
-        let RequestKind::Decrypt(decrypt) = request.kind else {
-            panic!("not decrypt")
-        };
-        assert_eq!(decrypt.groups, groups);
-    }
-
-    #[test]
-    fn decrypt_accepts_a_null_item_key_and_empty_batches() {
-        let line = br#"{"id":6,"type":"decrypt","groups":[{"item_key":null,"items":[]}]}"#;
-        let RequestKind::Decrypt(decrypt) = parse_request(line).unwrap().kind else {
-            panic!("not decrypt")
-        };
-        assert_eq!(decrypt.groups[0].item_key, None);
-        let RequestKind::Decrypt(empty) =
-            parse_request(br#"{"id":6,"type":"decrypt","groups":[]}"#)
-                .unwrap()
-                .kind
-        else {
-            panic!("not decrypt")
-        };
-        assert_eq!(empty.groups.len(), 0);
-    }
-
-    #[test]
-    fn the_size_helpers_match_the_encoder() {
-        let id = Id::Str("an-id".into());
-        let groups = vec![
-            DecryptGroup {
-                item_key: Some("2.k\"|k|k".into()),
-                items: vec!["2.a|b|c".into(), "é\n".into(), "z".into()],
-            },
-            DecryptGroup {
-                item_key: None,
-                items: vec!["q".into()],
-            },
-        ];
-        let mut expected = decrypt_overhead_len(&id) + groups.len() - 1;
-        for group in &groups {
-            expected += group_frame_len(group.item_key.as_deref());
-            expected += group.items.iter().map(|item| item_len(item)).sum::<usize>();
-            expected += group.items.len() - 1;
-        }
-        assert_eq!(encode_decrypt(&id, &groups).unwrap().len(), expected);
-    }
-
-    #[test]
-    fn a_request_over_the_limit_is_refused_by_the_encoder() {
-        let big = "a".repeat(crate::MAX_LINE_BYTES);
-        let groups = vec![DecryptGroup {
-            item_key: None,
-            items: vec![big],
-        }];
-        assert_eq!(
-            encode_decrypt(&Id::Int(1), &groups).err(),
-            Some(LineTooLong)
-        );
     }
 
     #[test]
@@ -1448,149 +712,11 @@ mod tests {
             "{shown}"
         );
     }
-
-    #[test]
-    fn match_uri_round_trips_and_the_sizes_add_up() {
-        let groups = vec![
-            MatchGroup {
-                item_key: Some("2.k|k|k".to_owned()),
-                uris: vec![
-                    MatchEntry {
-                        uri: "2.a|b|c".to_owned(),
-                        rule: None,
-                    },
-                    MatchEntry {
-                        uri: "2.d|e|f".to_owned(),
-                        rule: Some(3),
-                    },
-                ],
-                blob: None,
-            },
-            MatchGroup {
-                item_key: None,
-                uris: vec![],
-                blob: None,
-            },
-        ];
-        let line =
-            encode_match_uri(&Id::Int(8), "https://x.example/a?b=\"c\"", 2, &groups).unwrap();
-        assert_eq!(
-            text(&line),
-            r#"{"id":8,"type":"match-uri","target":"https://x.example/a?b=\"c\"","default_match":2,"groups":[{"item_key":"2.k|k|k","uris":[{"uri":"2.a|b|c","match":null},{"uri":"2.d|e|f","match":3}]},{"uris":[]}]}"#
-        );
-        let request = parse_request(line.as_bytes().trim_ascii_end()).unwrap();
-        let RequestKind::MatchUri(parsed) = &request.kind else {
-            panic!("not match-uri")
-        };
-        assert_eq!(parsed.target, "https://x.example/a?b=\"c\"");
-        assert_eq!(parsed.default_match, 2);
-        assert_eq!(parsed.groups, groups);
-        assert_eq!(request.kind.type_name(), "match-uri");
-        assert_eq!(
-            encode_request(&request).unwrap().as_bytes(),
-            line.as_bytes()
-        );
-        // The pieces the client packs with add up to the line.
-        let total = match_overhead_len(&Id::Int(8), &parsed.target, 2)
-            + groups.iter().map(match_group_len).sum::<usize>()
-            + (groups.len() - 1);
-        assert_eq!(total, line.len());
-    }
-
-    #[test]
-    fn match_uri_accepts_a_missing_match_and_a_big_rule_and_refuses_bad_defaults() {
-        let ok = br#"{"id":1,"type":"match-uri","target":"t","default_match":5,"groups":[{"uris":[{"uri":"u"},{"uri":"v","match":300}]}]}"#;
-        let RequestKind::MatchUri(parsed) = parse_request(ok).unwrap().kind else {
-            panic!("not match-uri")
-        };
-        assert_eq!(parsed.groups[0].uris[0].rule, None);
-        assert_eq!(parsed.groups[0].uris[1].rule, Some(300));
-        for default in ["4", "6", "-1", "\"0\"", "null", "1.0"] {
-            let line = format!(
-                r#"{{"id":1,"type":"match-uri","target":"t","default_match":{default},"groups":[]}}"#
-            );
-            let error = parse_request(line.as_bytes()).err().unwrap();
-            assert_eq!(error.id, Some(Id::Int(1)), "{default}");
-        }
-    }
-
-    #[test]
-    fn the_debug_of_a_match_uri_request_shows_no_target() {
-        let request = MatchUri {
-            target: "https://secret.example".to_owned(),
-            default_match: 0,
-            groups: vec![],
-        };
-        let shown = format!("{request:?}");
-        assert!(!shown.contains("secret"), "{shown}");
-        let shown = format!(
-            "{:?}",
-            Request {
-                profile: None,
-                id: Id::Int(1),
-                kind: RequestKind::MatchUri(request)
-            }
-        );
-        assert!(!shown.contains("secret"), "{shown}");
-    }
 }
 
 #[cfg(test)]
 mod blob_tests {
     use super::*;
-
-    fn blob() -> SealedBlob {
-        SealedBlob {
-            wrapped_cek: "2.a|b|c".into(),
-            envelope: "AAAA".into(),
-        }
-    }
-
-    fn line(text: &str) -> Result<RequestKind, InvalidRequest> {
-        parse_request(text.as_bytes()).map(|request| request.kind)
-    }
-
-    #[test]
-    fn open_blob_round_trips_and_omits_what_is_not_wanted() {
-        let items = vec![
-            BlobItem {
-                item_key: None,
-                blob: blob(),
-                password: false,
-                uris: false,
-                notes: false,
-            },
-            BlobItem {
-                item_key: Some("2.k|k|k".into()),
-                blob: blob(),
-                password: true,
-                uris: true,
-                notes: true,
-            },
-        ];
-        let encoded = encode_open_blob(&Id::Int(9), &items).unwrap();
-        let text = std::str::from_utf8(encoded.as_bytes()).unwrap().trim_end();
-        assert_eq!(
-            text,
-            r#"{"id":9,"type":"open-blob","items":[{"blob":{"wrapped_cek":"2.a|b|c","envelope":"AAAA"}},{"item_key":"2.k|k|k","blob":{"wrapped_cek":"2.a|b|c","envelope":"AAAA"},"password":true,"uris":true,"notes":true}]}"#
-        );
-        let Ok(RequestKind::OpenBlob(open)) = line(text) else {
-            panic!("not open-blob")
-        };
-        assert_eq!(open.items, items);
-        assert_eq!(
-            encoded.as_bytes().len(),
-            open_blob_overhead_len(&Id::Int(9))
-                + items.iter().map(blob_item_len).sum::<usize>()
-                + items.len()
-                - 1
-        );
-        let shown = format!("{open:?}");
-        assert!(
-            !shown.contains("2.a|b|c") && !shown.contains("AAAA"),
-            "{shown}"
-        );
-    }
 
     fn parsed(line: &str) -> Result<RequestKind, InvalidRequest> {
         parse_request(line.as_bytes()).map(|request| request.kind)

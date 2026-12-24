@@ -1,6 +1,6 @@
-//! The entry of one profile: its key slot, its account stamp and epoch, and the sync that is
-//! running. Only the default profile exists (`ipc-contract.md` section 6.1); the queue, the
-//! commit lock, the token and the copy of the state join this entry with #196 and #197.
+//! The entry of one profile: its key slot, its account stamp and epoch, its copy of the state,
+//! the queue of its syncs and writes, and the sync that is running. Only the default profile
+//! exists (`ipc-contract.md` section 6.1).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -8,6 +8,8 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use tokio::sync::watch;
 use tyr_ipc::{ErrorBody, SyncOk};
 use tyr_key_bridge::KeySlot;
+
+use crate::memory::Memory;
 
 /// What a run of a sync answers.
 pub type SyncAnswer = Result<SyncOk, ErrorBody>;
@@ -31,6 +33,11 @@ impl Stamp {
         self.value.as_deref()
     }
 
+    /// The account epoch (`local-state.md` section 6.2).
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     fn moved(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         tracing::debug!(epoch = self.epoch, "account stamp moved");
@@ -42,6 +49,13 @@ impl Stamp {
         self.value = Some(value.clone());
         self.moved();
         value
+    }
+
+    /// The account this was is gone: a sign-out, or the error mode. The epoch moves whether or
+    /// not there was a stamp, so that all work in flight is stale.
+    pub fn end(&mut self) {
+        self.value = None;
+        self.moved();
     }
 
     /// No session: no stamp.
@@ -57,6 +71,10 @@ pub struct Profile {
     /// The user key and the idle deadline.
     pub slot: Arc<KeySlot>,
     stamp: Mutex<Stamp>,
+    /// The copy of the state and the commit lock.
+    pub memory: Memory,
+    /// The syncs and writes, one at a time, first come first served (6.4).
+    pub queue: Arc<tokio::sync::Mutex<()>>,
     running: Mutex<Option<SyncReceiver>>,
 }
 
@@ -73,6 +91,8 @@ impl Profile {
         Self {
             slot,
             stamp: Mutex::default(),
+            memory: Memory::default(),
+            queue: Arc::new(tokio::sync::Mutex::new(())),
             running: Mutex::new(None),
         }
     }
@@ -163,6 +183,7 @@ mod tests {
                 stamp: None,
                 candidates: Box::default(),
                 skipped: None,
+                synced: None,
             })))
             .unwrap();
         let (sender, _) = profile.join_or_start();

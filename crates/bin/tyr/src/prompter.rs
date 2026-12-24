@@ -3,10 +3,9 @@
 use std::io::IsTerminal;
 
 use tyr_prompt::{
-    Code, CredentialPrompt, Fd0, NoPrompt, Password, Pinentry, PromptError, Stdin, Terminal,
+    Code, CredentialPrompt, Fd0, ItemSecretError, ItemSecretInput, NoPrompt, Password, Pinentry,
+    PromptError, Stdin, Terminal, Typed,
 };
-use tyr_vault::{ItemSecretError, ItemSecretInput};
-use tyr_vault_domain::Plaintext;
 
 use crate::globals::{Globals, prompt_possible};
 use crate::preflight::UnlockPrompt;
@@ -108,7 +107,7 @@ impl CredentialPrompt for Prompter {
 }
 
 impl ItemSecretInput for Prompter {
-    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn password(&mut self) -> Result<Typed, ItemSecretError> {
         match self {
             Self::Stdin(prompt) => prompt.password(),
             Self::Terminal { terminal, .. } => terminal.password(),
@@ -117,7 +116,7 @@ impl ItemSecretInput for Prompter {
         }
     }
 
-    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn totp_secret(&mut self) -> Result<Typed, ItemSecretError> {
         match self {
             Self::Stdin(prompt) => prompt.totp_secret(),
             Self::Terminal { terminal, .. } => terminal.totp_secret(),
@@ -126,7 +125,7 @@ impl ItemSecretInput for Prompter {
         }
     }
 
-    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn notes(&mut self) -> Result<Typed, ItemSecretError> {
         match self {
             Self::Stdin(prompt) => prompt.notes(),
             Self::Terminal { terminal, .. } => terminal.notes(),

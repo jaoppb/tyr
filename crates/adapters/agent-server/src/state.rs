@@ -1,7 +1,8 @@
 //! State shared by every connection: the key slot, the turn at the KDF and the watcher that locks
 //! at the idle deadline.
 
-use std::sync::Arc;
+use std::any::Any;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,6 +51,9 @@ pub struct Shared<B> {
     pub background: Background,
     /// The ports of the binary.
     pub backend: B,
+    /// The `flock` on the state directory, held for the life of the agent once it was had
+    /// (`local-state.md` section 6.1).
+    pub flock: Mutex<Option<Box<dyn Any + Send>>>,
     rearm: Notify,
 }
 
@@ -60,6 +64,7 @@ impl<B: Backend> Shared<B> {
             turn: KdfTurn::new(),
             background: Background::new(sync),
             backend,
+            flock: Mutex::new(None),
             rearm: Notify::new(),
         })
     }
@@ -79,7 +84,7 @@ impl<B> Shared<B> {
 
 /// One task that sleeps until the deadline and locks the keyring then, so that the key is
 /// dropped even when no request arrives (`TM-MEM-2`, `TM-MEM-3`).
-pub fn spawn_watcher<B: Send + Sync + 'static>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
+pub fn spawn_watcher<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let deadline = shared.profile.slot.deadline();

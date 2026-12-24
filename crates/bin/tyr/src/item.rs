@@ -4,26 +4,22 @@
 //! prints; with the picker, a second one for the chosen ID. Neither uses the network or syncs.
 //! Decrypted values reach stdout only (`TM-LEAK-6`) and nothing PRIVATE is logged at any level
 //! (`TM-LEAK-2`); the TOTP seed never reaches this process (`TM-ASSET-1`).
-//!
-//! [`select`] is the selection the writes still make here, over the read view of the cache.
 
 use std::fmt;
 use std::io::Write;
 
 use tyr_agent_client::{
-    BlockingAgent, CandidatesOk, FieldName, ItemGetOk, ItemGetRequest, ItemSelector, ItemTotpOk,
-    ItemTotpRequest, Row, Secrecy, View,
+    CandidatesOk, FieldName, ItemGetOk, ItemGetRequest, ItemSelector, ItemTotpOk, ItemTotpRequest,
+    Row, Secrecy, View,
 };
 use tyr_prompt::Terminal;
-use tyr_vault::{DefaultMatch, Field, SelectError, Selection, Selector, select_item};
-use tyr_vault_domain::VaultView;
 
-use crate::error::{CliError, from_prompt_error, from_select_error};
+use crate::error::{CliError, from_prompt_error};
 use crate::globals::{Globals, Picker};
 use crate::list::{read, refused, text, warn_skipped as warn_counts};
+use crate::model::DefaultMatch;
 use crate::output::{
-    ItemShown, NewlineFlag, printable, skipped_folders_message, skipped_items_message,
-    unchecked_uris_message, warn, write_item_human, write_item_json, write_totp, write_value,
+    ItemShown, NewlineFlag, printable, write_item_human, write_item_json, write_totp, write_value,
 };
 
 /// The values that pick an item. All PRIVATE: `Debug` prints none.
@@ -60,95 +56,6 @@ pub struct Ending {
 fn write_failed(error: &std::io::Error) -> CliError {
     tracing::debug!(kind = ?error.kind(), "cannot write stdout");
     CliError::internal()
-}
-
-fn warn_skipped(
-    items: usize,
-    folders: usize,
-    unchecked_uris: usize,
-    globals: Globals,
-    stderr: &mut impl Write,
-) {
-    let (json, color) = (globals.json, globals.colors.err);
-    if items > 0 {
-        warn(&skipped_items_message(items), json, color, stderr);
-    }
-    if folders > 0 {
-        warn(&skipped_folders_message(folders), json, color, stderr);
-    }
-    if unchecked_uris > 0 {
-        warn(&unchecked_uris_message(unchecked_uris), json, color, stderr);
-    }
-}
-
-/// The selector of `target`.
-fn selector(target: ItemTarget) -> Selector {
-    Selector {
-        item: target.item,
-        username: target.username,
-        folder: target.folder,
-        uri: target.uri,
-        default_match: target.default_match,
-    }
-}
-
-/// The error of a failed selection, after the count warnings it carries.
-fn failed(error: SelectError, globals: Globals, stderr: &mut impl Write) -> CliError {
-    tracing::debug!(%error, "selection failed");
-    match &error {
-        SelectError::ItemUndecryptable {
-            skipped_items,
-            skipped_folders,
-        } => warn_skipped(*skipped_items, *skipped_folders, 0, globals, stderr),
-        SelectError::NoMatch {
-            skipped_items,
-            skipped_folders,
-            unchecked_uris,
-        }
-        | SelectError::Ambiguous {
-            skipped_items,
-            skipped_folders,
-            unchecked_uris,
-            ..
-        } => warn_skipped(
-            *skipped_items,
-            *skipped_folders,
-            *unchecked_uris,
-            globals,
-            stderr,
-        ),
-        _ => {}
-    }
-    from_select_error(error)
-}
-
-fn warn_selection(selection: &Selection<'_>, globals: Globals, stderr: &mut impl Write) {
-    warn_skipped(
-        selection.skipped_items,
-        selection.skipped_folders,
-        selection.unchecked_uris,
-        globals,
-        stderr,
-    );
-}
-
-/// Select the item of `target` by the exact rules, writing the count warnings whatever the
-/// outcome. It never opens the picker: the write commands select through it.
-pub(crate) fn select<'a>(
-    snapshot: &'a VaultView,
-    agent: &mut BlockingAgent,
-    target: ItemTarget,
-    globals: Globals,
-    stderr: &mut impl Write,
-) -> Result<Selection<'a>, CliError> {
-    let selector = selector(target);
-    match select_item(snapshot, agent, &selector) {
-        Ok(selection) => {
-            warn_selection(&selection, globals, stderr);
-            Ok(selection)
-        }
-        Err(error) => Err(failed(error, globals, stderr)),
-    }
 }
 
 /// A row of the picker: name, username and folder, what there is of them.
@@ -210,18 +117,6 @@ fn pick(
     })
 }
 
-const fn field_name(field: Field) -> FieldName {
-    match field {
-        Field::Id => FieldName::Id,
-        Field::Name => FieldName::Name,
-        Field::Username => FieldName::Username,
-        Field::Password => FieldName::Password,
-        Field::Uri => FieldName::Uri,
-        Field::Notes => FieldName::Notes,
-        Field::Folder => FieldName::Folder,
-    }
-}
-
 /// Run `item get`; `field` is `--field`, none for the whole item.
 ///
 /// # Errors
@@ -232,7 +127,7 @@ const fn field_name(field: Field) -> FieldName {
 pub fn item_get(
     globals: Globals,
     target: &ItemTarget,
-    field: Option<Field>,
+    field: Option<FieldName>,
     ending: Ending,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
@@ -245,7 +140,7 @@ pub fn item_get(
             None if globals.json => View::Json,
             None => View::Human,
         },
-        field: field.map(field_name),
+        field,
         candidates,
         fuzzy,
     };

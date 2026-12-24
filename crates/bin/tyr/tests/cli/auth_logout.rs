@@ -5,17 +5,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
-use std::time::Duration;
-
-use tyr_vault::SnapshotStore;
-use tyr_vault_domain::{Snapshot, SyncTime};
 
 use crate::harness::{
     OnLock, RealAgent, StateHome, assert_error, assert_valid, example, fake_agent_locking, json_of,
-    make_dir, no_socket, released_during, scratch, tyr_state, tyr_stdin,
+    make_dir, no_socket, scratch, tyr_state, tyr_stdin,
 };
-
-const SHORT: Duration = Duration::from_millis(300);
 
 fn session_exists(home: &StateHome) -> bool {
     home.state_dir().join("session.json").exists()
@@ -34,14 +28,6 @@ fn unlock(sock: &std::path::Path, home: &StateHome, password: &str) {
         format!("{password}\n").as_bytes(),
     );
     assert_eq!(out.status.code(), Some(0));
-}
-
-fn state_of(sock: &std::path::Path, home: &StateHome) -> String {
-    let status = tyr_state(sock, home.path(), &["vault", "status", "--json"]);
-    json_of(&status.stdout)["state"]
-        .as_str()
-        .unwrap()
-        .to_owned()
 }
 
 #[test]
@@ -169,8 +155,12 @@ fn a_refused_or_broken_sign_out_maps_to_its_exit() {
 
 /// A cache and a leftover temporary file, as a sync and a killed sync leave them.
 fn plant_cache(home: &StateHome) {
-    fs::write(home.state_dir().join("vault.json"), b"{}").unwrap();
-    fs::write(home.state_dir().join(".vault.json.tmp.4242"), b"{}").unwrap();
+    for name in ["vault.json", ".vault.json.tmp.4242"] {
+        let path = home.state_dir().join(name);
+        fs::write(&path, b"{}").unwrap();
+        // The agent reads the cache with the state, and a file of another mode is unsafe.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 #[test]
@@ -211,68 +201,6 @@ fn a_cache_that_cannot_be_deleted_keeps_the_session_and_holds_no_key() {
     assert!(session_exists(&home));
     // Once the obstacle is gone, the logout goes through.
     fs::remove_dir_all(&cache).unwrap();
-    assert_eq!(state_of(&agent.sock(), &home), "locked");
     assert_eq!(logout_json(&agent.sock(), &home).status.code(), Some(0));
     assert!(!session_exists(&home));
-}
-
-/// `local-state.md` section 10.1, which holds until #196: the key goes at once, then the wait for
-/// the state lock.
-#[test]
-fn a_logout_against_a_held_lock_is_state_busy_with_the_key_gone_and_nothing_deleted() {
-    let account = crate::auth_login::vectors::pbkdf2();
-    let home = StateHome::new();
-    home.seed_vector_account(&account);
-    home.store()
-        .save(&Snapshot {
-            synced_at: SyncTime::parse("2026-01-15T10:30:00Z").unwrap(),
-            user_id: None,
-            folders: Vec::new(),
-            ciphers: Vec::new(),
-        })
-        .unwrap();
-    let agent = RealAgent::start_waiting(&home, SHORT);
-    unlock(&agent.sock(), &home, &account.password);
-    let guard = home.hold_lock();
-    let out = logout_json(&agent.sock(), &home);
-    assert_eq!(out.status.code(), Some(18));
-    assert_error(&out, "state_busy");
-    assert_eq!(state_of(&agent.sock(), &home), "locked");
-    assert!(session_exists(&home));
-    assert!(home.state_dir().join("vault.json").exists());
-    drop(guard);
-    // The same command, unchanged, now succeeds.
-    assert_eq!(logout_json(&agent.sock(), &home).status.code(), Some(0));
-}
-
-#[test]
-fn a_logout_waits_for_a_holder_and_then_leaves_no_cache_and_no_session() {
-    let home = StateHome::new();
-    home.seed_logged_in();
-    plant_cache(&home);
-    let agent = RealAgent::start(&home);
-    let guard = home.hold_lock();
-    let (path, sock) = (home.path().to_owned(), agent.sock());
-    let out = released_during(guard, move || {
-        tyr_state(&sock, &path, &["auth", "logout", "--json"])
-    });
-    assert_eq!(out.status.code(), Some(0));
-    assert!(!session_exists(&home));
-    assert!(!home.state_dir().join("vault.json").exists());
-}
-
-#[test]
-fn a_logout_that_waited_behind_another_is_not_logged_in() {
-    let home = StateHome::new();
-    home.seed_logged_in();
-    let agent = RealAgent::start(&home);
-    let guard = home.hold_lock();
-    let (path, sock) = (home.path().to_owned(), agent.sock());
-    let waiting =
-        std::thread::spawn(move || tyr_state(&sock, &path, &["auth", "logout", "--json"]));
-    std::thread::sleep(Duration::from_millis(400));
-    fs::remove_file(home.state_dir().join("session.json")).unwrap();
-    drop(guard);
-    let out = waiting.join().unwrap();
-    assert_error(&out, "not_logged_in");
 }

@@ -8,15 +8,19 @@ use std::process::Output;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
-use tyr_vault_domain::{RawCipher, Snapshot};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::RawCipher;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Snapshot;
 
 use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, ITEM_A_ID, ITEM_B_ID, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
-    assert_valid, blob_case, error_of, example, json_of, no_socket, plain, raw_login,
-    released_during, stderr_lines, tyr_stdin, vector_snapshot,
+    FOLDER_ID, ITEM_A_ID, ITEM_B_ID, RealAgent, StateHome, assert_error, assert_valid, blob_case,
+    error_of, example, json_of, no_socket, plain, raw_login, stderr_lines, tyr_stdin,
+    vector_snapshot,
 };
 
 const TRASHED: &str = "10000009-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -45,6 +49,7 @@ fn value_of(cipher: &RawCipher) -> Value {
 /// Item A of the vectors with another ID, as a cipher object.
 fn like_a(account: &Account, id: &str, trashed: bool) -> Value {
     let mut copy = vector_snapshot(account).items.remove(0);
+    // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
     copy.id = tyr_vault_domain::ItemId::parse(id).unwrap();
     value_of(&raw_login(&copy, trashed))
 }
@@ -167,13 +172,6 @@ impl World {
         self.stdin(&all, "")
     }
 
-    /// With no agent to reach: the command must not ask for one.
-    fn run_agentless(&self, args: &[&str]) -> Output {
-        let mut all = vec!["--no-prompt", "--json"];
-        all.extend_from_slice(args);
-        tyr_stdin(no_socket(), self.home.path(), &all, &[], b"")
-    }
-
     fn writes(&self) -> Vec<Request> {
         self.requests("/api/ciphers")
     }
@@ -264,13 +262,13 @@ fn a_trash_by_name_or_id_sends_one_bodiless_put_and_the_item_moves_to_the_trash(
 }
 
 #[test]
-fn by_id_nothing_needs_the_agent_or_an_unlocked_vault() {
+fn by_id_nothing_needs_an_unlocked_vault_but_it_needs_the_agent() {
     let world = World::locked(vec![empty()]);
-    // `--folder` by ID is compared with the cached object: still no agent. (The follow-up sync of
+    // `--folder` by ID is compared with the cached object: still no key. (The follow-up sync of
     // the mock brings no folders, so this goes first.)
-    let out = world.run_agentless(&["item", "delete", ITEM_B_ID, "--folder", FOLDER_ID]);
+    let out = world.run(&["item", "delete", ITEM_B_ID, "--folder", FOLDER_ID]);
     assert_eq!(out.status.code(), Some(8), "{:?}", stderr_lines(&out));
-    let out = world.run_agentless(&[
+    let out = world.run(&[
         "item",
         "delete",
         ITEM_A_ID,
@@ -279,7 +277,7 @@ fn by_id_nothing_needs_the_agent_or_an_unlocked_vault() {
         "--permanent",
     ]);
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
-    let out = world.run_agentless(&["item", "delete", ITEM_B_ID]);
+    let out = world.run(&["item", "delete", ITEM_B_ID]);
     assert_ok(
         &out,
         "item_delete",
@@ -292,7 +290,7 @@ fn by_id_nothing_needs_the_agent_or_an_unlocked_vault() {
         &[],
         b"",
     );
-    assert_eq!(out.stdout, format!("deleted {TRASHED}\n").into_bytes());
+    assert_eq!(out.status.code(), Some(11), "{:?}", stderr_lines(&out));
 }
 
 #[test]
@@ -307,7 +305,9 @@ fn by_name_the_agent_and_an_unlocked_vault_are_needed() {
     ] {
         let out = world.run(&args);
         world.assert_refused(&out, "vault_locked", 4);
-        let out = world.run_agentless(&args);
+        let mut all = vec!["--no-prompt", "--json"];
+        all.extend_from_slice(&args);
+        let out = tyr_stdin(no_socket(), world.home.path(), &all, &[], b"");
         world.assert_refused(&out, "agent_unavailable", 11);
     }
 }
@@ -315,7 +315,7 @@ fn by_name_the_agent_and_an_unlocked_vault_are_needed() {
 #[test]
 fn an_item_already_in_the_trash_is_not_trashed_again() {
     let world = World::locked(vec![empty()]);
-    let out = world.run_agentless(&["item", "delete", TRASHED]);
+    let out = world.run(&["item", "delete", TRASHED]);
     world.assert_refused(&out, "item_trashed", 19);
     assert_eq!(error_of(&out), example("error-exit-19-item_trashed"));
 }
@@ -389,6 +389,7 @@ fn an_ambiguous_name_is_exit_9_with_nothing_sent() {
     let mut snapshot = SnapshotStore::load(&world.home.store()).unwrap().unwrap();
     snapshot.ciphers.push(RawCipher::new(twin.to_string()));
     world.home.store().save(&snapshot).unwrap();
+    world.home.reload();
     let name = world.name();
     for args in [
         vec!["item", "delete", name.as_str()],
@@ -411,7 +412,7 @@ fn refusals_by_id_come_first_need_no_unlock_and_send_nothing() {
             vec!["item", "delete", id, "--username", "someone"],
             vec!["item", "restore", id],
         ] {
-            let out = world.run_agentless(&args);
+            let out = world.run(&args);
             world.assert_refused(&out, code, 19);
             assert_eq!(error_of(&out), example(&format!("error-exit-19-{code}")));
         }
@@ -427,7 +428,7 @@ fn a_blob_tyr_cannot_read_is_deleted_and_restored_by_id_with_bodiless_requests()
         (vec!["item", "delete", BLOB, "--permanent"], "DELETE", ""),
     ] {
         let world = World::locked(vec![empty()]);
-        let out = world.run_agentless(&args);
+        let out = world.run(&args);
         assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
         let sent = world.writes();
         assert_eq!(sent.len(), 1, "{args:?}");
@@ -455,6 +456,7 @@ fn a_readable_blob_item_is_deleted_by_name_and_restored_by_id() {
     let mut snapshot = SnapshotStore::load(&world.home.store()).unwrap().unwrap();
     snapshot.ciphers.push(RawCipher::new(blob.to_string()));
     world.home.store().save(&snapshot).unwrap();
+    world.home.reload();
     let name = case["expected"]["content"]["name"].as_str().unwrap();
     let out = world.run(&["item", "delete", name]);
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
@@ -468,7 +470,7 @@ fn a_readable_blob_item_is_deleted_by_name_and_restored_by_id() {
 #[test]
 fn an_item_with_a_cipherstring_that_is_not_type_2_is_not_refused() {
     let world = World::locked(vec![empty()]);
-    let out = world.run_agentless(&["item", "delete", OLD_TYPE]);
+    let out = world.run(&["item", "delete", OLD_TYPE]);
     assert_ok(
         &out,
         "item_delete",
@@ -528,7 +530,7 @@ fn a_restore_replaces_the_entry_with_the_answer_and_the_item_is_read_again() {
     for account in accounts() {
         let answer = like_a(&account, TRASHED, false).to_string();
         let world = World::build(account, vec![Reply::json(200, &answer)], None, false);
-        let out = world.run_agentless(&["item", "restore", TRASHED]);
+        let out = world.run(&["item", "restore", TRASHED]);
         assert_ok(&out, "item_restore", &json!({"id": TRASHED}));
         assert_valid("item_restore", &example("item-restore"));
         let writes = world.writes();
@@ -551,10 +553,10 @@ fn a_restore_replaces_the_entry_with_the_answer_and_the_item_is_read_again() {
 #[test]
 fn a_restore_of_what_is_not_in_the_trash_or_not_an_id_sends_nothing() {
     let world = World::locked(vec![empty()]);
-    let out = world.run_agentless(&["item", "restore", ITEM_A_ID]);
+    let out = world.run(&["item", "restore", ITEM_A_ID]);
     world.assert_refused(&out, "item_not_trashed", 19);
     assert_eq!(error_of(&out), example("error-exit-19-item_not_trashed"));
-    let out = world.run_agentless(&["item", "restore", "a-name"]);
+    let out = world.run(&["item", "restore", "a-name"]);
     world.assert_refused(&out, "usage", 2);
 }
 
@@ -568,14 +570,14 @@ fn a_rejected_write_syncs_once_and_an_unknown_outcome_syncs_nothing() {
     for args in &commands {
         // Gone on the server, or already purged: `400`, JSON.
         let world = World::locked(vec![Reply::json(400, r#"{"message":"gone"}"#)]);
-        let out = world.run_agentless(args);
+        let out = world.run(args);
         assert_eq!(out.status.code(), Some(20), "{:?}", stderr_lines(&out));
         assert_error(&out, "write_rejected");
         assert_eq!(world.requests("/api/sync").len(), 1);
 
         let world = World::locked(vec![Reply::json(502, "{}")]);
         let before = world.cache_text();
-        let out = world.run_agentless(args);
+        let out = world.run(args);
         assert_eq!(out.status.code(), Some(21));
         assert_error(&out, "outcome_unknown");
         assert_eq!(world.writes().len(), 1);
@@ -583,12 +585,12 @@ fn a_rejected_write_syncs_once_and_an_unknown_outcome_syncs_nothing() {
         assert_eq!(world.cache_text(), before);
 
         let world = World::locked(vec![Reply::json(429, "{}")]);
-        let out = world.run_agentless(args);
+        let out = world.run(args);
         assert_eq!(out.status.code(), Some(7));
 
         // A `401` is refreshed once and the write repeated once.
         let world = World::locked(vec![Reply::text(401, "text/html", ""), empty()]);
-        let out = world.run_agentless(args);
+        let out = world.run(args);
         assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
         assert_eq!(world.writes().len(), 2);
     }
@@ -609,70 +611,12 @@ fn an_accepted_write_whose_cache_update_fails_is_exit_0_with_the_warning() {
             false,
         );
         let before = world.cache_text();
-        let out = world.run_agentless(&args);
+        let out = world.run(&args);
         assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
         let warning = json_of(stderr_lines(&out).last().unwrap().as_bytes());
         assert_eq!(warning["warning"]["message"], STALE);
         assert_eq!(world.cache_text(), before);
     }
-}
-
-#[test]
-fn a_held_lock_is_state_busy_and_the_follow_up_sync_does_not_wait_for_it() {
-    let world = World::locked(vec![empty()]);
-    let guard = world.home.hold_lock();
-    let out = tyr_stdin(
-        no_socket(),
-        world.home.path(),
-        &["--no-prompt", "--json", "item", "delete", ITEM_A_ID],
-        &SHORT_LOCK_WAIT,
-        b"",
-    );
-    world.assert_refused(&out, "state_busy", 18);
-    drop(guard);
-    // End to end with a bound of 300 ms: the sync inside the command takes no second lock.
-    let out = tyr_stdin(
-        no_socket(),
-        world.home.path(),
-        &["--no-prompt", "--json", "item", "delete", ITEM_A_ID],
-        &SHORT_LOCK_WAIT,
-        b"",
-    );
-    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
-    assert_eq!(world.requests("/api/sync").len(), 1);
-}
-
-#[test]
-fn the_item_is_resolved_again_under_the_lock() {
-    let world = World::locked(vec![empty()]);
-    let guard = world.home.hold_lock();
-    let state_home = world.home.path().to_owned();
-    let run = move || {
-        tyr_stdin(
-            no_socket(),
-            &state_home,
-            &["--no-prompt", "--json", "item", "delete", ITEM_A_ID],
-            &[("TYR_STATE_LOCK_WAIT_MS", "20000")],
-            b"",
-        )
-    };
-    // While the command waits, another one trashes the item.
-    let store = world.home.store();
-    let trashed = {
-        let mut snapshot = SnapshotStore::load(&store).unwrap().unwrap();
-        let mut first = value_of(&snapshot.ciphers[0]);
-        first["deletedDate"] = json!("2026-02-01T00:00:00Z");
-        snapshot.ciphers[0] = RawCipher::new(first.to_string());
-        snapshot
-    };
-    let out = released_during(guard, move || {
-        let handle = std::thread::spawn(run);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let mut store = store;
-        store.save(&trashed).unwrap();
-        handle.join().unwrap()
-    });
-    world.assert_refused(&out, "item_trashed", 19);
 }
 
 #[cfg(target_os = "linux")]
@@ -686,6 +630,7 @@ fn item_delete_and_restore_never_open_the_picker_and_never_match_fuzzily() {
     let mut snapshot = SnapshotStore::load(&world.home.store()).unwrap().unwrap();
     snapshot.ciphers.push(RawCipher::new(twin.to_string()));
     world.home.store().save(&snapshot).unwrap();
+    world.home.reload();
     let name = world.name();
     let text: String = name.to_lowercase().chars().step_by(2).collect();
     let config = config_home(PICKER_AND_FUZZY);
