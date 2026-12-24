@@ -1,7 +1,7 @@
 //! The requests that read the vault: `item-list`, `item-get`, `item-totp` and `folder-list`
 //! (`ipc-contract.md` sections 6.12 to 6.16).
 //!
-//! Each loads the cache from disk (`local-state.md` section 10.1), drives a Vault use case over
+//! Each reads the cache from memory (`local-state.md` section 6), drives a Vault use case over
 //! the key slot and answers what the command prints, as lines of at most 1 MiB. In the order of
 //! the contract: the state, the session, the cache, then the key. Nothing decrypted is kept after
 //! the answer (`TM-MEM-15`) and nothing of a request or an answer is logged (`TM-LEAK-1`,
@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use tyr_identity::account_status;
 use tyr_ipc::{
     CandidatesOk, ErrorBody, ErrorCode, FieldName, FolderListOk, FolderRow, ItemContent, ItemGetOk,
     ItemGetRequest, ItemListOk, ItemListRequest, ItemTotpOk, ItemTotpRequest, Payload, Row,
@@ -25,8 +24,9 @@ use tyr_vault::{
 use tyr_vault_domain::{ItemId, VaultView};
 
 use crate::backend::Backend;
+use crate::memory::View as Held;
 use crate::state::Shared;
-use crate::usecases::{account_and_stamp, blocking, failed, internal, state_error, store_error};
+use crate::usecases::{account_and_stamp, blocking, failed, internal, store_error};
 
 /// The lines of an answer, in order: at least one.
 pub type Lines = Result<Vec<Payload>, ErrorBody>;
@@ -39,7 +39,7 @@ struct Prepared {
     stamp: Option<String>,
 }
 
-fn locked(stamp: Option<&str>) -> ErrorBody {
+pub fn locked(stamp: Option<&str>) -> ErrorBody {
     ErrorBody {
         stamp: stamp.map(Box::from),
         ..failed(ErrorCode::Locked, "the agent is locked")
@@ -48,18 +48,16 @@ fn locked(stamp: Option<&str>) -> ErrorBody {
 
 /// The state, the session, the cache and the key, in that order. The key is checked also when the
 /// cache holds nothing to decrypt, so the answer never depends on the content of the vault.
-fn prepare<B: Backend>(shared: &Shared<B>) -> Result<Prepared, ErrorBody> {
-    let backend = &shared.backend;
-    let state = backend.state().map_err(state_error)?;
-    if !account_status(&state).map_err(state_error)?.logged_in {
+fn prepare<B: Backend>(shared: &Arc<Shared<B>>) -> Result<Prepared, ErrorBody> {
+    let (status, stamp) = account_and_stamp(shared)?;
+    if !status.logged_in {
         return Err(failed(ErrorCode::NotLoggedIn, "not signed in"));
     }
-    let (_, stamp) = account_and_stamp(backend, &shared.profile, &state)?;
-    let snapshots = backend.snapshots().map_err(state_error)?;
-    let view = load_view(&snapshots, &backend.reader()).map_err(|error| match error {
-        LoadError::NotSynced => failed(ErrorCode::NotSynced, "there is no cache"),
-        LoadError::Store(error) => store_error(error),
-    })?;
+    let view =
+        load_view(&Held::held(shared), &shared.backend.reader()).map_err(|error| match error {
+            LoadError::NotSynced => failed(ErrorCode::NotSynced, "there is no cache"),
+            LoadError::Store(error) => store_error(error),
+        })?;
     if shared.profile.slot.status().state == LockState::Locked {
         return Err(locked(stamp.as_deref()));
     }
@@ -76,7 +74,7 @@ fn count(number: usize) -> u64 {
     u64::try_from(number).unwrap_or(u64::MAX)
 }
 
-fn skipped(items: usize, folders: usize, uris: usize) -> Skipped {
+pub fn skipped(items: usize, folders: usize, uris: usize) -> Skipped {
     Skipped {
         items: count(items),
         folders: count(folders),
@@ -98,7 +96,7 @@ fn row(summary: &ItemSummary) -> Row {
 }
 
 /// The rule of a number the request was parsed with: 0 to 3 or 5.
-const fn default_match(number: u8) -> DefaultMatch {
+pub const fn default_match(number: u8) -> DefaultMatch {
     match number {
         1 => DefaultMatch::Host,
         2 => DefaultMatch::StartsWith,
@@ -115,7 +113,7 @@ fn undecryptable() -> ErrorBody {
     }
 }
 
-fn item_undecryptable() -> ErrorBody {
+pub fn item_undecryptable() -> ErrorBody {
     ErrorBody {
         detail: Some("item_undecryptable".to_owned()),
         ..failed(ErrorCode::Internal, "the item could not be decrypted")
@@ -134,7 +132,7 @@ fn list_error(error: ListError, stamp: Option<&str>) -> ErrorBody {
     }
 }
 
-fn select_error(error: SelectError, stamp: Option<&str>) -> ErrorBody {
+pub fn select_error(error: SelectError, stamp: Option<&str>) -> ErrorBody {
     match error {
         SelectError::Locked => locked(stamp),
         SelectError::Undecryptable => undecryptable(),

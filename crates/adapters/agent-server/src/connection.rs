@@ -4,27 +4,26 @@
 //! wiped as soon as it is parsed, the line of an answer once it is written (`TM-SOCK-7`).
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::time::Duration;
+
+use rustix::io::Errno;
+use rustix::net::RecvFlags;
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tyr_ipc::{
-    BlobAnswer, BlobContent, BlobUri, CipherAnswer, DecryptGroup, DecryptOk, EncryptGroupAnswer,
-    EncryptOk, ErrorBody, ErrorCode, GroupAnswer, HelloOk, Id, ItemAnswer, LineReader, MatchAnswer,
-    MatchUriOk, OpenBlobOk, PROTOCOL_VERSION, Payload, Request, RequestKind, Response, SealedBlob,
-    SecretBytes, Step, encode_response, parse_request,
+    ErrorCode, HelloOk, Id, LineReader, PROTOCOL_VERSION, Payload, Request, RequestKind, Response,
+    Step, encode_response, parse_request,
 };
-use tyr_keyring::{
-    BlobParts, BlobRequest, Comparison, EncryptEntry, EncryptGroup, EncryptKey, EncryptOutcome,
-    Group, GroupOutcome, OpenedBlob, Plaintext, RandomFailed,
-};
-use tyr_keyring_domain::{BlobItemError, ItemError, Locked};
 
 use crate::backend::Backend;
 use crate::reads::{self, Lines};
 use crate::state::Shared;
 use crate::usecases::{self, Reply};
+use crate::writes;
 
 /// The capabilities this agent announces in `hello`: none; protocol 2 reset the list
 /// (`ipc-contract.md` section 5).
@@ -90,6 +89,7 @@ async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::
 }
 
 async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io::Result<()> {
+    let peer = Peer::of(&stream);
     let (mut read_half, mut writer) = stream.into_split();
     let mut reader = LineReader::new();
     let mut greeted = false;
@@ -111,10 +111,10 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
                 ErrorCode::InvalidRequest,
                 invalid.message,
             )),
-            Ok(request) => answer(request, &mut greeted, shared).await,
+            Ok(request) => answer(request, &mut greeted, shared, &peer).await,
         };
         let closes = outcome.close;
-        let confirm = outcome.confirm;
+        let used_key = outcome.used_key;
         let mut responses = std::iter::once(outcome.response)
             .chain(outcome.rest)
             .peekable();
@@ -131,7 +131,7 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
             };
             // The timer restarts once the final line fits.
             if responses.peek().is_none() {
-                restart_timer(shared, confirm);
+                restart_timer(shared, used_key);
             }
             writer.write_all(line.as_bytes()).await?;
         }
@@ -142,37 +142,11 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
 }
 
 /// Restart the idle timer after a request that used the key.
-fn restart_timer<B: Backend>(shared: &Shared<B>, confirm: Confirm) {
-    match confirm {
-        Confirm::No => {}
-        Confirm::Decrypt => {
-            shared.with(tyr_keyring::Keyring::confirm_decrypt);
-            shared.rearm();
-        }
-        Confirm::OpenBlob => {
-            shared.with(tyr_keyring::Keyring::confirm_open_blobs);
-            shared.rearm();
-        }
-        Confirm::MatchUri => {
-            shared.with(tyr_keyring::Keyring::confirm_match_uri);
-            shared.rearm();
-        }
-        Confirm::Encrypt => {
-            shared.with(tyr_keyring::Keyring::confirm_encrypt);
-            shared.rearm();
-        }
+fn restart_timer<B: Backend>(shared: &Shared<B>, used_key: bool) {
+    if used_key {
+        shared.with(tyr_keyring::Keyring::confirm_decrypt);
+        shared.rearm();
     }
-}
-
-/// Whether, and by which use case, the idle timer restarts once the response was encoded within
-/// the limit.
-#[derive(Clone, Copy)]
-enum Confirm {
-    No,
-    Decrypt,
-    MatchUri,
-    OpenBlob,
-    Encrypt,
 }
 
 /// What to do after one request: the response, whether the connection closes after it, and
@@ -182,7 +156,7 @@ struct Answer {
     /// The lines of a chunked answer after the first.
     rest: Vec<Response>,
     close: bool,
-    confirm: Confirm,
+    used_key: bool,
 }
 
 impl Answer {
@@ -191,355 +165,43 @@ impl Answer {
             response,
             rest: Vec::new(),
             close: false,
-            confirm: Confirm::No,
+            used_key: false,
         }
     }
 }
 
-const fn item_code(error: ItemError) -> ErrorCode {
-    match error {
-        ItemError::UnsupportedType | ItemError::UnknownType => ErrorCode::Unsupported,
-        ItemError::Malformed
-        | ItemError::MacMismatch
-        | ItemError::InvalidPadding
-        | ItemError::InvalidKeyLength => ErrorCode::InvalidRequest,
-    }
-}
+/// The other end of the connection, watched while a request waits: the CLI that gave up is told by
+/// its closed socket (`ipc-contract.md` section 8.2).
+pub struct Peer(Option<OwnedFd>);
 
-fn item_body(error: ItemError, prefix: &str) -> ErrorBody {
-    ErrorBody {
-        code: item_code(error),
-        message: format!("{prefix}{error}"),
-        detail: None,
-        stamp: None,
-        candidates: Box::default(),
-        skipped: None,
-    }
-}
+/// How often a waiting request looks at its connection.
+const WATCH: Duration = Duration::from_millis(50);
 
-fn answer_item(result: Result<Plaintext, ItemError>, decrypted: &mut bool) -> ItemAnswer {
-    match result {
-        Ok(plain) => {
-            *decrypted = true;
-            ItemAnswer::Value(SecretBytes::new(plain.expose_bytes().to_vec()))
+impl Peer {
+    fn of(stream: &UnixStream) -> Self {
+        // With no second descriptor the connection is not watched: its requests run.
+        // arch-lint: allow(no-silent-result-drop)
+        Self(rustix::io::dup(stream).ok())
+    }
+
+    /// Whether the other end closed. Nothing is consumed: a byte that waits is a next request.
+    pub fn gone(&self) -> bool {
+        let Some(socket) = &self.0 else {
+            return false;
+        };
+        let mut byte = [0_u8; 1];
+        let flags = RecvFlags::PEEK | RecvFlags::DONTWAIT;
+        matches!(
+            rustix::net::recv(socket, &mut byte, flags),
+            Ok((0, _)) | Err(Errno::CONNRESET)
+        )
+    }
+
+    /// Completes when the other end closed.
+    pub async fn closed(&self) {
+        while !self.gone() {
+            tokio::time::sleep(WATCH).await;
         }
-        Err(error) => ItemAnswer::Error(item_body(error, "")),
-    }
-}
-
-fn do_decrypt(id: Option<Id>, groups: &[DecryptGroup], shared: &Shared<impl Backend>) -> Answer {
-    let refs: Vec<Group<'_>> = groups
-        .iter()
-        .map(|group| Group {
-            item_key: group.item_key.as_deref(),
-            items: group.items.iter().map(String::as_str).collect(),
-        })
-        .collect();
-    let outcomes = match shared.with(|keyring| keyring.decrypt(&refs)) {
-        Ok(outcomes) => outcomes,
-        Err(Locked) => {
-            return Answer::reply(Response::error(
-                id,
-                ErrorCode::Locked,
-                "the agent is locked",
-            ));
-        }
-    };
-    let mut decrypted = false;
-    let answers = outcomes
-        .into_iter()
-        .zip(groups)
-        .map(|(outcome, group)| GroupAnswer {
-            results: match outcome {
-                GroupOutcome::Items(results) => results
-                    .into_iter()
-                    .map(|result| answer_item(result, &mut decrypted))
-                    .collect(),
-                GroupOutcome::ItemKeyFailed(error) => group
-                    .items
-                    .iter()
-                    .map(|_| ItemAnswer::Error(item_body(error, "item key: ")))
-                    .collect(),
-            },
-        })
-        .collect();
-    Answer {
-        response: Response::ok(id, Payload::Decrypt(DecryptOk { groups: answers })),
-        rest: Vec::new(),
-        close: false,
-        confirm: if decrypted {
-            Confirm::Decrypt
-        } else {
-            Confirm::No
-        },
-    }
-}
-
-const fn blob_code(error: BlobItemError) -> ErrorCode {
-    match error {
-        BlobItemError::ItemKey(error) | BlobItemError::WrappedKey(error) => item_code(error),
-        BlobItemError::Unsupported => ErrorCode::Unsupported,
-        BlobItemError::Malformed | BlobItemError::Rejected => ErrorCode::InvalidRequest,
-    }
-}
-
-const fn blob_parts(blob: &SealedBlob) -> BlobParts<'_> {
-    BlobParts {
-        wrapped_cek: blob.wrapped_cek.as_str(),
-        envelope: blob.envelope.as_str(),
-    }
-}
-
-/// The bytes move into the wire type; nothing is copied.
-fn blob_content(opened: OpenedBlob) -> BlobContent {
-    let bytes = SecretBytes::from_zeroizing;
-    BlobContent {
-        name: bytes(opened.name),
-        username: opened.username.map(bytes),
-        has_password: opened.has_password,
-        has_totp: opened.has_totp,
-        password: opened.password.map(bytes),
-        uris: opened.uris.map(|uris| {
-            uris.into_iter()
-                .map(|uri| BlobUri {
-                    uri: bytes(uri.uri),
-                    rule: uri.rule,
-                })
-                .collect()
-        }),
-        notes: opened.notes.map(bytes),
-    }
-}
-
-/// Nothing of the request or of the answer is logged (`TM-LEAK-1`).
-fn do_open_blob(
-    id: Option<Id>,
-    request: &tyr_ipc::OpenBlob,
-    shared: &Shared<impl Backend>,
-) -> Answer {
-    let wanted: Vec<BlobRequest<'_>> = request
-        .items
-        .iter()
-        .map(|item| BlobRequest {
-            item_key: item.item_key.as_deref(),
-            parts: blob_parts(&item.blob),
-            password: item.password,
-            uris: item.uris,
-            notes: item.notes,
-        })
-        .collect();
-    let Ok(opened) = shared.with(|keyring| keyring.open_blobs(&wanted)) else {
-        return Answer::reply(Response::error(
-            id,
-            ErrorCode::Locked,
-            "the agent is locked",
-        ));
-    };
-    let confirm = if opened.opened > 0 {
-        Confirm::OpenBlob
-    } else {
-        Confirm::No
-    };
-    let items = opened
-        .outcomes
-        .into_iter()
-        .map(|outcome| match outcome {
-            Ok(opened) => BlobAnswer::Content(Box::new(blob_content(opened))),
-            Err(error) => BlobAnswer::Error(ErrorBody {
-                code: blob_code(error),
-                message: error.to_string(),
-                detail: None,
-                stamp: None,
-                candidates: Box::default(),
-                skipped: None,
-            }),
-        })
-        .collect();
-    Answer {
-        response: Response::ok(id, Payload::OpenBlob(OpenBlobOk { items })),
-        rest: Vec::new(),
-        close: false,
-        confirm,
-    }
-}
-
-fn do_match_uri(
-    id: Option<Id>,
-    request: &tyr_ipc::MatchUri,
-    shared: &Shared<impl Backend>,
-) -> Answer {
-    let groups: Vec<tyr_keyring::UriGroup<'_>> = request
-        .groups
-        .iter()
-        .map(|group| tyr_keyring::UriGroup {
-            item_key: group.item_key.as_deref(),
-            uris: group
-                .uris
-                .iter()
-                .map(|entry| tyr_keyring::UriEntry {
-                    uri: &entry.uri,
-                    rule: entry.rule,
-                })
-                .collect(),
-            blob: group.blob.as_ref().map(blob_parts),
-        })
-        .collect();
-    let outcome =
-        shared.with(|keyring| keyring.match_uri(&request.target, request.default_match, &groups));
-    match outcome {
-        Err(Locked) => Answer::reply(Response::error(
-            id,
-            ErrorCode::Locked,
-            "the agent is locked",
-        )),
-        Ok(found) => Answer {
-            confirm: if found.decrypted > 0 {
-                Confirm::MatchUri
-            } else {
-                Confirm::No
-            },
-            rest: Vec::new(),
-            response: Response::ok(
-                id,
-                Payload::MatchUri(MatchUriOk {
-                    groups: found
-                        .outcomes
-                        .iter()
-                        .map(|outcome| {
-                            // A count that does not fit a `u64` cannot happen; the largest is the
-                            // safe answer.
-                            // arch-lint: allow(no-silent-result-drop)
-                            let unchecked = u64::try_from(outcome.unchecked).unwrap_or(u64::MAX);
-                            MatchAnswer {
-                                matched: outcome.matched,
-                                unchecked,
-                            }
-                        })
-                        .collect(),
-                }),
-            ),
-            close: false,
-        },
-    }
-}
-
-fn encrypt_answer(outcome: EncryptOutcome, items: usize) -> EncryptGroupAnswer {
-    match outcome {
-        EncryptOutcome::ItemKeyFailed(error) => EncryptGroupAnswer {
-            item_key: None,
-            results: (0..items)
-                .map(|_| CipherAnswer::Error(item_body(error, "item key: ")))
-                .collect(),
-        },
-        EncryptOutcome::Encrypted {
-            item_key,
-            results,
-            same,
-        } => EncryptGroupAnswer {
-            item_key: item_key.map(|wrapped| wrapped.to_wire()),
-            results: results
-                .into_iter()
-                .zip(same)
-                .map(|(result, same)| match result {
-                    Ok(cipher) => {
-                        let cipher = cipher.to_wire();
-                        same.map_or_else(
-                            || CipherAnswer::Cipher(cipher.clone()),
-                            |same| CipherAnswer::Compared {
-                                cipher: cipher.clone(),
-                                same,
-                            },
-                        )
-                    }
-                    Err(error) => CipherAnswer::Error(ErrorBody {
-                        code: ErrorCode::Unsupported,
-                        message: error.to_string(),
-                        detail: None,
-                        stamp: None,
-                        candidates: Box::default(),
-                        skipped: None,
-                    }),
-                })
-                .collect(),
-        },
-    }
-}
-
-/// Nothing of the request or of the answer is logged (`TM-LEAK-1`); the decoded plaintext is
-/// wiped when `request` drops, after the answer was made (`TM-MEM-12`).
-fn do_encrypt(id: Option<Id>, request: &tyr_ipc::Encrypt, shared: &Shared<impl Backend>) -> Answer {
-    // Every `same_as` is read first: one that is not a type 2 cipherstring fails the request.
-    let mut compared = Vec::new();
-    for item in request.groups.iter().flat_map(|group| &group.items) {
-        compared.push(match item.same_as.as_deref().map(Comparison::parse) {
-            None => None,
-            Some(Some(comparison)) => Some(comparison),
-            Some(None) => {
-                return Answer::reply(Response::error(
-                    id,
-                    ErrorCode::InvalidRequest,
-                    "`same_as` is not a type 2 cipherstring",
-                ));
-            }
-        });
-    }
-    let mut compared = compared.iter();
-    let groups: Vec<EncryptGroup<'_>> = request
-        .groups
-        .iter()
-        .map(|group| EncryptGroup {
-            key: if group.new_item_key {
-                EncryptKey::New
-            } else {
-                group
-                    .item_key
-                    .as_deref()
-                    .map_or(EncryptKey::User, EncryptKey::Item)
-            },
-            entries: group
-                .items
-                .iter()
-                .map(|item| EncryptEntry {
-                    value: item.value.expose_bytes(),
-                    totp: item.totp,
-                    same_as: compared.next().and_then(Option::as_ref),
-                })
-                .collect(),
-        })
-        .collect();
-    let encrypted = match shared.with(|keyring| keyring.encrypt(&groups)) {
-        Ok(Ok(encrypted)) => encrypted,
-        Ok(Err(RandomFailed)) => {
-            return Answer::reply(Response::error(
-                id,
-                ErrorCode::Internal,
-                "the random source failed",
-            ));
-        }
-        Err(Locked) => {
-            return Answer::reply(Response::error(
-                id,
-                ErrorCode::Locked,
-                "the agent is locked",
-            ));
-        }
-    };
-    let confirm = if encrypted.encrypted > 0 {
-        Confirm::Encrypt
-    } else {
-        Confirm::No
-    };
-    let answers = encrypted
-        .outcomes
-        .into_iter()
-        .zip(&request.groups)
-        .map(|(outcome, group)| encrypt_answer(outcome, group.items.len()))
-        .collect();
-    Answer {
-        response: Response::ok(id, Payload::Encrypt(EncryptOk { groups: answers })),
-        rest: Vec::new(),
-        close: false,
-        confirm,
     }
 }
 
@@ -548,6 +210,7 @@ async fn answer<B: Backend>(
     request: Request,
     greeted: &mut bool,
     shared: &Arc<Shared<B>>,
+    peer: &Peer,
 ) -> Answer {
     let id = Some(request.id);
     match request.kind {
@@ -563,7 +226,7 @@ async fn answer<B: Backend>(
                 response: Response::ok(id, Payload::Hello(hello)),
                 rest: Vec::new(),
                 close: !matches,
-                confirm: Confirm::No,
+                used_key: false,
             }
         }
         _ if !*greeted => Answer::reply(Response::error(
@@ -585,7 +248,7 @@ async fn answer<B: Backend>(
         RequestKind::SignOut { .. } => {
             reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
         }
-        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared)).await),
+        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared), peer).await),
         RequestKind::ItemList(request) => {
             chunked(id, reads::item_list(Arc::clone(shared), request).await)
         }
@@ -606,10 +269,13 @@ async fn answer<B: Backend>(
             shared.rearm();
             Answer::reply(Response::ok(id, Payload::Empty))
         }
-        RequestKind::Decrypt(decrypt) => do_decrypt(id, &decrypt.groups, shared),
-        RequestKind::MatchUri(request) => do_match_uri(id, &request, shared),
-        RequestKind::OpenBlob(request) => do_open_blob(id, &request, shared),
-        RequestKind::Encrypt(request) => do_encrypt(id, &request, shared),
+        RequestKind::Write(request) => {
+            let (outcome, used_key) = writes::write(Arc::clone(shared), request, peer).await;
+            Answer {
+                used_key,
+                ..reply(id, outcome)
+            }
+        }
         RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
@@ -650,7 +316,7 @@ fn chunked(id: Option<Id>, outcome: Lines) -> Answer {
         response,
         rest: responses.collect(),
         close: false,
-        confirm: Confirm::Decrypt,
+        used_key: true,
     }
 }
 
@@ -677,24 +343,5 @@ mod tests {
         assert!(peer_allowed(1000, 1000));
         assert!(!peer_allowed(0, 1000));
         assert!(!peer_allowed(1001, 1000));
-    }
-
-    #[test]
-    fn item_errors_map_to_the_codes_of_the_contract() {
-        assert_eq!(item_code(ItemError::Malformed), ErrorCode::InvalidRequest);
-        assert_eq!(
-            item_code(ItemError::UnsupportedType),
-            ErrorCode::Unsupported
-        );
-        assert_eq!(item_code(ItemError::UnknownType), ErrorCode::Unsupported);
-        assert_eq!(item_code(ItemError::MacMismatch), ErrorCode::InvalidRequest);
-        assert_eq!(
-            item_code(ItemError::InvalidPadding),
-            ErrorCode::InvalidRequest
-        );
-        assert_eq!(
-            item_code(ItemError::InvalidKeyLength),
-            ErrorCode::InvalidRequest
-        );
     }
 }

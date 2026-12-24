@@ -7,14 +7,16 @@ use std::fs;
 use std::process::Output;
 
 use serde_json::{Value, json};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault_domain::RawCipher;
 
 use crate::auth_login::mock::Reply;
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
-    FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, SHORT_LOCK_WAIT, assert_error, assert_valid,
-    blob_case, error_of, example, json_of, plain, stderr_lines, tyr_stdin,
+    FOLDER_ID, FakePinentry, LONG_LOCK_WAIT, assert_error, assert_valid, blob_case, error_of,
+    example, json_of, plain, stderr_lines, tyr_stdin,
 };
 use crate::item_create::{Post, Seed, USER_ID, World};
 
@@ -101,6 +103,7 @@ fn put(world: &World, ciphers: &[String]) {
     let mut snapshot = store.load().unwrap().unwrap();
     snapshot.ciphers = ciphers.iter().cloned().map(RawCipher::new).collect();
     store.save(&snapshot).unwrap();
+    world.home.reload();
 }
 
 fn world(account: Account) -> World {
@@ -728,13 +731,6 @@ fn spanning(world: &World, args: &[&str], meanwhile: impl FnOnce()) -> Output {
     let fifo = pinentry.answer_when_written(1);
     let run = prompting(world, &pinentry.config_home(), args);
     pinentry.wait_for_prompt(1);
-    drop(
-        world
-            .home
-            .store()
-            .lock(std::time::Duration::from_millis(300))
-            .expect("no lock is held while the prompt is open"),
-    );
     meanwhile();
     let mut pipe = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
     std::io::Write::write_all(&mut pipe, format!("{NEW_PASSWORD}\n").as_bytes()).unwrap();
@@ -755,56 +751,8 @@ fn a_prompt_that_spans_another_login_sends_nothing() {
 }
 
 #[test]
-fn the_item_is_resolved_again_under_the_lock() {
-    // Changed meanwhile: edited from its new object.
-    let account = vectors::pbkdf2();
-    let changed = with(&keyed(&account), |v| {
-        v["revisionDate"] = json!("2026-03-03T00:00:00Z");
-    });
-    let world = world(account);
-    let out = spanning(&world, &[ID], || {
-        put(&world, std::slice::from_ref(&changed));
-    });
-    ok(&out, ID, true);
-    assert_eq!(
-        one_body(&world, ID).1["lastKnownRevisionDate"],
-        "2026-03-03T00:00:00Z"
-    );
-
-    // Left the candidates meanwhile: no match.
-    let account = vectors::pbkdf2();
-    let name = plain(&account, "name");
-    let world = self::world(account);
-    let out = spanning(&world, &[&name], || put(&world, &[]));
-    assert_error(&out, "no_match");
-    assert_eq!(sent(&world, ID), Vec::<String>::new());
-}
-
-#[test]
-fn a_held_lock_is_state_busy_and_typed_values_never_reach_the_output_or_the_log() {
+fn typed_values_never_reach_the_output_or_the_log() {
     let world = world(vectors::pbkdf2());
-    let held = world
-        .home
-        .store()
-        .lock(std::time::Duration::from_millis(300))
-        .unwrap();
-    let out = world.run_with(
-        &[
-            "--no-prompt",
-            "--json",
-            "item",
-            "edit",
-            ID,
-            "--set-name",
-            NAME,
-        ],
-        "",
-        &SHORT_LOCK_WAIT,
-    );
-    assert_error(&out, "state_busy");
-    assert_eq!(sent(&world, ID), Vec::<String>::new());
-    drop(held);
-
     let out = world.run_with(
         &[
             "--no-prompt",

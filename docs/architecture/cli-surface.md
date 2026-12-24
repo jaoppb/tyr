@@ -1671,6 +1671,10 @@ and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.
 - **A failed `tyr vault sync`** leaves the schedule as it was, unless a tick was dropped for it:
   then it counts as the failed run of the timer, without being reported in `vault status`. A
   rejected session stops the background sync whoever asked.
+- **The sync inside a write** (`local-state.md` section 7) counts like a `tyr vault sync`: a
+  success moves the next periodic sync and resets the backoff, a failure leaves the schedule as it
+  was, and a rejected session stops the background sync. It is not reported as a `last_success` or
+  a `last_failure` of `vault status`, which are the background runs.
 - **A tick that finds a sync running or waiting** for its profile is dropped: that sync is the
   sync. A tick that cannot start within 45 seconds behind a write is skipped and the timer goes
   on; it is not a failure.

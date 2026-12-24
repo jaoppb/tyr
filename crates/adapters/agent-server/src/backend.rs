@@ -1,10 +1,13 @@
 //! The ports the binary supplies to the server. The server calls the use cases itself: this trait
 //! hands out ports, it does not hide a use case (`crate-layout.md` section 4).
 
-use tyr_identity::{DeviceIds, LocalState, ServerAccess, SignOutCleanup, StateError, StateLock};
+use std::time::Duration;
+
+use tyr_identity::{DeviceIds, LocalState, ServerAccess, StateError, StateLock};
 use tyr_identity_domain::{AccessToken, Account, Session};
 use tyr_vault::{
-    AccessTokenSource, AccountKeyCheck, CipherReader, Clock, SnapshotStore, VaultServer,
+    AccessTokenSource, AccountKeyCheck, CipherAnswers, CipherEditor, CipherIds, CipherReader,
+    CipherTargets, Clock, FolderReader, SnapshotStore, VaultServer, WriteServer,
 };
 
 /// The random source could not supply bytes.
@@ -16,22 +19,24 @@ pub struct StampFailure;
 pub trait Backend: Send + Sync + 'static {
     /// The account and the session on disk.
     type State: LocalState;
-    /// The state lock.
-    type Lock: StateLock<Guard: Send>;
+    /// The `flock` on the state directory, acquired without waiting.
+    type Lock: StateLock<Guard: Send + 'static>;
     /// The server, for sign-in and token refresh.
     type Server: ServerAccess;
     /// New device identifiers.
     type Devices: DeviceIds;
-    /// What a sign-out forgets besides the session.
-    type Cleanup: SignOutCleanup;
-    /// The access token of a sync.
-    type Tokens: AccessTokenSource<Token = AccessToken>;
+    /// The access token of one sync or write, refreshed through `S`.
+    type Tokens<S: LocalState>: AccessTokenSource<Token = AccessToken>;
     /// The server, for the vault of one account.
     type Vault: VaultServer<AccessToken>;
+    /// The server, for the writes of one account.
+    type Writer: WriteServer<AccessToken>;
     /// Whether the server's account key is the session's.
     type KeyCheck: AccountKeyCheck;
-    /// Reads a stored cipher object.
-    type Reader: CipherReader;
+    /// Reads and edits a stored cipher object, and a server's answer to a write.
+    type Reader: CipherReader + CipherEditor + CipherAnswers + CipherIds + CipherTargets;
+    /// Reads a folder of a server's answer.
+    type Folders: FolderReader;
     /// Where the cache is kept.
     type Snapshots: SnapshotStore;
     /// The time of a sync.
@@ -44,12 +49,22 @@ pub trait Backend: Send + Sync + 'static {
     /// [`StateError`] when the directory cannot be used.
     fn state(&self) -> Result<Self::State, StateError>;
 
-    /// The state lock.
+    /// The `flock`.
     ///
     /// # Errors
     ///
     /// [`StateError`] when the directory cannot be used.
     fn lock(&self) -> Result<Self::Lock, StateError>;
+
+    /// Remove the temporary files a killed process left.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the directory cannot be used.
+    fn sweep(&self) -> Result<(), StateError>;
+
+    /// How long a sync or a write waits for its turn (`local-state.md` section 6.4).
+    fn queue_wait(&self) -> Duration;
 
     /// The server client of Identity.
     fn server(&self) -> Self::Server;
@@ -57,28 +72,23 @@ pub trait Backend: Send + Sync + 'static {
     /// The device identifiers.
     fn devices(&self) -> Self::Devices;
 
-    /// What a sign-out forgets besides the session.
-    ///
-    /// # Errors
-    ///
-    /// [`StateError`] when the directory cannot be used.
-    fn cleanup(&self) -> Result<Self::Cleanup, StateError>;
-
-    /// A token source that holds `held`, or none.
-    ///
-    /// # Errors
-    ///
-    /// [`StateError`] when the directory cannot be used.
-    fn tokens(&self, held: Option<AccessToken>) -> Result<Self::Tokens, StateError>;
+    /// A token source over `state` that holds `held`, or none.
+    fn tokens<S: LocalState>(&self, state: S, held: Option<AccessToken>) -> Self::Tokens<S>;
 
     /// The vault of `account`.
     fn vault_server(&self, account: &Account) -> Self::Vault;
+
+    /// The write server of `account`.
+    fn writer(&self, account: &Account) -> Self::Writer;
 
     /// The account-key check of `session`.
     fn key_check(&self, session: &Session) -> Self::KeyCheck;
 
     /// The cipher reader.
     fn reader(&self) -> Self::Reader;
+
+    /// The folder reader.
+    fn folders(&self) -> Self::Folders;
 
     /// The cache.
     ///

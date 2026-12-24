@@ -278,6 +278,38 @@ impl LocalState for StateDir {
 }
 
 impl StateDir {
+    /// Remove the temporary files that a killed process left (`local-state.md` section 8.1). The
+    /// caller owns the directory. A missing directory holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the directory is unsafe or a file cannot be removed.
+    pub fn sweep(&self) -> Result<(), StateError> {
+        let Some(dir) = self.open_dir()? else {
+            return Ok(());
+        };
+        let prefixes = [ACCOUNT, SESSION, VAULT].map(|name| format!(".{name}.tmp."));
+        let leftovers: Vec<CString> = Dir::read_from(dir.as_fd())
+            .map_err(|_| StateError::Io)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_owned())
+            .filter(|entry| {
+                prefixes
+                    .iter()
+                    .any(|prefix| entry.to_bytes().starts_with(prefix.as_bytes()))
+            })
+            .collect();
+        for name in leftovers {
+            match rustix::fs::unlinkat(&dir, name.as_c_str(), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(StateError::Io),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl StateDir {
     /// Unlink `name` and every leftover `.<name>.tmp.*`. A missing file is fine.
     fn delete_file(&self, name: &str) -> Result<(), StateError> {
         let Some(dir) = self.open_dir()? else {

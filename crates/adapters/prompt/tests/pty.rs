@@ -11,8 +11,8 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, SpecialCodeIndex, Termios, tcgetattr};
 use tyr_prompt::{CredentialPrompt, PromptError};
+use tyr_prompt::{ItemSecretError, ItemSecretInput};
 use tyr_prompt::{MAX_LINE, Terminal};
-use tyr_vault::{ItemSecretError, ItemSecretInput};
 
 struct Pty {
     master: File,
@@ -247,7 +247,7 @@ fn a_terminal_that_cannot_be_opened_is_unavailable() {
     assert!(Terminal::at("/dev/null").can_open());
 }
 
-type Secret = fn(&mut Terminal) -> Result<tyr_vault_domain::Plaintext, ItemSecretError>;
+type Secret = fn(&mut Terminal) -> Result<tyr_prompt::Typed, ItemSecretError>;
 
 #[test]
 fn each_item_secret_is_prompted_by_name_with_echo_off_and_comes_back_as_given() {

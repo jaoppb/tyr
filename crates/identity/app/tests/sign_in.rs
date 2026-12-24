@@ -269,7 +269,9 @@ impl PasswordHasher for Agent {
 }
 
 impl KeyCustody for Agent {
-    fn unlock(
+    type Derived = ();
+
+    fn derive(
         &mut self,
         _: &MasterPassword,
         _: &Email,
@@ -277,9 +279,14 @@ impl KeyCustody for Agent {
         _: &ProtectedUserKey,
     ) -> Result<(), CustodyError> {
         assert_eq!(*kdf, PBKDF2);
-        note(&self.log, "unlock");
         self.unlock
     }
+
+    fn install(&mut self, (): ()) -> Result<(), CustodyError> {
+        note(&self.log, "unlock");
+        Ok(())
+    }
+
     fn lock(&mut self) -> Result<(), CustodyError> {
         note(&self.log, "lock");
         Ok(())

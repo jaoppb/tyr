@@ -9,15 +9,13 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tyr_agent_server::{Backend, StampFailure};
-use tyr_api::{HttpServer, HttpVault};
+use tyr_api::{HttpServer, HttpVault, HttpWriter, JsonFolderReader};
 use tyr_cipher_json::JsonCipherReader;
 use tyr_cipherstring::CipherString;
-use tyr_identity::{RefreshError, ServerError, SignOutCleanup, StateError, refresh_session};
+use tyr_identity::{LocalState, RefreshError, ServerError, StateError, refresh_session};
 use tyr_identity_domain::{AccessToken, Account, Session};
 use tyr_store::{RandomDeviceIds, StateDir, StateLocker};
-use tyr_vault::{
-    AccessTokenSource, AccountKeyCheck, Clock, ServerFailure, SnapshotStore, StoreError, TokenError,
-};
+use tyr_vault::{AccessTokenSource, AccountKeyCheck, Clock, ServerFailure, StoreError, TokenError};
 use tyr_vault_domain::SyncTime;
 
 /// The adapters of the agent over one state directory, which may be unusable: every request that
@@ -28,7 +26,7 @@ pub struct Wiring {
 }
 
 impl Wiring {
-    /// The wiring over `state_dir`, waiting at most `lock_wait` for the state lock.
+    /// The wiring over `state_dir`, a sync or a write waiting at most `lock_wait` for its turn.
     #[must_use]
     pub const fn new(state_dir: Result<StateDir, StateError>, lock_wait: Duration) -> Self {
         Self {
@@ -63,14 +61,15 @@ const fn failure(error: ServerError) -> ServerFailure {
 
 /// The access token for the vault, over Identity's `refresh_session`. A run starts with none, or
 /// with the token of a password grant, and a refresh rotates the stored refresh token. No token is
-/// kept between runs.
-pub struct Tokens {
-    state: StateDir,
+/// kept between runs, and every run refreshes inside its turn of the queue, so that two refreshes
+/// of the profile never happen at once.
+pub struct Tokens<S> {
+    state: S,
     server: HttpServer,
     held: Option<AccessToken>,
 }
 
-impl Tokens {
+impl<S: LocalState> Tokens<S> {
     fn refresh(&mut self) -> Result<AccessToken, TokenError> {
         refresh_session(&mut self.state, &mut self.server).map_err(|error| match error {
             RefreshError::NotSignedIn => TokenError::NotSignedIn,
@@ -81,7 +80,7 @@ impl Tokens {
     }
 }
 
-impl AccessTokenSource for Tokens {
+impl<S: LocalState> AccessTokenSource for Tokens<S> {
     type Token = AccessToken;
 
     fn current(&mut self) -> Result<AccessToken, TokenError> {
@@ -117,29 +116,17 @@ impl Clock for SystemClock {
     }
 }
 
-/// What a sign-out has Vault forget: the cache (`TM-MEM-4`).
-pub struct CacheCleanup(StateDir);
-
-impl SignOutCleanup for CacheCleanup {
-    fn forget(&mut self) -> Result<(), StateError> {
-        self.0.delete().map_err(|error| match error {
-            StoreError::Unsafe => StateError::Unsafe,
-            StoreError::Unreadable => StateError::Unreadable,
-            StoreError::Io => StateError::Io,
-        })
-    }
-}
-
 impl Backend for Wiring {
     type State = StateDir;
     type Lock = StateLocker;
     type Server = HttpServer;
     type Devices = RandomDeviceIds;
-    type Cleanup = CacheCleanup;
-    type Tokens = Tokens;
+    type Tokens<S: LocalState> = Tokens<S>;
     type Vault = HttpVault;
+    type Writer = HttpWriter;
     type KeyCheck = SessionKey;
     type Reader = JsonCipherReader;
+    type Folders = JsonFolderReader;
     type Snapshots = StateDir;
     type Clock = SystemClock;
 
@@ -148,7 +135,16 @@ impl Backend for Wiring {
     }
 
     fn lock(&self) -> Result<StateLocker, StateError> {
-        Ok(StateLocker::new(self.dir()?, self.lock_wait))
+        // One try, held until the agent exits.
+        Ok(StateLocker::new(self.dir()?, Duration::ZERO))
+    }
+
+    fn sweep(&self) -> Result<(), StateError> {
+        self.dir()?.sweep()
+    }
+
+    fn queue_wait(&self) -> Duration {
+        self.lock_wait
     }
 
     fn server(&self) -> HttpServer {
@@ -159,20 +155,20 @@ impl Backend for Wiring {
         RandomDeviceIds
     }
 
-    fn cleanup(&self) -> Result<CacheCleanup, StateError> {
-        Ok(CacheCleanup(self.dir()?))
-    }
-
-    fn tokens(&self, held: Option<AccessToken>) -> Result<Tokens, StateError> {
-        Ok(Tokens {
-            state: self.dir()?,
+    fn tokens<S: LocalState>(&self, state: S, held: Option<AccessToken>) -> Tokens<S> {
+        Tokens {
+            state,
             server: HttpServer::new(),
             held,
-        })
+        }
     }
 
     fn vault_server(&self, account: &Account) -> HttpVault {
         HttpVault::new(account.server.clone(), account.ca_file.clone())
+    }
+
+    fn writer(&self, account: &Account) -> HttpWriter {
+        HttpWriter::new(account.server.clone(), account.ca_file.clone())
     }
 
     fn key_check(&self, session: &Session) -> SessionKey {
@@ -181,6 +177,10 @@ impl Backend for Wiring {
 
     fn reader(&self) -> JsonCipherReader {
         JsonCipherReader
+    }
+
+    fn folders(&self) -> JsonFolderReader {
+        JsonFolderReader
     }
 
     fn snapshots(&self) -> Result<StateDir, StateError> {

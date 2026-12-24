@@ -77,6 +77,7 @@ fn an_agent_message_is_replaced_by_the_fixed_text() {
             stamp: None,
             candidates: Box::default(),
             skipped: None,
+            synced: None,
         };
         let error = tyr_cli::error::from_agent_error(
             tyr_cli::error::Answering::Request,

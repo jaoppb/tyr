@@ -6,7 +6,7 @@ use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
 use tyr_identity_domain::{
     Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey,
 };
-use tyr_keyring::{UnlockPlan, password_hash};
+use tyr_keyring::{UnlockPlan, VerifiedUserKey, password_hash};
 use tyr_keyring_domain::{KdfFailure, KdfParams as KeyringKdf, UnlockError};
 
 use crate::slot::{KdfTurn, KeySlot};
@@ -79,20 +79,23 @@ impl PasswordHasher for SlotKeys {
 }
 
 impl KeyCustody for SlotKeys {
-    fn unlock(
+    type Derived = VerifiedUserKey;
+
+    fn derive(
         &mut self,
         password: &MasterPassword,
         email: &Email,
         kdf: &KdfParams,
         protected_key: &ProtectedUserKey,
-    ) -> Result<(), CustodyError> {
+    ) -> Result<VerifiedUserKey, CustodyError> {
         let plan =
             UnlockPlan::new(params(*kdf), &protected_key.to_wire()).map_err(unlock_failure)?;
-        let key = {
-            let _turn = self.turn.take();
-            plan.derive(password.expose_bytes(), email.as_str())
-                .map_err(unlock_failure)?
-        };
+        let _turn = self.turn.take();
+        plan.derive(password.expose_bytes(), email.as_str())
+            .map_err(unlock_failure)
+    }
+
+    fn install(&mut self, key: VerifiedUserKey) -> Result<(), CustodyError> {
         if self.slot.install(key) {
             Ok(())
         } else {

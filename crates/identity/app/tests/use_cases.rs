@@ -122,16 +122,23 @@ struct Custody {
 }
 
 impl KeyCustody for Custody {
-    fn unlock(
+    type Derived = ();
+
+    fn derive(
         &mut self,
         _: &MasterPassword,
         _: &Email,
         _: &KdfParams,
         _: &ProtectedUserKey,
     ) -> Result<(), CustodyError> {
-        self.log.borrow_mut().push("unlock");
         self.result
     }
+
+    fn install(&mut self, (): ()) -> Result<(), CustodyError> {
+        self.log.borrow_mut().push("unlock");
+        Ok(())
+    }
+
     fn lock(&mut self) -> Result<(), CustodyError> {
         self.log.borrow_mut().push("lock");
         self.result
@@ -311,14 +318,15 @@ struct Keeper {
 }
 
 impl KeyCustody for Keeper {
-    fn unlock(
+    type Derived = ();
+
+    fn derive(
         &mut self,
         password: &MasterPassword,
         email: &Email,
         kdf: &KdfParams,
         protected_key: &ProtectedUserKey,
     ) -> Result<(), CustodyError> {
-        self.log.borrow_mut().push("unlock");
         self.seen = Some((
             password.expose_bytes().to_vec(),
             email.as_str().to_owned(),
@@ -327,6 +335,12 @@ impl KeyCustody for Keeper {
         ));
         self.result
     }
+
+    fn install(&mut self, (): ()) -> Result<(), CustodyError> {
+        self.log.borrow_mut().push("unlock");
+        Ok(())
+    }
+
     fn lock(&mut self) -> Result<(), CustodyError> {
         Err(CustodyError::Failed)
     }
@@ -482,20 +496,22 @@ fn unlock_asks_whether_the_account_is_still_the_one_prompted_for_under_the_lock(
     let state = signed_in();
     let mut keeper = keeper(&state, Ok(()));
     let log = Rc::clone(&state.log);
+    let asked = std::cell::Cell::new(0);
     let error = unlock(
         &state,
         &mut keeper,
         &password(),
         &|| {
             log.borrow_mut().push("asked");
-            false
+            asked.set(asked.get() + 1);
+            asked.get() == 1
         },
         &lock(&state),
     )
     .unwrap_err();
     assert_eq!(error, UnlockError::AccountChanged);
-    assert_eq!(*state.log.borrow(), ["acquire", "asked"]);
-    assert!(keeper.seen.is_none());
+    // Asked before the derivation and again under the lock; no key is handed over.
+    assert_eq!(*state.log.borrow(), ["asked", "acquire", "asked"]);
 }
 
 #[test]
@@ -506,6 +522,5 @@ fn unlock_after_a_logout_hands_nothing_over() {
     // The session is gone when it is read again under the lock.
     let error = unlock_as_prompted(&state, &mut keeper, &lock(&state)).unwrap_err();
     assert_eq!(error, UnlockError::AccountChanged);
-    assert!(keeper.seen.is_none());
     assert!(!state.log.borrow().contains(&"unlock"));
 }

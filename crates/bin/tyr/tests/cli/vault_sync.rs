@@ -9,15 +9,26 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_store::StateDir;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
-use tyr_vault_domain::{Folder, FolderId, RevisionDate, Snapshot, SyncTime};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Folder;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::FolderId;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::RevisionDate;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Snapshot;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::SyncTime;
 
 use crate::auth_login::fixture;
 use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::harness::{
-    RealAgent, StateHome, assert_error, assert_valid, error_of, json_of, make_dir, released_during,
-    stderr_lines, tyr_state, tyr_state_env,
+    RealAgent, StateHome, assert_error, assert_valid, error_of, json_of, make_dir, stderr_lines,
+    tyr_state, tyr_state_env,
 };
 
 const ACCESS: &str = "SYNTHETIC-ACCESS-TOKEN";
@@ -86,8 +97,6 @@ fn ok() -> Mock {
     Behaviour::serving(fixture::body()).start()
 }
 
-const SHORT: Duration = Duration::from_millis(300);
-
 /// A state and the agent over it. The agent stops before the state is removed.
 struct Home {
     agent: RealAgent,
@@ -96,6 +105,7 @@ struct Home {
 
 impl Home {
     fn over(state: StateHome) -> Self {
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
         Self::waiting(state, tyr_store::LOCK_WAIT)
     }
 
@@ -517,6 +527,7 @@ fn an_unsafe_state_is_exit_22() {
     let mock = ok();
     let home = logged_in(&mock);
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    home.reload();
     let out = sync(&home, &["--json"]);
     assert_eq!(out.status.code(), Some(22));
     assert_error(&out, "state_unsafe");
@@ -721,71 +732,6 @@ fn a_trashed_cipher_is_kept_and_neither_counted_nor_warned_about() {
     assert_eq!(out.stderr, [] as [u8; 0]);
 }
 
-#[test]
-fn a_sync_against_a_held_lock_is_state_busy_and_sends_nothing() {
-    let mock = ok();
-    let home = Home::waiting(seeded(&mock), SHORT);
-    let planted = plant_cache(&home);
-    let guard = home.hold_lock();
-    let out = sync(&home, &["--json"]);
-    assert_eq!(out.status.code(), Some(18), "{:?}", stderr_lines(&out));
-    assert_error(&out, "state_busy");
-    assert!(paths(&mock).is_empty(), "nothing was sent");
-    assert_eq!(cache(&home), Some(planted));
-    assert_eq!(home.stored_refresh_token(), REFRESH_0);
-    drop(guard);
-}
-
-#[test]
-fn a_sync_waits_for_the_lock_and_runs_when_it_is_released() {
-    let mock = ok();
-    let home = logged_in(&mock);
-    let guard = home.hold_lock();
-    let (path, sock) = (home.path().to_owned(), home.agent.sock());
-    let out = released_during(guard, move || {
-        tyr_state(&sock, &path, &["vault", "sync", "--json"])
-    });
-    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
-    assert_eq!(syncs(&mock), 1);
-    assert!(cache(&home).is_some());
-}
-
-#[test]
-fn a_lock_file_nobody_holds_blocks_nothing_and_a_reader_is_not_blocked_by_a_holder() {
-    let mock = ok();
-    let home = Home::waiting(seeded(&mock), SHORT);
-    drop(home.hold_lock());
-    assert!(home.state_dir().join("lock").exists());
-    assert_eq!(sync(&home, &["--json"]).status.code(), Some(0));
-    let guard = home.hold_lock();
-    for args in [
-        &["vault", "status", "--json"][..],
-        &["auth", "status", "--json"],
-    ] {
-        let out = tyr_state(&home.agent.sock(), home.path(), args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-    }
-    drop(guard);
-}
-
-#[test]
-fn a_sync_that_waited_behind_a_logout_is_not_logged_in_and_sends_nothing() {
-    let mock = ok();
-    let home = logged_in(&mock);
-    let guard = home.hold_lock();
-    let (path, sock) = (home.path().to_owned(), home.agent.sock());
-    let waiting = std::thread::spawn(move || tyr_state(&sock, &path, &["vault", "sync", "--json"]));
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(!waiting.is_finished(), "it did not wait for the lock");
-    // The holder is the logout: it deletes the session, then lets go.
-    fs::remove_file(home.state_dir().join("session.json")).unwrap();
-    drop(guard);
-    let out = waiting.join().unwrap();
-    assert_error(&out, "not_logged_in");
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(paths(&mock), [] as [String; 0]);
-}
-
 /// Two `sync` requests at once make one `/sync` (P4 of #192, W4).
 #[test]
 fn a_sync_joins_the_running_one() {
@@ -805,49 +751,4 @@ fn a_sync_joins_the_running_one() {
     assert_eq!(second.status.code(), Some(0), "{:?}", stderr_lines(&second));
     assert_eq!(first.stdout, second.stdout);
     assert_eq!((refreshes(&mock), syncs(&mock)), (1, 1));
-}
-
-/// `local-state.md` section 10.1, until #196: the sign-out waits for the sync that holds the lock
-/// and then deletes what it wrote.
-#[test]
-fn a_sign_out_during_a_sync_waits_and_leaves_no_cache_and_no_session() {
-    let body = fixture::body();
-    let mock = Behaviour::syncing(move |_| {
-        std::thread::sleep(Duration::from_millis(700));
-        Reply::json(200, &body)
-    })
-    .start();
-    let home = logged_in(&mock);
-    let (path, sock) = (home.path().to_owned(), home.agent.sock());
-    let syncing = std::thread::spawn(move || tyr_state(&sock, &path, &["vault", "sync"]));
-    std::thread::sleep(Duration::from_millis(300));
-    let out = tyr_state(&home.agent.sock(), home.path(), &["auth", "logout"]);
-    assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
-    assert_eq!(syncing.join().unwrap().status.code(), Some(0));
-    assert_eq!(cache(&home), None);
-    assert!(!home.state_dir().join("session.json").exists());
-}
-
-#[test]
-fn a_sign_out_that_gives_up_on_a_running_sync_deletes_nothing() {
-    let body = fixture::body();
-    let mock = Behaviour::syncing(move |_| {
-        std::thread::sleep(Duration::from_millis(1500));
-        Reply::json(200, &body)
-    })
-    .start();
-    let home = Home::waiting(seeded(&mock), SHORT);
-    let (path, sock) = (home.path().to_owned(), home.agent.sock());
-    let syncing = std::thread::spawn(move || tyr_state(&sock, &path, &["vault", "sync"]));
-    std::thread::sleep(Duration::from_millis(400));
-    let out = tyr_state(
-        &home.agent.sock(),
-        home.path(),
-        &["auth", "logout", "--json"],
-    );
-    assert_eq!(out.status.code(), Some(18), "{:?}", stderr_lines(&out));
-    assert_error(&out, "state_busy");
-    assert_eq!(syncing.join().unwrap().status.code(), Some(0));
-    assert!(home.state_dir().join("session.json").exists());
-    assert!(cache(&home).is_some());
 }

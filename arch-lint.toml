@@ -206,7 +206,7 @@ name = "allow-dep:tyr-config"
 
 [[allow-dep]]
 from = "tyr-prompt"
-to = ["tyr-vault-domain", "tyr-vault"]
+to = []
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]
@@ -221,7 +221,7 @@ name = "allow-dep:tyr-ipc"
 
 [[allow-dep]]
 from = "tyr-agent-client"
-to = ["tyr-ipc", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+to = ["tyr-ipc"]
 name = "allow-dep:tyr-agent-client"
 
 [[allow-dep]]
@@ -236,7 +236,7 @@ name = "allow-dep:tyr-agent-server"
 
 [[allow-dep]]
 from = "tyr-cli"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-api", "tyr-store", "tyr-config", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-cipherstring", "tyr-generator", "tyr-random", "tyr-cipher-json"]
+to = ["tyr-config", "tyr-config-file", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-generator", "tyr-random"]
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]

@@ -736,6 +736,11 @@ the same `type`:
   always; `item-delete`, `item-restore` and `folder-delete` only when a name has to be decrypted
   (`cli-surface.md` section 3.18).
 
+**What a selection adds.** The check of a write that selects an item also answers `skipped`, as
+6.12 does, when its selection ran; the CLI writes the warnings from it. A `no_match` or an
+`ambiguous_match` of a **folder** selector carries the detail `folder`, so that the CLI words the
+message and reads `candidates` as folder IDs.
+
 **Answer of a write**: an object with the fields of its section and `cache`: `updated`, or `stale`
 when the server accepted the write and the cache update or the follow-up sync then failed (the
 CLI exits 0 with the warning of `cli-surface.md` section 8).

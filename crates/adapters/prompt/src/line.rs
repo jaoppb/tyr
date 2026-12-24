@@ -2,8 +2,7 @@
 
 use crate::PromptError;
 use crate::{Code, Password};
-use tyr_vault::ItemSecretError;
-use tyr_vault_domain::Plaintext;
+use crate::{ItemSecretError, Typed};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::MAX_LINE;
@@ -45,8 +44,8 @@ impl Line {
     }
 
     /// The value as given: an item's password, TOTP secret or notes. The CLI trims and checks.
-    pub fn into_plaintext(mut self) -> Plaintext {
-        Plaintext::new(std::mem::take(&mut *self.0))
+    pub fn into_typed(mut self) -> Typed {
+        Typed::new(std::mem::take(&mut *self.0))
     }
 
     /// The code, trimmed of ASCII white space.

@@ -5,6 +5,7 @@
 
 use std::process::Output;
 
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{self, Account};

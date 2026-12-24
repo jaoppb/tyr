@@ -12,11 +12,11 @@ use std::io::Write;
 use tyr_agent_client::{
     BlockingAgent, ErrorCode, ItemListRequest, Refusal, RequestError, SecretBytes, Skipped,
 };
-use tyr_vault::DefaultMatch;
 
-use crate::error::{Answering, CliError, ItemId, from_request_in};
+use crate::error::{Answering, CliError, ambiguous, from_request_in};
 use crate::globals::Globals;
 use crate::lock::connect;
+use crate::model::DefaultMatch;
 use crate::output::{
     FolderLine, FolderListing, ItemLine, ItemListing, skipped_folders_message,
     skipped_items_message, unchecked_uris_message, warn,
@@ -61,18 +61,6 @@ pub(crate) fn warn_skipped(skipped: Skipped, globals: Globals, stderr: &mut impl
     }
 }
 
-/// The candidates of an `ambiguous_match`: at least two IDs.
-fn ambiguous(candidates: &[String]) -> CliError {
-    let ids: Result<Vec<ItemId>, _> = candidates.iter().map(|id| ItemId::parse(id)).collect();
-    // An ID that is not one is an answer outside the contract.
-    // arch-lint: allow(no-silent-result-drop)
-    let mut ids = ids.ok().unwrap_or_default().into_iter();
-    match (ids.next(), ids.next()) {
-        (Some(first), Some(second)) => CliError::ambiguous_match(first, second, ids.collect()),
-        _ => CliError::internal(),
-    }
-}
-
 /// The error of a refused read, after the count warnings it carries.
 pub(crate) fn refused(error: &RequestError, globals: Globals, stderr: &mut impl Write) -> CliError {
     tracing::debug!(%error, "the read was refused");
@@ -87,7 +75,7 @@ pub(crate) fn refused(error: &RequestError, globals: Globals, stderr: &mut impl 
         warn_skipped(skipped, globals, stderr);
     }
     if *code == ErrorCode::AmbiguousMatch {
-        return ambiguous(&refusal.candidates);
+        return ambiguous(&refusal.candidates, false);
     }
     from_request_in(Answering::Request, error)
 }

@@ -30,21 +30,59 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_agent_server::{TokioClock, bind};
+use tyr_agent_server::{StateProbe, TokioClock, bind};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_identity::LocalState;
-use tyr_identity_domain::{
-    Account, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl, Session,
-};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::Account;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::DeviceId;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::Email;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::KdfParams;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::ProtectedUserKey;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::RefreshToken;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::ServerUrl;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_identity_domain::Session;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring::{Keyring, RandomFailure, RandomSource, WallClock};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring_domain::IdleTimeout;
-use tyr_store::{StateDir, StateGuard};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_store::StateDir;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
-use tyr_vault_domain::{
-    Blob, Content, Fields, Folder, FolderId, ItemId, LoginItem, LoginUri, RawCipher, RevisionDate,
-    Snapshot, SyncTime, VaultView,
-};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Blob;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Content;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Fields;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Folder;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::FolderId;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::ItemId;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::LoginItem;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::LoginUri;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::RawCipher;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::RevisionDate;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Snapshot;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::SyncTime;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 
@@ -319,8 +357,12 @@ impl RandomSource for UrandomSource {
     }
 }
 
+/// The running agents of one home, to tell them when its files change under them.
+type Agents = Arc<Mutex<Vec<(PathBuf, StateProbe)>>>;
+
 /// The real agent, serving on a scratch socket from a thread of this process.
 pub struct RealAgent {
+    agents: Agents,
     dir: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -329,6 +371,7 @@ pub struct RealAgent {
 impl RealAgent {
     /// An agent over the state of `home`.
     pub fn start(home: &StateHome) -> Self {
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
         Self::start_waiting(home, tyr_store::LOCK_WAIT)
     }
 
@@ -339,14 +382,17 @@ impl RealAgent {
 
     /// [`Self::start`] with the periodic sync on, at the default timing.
     pub fn start_syncing(home: &StateHome) -> Self {
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
         let timing = tyr_vault::SyncTiming {
             interval: Duration::from_hours(1),
             retry_min: Duration::from_mins(1),
             retry_max: Duration::from_hours(1),
         };
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
         Self::launch(home, tyr_store::LOCK_WAIT, Some(timing))
     }
 
+    // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
     fn launch(home: &StateHome, wait: Duration, sync: Option<tyr_vault::SyncTiming>) -> Self {
         let state = home.state_dir();
         let dir = scratch();
@@ -367,7 +413,7 @@ impl RealAgent {
                 .with_random_source(Arc::new(UrandomSource));
                 let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), wait);
                 let server = bind(&sock, keyring, wiring, sync).await.unwrap();
-                ready_tx.send(()).unwrap();
+                ready_tx.send(server.probe()).unwrap();
                 server
                     .serve(async {
                         let _ = rx.await;
@@ -375,8 +421,10 @@ impl RealAgent {
                     .await;
             });
         });
-        ready_rx.recv().unwrap();
+        let probe = ready_rx.recv().unwrap();
+        home.agents.lock().unwrap().push((dir.clone(), probe));
         Self {
+            agents: Arc::clone(&home.agents),
             dir,
             stop: Some(stop),
             thread: Some(thread),
@@ -396,6 +444,11 @@ impl Drop for RealAgent {
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
+        // The probe holds the agent's state, its lock included.
+        self.agents
+            .lock()
+            .unwrap()
+            .retain(|(dir, _)| *dir != self.dir);
         fs::remove_dir_all(&self.dir).ok();
     }
 }
@@ -451,12 +504,25 @@ pub fn fake_agent_unlocking(dir: &Path, on_unlock: OnUnlock) -> (JoinHandle<()>,
 /// A scratch `XDG_STATE_HOME`: the state directory is `path()/tyr`.
 pub struct StateHome {
     dir: PathBuf,
+    agents: Agents,
 }
 
 impl StateHome {
     /// A fresh scratch directory, with no state in it.
     pub fn new() -> Self {
-        Self { dir: scratch() }
+        Self {
+            dir: scratch(),
+            agents: Agents::default(),
+        }
+    }
+
+    /// Have the agents over this home read the files again. A real agent reads them once and
+    /// then keeps its own copy (`local-state.md` section 4), so a test that writes them under a
+    /// running one says so: every `seed_*` does, and a test that writes by hand calls this.
+    pub fn reload(&self) {
+        for (_, probe) in self.agents.lock().unwrap().iter() {
+            probe.forget_state();
+        }
     }
 
     /// The value of `XDG_STATE_HOME`.
@@ -467,12 +533,6 @@ impl StateHome {
     /// The state directory itself.
     pub fn state_dir(&self) -> PathBuf {
         self.dir.join("tyr")
-    }
-
-    /// Take the state lock as another process would, for as long as the guard lives.
-    pub fn hold_lock(&self) -> StateGuard {
-        self.ensure_dir();
-        self.store().lock(Duration::from_secs(10)).unwrap()
     }
 
     /// The store over the state directory, for seeding and for checking.
@@ -495,6 +555,7 @@ impl StateHome {
     pub fn seed_account(&self) {
         self.ensure_dir();
         self.store().save_account(&account()).unwrap();
+        self.reload();
     }
 
     /// Write `account.json` and `session.json` with a sentinel refresh token.
@@ -503,6 +564,7 @@ impl StateHome {
         self.store()
             .save_session(&session(REFRESH_SENTINEL))
             .unwrap();
+        self.reload();
     }
 }
 
@@ -518,6 +580,7 @@ impl StateHome {
         let mut store = self.store();
         store.save_account(&account).unwrap();
         store.save_session(&session).unwrap();
+        self.reload();
     }
 
     /// Write the account and the session of a `vectors.json` account: its email, KDF and
@@ -549,6 +612,7 @@ impl StateHome {
         let mut store = self.store();
         store.save_account(&account).unwrap();
         store.save_session(&session).unwrap();
+        self.reload();
     }
 
     /// The refresh token stored in `session.json`.
@@ -697,7 +761,9 @@ pub fn blob_data(blob: &Blob) -> String {
 /// The cipher object of a login item as a server sends it: a blob item has its `data` and a null
 /// name and login (`bitwarden-contracts.md` section 22.3).
 pub fn raw_login(item: &LoginItem, trashed: bool) -> RawCipher {
+    // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
     let wire = |cipher: &Option<tyr_cipherstring::CipherString>| {
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
         cipher.as_ref().map(tyr_cipherstring::CipherString::to_wire)
     };
     let mut object = serde_json::json!({
@@ -766,6 +832,7 @@ impl StateHome {
                 ciphers,
             })
             .unwrap();
+        self.reload();
     }
 }
 
@@ -947,18 +1014,6 @@ pub const SHORT_LOCK_WAIT: [(&str, &str); 1] = [("TYR_STATE_LOCK_WAIT_MS", "300"
 
 /// The environment that lets a run wait 20 s for the state lock, for the tests that release it.
 pub const LONG_LOCK_WAIT: [(&str, &str); 1] = [("TYR_STATE_LOCK_WAIT_MS", "20000")];
-
-/// Run `run` on another thread, release `guard` after 400 ms and return what `run` returned.
-pub fn released_during<T: Send + 'static>(
-    guard: StateGuard,
-    run: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    let handle = thread::spawn(run);
-    thread::sleep(Duration::from_millis(400));
-    assert!(!handle.is_finished(), "it did not wait for the lock");
-    drop(guard);
-    handle.join().unwrap()
-}
 
 /// The fields of an item of the field format, for the tests that damage or remove one.
 pub trait Held {

@@ -2059,8 +2059,6 @@ dependencies = [
  "rustix",
  "thiserror",
  "tracing",
- "tyr-vault",
- "tyr-vault-domain",
  "zeroize",
 ]
 

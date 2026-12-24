@@ -6,8 +6,12 @@ use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{Value, json};
 
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
-use tyr_vault_domain::{Snapshot, SyncTime};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::Snapshot;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_vault_domain::SyncTime;
 
 use crate::auth_login::vectors;
 use crate::harness::{
@@ -161,6 +165,7 @@ fn an_unsafe_or_corrupt_cache_is_exit_22_with_empty_stdout() {
     let sock = agent.sock();
 
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o644)).unwrap();
+    home.reload();
     let out = tyr_state(&sock, home.path(), &["vault", "status", "--json"]);
     assert_eq!(out.status.code(), Some(22));
     assert_eq!(out.stdout, [] as [u8; 0]);
@@ -174,6 +179,7 @@ fn an_unsafe_or_corrupt_cache_is_exit_22_with_empty_stdout() {
 
     fs::write(&cache, "{").unwrap();
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
+    home.reload();
     let out = tyr_state(&sock, home.path(), &["vault", "status", "--json"]);
     assert_eq!(out.status.code(), Some(22));
     assert_error(&out, "state_unreadable");

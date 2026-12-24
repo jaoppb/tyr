@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::framing::{LineBuffer, LineTooLong};
-use crate::message::{Id, counted, decode_secret};
+use crate::message::Id;
 use crate::read::{
     FolderListOk, FolderListWire, ItemGetOk, ItemListOk, ItemListWire, ItemTotpOk, SelectionWire,
     Skipped, write_folder_list, write_item_get, write_item_list, write_item_totp,
 };
-use crate::secret::SecretBytes;
+use crate::write::{CheckOk, WriteOk};
 
 /// Stable error codes (`ipc-contract.md` section 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +67,26 @@ pub enum ErrorCode {
     FieldAbsent,
     /// The TOTP secret is in a form that is not supported.
     TotpUnsupported,
+    /// The server answered a write with a rejection: not applied.
+    WriteRejected,
+    /// A write was sent and its outcome is not known.
+    OutcomeUnknown,
+    /// The item belongs to an organization.
+    OrganizationItem,
+    /// The item is not a login.
+    NotALogin,
+    /// The item is stored in a format that cannot be read.
+    UnreadableFormat,
+    /// The item is stored in a format that is read and not written.
+    ReadOnlyFormat,
+    /// The item is in the trash.
+    ItemTrashed,
+    /// The item is not in the trash.
+    ItemNotTrashed,
+    /// The item holds a value in an unsupported encryption format.
+    UnsupportedEncryption,
+    /// A folder has that name already.
+    FolderExists,
 }
 
 /// The `error` object of a response.
@@ -88,6 +108,9 @@ pub struct ErrorBody {
     /// On an error of a selection: what was left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<Skipped>,
+    /// On `write_rejected`: whether the sync that followed succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced: Option<bool>,
 }
 
 #[allow(clippy::borrowed_box, reason = "serde calls it with the field's type")]
@@ -106,6 +129,7 @@ impl ErrorBody {
             stamp: None,
             candidates: Box::default(),
             skipped: None,
+            synced: None,
         }
     }
 }
@@ -250,160 +274,6 @@ pub enum SignInOk {
     },
 }
 
-/// One result of a `decrypt` answer.
-pub enum ItemAnswer {
-    /// The decrypted bytes.
-    Value(SecretBytes),
-    /// The cipherstring was refused.
-    Error(ErrorBody),
-}
-
-impl fmt::Debug for ItemAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Value(_) => f.write_str("Value"),
-            Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
-        }
-    }
-}
-
-/// The results of one group, in request order.
-pub struct GroupAnswer {
-    /// One result per cipherstring.
-    pub results: Vec<ItemAnswer>,
-}
-
-/// The `ok` payload of `decrypt`.
-pub struct DecryptOk {
-    /// One entry per request group.
-    pub groups: Vec<GroupAnswer>,
-}
-
-/// The answer for one item of `match-uri`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MatchAnswer {
-    /// Whether one of the item's URIs matches the target.
-    pub matched: bool,
-    /// The URIs that could not be decrypted, and so were not checked.
-    pub unchecked: u64,
-}
-
-/// The `ok` payload of `match-uri`: one answer per request group, in order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MatchUriOk {
-    /// The answers.
-    pub groups: Vec<MatchAnswer>,
-}
-
-/// One URI of an opened blob.
-pub struct BlobUri {
-    /// The URI. PRIVATE.
-    pub uri: SecretBytes,
-    /// The match rule as stored.
-    pub rule: Option<i64>,
-}
-
-/// An opened blob. The values are PRIVATE or SECRET: no `Debug`. It never has the TOTP secret.
-pub struct BlobContent {
-    /// The name.
-    pub name: SecretBytes,
-    /// The username.
-    pub username: Option<SecretBytes>,
-    /// Whether it stores a password.
-    pub has_password: bool,
-    /// Whether it stores a TOTP secret.
-    pub has_totp: bool,
-    /// The password, when asked and stored.
-    pub password: Option<SecretBytes>,
-    /// The URIs, when asked.
-    pub uris: Option<Vec<BlobUri>>,
-    /// The notes, when asked and stored.
-    pub notes: Option<SecretBytes>,
-}
-
-/// One result of an `open-blob` answer.
-pub enum BlobAnswer {
-    /// The content.
-    Content(Box<BlobContent>),
-    /// The blob was not opened.
-    Error(ErrorBody),
-}
-
-impl fmt::Debug for BlobAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Content(_) => f.write_str("Content"),
-            Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
-        }
-    }
-}
-
-/// The `ok` payload of `open-blob`: one answer per request item, in order.
-pub struct OpenBlobOk {
-    /// The answers.
-    pub items: Vec<BlobAnswer>,
-}
-
-/// One result of an `encrypt` answer.
-#[derive(Clone, PartialEq, Eq)]
-pub enum CipherAnswer {
-    /// The type 2 cipherstring of the value.
-    Cipher(String),
-    /// The cipherstring of a value that came with `same_as`, and whether the two are equal.
-    Compared {
-        /// The type 2 cipherstring of the value.
-        cipher: String,
-        /// Whether the plaintext of `same_as` equals the value.
-        same: bool,
-    },
-    /// The value was not encrypted.
-    Error(ErrorBody),
-}
-
-impl fmt::Debug for CipherAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cipher(_) => f.write_str("Cipher"),
-            Self::Compared { .. } => f.write_str("Compared"),
-            Self::Error(body) => f.debug_tuple("Error").field(&body.code).finish(),
-        }
-    }
-}
-
-/// The answer for one group of `encrypt`. `Debug` shows counts only: cipherstrings are SECRET
-/// (`TM-LEAK-1`).
-#[derive(Clone, PartialEq, Eq)]
-pub struct EncryptGroupAnswer {
-    /// The new item key wrapped under the user key; present only when the agent made one.
-    pub item_key: Option<String>,
-    /// One result per value, in request order.
-    pub results: Vec<CipherAnswer>,
-}
-
-impl fmt::Debug for EncryptGroupAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EncryptGroupAnswer")
-            .field("has_item_key", &self.item_key.is_some())
-            .field("results", &self.results.len())
-            .finish()
-    }
-}
-
-/// The `ok` payload of `encrypt`: one entry per request group, in order.
-#[derive(Clone, PartialEq, Eq)]
-pub struct EncryptOk {
-    /// The groups.
-    pub groups: Vec<EncryptGroupAnswer>,
-}
-
-impl fmt::Debug for EncryptOk {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EncryptOk")
-            .field("groups", &self.groups.len())
-            .finish()
-    }
-}
-
 /// The `ok` payload of a response.
 pub enum Payload {
     /// `{}`: `unlock` and `lock`.
@@ -426,14 +296,10 @@ pub enum Payload {
     ItemGet(ItemGetOk),
     /// One line of an `item-totp` answer.
     ItemTotp(ItemTotpOk),
-    /// The `decrypt` answer.
-    Decrypt(DecryptOk),
-    /// The `match-uri` answer.
-    MatchUri(MatchUriOk),
-    /// The `open-blob` answer.
-    OpenBlob(OpenBlobOk),
-    /// The `encrypt` answer.
-    Encrypt(EncryptOk),
+    /// The answer of the check of a write.
+    Check(CheckOk),
+    /// The answer of a write.
+    Write(WriteOk),
 }
 
 impl fmt::Debug for Payload {
@@ -449,10 +315,8 @@ impl fmt::Debug for Payload {
             Self::FolderList(_) => "FolderList",
             Self::ItemGet(_) => "ItemGet",
             Self::ItemTotp(_) => "ItemTotp",
-            Self::Decrypt(_) => "Decrypt",
-            Self::MatchUri(_) => "MatchUri",
-            Self::OpenBlob(_) => "OpenBlob",
-            Self::Encrypt(_) => "Encrypt",
+            Self::Check(_) => "Check",
+            Self::Write(_) => "Write",
         })
     }
 }
@@ -497,6 +361,7 @@ impl Response {
                 stamp: None,
                 candidates: Box::default(),
                 skipped: None,
+                synced: None,
             }),
         }
     }
@@ -504,112 +369,6 @@ impl Response {
 
 fn json<W: Write, T: Serialize + ?Sized>(writer: &mut W, value: &T) -> io::Result<()> {
     serde_json::to_writer(writer, value).map_err(io::Error::from)
-}
-
-fn write_encrypt_result<W: Write>(writer: &mut W, result: &CipherAnswer) -> io::Result<()> {
-    match result {
-        CipherAnswer::Cipher(cipher) => {
-            writer.write_all(b"{\"cipher\":")?;
-            json(writer, cipher)?;
-        }
-        CipherAnswer::Compared { cipher, same } => {
-            writer.write_all(b"{\"cipher\":")?;
-            json(writer, cipher)?;
-            writer.write_all(b",\"same\":")?;
-            json(writer, same)?;
-        }
-        CipherAnswer::Error(body) => {
-            writer.write_all(b"{\"error\":")?;
-            json(writer, body)?;
-        }
-    }
-    writer.write_all(b"}")
-}
-
-fn write_encrypt_ok<W: Write>(writer: &mut W, answer: &EncryptOk) -> io::Result<()> {
-    writer.write_all(b"{\"groups\":[")?;
-    for (index, group) in answer.groups.iter().enumerate() {
-        if index > 0 {
-            writer.write_all(b",")?;
-        }
-        writer.write_all(b"{")?;
-        if let Some(key) = &group.item_key {
-            writer.write_all(b"\"item_key\":")?;
-            json(writer, key)?;
-            writer.write_all(b",")?;
-        }
-        writer.write_all(b"\"results\":[")?;
-        for (position, result) in group.results.iter().enumerate() {
-            if position > 0 {
-                writer.write_all(b",")?;
-            }
-            write_encrypt_result(writer, result)?;
-        }
-        writer.write_all(b"]}")?;
-    }
-    writer.write_all(b"]}")
-}
-
-fn push_string(line: &mut LineBuffer, key: &str, value: &SecretBytes) -> io::Result<()> {
-    write!(line, "\"{key}\":\"")?;
-    line.push_base64(value.expose_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-    line.write_all(b"\"")
-}
-
-fn write_blob_content(line: &mut LineBuffer, content: &BlobContent) -> io::Result<()> {
-    line.write_all(b"{")?;
-    push_string(line, "name", &content.name)?;
-    if let Some(username) = &content.username {
-        line.write_all(b",")?;
-        push_string(line, "username", username)?;
-    }
-    write!(
-        line,
-        ",\"has_password\":{},\"has_totp\":{}",
-        content.has_password, content.has_totp
-    )?;
-    if let Some(password) = &content.password {
-        line.write_all(b",")?;
-        push_string(line, "password", password)?;
-    }
-    if let Some(uris) = &content.uris {
-        line.write_all(b",\"uris\":[")?;
-        for (index, uri) in uris.iter().enumerate() {
-            if index > 0 {
-                line.write_all(b",")?;
-            }
-            line.write_all(b"{")?;
-            push_string(line, "uri", &uri.uri)?;
-            line.write_all(b",\"match\":")?;
-            json(line, &uri.rule)?;
-            line.write_all(b"}")?;
-        }
-        line.write_all(b"]")?;
-    }
-    if let Some(notes) = &content.notes {
-        line.write_all(b",")?;
-        push_string(line, "notes", notes)?;
-    }
-    line.write_all(b"}")
-}
-
-fn write_open_blob_ok(line: &mut LineBuffer, answer: &OpenBlobOk) -> io::Result<()> {
-    line.write_all(b"{\"items\":[")?;
-    for (index, item) in answer.items.iter().enumerate() {
-        if index > 0 {
-            line.write_all(b",")?;
-        }
-        match item {
-            BlobAnswer::Content(content) => write_blob_content(line, content)?,
-            BlobAnswer::Error(body) => {
-                line.write_all(b"{\"error\":")?;
-                json(line, body)?;
-                line.write_all(b"}")?;
-            }
-        }
-    }
-    line.write_all(b"]}")
 }
 
 fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
@@ -624,38 +383,8 @@ fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
         Payload::FolderList(answer) => write_folder_list(line, answer),
         Payload::ItemGet(answer) => write_item_get(line, answer),
         Payload::ItemTotp(answer) => write_item_totp(line, answer),
-        Payload::MatchUri(answer) => json(line, answer),
-        Payload::OpenBlob(answer) => write_open_blob_ok(line, answer),
-        Payload::Encrypt(answer) => write_encrypt_ok(line, answer),
-        Payload::Decrypt(decrypt) => {
-            line.write_all(b"{\"groups\":[")?;
-            for (index, group) in decrypt.groups.iter().enumerate() {
-                if index > 0 {
-                    line.write_all(b",")?;
-                }
-                line.write_all(b"{\"results\":[")?;
-                for (position, result) in group.results.iter().enumerate() {
-                    if position > 0 {
-                        line.write_all(b",")?;
-                    }
-                    match result {
-                        ItemAnswer::Value(value) => {
-                            line.write_all(b"{\"value\":\"")?;
-                            line.push_base64(value.expose_bytes())
-                                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-                            line.write_all(b"\"}")?;
-                        }
-                        ItemAnswer::Error(body) => {
-                            line.write_all(b"{\"error\":")?;
-                            json(line, body)?;
-                            line.write_all(b"}")?;
-                        }
-                    }
-                }
-                line.write_all(b"]}")?;
-            }
-            line.write_all(b"]}")
-        }
+        Payload::Check(answer) => json(line, answer),
+        Payload::Write(answer) => json(line, answer),
     }
 }
 
@@ -687,97 +416,6 @@ pub fn encode_response(response: &Response) -> Result<LineBuffer, LineTooLong> {
     Ok(line)
 }
 
-/// The value of an `encrypt` group, as far as the size of its answer goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EncryptItemShape {
-    /// The plaintext length in bytes.
-    pub plaintext_len: usize,
-    /// Whether the value is marked as a TOTP secret (it may be refused instead of encrypted).
-    pub totp: bool,
-    /// Whether the value comes with `same_as`, so that its result says `same`.
-    pub compared: bool,
-}
-
-/// A group of an `encrypt` request, as far as the size of its answer goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EncryptGroupShape {
-    /// Whether the group asks for a new item key, returned wrapped.
-    pub new_item_key: bool,
-    /// The values.
-    pub items: Vec<EncryptItemShape>,
-}
-
-/// The fixed message of a refused TOTP secret.
-const UNSUPPORTED_TOTP_MESSAGE: &str = "unsupported TOTP secret";
-
-/// Length of a type 2 cipherstring of a ciphertext of `ciphertext_len` bytes: `2.`, the 16-byte
-/// IV, the ciphertext and the 32-byte MAC, each in padded base64.
-const fn cipherstring_len(ciphertext_len: usize) -> usize {
-    2 + 24 + 1 + ciphertext_len.div_ceil(3) * 4 + 1 + 44
-}
-
-/// The exact length of the `ok` line the agent writes for an `encrypt` request of this shape.
-///
-/// Newline included, when every value is encrypted. A TOTP value counts as the larger of its
-/// cipherstring and its refusal. The length follows from the plaintext lengths alone: the
-/// ciphertext is `16 * (n / 16 + 1)` bytes and a wrapped item key has 80.
-#[must_use]
-pub fn encrypt_answer_len(id: &Id, groups: &[EncryptGroupShape]) -> usize {
-    let placeholder = |len: usize| "x".repeat(len);
-    let refusal = CipherAnswer::Error(ErrorBody {
-        code: ErrorCode::Unsupported,
-        detail: None,
-        message: UNSUPPORTED_TOTP_MESSAGE.to_owned(),
-        stamp: None,
-        candidates: Box::default(),
-        skipped: None,
-    });
-    let refusal_len = counted(|counter| write_encrypt_result(counter, &refusal));
-    let answer = EncryptOk {
-        groups: groups
-            .iter()
-            .map(|group| EncryptGroupAnswer {
-                item_key: group
-                    .new_item_key
-                    .then(|| placeholder(cipherstring_len(80))),
-                results: group
-                    .items
-                    .iter()
-                    .map(|item| {
-                        let len = cipherstring_len((item.plaintext_len / 16 + 1) * 16);
-                        // `{"cipher":"` and `"}` are 13 bytes around the cipherstring, and
-                        // `,"same":false` (the longer of the two) 13 more.
-                        let cipher = placeholder(len);
-                        let (sealed, sealed_len) = if item.compared {
-                            (
-                                CipherAnswer::Compared {
-                                    cipher,
-                                    same: false,
-                                },
-                                len + 26,
-                            )
-                        } else {
-                            (CipherAnswer::Cipher(cipher), len + 13)
-                        };
-                        if item.totp && refusal_len > sealed_len {
-                            refusal.clone()
-                        } else {
-                            sealed
-                        }
-                    })
-                    .collect(),
-            })
-            .collect(),
-    };
-    counted(|counter| {
-        counter.write_all(b"{\"id\":")?;
-        json(counter, id)?;
-        counter.write_all(b",\"ok\":")?;
-        write_encrypt_ok(counter, &answer)?;
-        counter.write_all(b"}\n")
-    })
-}
-
 /// A response line that does not follow the contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the response is not a valid protocol response")]
@@ -806,14 +444,10 @@ pub enum Expect {
     ItemGet,
     /// A line of an `item-totp` answer.
     ItemTotp,
-    /// The `decrypt` answer.
-    Decrypt,
-    /// The `match-uri` answer.
-    MatchUri,
-    /// The `open-blob` answer.
-    OpenBlob,
-    /// The `encrypt` answer.
-    Encrypt,
+    /// The answer of the check of a write.
+    Check,
+    /// The answer of a write.
+    Write,
 }
 
 #[derive(Deserialize)]
@@ -831,157 +465,10 @@ struct Ok<T> {
     ok: T,
 }
 
-#[derive(Deserialize)]
-struct ItemWire<'a> {
-    #[serde(borrow)]
-    value: Option<&'a str>,
-    error: Option<ErrorBody>,
-}
-
-#[derive(Deserialize)]
-struct GroupWire<'a> {
-    #[serde(borrow)]
-    results: Vec<ItemWire<'a>>,
-}
-
-#[derive(Deserialize)]
-struct DecryptWire<'a> {
-    #[serde(borrow)]
-    groups: Vec<GroupWire<'a>>,
-}
-
-#[derive(Deserialize)]
-struct CipherWire {
-    cipher: Option<String>,
-    same: Option<bool>,
-    error: Option<ErrorBody>,
-}
-
-#[derive(Deserialize)]
-struct EncryptGroupWire {
-    item_key: Option<String>,
-    results: Vec<CipherWire>,
-}
-
-#[derive(Deserialize)]
-struct EncryptOkWire {
-    groups: Vec<EncryptGroupWire>,
-}
-
-fn decode_encrypt(wire: EncryptOkWire) -> Result<EncryptOk, MalformedResponse> {
-    let mut groups = Vec::with_capacity(wire.groups.len());
-    for group in wire.groups {
-        let mut results = Vec::with_capacity(group.results.len());
-        for result in group.results {
-            results.push(match (result.cipher, result.same, result.error) {
-                (Some(cipher), None, None) => CipherAnswer::Cipher(cipher),
-                (Some(cipher), Some(same), None) => CipherAnswer::Compared { cipher, same },
-                (None, None, Some(error)) => CipherAnswer::Error(error),
-                _ => return Err(MalformedResponse),
-            });
-        }
-        groups.push(EncryptGroupAnswer {
-            item_key: group.item_key,
-            results,
-        });
-    }
-    Ok(EncryptOk { groups })
-}
-
 fn payload<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, MalformedResponse> {
     serde_json::from_slice::<Ok<T>>(line)
         .map(|wrapper| wrapper.ok)
         .map_err(|_| MalformedResponse)
-}
-
-fn decode_decrypt(wire: DecryptWire<'_>) -> Result<DecryptOk, MalformedResponse> {
-    let mut groups = Vec::with_capacity(wire.groups.len());
-    for group in wire.groups {
-        let mut results = Vec::with_capacity(group.results.len());
-        for item in group.results {
-            results.push(match (item.value, item.error) {
-                (Some(value), None) => {
-                    ItemAnswer::Value(decode_secret(value).ok_or(MalformedResponse)?)
-                }
-                (None, Some(error)) => ItemAnswer::Error(error),
-                _ => return Err(MalformedResponse),
-            });
-        }
-        groups.push(GroupAnswer { results });
-    }
-    Ok(DecryptOk { groups })
-}
-
-#[derive(Deserialize)]
-struct BlobUriWire<'a> {
-    #[serde(borrow)]
-    uri: &'a str,
-    #[serde(rename = "match")]
-    rule: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct BlobAnswerWire<'a> {
-    #[serde(borrow)]
-    name: Option<&'a str>,
-    #[serde(borrow)]
-    username: Option<&'a str>,
-    has_password: Option<bool>,
-    has_totp: Option<bool>,
-    #[serde(borrow)]
-    password: Option<&'a str>,
-    #[serde(borrow)]
-    uris: Option<Vec<BlobUriWire<'a>>>,
-    #[serde(borrow)]
-    notes: Option<&'a str>,
-    error: Option<ErrorBody>,
-}
-
-#[derive(Deserialize)]
-struct OpenBlobWire<'a> {
-    #[serde(borrow)]
-    items: Vec<BlobAnswerWire<'a>>,
-}
-
-fn secret_text(text: &str) -> Result<SecretBytes, MalformedResponse> {
-    decode_secret(text).ok_or(MalformedResponse)
-}
-
-fn decode_blob_content(wire: BlobAnswerWire<'_>) -> Result<BlobAnswer, MalformedResponse> {
-    if let Some(error) = wire.error {
-        return if wire.name.is_none() {
-            Ok(BlobAnswer::Error(error))
-        } else {
-            Err(MalformedResponse)
-        };
-    }
-    let (Some(name), Some(has_password), Some(has_totp)) =
-        (wire.name, wire.has_password, wire.has_totp)
-    else {
-        return Err(MalformedResponse);
-    };
-    let uris = wire
-        .uris
-        .map(|uris| {
-            uris.into_iter()
-                .map(|uri| {
-                    Ok(BlobUri {
-                        uri: secret_text(uri.uri)?,
-                        rule: uri.rule,
-                    })
-                })
-                .collect::<Result<_, _>>()
-        })
-        .transpose()?;
-    Ok(BlobAnswer::Content(Box::new(BlobContent {
-        name: secret_text(name)?,
-        username: wire.username.map(secret_text).transpose()?,
-        has_password,
-        has_totp,
-        password: wire.password.map(secret_text).transpose()?,
-        uris,
-        notes: wire.notes.map(secret_text).transpose()?,
-    })))
 }
 
 /// Parse one response line (without its newline). `expect` names the payload of an `ok` answer;
@@ -1012,19 +499,8 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
             Expect::ItemTotp => {
                 Payload::ItemTotp(payload::<SelectionWire<'_>>(line)?.decode_totp()?)
             }
-            Expect::Decrypt => Payload::Decrypt(decode_decrypt(payload(line)?)?),
-            Expect::MatchUri => Payload::MatchUri(payload(line)?),
-            Expect::OpenBlob => {
-                let wire: OpenBlobWire<'_> = payload(line)?;
-                Payload::OpenBlob(OpenBlobOk {
-                    items: wire
-                        .items
-                        .into_iter()
-                        .map(decode_blob_content)
-                        .collect::<Result<_, _>>()?,
-                })
-            }
-            Expect::Encrypt => Payload::Encrypt(decode_encrypt(payload(line)?)?),
+            Expect::Check => Payload::Check(payload(line)?),
+            Expect::Write => Payload::Write(payload(line)?),
         }),
         _ => return Err(MalformedResponse),
     };
@@ -1037,6 +513,7 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::write::CacheState;
 
     fn text(line: &LineBuffer) -> &str {
         std::str::from_utf8(line.as_bytes()).unwrap().trim_end()
@@ -1110,58 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn the_decrypt_answer_matches_the_contract_example() {
-        let answer = DecryptOk {
-            groups: vec![GroupAnswer {
-                results: vec![
-                    ItemAnswer::Value(SecretBytes::new(b"example".to_vec())),
-                    ItemAnswer::Error(ErrorBody {
-                        code: ErrorCode::InvalidRequest,
-                        detail: None,
-                        message: "malformed cipherstring".into(),
-                        stamp: None,
-                        candidates: Box::default(),
-                        skipped: None,
-                    }),
-                ],
-            }],
-        };
-        let line =
-            encode_response(&Response::ok(Some(Id::Int(6)), Payload::Decrypt(answer))).unwrap();
-        assert_eq!(
-            text(&line),
-            r#"{"id":6,"ok":{"groups":[{"results":[{"value":"ZXhhbXBsZQ=="},{"error":{"code":"invalid_request","message":"malformed cipherstring"}}]}]}}"#
-        );
-        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Decrypt).unwrap();
-        let Outcome::Ok(Payload::Decrypt(back)) = decoded.outcome else {
-            panic!("not a decrypt answer")
-        };
-        let results = &back.groups[0].results;
-        assert!(matches!(&results[0], ItemAnswer::Value(v) if v.expose_bytes() == b"example"));
-        assert!(matches!(&results[1], ItemAnswer::Error(e) if e.code == ErrorCode::InvalidRequest));
-    }
-
-    #[test]
-    fn an_empty_decrypt_answer_round_trips() {
-        let answer = DecryptOk { groups: vec![] };
-        let line =
-            encode_response(&Response::ok(Some(Id::Int(6)), Payload::Decrypt(answer))).unwrap();
-        assert_eq!(text(&line), r#"{"id":6,"ok":{"groups":[]}}"#);
-    }
-
-    #[test]
-    fn an_answer_over_the_limit_is_refused() {
-        let value = SecretBytes::new(vec![0; crate::MAX_LINE_BYTES]);
-        let answer = DecryptOk {
-            groups: vec![GroupAnswer {
-                results: vec![ItemAnswer::Value(value)],
-            }],
-        };
-        let response = Response::ok(Some(Id::Int(1)), Payload::Decrypt(answer));
-        assert_eq!(encode_response(&response).err(), Some(LineTooLong));
-    }
-
-    #[test]
     fn error_response_has_a_null_id_when_unreadable() {
         let line =
             encode_response(&Response::error(None, ErrorCode::TooLarge, "too long")).unwrap();
@@ -1172,133 +597,6 @@ mod tests {
         let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Hello).unwrap();
         assert_eq!(decoded.id, None);
         assert!(matches!(decoded.outcome, Outcome::Error(_)));
-    }
-
-    #[test]
-    fn malformed_responses_are_rejected() {
-        let cases: [(&[u8], Expect); 8] = [
-            (b"{}", Expect::Empty),
-            (b"nope", Expect::Empty),
-            (
-                br#"{"id":1,"ok":{},"error":{"code":"internal","message":"m"}}"#,
-                Expect::Empty,
-            ),
-            (br#"{"id":1,"ok":{"protocol":"x"}}"#, Expect::Hello),
-            (br#"{"id":1,"ok":{}}"#, Expect::Sync),
-            (
-                br#"{"id":1,"ok":{"groups":[{"results":[{"value":"!!"}]}]}}"#,
-                Expect::Decrypt,
-            ),
-            (
-                br#"{"id":1,"ok":{"groups":[{"results":[{}]}]}}"#,
-                Expect::Decrypt,
-            ),
-            (
-                br#"{"id":1,"error":{"code":"bogus","message":"m"}}"#,
-                Expect::Empty,
-            ),
-        ];
-        for (line, expect) in cases {
-            assert!(
-                decode_response(line, expect).is_err(),
-                "{}",
-                String::from_utf8_lossy(line)
-            );
-        }
-    }
-
-    #[test]
-    fn the_match_uri_answer_matches_the_contract_example() {
-        let answer = MatchUriOk {
-            groups: vec![MatchAnswer {
-                matched: true,
-                unchecked: 0,
-            }],
-        };
-        let line = encode_response(&Response::ok(
-            Some(Id::Int(8)),
-            Payload::MatchUri(answer.clone()),
-        ))
-        .unwrap();
-        assert_eq!(
-            text(&line),
-            r#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":0}]}}"#
-        );
-        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::MatchUri).unwrap();
-        let Outcome::Ok(Payload::MatchUri(back)) = decoded.outcome else {
-            panic!("not a match-uri answer")
-        };
-        assert_eq!(back, answer);
-        for bad in [
-            &br#"{"id":8,"ok":{}}"#[..],
-            br#"{"id":8,"ok":{"groups":[{"matched":1,"unchecked":0}]}}"#,
-            br#"{"id":8,"ok":{"groups":[{"matched":true}]}}"#,
-            br#"{"id":8,"ok":{"groups":[{"matched":true,"unchecked":-1}]}}"#,
-        ] {
-            assert!(decode_response(bad, Expect::MatchUri).is_err());
-        }
-    }
-
-    fn content(name: Vec<u8>) -> BlobContent {
-        BlobContent {
-            name: SecretBytes::new(name),
-            username: None,
-            has_password: true,
-            has_totp: false,
-            password: Some(SecretBytes::new(b"pw".to_vec())),
-            uris: Some(vec![BlobUri {
-                uri: SecretBytes::new(b"u".to_vec()),
-                rule: Some(3),
-            }]),
-            notes: None,
-        }
-    }
-
-    fn open_blob(items: Vec<BlobAnswer>) -> Response {
-        Response::ok(Some(Id::Int(9)), Payload::OpenBlob(OpenBlobOk { items }))
-    }
-
-    #[test]
-    fn the_open_blob_answer_round_trips_and_is_bounded() {
-        let response = open_blob(vec![
-            BlobAnswer::Content(Box::new(content(b"n".to_vec()))),
-            BlobAnswer::Error(ErrorBody {
-                code: ErrorCode::Unsupported,
-                detail: None,
-                message: "unsupported blob".into(),
-                stamp: None,
-                candidates: Box::default(),
-                skipped: None,
-            }),
-        ]);
-        let line = encode_response(&response).unwrap();
-        assert_eq!(
-            text(&line),
-            r#"{"id":9,"ok":{"items":[{"name":"bg==","has_password":true,"has_totp":false,"password":"cHc=","uris":[{"uri":"dQ==","match":3}]},{"error":{"code":"unsupported","message":"unsupported blob"}}]}}"#
-        );
-        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::OpenBlob).unwrap();
-        let Outcome::Ok(Payload::OpenBlob(back)) = decoded.outcome else {
-            panic!("not an open-blob answer")
-        };
-        let BlobAnswer::Content(first) = &back.items[0] else {
-            panic!("content")
-        };
-        assert_eq!(first.name.expose_bytes(), b"n");
-        assert_eq!(first.uris.as_ref().unwrap()[0].rule, Some(3));
-        assert!(matches!(back.items[1], BlobAnswer::Error(_)));
-
-        let huge = open_blob(vec![BlobAnswer::Content(Box::new(content(vec![
-            0;
-            crate::MAX_LINE_BYTES
-        ])))]);
-        assert_eq!(encode_response(&huge).err(), Some(LineTooLong));
-        for bad in [
-            &br#"{"id":9,"ok":{"items":[{}]}}"#[..],
-            br#"{"id":9,"ok":{"items":[{"name":"bg==","has_password":true}]}}"#,
-            br#"{"id":9,"ok":{"items":[{"name":"!","has_password":true,"has_totp":true}]}}"#,
-        ] {
-            assert!(decode_response(bad, Expect::OpenBlob).is_err());
-        }
     }
 
     fn round_trip(payload: Payload, expect: Expect) -> (String, Payload) {
@@ -1349,11 +647,81 @@ mod tests {
                 stamp: None,
                 candidates: Box::default(),
                 skipped: None,
+                synced: None,
             })),
         };
         let (line, back) = round_trip(Payload::SignIn(Box::new(failed.clone())), Expect::SignIn);
         assert!(line.contains(r#""sync":null"#));
         assert!(line.contains(r#""detail":"network""#));
         assert!(matches!(back, Payload::SignIn(s) if *s == failed));
+    }
+
+    #[test]
+    fn an_answer_over_the_limit_is_refused() {
+        let ok = CheckOk {
+            stamp: "s".repeat(crate::MAX_LINE_BYTES),
+            id: None,
+            skipped: None,
+        };
+        let response = Response::ok(Some(Id::Int(1)), Payload::Check(ok));
+        assert_eq!(encode_response(&response).err(), Some(LineTooLong));
+    }
+
+    #[test]
+    fn malformed_responses_are_rejected() {
+        let cases: [(&[u8], Expect); 8] = [
+            (b"{}", Expect::Empty),
+            (b"nope", Expect::Empty),
+            (
+                br#"{"id":1,"ok":{},"error":{"code":"internal","message":"m"}}"#,
+                Expect::Empty,
+            ),
+            (br#"{"id":1,"ok":{"protocol":"x"}}"#, Expect::Hello),
+            (br#"{"id":1,"ok":{}}"#, Expect::Sync),
+            (br#"{"id":1,"ok":{"id":null}}"#, Expect::Write),
+            (br#"{"id":1,"ok":{"id":"x"}}"#, Expect::Check),
+            (
+                br#"{"id":1,"error":{"code":"bogus","message":"m"}}"#,
+                Expect::Empty,
+            ),
+        ];
+        for (line, expect) in cases {
+            assert!(
+                decode_response(line, expect).is_err(),
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_answer_and_a_rejection_round_trip() {
+        let written = WriteOk {
+            id: None,
+            changed: Some(false),
+            permanent: None,
+            cache: CacheState::Stale,
+        };
+        let response = Response::ok(Some(Id::Int(1)), Payload::Write(written.clone()));
+        let line = encode_response(&response).unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":1,"ok":{"id":null,"changed":false,"cache":"stale"}}"#
+        );
+        let decoded = decode_response(line.as_bytes().trim_ascii_end(), Expect::Write).unwrap();
+        assert!(matches!(decoded.outcome, Outcome::Ok(Payload::Write(back)) if back == written));
+        let rejected = ErrorBody {
+            synced: Some(true),
+            ..ErrorBody::new(ErrorCode::WriteRejected, "m")
+        };
+        let line = encode_response(&Response {
+            id: Some(Id::Int(1)),
+            outcome: Outcome::Error(rejected),
+        })
+        .unwrap();
+        assert_eq!(
+            text(&line),
+            r#"{"id":1,"error":{"code":"write_rejected","message":"m","synced":true}}"#
+        );
     }
 }

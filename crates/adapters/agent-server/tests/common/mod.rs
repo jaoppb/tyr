@@ -30,6 +30,7 @@ use tyr_identity_domain::{
 };
 use tyr_keyring::{Keyring, WallClock};
 use tyr_keyring_domain::IdleTimeout;
+use tyr_vault_domain::{Folder, FolderId, RevisionDate};
 pub use vectors::{Account, Kdf};
 
 pub fn scratch() -> PathBuf {
@@ -217,6 +218,7 @@ impl Running {
             },
         );
         *self.store.lock().unwrap() = Some(stored);
+        self.probe.forget_state();
     }
 }
 
@@ -244,14 +246,6 @@ impl Client {
     }
 }
 
-pub fn encrypt_line(groups: &Value) -> String {
-    json!({"id": 9, "type": "encrypt", "groups": groups}).to_string()
-}
-
-pub fn decrypt_line(groups: &Value) -> String {
-    json!({"id": 6, "type": "decrypt", "groups": groups}).to_string()
-}
-
 /// An unlocked server: the key is held for `account`.
 pub async fn unlocked(running: &Running, account: &Account) -> Client {
     let mut client = Client::greeted(&running.sock).await;
@@ -260,10 +254,15 @@ pub async fn unlocked(running: &Running, account: &Account) -> Client {
     client
 }
 
-/// The decoded value of a result, or its error object.
-pub fn result_value(result: &Value) -> Result<String, Value> {
-    result["value"].as_str().map_or_else(
-        || Err(result["error"].clone()),
-        |value| Ok(String::from_utf8(Base64::decode_vec(value).unwrap()).unwrap()),
-    )
+/// Put the one folder of the vector of `account` in the cache.
+pub fn cache_folder(running: &Running, account: &Account) {
+    let folder = Folder {
+        id: FolderId::parse("0a1b2c3d-0000-4000-8000-00000000000f").unwrap(),
+        name: account.folder_cipher.parse().unwrap(),
+        revision_date: RevisionDate::parse("2026-01-15T10:30:00Z").unwrap(),
+    };
+    *running.vault.lock().unwrap() = Some((vec![folder], Vec::new()));
+    running.probe.forget_state();
 }
+
+pub const FOLDERS: &str = r#"{"id": 13, "type": "folder-list"}"#;

@@ -111,7 +111,9 @@ impl World {
                     Post::Fixed(reply) => reply,
                     Post::DamageCache(path) => {
                         let path = path.lock().unwrap().clone().unwrap();
-                        fs::write(path, b"{}").unwrap();
+                        // A directory where the cache file goes: the rename that replaces it fails.
+                        fs::remove_file(&path).unwrap();
+                        fs::create_dir(&path).unwrap();
                         echo(request)
                     }
                 }
@@ -307,17 +309,18 @@ fn assert_error_json(out: &Output, _code: &str) {
 
 #[test]
 fn the_check_order_stops_at_each_step() {
-    // Not logged in: exit 3, before any agent.
+    // Not logged in: the agent says so, exit 3.
     let home = StateHome::new();
+    let agent = RealAgent::start(&home);
     let out = tyr_stdin(
-        no_socket(),
+        &agent.sock(),
         home.path(),
         &["--json", "folder", "create", "x"],
         &[],
         b"",
     );
     assert_error(&out, "not_logged_in");
-    // No cache: exit 14.
+    // No cache: exit 14, from the agent.
     let world = World::build(vectors::pbkdf2(), vec![Post::Echo], None, true, false);
     let out = world.create("x");
     assert_error(&out, "not_synced");
@@ -528,8 +531,8 @@ fn a_cache_that_cannot_be_updated_after_an_accepted_write_is_exit_0_with_the_war
         warning["warning"]["message"],
         "the change was saved, but the local cache could not be updated. Run: tyr vault sync"
     );
-    // The patch failed and left the file as the damage made it; a sync is the way back.
-    assert_eq!(fs::read(&cache).unwrap(), b"{}");
+    // The update failed; the next sync is the way back.
+    assert!(cache.is_dir());
 }
 
 #[test]
@@ -566,45 +569,6 @@ fn the_typed_name_and_the_bodies_never_reach_the_output_or_the_log() {
     );
     let text = String::from_utf8_lossy(&exists.stderr).into_owned();
     assert!(!text.contains(&world.account.folder_plain), "{text}");
-}
-
-#[test]
-fn a_create_against_a_held_lock_is_state_busy_with_nothing_sent() {
-    let world = World::new(vectors::pbkdf2(), vec![Post::Echo]);
-    let before = world.cache_text();
-    let guard = world.home.hold_lock();
-    let out = world.run_with(
-        &["--no-prompt", "--json", "folder", "create", TYPED],
-        "",
-        &SHORT_LOCK_WAIT,
-    );
-    assert_error(&out, "state_busy");
-    assert_eq!(out.status.code(), Some(18));
-    assert!(world.mock.requests().is_empty(), "nothing was sent");
-    assert_eq!(world.cache_text(), before);
-    drop(guard);
-}
-
-#[test]
-fn a_create_waits_for_the_lock_and_then_completes() {
-    let world = World::new(vectors::pbkdf2(), vec![Post::Echo]);
-    let guard = world.home.hold_lock();
-    let sock = world.agent.sock();
-    let home = world.home.path().to_owned();
-    let handle = std::thread::spawn(move || {
-        tyr_stdin(
-            &sock,
-            &home,
-            &["--no-prompt", "--json", "folder", "create", TYPED],
-            &LONG_LOCK_WAIT,
-            b"",
-        )
-    });
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(!handle.is_finished());
-    assert!(world.mock.requests().is_empty());
-    drop(guard);
-    assert_eq!(handle.join().unwrap().status.code(), Some(0));
 }
 
 #[test]
@@ -662,15 +626,7 @@ fn a_locked_vault_prompts_unlocks_and_completes_without_a_lock_held_during_the_p
     let fifo = pinentry.answer_when_written(1);
     let run = create_prompting(&world, &pinentry.config_home(), &LONG_LOCK_WAIT);
     pinentry.wait_for_prompt(1);
-    // The prompt is open and no lock is held: the lock is free at once, and a `vault sync` run
-    // now is not delayed.
-    drop(
-        world
-            .home
-            .store()
-            .lock(std::time::Duration::from_millis(300))
-            .expect("no lock is held while the prompt is open"),
-    );
+    // The prompt is open and no turn is taken: a `vault sync` run now is not delayed.
     let started = std::time::Instant::now();
     let sync = world.run_with(&["vault", "sync", "--json"], "", &SHORT_LOCK_WAIT);
     assert_eq!(sync.status.code(), Some(0), "{:?}", stderr_lines(&sync));

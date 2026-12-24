@@ -1,5 +1,5 @@
-//! Asking for credentials and for the secrets of an item (Vault's item-secret port): the configured pinentry, the terminal, standard input and nothing
-//! (`cli-surface.md` section 5).
+//! Asking for credentials and for the secrets of an item: the configured pinentry, the terminal,
+//! standard input and nothing (`cli-surface.md` section 5).
 //!
 //! Prompt text goes to the terminal, never to stdout or stderr, so `tyr item get x --field
 //! password | cmd` can still prompt. Secrets are read into zeroizing buffers of fixed capacity
@@ -14,7 +14,9 @@ mod pinentry;
 mod stdin;
 mod terminal;
 
-pub use api::{Code, CredentialPrompt, Password, PromptError};
+pub use api::{
+    Code, CredentialPrompt, ItemSecretError, ItemSecretInput, Password, PromptError, Typed,
+};
 pub use pinentry::{Options as PinentryOptions, Pinentry};
 pub use stdin::{Fd0, NoPrompt, Stdin};
 pub use terminal::Terminal;

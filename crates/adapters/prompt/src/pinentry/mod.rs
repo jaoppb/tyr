@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::{Code, Password};
 use crate::{CredentialPrompt, PromptError};
-use tyr_vault::{ItemSecretError, ItemSecretInput};
-use tyr_vault_domain::Plaintext;
+use crate::{ItemSecretError, ItemSecretInput, Typed};
 
 use crate::line::{Line, item_secret_error};
 use assuan::Dialogue;
@@ -150,21 +149,21 @@ impl CredentialPrompt for Pinentry {
 }
 
 impl ItemSecretInput for Pinentry {
-    fn password(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn password(&mut self) -> Result<Typed, ItemSecretError> {
         self.ask(Question::ItemPassword)
-            .map(Line::into_plaintext)
+            .map(Line::into_typed)
             .map_err(item_secret_error)
     }
 
-    fn totp_secret(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn totp_secret(&mut self) -> Result<Typed, ItemSecretError> {
         self.ask(Question::ItemTotp)
-            .map(Line::into_plaintext)
+            .map(Line::into_typed)
             .map_err(item_secret_error)
     }
 
-    fn notes(&mut self) -> Result<Plaintext, ItemSecretError> {
+    fn notes(&mut self) -> Result<Typed, ItemSecretError> {
         self.ask(Question::ItemNotes)
-            .map(Line::into_plaintext)
+            .map(Line::into_typed)
             .map_err(item_secret_error)
     }
 }

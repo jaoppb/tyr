@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use tyr_agent_client::{
     BlockingAgent, ErrorCode, RequestError, SecretBytes, SignInFields, SignInOk, SyncOk,
 };
-use tyr_identity_domain::{Email, ServerUrl};
 use tyr_prompt::CredentialPrompt;
 
 use crate::error::{Answering, CliError, from_agent_error, from_prompt_error, from_request_in};
@@ -88,15 +87,9 @@ impl std::fmt::Debug for LoginOptions {
     }
 }
 
-/// The request of the command line, checked by syntax only: no typed value is echoed in an error,
-/// and the CA file is read by the agent.
+/// The request of the command line: the server, the email and the CA file are checked by the
+/// agent, and no typed value is echoed in an error.
 fn login_fields(options: LoginOptions) -> Result<SignInFields, CliError> {
-    if let Some(server) = &options.server {
-        ServerUrl::parse(server).map_err(|_| CliError::server_url_invalid())?;
-    }
-    if let Some(email) = &options.email {
-        Email::parse(email).map_err(|_| CliError::email_invalid())?;
-    }
     let ca_file = options
         .ca_file
         .map(|path| {
@@ -128,7 +121,6 @@ fn check(
     match agent.check_sign_in(fields) {
         Err(error) if missing_email(&error) => {
             let text = prompt.email().map_err(from_prompt_error)?;
-            Email::parse(&text).map_err(|_| CliError::email_invalid())?;
             fields.email = Some(text);
             agent
                 .check_sign_in(fields)

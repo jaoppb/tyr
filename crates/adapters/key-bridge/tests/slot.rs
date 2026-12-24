@@ -47,12 +47,13 @@ const fn kdf(account: &Account) -> KdfParams {
 fn unlock(keys: &mut SlotKeys, account: &Account, password: &str) -> Result<(), CustodyError> {
     let email = Email::parse(&account.email).unwrap();
     let protected: ProtectedUserKey = account.protected_key.parse().unwrap();
-    keys.unlock(
+    let key = keys.derive(
         &MasterPassword::new(password.as_bytes().to_vec()),
         &email,
         &kdf(account),
         &protected,
-    )
+    )?;
+    keys.install(key)
 }
 
 #[test]

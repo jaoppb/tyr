@@ -9,7 +9,9 @@ use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault_domain::UserId;
 
 use crate::auth_login::mock::{Mock, Reply, Request};
@@ -102,7 +104,9 @@ impl World {
                     Post::Fixed(reply) => reply,
                     Post::DamageCache(path) => {
                         let path = path.lock().unwrap().clone().unwrap();
-                        fs::write(path, b"{}").unwrap();
+                        // A directory where the cache file goes: the rename that replaces it fails.
+                        fs::remove_file(&path).unwrap();
+                        fs::create_dir(&path).unwrap();
                         echo(request)
                     }
                 }
@@ -695,17 +699,18 @@ fn a_totp_secret_the_agent_refuses_is_exit_15_and_nothing_reaches_the_server() {
 
 #[test]
 fn the_check_order_stops_at_each_step() {
-    // Not logged in: exit 3, before any agent.
+    // Not logged in: the agent says so, exit 3.
     let home = StateHome::new();
+    let agent = RealAgent::start(&home);
     let out = tyr_stdin(
-        no_socket(),
+        &agent.sock(),
         home.path(),
         &["--json", "item", "create", "--name", "x"],
         &[],
         b"",
     );
     assert_error(&out, "not_logged_in");
-    // No cache, and a cache with no `user_id`: exit 14, before the agent.
+    // No cache, and a cache with no `user_id`: exit 14.
     for seed in [
         Seed {
             cached: false,
@@ -844,7 +849,7 @@ fn a_cache_that_cannot_be_updated_after_an_accepted_write_is_exit_0_with_the_war
         warning["warning"]["message"],
         "the change was saved, but the local cache could not be updated. Run: tyr vault sync"
     );
-    assert_eq!(fs::read(&cache).unwrap(), b"{}");
+    assert!(cache.is_dir());
 }
 
 #[test]
@@ -909,22 +914,6 @@ fn typed_values_and_bodies_never_reach_the_output_or_the_log() {
     assert!(!text.contains(NAME), "{text}");
 }
 
-#[test]
-fn a_create_against_a_held_lock_is_state_busy_with_nothing_sent() {
-    let world = World::new(vectors::pbkdf2(), vec![Post::Echo]);
-    let before = world.cache_text();
-    let guard = world.home.hold_lock();
-    let out = world.run_with(
-        &["--no-prompt", "--json", "item", "create", "--name", NAME],
-        "",
-        &SHORT_LOCK_WAIT,
-    );
-    assert_error(&out, "state_busy");
-    assert_eq!(out.status.code(), Some(18));
-    world.assert_untouched(&before);
-    drop(guard);
-}
-
 /// `item create` with a password asked through the fake pinentry, on another thread.
 fn create_prompting(world: &World, config: &str, args: &[&str]) -> std::thread::JoinHandle<Output> {
     let sock = world.agent.sock();
@@ -951,13 +940,6 @@ fn the_secrets_are_asked_with_no_state_lock_held() {
     let run = create_prompting(&world, &pinentry.config_home(), &["--password"]);
     pinentry.wait_for_prompt(1);
     // The prompt is open: the lock is free at once, and a `vault sync` run now is not delayed.
-    drop(
-        world
-            .home
-            .store()
-            .lock(std::time::Duration::from_millis(300))
-            .expect("no lock is held while the prompt is open"),
-    );
     let started = std::time::Instant::now();
     let sync = world.run_with(&["vault", "sync", "--json"], "", &SHORT_LOCK_WAIT);
     assert_eq!(sync.status.code(), Some(0), "{:?}", stderr_lines(&sync));

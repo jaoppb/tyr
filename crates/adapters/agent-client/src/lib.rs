@@ -1,14 +1,12 @@
 //! Client side of the agent protocol: connect, `hello`, the account requests `status`, `account`,
 //! `sign-in`, `sign-out`, `unlock`, `lock` and `sync`, the reads `item-list`, `item-get`,
-//! `item-totp` and `folder-list`, and until #196 the interim requests of the write commands:
-//! `decrypt`, `match-uri`, `open-blob` and `encrypt`.
+//! `item-totp` and `folder-list`, and the writes, each a check and then the write.
 //!
 //! Safety of the socket location is checked before connecting (`TM-SOCK-9`). Every request line
 //! is wiped after it was written and every answer line after it was decoded (`TM-SOCK-7`); the
 //! caller owns the password and drops it (`TM-MEM-12`).
 
 mod blocking;
-mod split;
 
 use std::future::Future;
 use std::path::Path;
@@ -21,26 +19,24 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
-    BlobItem, EncryptGroupShape, EncryptItemShape, Expect, Id, LineBuffer, LineReader, LineTooLong,
-    MAX_CHUNK_LINES, MAX_LINE_BYTES, Outcome, PROTOCOL_VERSION, Payload, Request, RequestKind,
-    Response, SafetyError, SignIn, Step, blob_item_len, check_socket_dir, check_socket_file,
-    decode_response, encode_decrypt, encode_encrypt, encode_match_uri, encode_open_blob,
-    encode_request, encode_sign_in, encode_unlock, encrypt_answer_len, encrypt_request_len,
-    match_group_len, match_overhead_len, open_blob_overhead_len, socket_dir,
+    Expect, Id, LineBuffer, LineReader, LineTooLong, MAX_CHUNK_LINES, Outcome, PROTOCOL_VERSION,
+    Payload, Request, RequestKind, Response, SafetyError, SignIn, Step, check_socket_dir,
+    check_socket_file, decode_response, encode_request, encode_sign_in, encode_unlock,
+    encode_write, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
 pub use tyr_ipc::{
-    AccountOk, BackgroundState, BackgroundSync, BlobAnswer, BlobContent, BlobItem as OpenBlobItem,
-    BlobUri, CandidatesOk, CipherAnswer, DecryptGroup, EncryptGroupAnswer, EncryptGroupRef,
-    EncryptItemRef, EncryptOk, ErrorBody, ErrorCode, FieldName, FolderRow, ItemAnswer, ItemContent,
-    ItemGetOk, ItemGetRequest, ItemListRequest, ItemTotpOk, ItemTotpRequest, LockState,
-    MatchAnswer as UriMatchAnswer, MatchEntry, MatchGroup, NotificationState, Row, SealedBlob,
-    Secrecy, SecretBytes, SecretText, Selector as ItemSelector, SignInOk, Skipped, StatusOk,
-    SyncFailure, SyncOk, View,
+    AccountOk, BackgroundState, BackgroundSync, CacheState, CandidatesOk, CheckOk, ClearField,
+    EditSet, ErrorBody, ErrorCode, FieldName, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
+    FolderRow, ItemContent, ItemCreateBody, ItemDeleteBody, ItemEditBody, ItemGetOk,
+    ItemGetRequest, ItemListRequest, ItemRestoreBody, ItemTotpOk, ItemTotpRequest, LockState,
+    NotificationState, Row, Secrecy, SecretBytes, SecretField, SecretText, Secrets,
+    Selector as ItemSelector, SignInOk, Skipped, StatusOk, SyncFailure, SyncOk, UriEntry, View,
+    WriteBody, WriteOk, WriteRequest,
 };
 
-/// Time allowed to connect, and for each response of a quick request and of the interim ones
+/// Time allowed to connect, and for each response of a quick request
 /// (`ipc-contract.md` section 8.2).
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -50,7 +46,7 @@ pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time allowed for `unlock`, which runs a KDF.
 pub const KDF_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Time allowed for a request that uses the network: `sign-in` and `sync`.
+/// Time allowed for a request that uses the network: `sign-in`, `sync` and every write.
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The agent's answer to `status`.
@@ -132,9 +128,12 @@ pub enum RequestError {
         /// What a refusal of a read says besides.
         refusal: Option<Box<Refusal>>,
     },
-    /// One cipherstring cannot fit in a request line, so nothing was sent.
+    /// The request does not fit a line, so nothing was sent.
     #[error("a value is too large to send to the agent")]
     Oversized,
+    /// A write was sent and no usable answer came.
+    #[error("the write was sent and its answer did not arrive")]
+    Unconfirmed,
 }
 
 /// The further fields of a refused read (`ipc-contract.md` section 7).
@@ -146,6 +145,8 @@ pub struct Refusal {
     pub candidates: Box<[String]>,
     /// What was left out of the cache.
     pub skipped: Option<Skipped>,
+    /// On `write_rejected`: whether the sync that followed succeeded.
+    pub synced: Option<bool>,
 }
 
 impl Refusal {
@@ -154,6 +155,7 @@ impl Refusal {
             stamp: body.stamp.take(),
             candidates: std::mem::take(&mut body.candidates),
             skipped: body.skipped.take(),
+            synced: body.synced.take(),
         };
         (refusal != Self::default()).then(|| Box::new(refusal))
     }
@@ -708,211 +710,63 @@ impl Agent {
         }
     }
 
-    /// Ask which items have a URI that matches `target`. The groups are packed into requests that
-    /// each fit one line, in order, on this connection; the answers come back one per group.
+    /// The check of a write (`ipc-contract.md` section 6.17): what needs no secret, and the
+    /// account stamp the write echoes. It changes nothing and is safe to ask again.
     ///
     /// # Errors
     ///
-    /// [`RequestError::Oversized`] before anything is sent when one group cannot fit a line;
-    /// otherwise [`RequestError`]. A request-level failure of any request fails the whole call.
-    pub async fn match_uri(
-        &mut self,
-        target: &str,
-        default_match: u8,
-        groups: &[MatchGroup],
-    ) -> Result<Vec<UriMatchAnswer>, RequestError> {
-        let overhead = match_overhead_len(&Id::Int(i64::MAX), target, default_match);
-        let mut requests: Vec<std::ops::Range<usize>> = Vec::new();
-        let mut start = 0;
-        let mut size = overhead;
-        for (index, group) in groups.iter().enumerate() {
-            let len = match_group_len(group);
-            let separator = usize::from(index > start);
-            if size + separator + len > MAX_LINE_BYTES {
-                if index == start {
-                    return Err(RequestError::Oversized);
-                }
-                requests.push(start..index);
-                start = index;
-                size = overhead + len;
-            } else {
-                size += separator + len;
-            }
+    /// [`RequestError`].
+    pub async fn check_write(&mut self, request: &WriteRequest) -> Result<CheckOk, RequestError> {
+        let id = self.take_id();
+        let line = encode_write(&id, request).map_err(|_| RequestError::Oversized)?;
+        match self
+            .exchange((id, line), Expect::Check, LOCAL_TIMEOUT)
+            .await?
+        {
+            Payload::Check(check) => Ok(check),
+            _ => Err(RequestError::Protocol("unexpected `check` payload")),
         }
-        requests.push(start..groups.len());
-        let mut answers = Vec::with_capacity(groups.len());
-        for range in requests {
-            let id = self.take_id();
-            let line = encode_match_uri(&id, target, default_match, &groups[range.clone()])
-                .map_err(|_| RequestError::Oversized)?;
-            let Payload::MatchUri(answer) =
-                self.exchange((id, line), Expect::MatchUri, TIMEOUT).await?
-            else {
-                return Err(RequestError::Protocol("unexpected `match-uri` payload"));
-            };
-            if answer.groups.len() != range.len() {
-                return Err(RequestError::Protocol("the answer has the wrong shape"));
-            }
-            answers.extend(answer.groups);
-        }
-        Ok(answers)
     }
 
-    /// Open any number of blobs. They are packed into requests of at most half a line, so that
-    /// an answer, which is at most a little longer than its request, fits one too; a blob larger
-    /// than that goes alone. The answers come back one per item, in order; a blob that cannot fit
-    /// a line even alone fails alone, without being sent.
+    /// The write itself. Once the request was written, an answer that does not come or cannot be
+    /// read is [`RequestError::Unconfirmed`]: the change may have been made.
     ///
     /// # Errors
     ///
-    /// [`RequestError`]; a request-level failure of any request fails the whole call.
-    pub async fn open_blobs(
-        &mut self,
-        items: &[BlobItem],
-    ) -> Result<Vec<BlobAnswer>, RequestError> {
-        let overhead = open_blob_overhead_len(&Id::Int(i64::MAX));
-        let mut answers: Vec<BlobAnswer> = Vec::with_capacity(items.len());
-        let mut start = 0;
-        while start < items.len() {
-            let mut size = overhead;
-            let mut end = start;
-            while let Some(item) = items.get(end) {
-                let next = size + usize::from(end > start) + blob_item_len(item);
-                if next > MAX_LINE_BYTES / 2 && (end > start || next > MAX_LINE_BYTES) {
-                    break;
-                }
-                size = next;
-                end += 1;
-            }
-            if end == start {
-                answers.push(BlobAnswer::Error(ErrorBody {
-                    code: ErrorCode::TooLarge,
-                    detail: None,
-                    message: "the blob is too large to send to the agent".to_owned(),
-                    stamp: None,
-                    candidates: Box::default(),
-                    skipped: None,
-                }));
-                start += 1;
-                continue;
-            }
-            let id = self.take_id();
-            let line =
-                encode_open_blob(&id, &items[start..end]).map_err(|_| RequestError::Oversized)?;
-            let Payload::OpenBlob(answer) =
-                self.exchange((id, line), Expect::OpenBlob, TIMEOUT).await?
-            else {
-                return Err(RequestError::Protocol("unexpected `open-blob` payload"));
-            };
-            if answer.items.len() != end - start {
-                return Err(RequestError::Protocol("the answer has the wrong shape"));
-            }
-            answers.extend(answer.items);
-            start = end;
-        }
-        Ok(answers)
-    }
-
-    /// Decrypt any number of groups. The batch is split into requests that each fit one line, in
-    /// order, on this connection; the results come back in the shape of `groups`. A request-level
-    /// failure of any request fails the whole call.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError::Oversized`] before anything is sent when one cipherstring cannot fit a
-    /// line; otherwise [`RequestError`].
-    pub async fn decrypt(
-        &mut self,
-        groups: &[DecryptGroup],
-    ) -> Result<Vec<Vec<ItemAnswer>>, RequestError> {
-        let plan = split::plan(groups, &Id::Int(self.next_id)).ok_or(RequestError::Oversized)?;
-        let mut results: Vec<Vec<ItemAnswer>> = groups.iter().map(|_| Vec::new()).collect();
-        for request in &plan {
-            let id = self.take_id();
-            let parts: Vec<DecryptGroup> = request
-                .iter()
-                .map(|part| DecryptGroup {
-                    item_key: groups[part.group].item_key.clone(),
-                    items: groups[part.group].items[part.items.clone()].to_vec(),
-                })
-                .collect();
-            let line = encode_decrypt(&id, &parts).map_err(|_| RequestError::Oversized)?;
-            let Payload::Decrypt(answer) =
-                self.exchange((id, line), Expect::Decrypt, TIMEOUT).await?
-            else {
-                return Err(RequestError::Protocol("unexpected `decrypt` payload"));
-            };
-            if answer.groups.len() != request.len() {
-                return Err(RequestError::Protocol("the answer has the wrong shape"));
-            }
-            for (part, group_answer) in request.iter().zip(answer.groups) {
-                if group_answer.results.len() != part.items.len() {
-                    return Err(RequestError::Protocol("the answer has the wrong shape"));
-                }
-                results[part.group].extend(group_answer.results);
-            }
-        }
-        Ok(results)
-    }
-
-    /// Encrypt the groups in one request: the agent makes the IVs and any new item key, and the
-    /// answer has the shape of `groups`. The batch is never split. Before anything is written
-    /// the exact length of the request line and of the answer line are computed; when either
-    /// passes the 1 MiB limit nothing is sent. The request line is wiped after it was written
-    /// and the plaintext is only ever borrowed.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestError::Oversized`] before anything is sent when the request or its answer would
-    /// not fit a line; otherwise [`RequestError`]. `locked`, `unsupported`, `invalid_request`,
-    /// `too_large` and `internal` arrive as [`RequestError::Agent`].
-    pub async fn encrypt(
-        &mut self,
-        groups: &[EncryptGroupRef<'_>],
-    ) -> Result<EncryptOk, RequestError> {
-        let id = Id::Int(self.next_id);
-        if encrypt_request_len(&id, groups) > MAX_LINE_BYTES {
-            return Err(RequestError::Oversized);
-        }
-        let shapes: Vec<EncryptGroupShape> = groups
-            .iter()
-            .map(|group| EncryptGroupShape {
-                new_item_key: group.new_item_key,
-                items: group
-                    .items
-                    .iter()
-                    .map(|item| EncryptItemShape {
-                        plaintext_len: item.value.len(),
-                        totp: item.totp,
-                        compared: item.same_as.is_some(),
-                    })
-                    .collect(),
-            })
-            .collect();
-        if encrypt_answer_len(&id, &shapes) > MAX_LINE_BYTES {
-            return Err(RequestError::Oversized);
+    /// [`RequestError`].
+    pub async fn write(&mut self, request: &WriteRequest) -> Result<WriteOk, RequestError> {
+        if self.broken {
+            return Err(RequestError::Closed);
         }
         let id = self.take_id();
-        let line = encode_encrypt(&id, groups).map_err(|_| RequestError::Oversized)?;
-        let Payload::Encrypt(answer) = self.exchange((id, line), Expect::Encrypt, TIMEOUT).await?
-        else {
-            return Err(RequestError::Protocol("unexpected `encrypt` payload"));
+        let line = encode_write(&id, request).map_err(|_| RequestError::Oversized)?;
+        // A line that could not be written whole is not a request the agent reads.
+        self.send(line, NETWORK_TIMEOUT).await.map_err(|error| {
+            self.broken = true;
+            RequestError::from(error)
+        })?;
+        let answer = {
+            let notice = self.notice.take();
+            let mut answer = pin!(self.receive(&id, Expect::Write, NETWORK_TIMEOUT));
+            match notice {
+                None => answer.await,
+                Some(notice) => {
+                    if let Ok(result) = timeout(notice.after, &mut answer).await {
+                        result
+                    } else {
+                        (notice.tell)();
+                        answer.await
+                    }
+                }
+            }
         };
-        let as_asked = answer.groups.len() == groups.len()
-            && answer.groups.iter().zip(groups).all(|(answered, asked)| {
-                answered.results.len() == asked.items.len()
-                    && answered.item_key.is_some() == asked.new_item_key
-                    && answered.results.iter().zip(&asked.items).all(
-                        |(result, item)| match result {
-                            CipherAnswer::Cipher(_) => item.same_as.is_none(),
-                            CipherAnswer::Compared { .. } => item.same_as.is_some(),
-                            CipherAnswer::Error(_) => true,
-                        },
-                    )
-            });
-        if !as_asked {
-            return Err(RequestError::Protocol("the answer has the wrong shape"));
+        match answer {
+            Ok(Payload::Write(written)) => Ok(written),
+            Err(error @ Exchange::Agent(_)) => Err(error.into()),
+            Ok(_) | Err(_) => {
+                self.broken = true;
+                Err(RequestError::Unconfirmed)
+            }
         }
-        Ok(answer)
     }
 }

@@ -6,8 +6,7 @@ use std::fmt::{Debug, Display};
 use std::marker::PhantomData;
 
 use tyr_ipc::{
-    Decrypt, DecryptOk, Encrypt, EncryptItem, GroupAnswer, ItemAnswer, LineBuffer, LineReader,
-    SecretBytes, SecretText, SignIn, Unlock,
+    LineBuffer, LineReader, SecretBytes, SecretText, Secrets, SignIn, Unlock, WriteRequest,
 };
 use zeroize::ZeroizeOnDrop;
 
@@ -42,18 +41,15 @@ secret!(SecretBytes);
 secret!(SecretText);
 secret!(Unlock);
 secret!(SignIn);
-secret!(Encrypt);
-secret!(EncryptItem);
-secret!(DecryptOk);
-secret!(GroupAnswer);
+secret!(Secrets);
 secret!(LineBuffer);
 secret!(LineReader);
 
 const _: () = {
     assert!(implements!(SecretBytes, ZeroizeOnDrop));
     assert!(implements!(SecretText, ZeroizeOnDrop));
-    assert!(!implements!(ItemAnswer, Clone));
-    assert!(!implements!(Decrypt, Display));
+    assert!(!implements!(WriteRequest, Clone));
+    assert!(!implements!(WriteRequest, Display));
 };
 
 #[test]

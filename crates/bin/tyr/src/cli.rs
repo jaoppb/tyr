@@ -5,7 +5,10 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
-use tyr_vault::{DefaultMatch, Field};
+use tyr_agent_client::FieldName as Field;
+
+use crate::model::DefaultMatch;
+use crate::writes;
 
 use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
@@ -780,18 +783,20 @@ pub fn run(
     run_with(args, json, Colors::detect(), stdout, stderr)
 }
 
-/// Run `item create`: the input first (usage), then the command.
+/// Run `item create`: the flags are checked first (usage), then the agent, then, with
+/// `--stdin-json`, the document.
 fn run_item_create(
     args: ItemCreateArgs,
     globals: Globals,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let input = if args.stdin_json {
+    let (agent, input) = if args.stdin_json {
+        let agent = writes::agent(globals, stderr)?;
         let document = read_document(tyr_prompt::Fd0)?;
-        from_document(&document)?
+        (agent, from_document(&document)?)
     } else {
-        from_flags(Flags {
+        let input = from_flags(Flags {
             name: args.name,
             username: args.username,
             uris: args.uris,
@@ -803,23 +808,32 @@ fn run_item_create(
             totp_stdin: args.totp_stdin,
             notes: args.notes,
             notes_stdin: args.notes_stdin,
-        })?
+        })?;
+        (writes::agent(globals, stderr)?, input)
     };
-    item_create(globals, input, stdout, stderr)
+    item_create(agent, globals, input, stdout, stderr)
 }
 
-/// Run `item edit`: the input first (usage), then the command.
+/// Run `item edit`, in the order of [`run_item_create`].
 fn run_item_edit(
     args: ItemEditArgs,
     globals: Globals,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let input = if args.stdin_json {
+    let target = ItemTarget {
+        item: args.item,
+        username: args.username,
+        folder: args.folder,
+        uri: args.uri,
+        default_match: globals.default_match,
+    };
+    let (agent, input) = if args.stdin_json {
+        let agent = writes::agent(globals, stderr)?;
         let document = read_document(tyr_prompt::Fd0)?;
-        from_edit_document(&document)?
+        (agent, from_edit_document(&document)?)
     } else {
-        from_edit_flags(EditFlags {
+        let input = from_edit_flags(EditFlags {
             set_name: args.set_name,
             set_username: args.set_username,
             set_folder: args.set_folder,
@@ -837,16 +851,10 @@ fn run_item_edit(
             totp_stdin: args.totp_stdin,
             notes: args.notes,
             notes_stdin: args.notes_stdin,
-        })?
+        })?;
+        (writes::agent(globals, stderr)?, input)
     };
-    let target = ItemTarget {
-        item: args.item,
-        username: args.username,
-        folder: args.folder,
-        uri: args.uri,
-        default_match: globals.default_match,
-    };
-    item_edit(globals, &target, input, stdout, stderr)
+    item_edit(agent, globals, &target, input, stdout, stderr)
 }
 
 /// Run one of the `item` commands.
