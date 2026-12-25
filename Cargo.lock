@@ -1781,7 +1781,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "tyr-agent"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -1809,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-agent-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "serde_json",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-agent-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "rustix",
@@ -1854,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "rcgen",
@@ -1876,7 +1876,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-blob"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "proptest",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-cipher-json"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-cipherstring"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "serde",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anstyle",
  "clap",
@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rustix",
  "thiserror",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-config-file"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rustix",
  "thiserror",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-crypto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-generator"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "sha2",
  "thiserror",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-hardening"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rustix",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-identity"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
@@ -2017,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-identity-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-ipc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "rustix",
@@ -2038,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-key-bridge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "tyr-cipherstring",
@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-keyring"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "serde_json",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-keyring-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tyr-crypto",
@@ -2075,14 +2075,14 @@ dependencies = [
 
 [[package]]
 name = "tyr-otp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "tyr-prompt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rustix",
  "thiserror",
@@ -2092,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-random"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.4",
  "thiserror",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.4",
  "rustix",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-uri-checksum"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64ct",
  "sha2",
@@ -2127,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-uri-match"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "psl",
  "regex",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-vault"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "tyr-vault-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror",
  "tyr-cipherstring",
