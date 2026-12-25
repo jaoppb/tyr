@@ -42,6 +42,11 @@ const ACCOUNT: &str = "account.json";
 const SESSION: &str = "session.json";
 const VAULT: &str = "vault.json";
 
+/// The directory of the named profiles, in the state directory.
+const PROFILES: &str = "profiles";
+/// The profile whose files are in the state directory itself.
+const DEFAULT_PROFILE: &str = "default";
+
 /// The state directory rule of `local-state.md` section 2, as a pure function.
 ///
 /// Returns the directory for the given `XDG_STATE_HOME` and `HOME`, or `None` when neither is
@@ -62,6 +67,8 @@ pub fn resolve_state_dir(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -
 #[derive(Debug, Clone)]
 pub struct StateDir {
     path: PathBuf,
+    /// The named profile whose files this is, `None` for the state directory itself.
+    profile: Option<String>,
 }
 
 impl StateDir {
@@ -82,11 +89,62 @@ impl StateDir {
     /// A state directory at `path`, which is the directory itself.
     #[must_use]
     pub const fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            profile: None,
+        }
     }
 
-    /// Open the directory without following a symbolic link and check it. `None` when absent.
-    fn open_dir(&self) -> Result<Option<OwnedFd>, StateError> {
+    /// The files of the profile `name` (`local-state.md` section 2.1): the state directory itself
+    /// for `default`, else `profiles/<name>` in it, reached through the open directory above it.
+    /// The caller checks that `name` follows the rule of a profile name.
+    #[must_use]
+    pub fn profile(&self, name: &str) -> Self {
+        Self {
+            path: self.path.clone(),
+            profile: (name != DEFAULT_PROFILE).then(|| name.to_owned()),
+        }
+    }
+
+    /// The names of the directories in `profiles`, sorted. Whether a name is a profile's is for the
+    /// caller to say; an entry that is not a directory is left out, and nothing is ever removed.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when the state directory or `profiles` is unsafe or cannot be read.
+    pub fn profile_names(&self) -> Result<Vec<String>, StateError> {
+        let Some(root) = self.open_root()? else {
+            return Ok(Vec::new());
+        };
+        let Some(profiles) = open_below(&root, PROFILES)? else {
+            return Ok(Vec::new());
+        };
+        let mut names = Vec::new();
+        for entry in Dir::read_from(profiles.as_fd()).map_err(|_| StateError::Io)? {
+            let entry = entry.map_err(|_| StateError::Io)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if name == "." || name == ".." {
+                continue;
+            }
+            // The entry's type is asked of the file system, without following a link.
+            let stat = match rustix::fs::statat(&profiles, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(Errno::NOENT) => continue,
+                Err(_) => return Err(StateError::Io),
+            };
+            if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    /// Open the state directory without following a symbolic link and check it. `None` when
+    /// absent.
+    fn open_root(&self) -> Result<Option<OwnedFd>, StateError> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = match rustix::fs::open(&self.path, flags, Mode::empty()) {
             Ok(fd) => fd,
@@ -100,22 +158,29 @@ impl StateDir {
                 return Err(StateError::Io);
             }
         };
-        let stat = rustix::fs::fstat(&fd).map_err(|_| StateError::Io)?;
-        check_entry(
-            kind_of(stat.st_mode),
-            stat.st_uid,
-            stat.st_mode,
-            rustix::process::geteuid().as_raw(),
-        )
-        .inspect_err(|_| {
+        check_directory(&fd).inspect_err(|_| {
             tracing::debug!(path = %self.path.display(), "the state directory is unsafe");
         })?;
         Ok(Some(fd))
     }
 
-    /// Open the directory, creating its last level with `0700` when it is absent.
-    fn open_or_create_dir(&self) -> Result<OwnedFd, StateError> {
-        if let Some(fd) = self.open_dir()? {
+    /// Open the directory of the profile, checking each level. `None` when one is absent.
+    fn open_dir(&self) -> Result<Option<OwnedFd>, StateError> {
+        let Some(root) = self.open_root()? else {
+            return Ok(None);
+        };
+        let Some(name) = &self.profile else {
+            return Ok(Some(root));
+        };
+        let Some(profiles) = open_below(&root, PROFILES)? else {
+            return Ok(None);
+        };
+        open_below(&profiles, name)
+    }
+
+    /// Open the state directory, creating its last level with `0700` when it is absent.
+    fn open_or_create_root(&self) -> Result<OwnedFd, StateError> {
+        if let Some(fd) = self.open_root()? {
             return Ok(fd);
         }
         if let Some(parent) = self.path.parent() {
@@ -129,7 +194,17 @@ impl StateDir {
             Err(Errno::EXIST) => {}
             Err(_) => return Err(StateError::Io),
         }
-        self.open_dir()?.ok_or(StateError::Io)
+        self.open_root()?.ok_or(StateError::Io)
+    }
+
+    /// Open the directory of the profile, creating each level with `0700` when it is absent.
+    fn open_or_create_dir(&self) -> Result<OwnedFd, StateError> {
+        let root = self.open_or_create_root()?;
+        let Some(name) = &self.profile else {
+            return Ok(root);
+        };
+        let profiles = create_below(&root, PROFILES)?;
+        create_below(&profiles, name)
     }
 
     /// Read one file of the directory into a zeroizing buffer. `None` when absent.
@@ -210,6 +285,46 @@ impl StateDir {
             .map(Some)
             .map_err(|_| StateError::Unreadable)
     }
+}
+
+fn check_directory(fd: &OwnedFd) -> Result<(), StateError> {
+    let stat = rustix::fs::fstat(fd).map_err(|_| StateError::Io)?;
+    check_entry(
+        kind_of(stat.st_mode),
+        stat.st_uid,
+        stat.st_mode,
+        rustix::process::geteuid().as_raw(),
+    )
+}
+
+/// Open the directory `name` of `parent` without following a symbolic link and check it. `None`
+/// when absent.
+fn open_below(parent: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, StateError> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = match rustix::fs::openat(parent, name, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP | Errno::NOTDIR) => {
+            tracing::debug!(entry = name, "a profile directory is not a real directory");
+            return Err(StateError::Unsafe);
+        }
+        Err(_) => return Err(StateError::Io),
+    };
+    check_directory(&fd)
+        .inspect_err(|_| tracing::debug!(entry = name, "a profile directory is unsafe"))?;
+    Ok(Some(fd))
+}
+
+/// [`open_below`], after creating the directory with `0700` when it is absent.
+fn create_below(parent: &OwnedFd, name: &str) -> Result<OwnedFd, StateError> {
+    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
+        // As for the state directory: exactly 0700 whatever the umask, and only when created.
+        Ok(()) => rustix::fs::chmodat(parent, name, Mode::from_raw_mode(0o700), AtFlags::empty())
+            .map_err(|_| StateError::Io)?,
+        Err(Errno::EXIST) => {}
+        Err(_) => return Err(StateError::Io),
+    }
+    open_below(parent, name)?.ok_or(StateError::Io)
 }
 
 fn write_temporary(dir: &OwnedFd, name: &str, contents: &[u8]) -> Result<(), StateError> {
