@@ -16,13 +16,16 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tungstenite.workspace = true
 tyr-cipherstring.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true
 tyr-vault.workspace = true
 tyr-vault-domain.workspace = true
 ureq.workspace = true
+webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 rcgen.workspace = true

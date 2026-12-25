@@ -277,7 +277,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 [[restrict-use]]
 name = "http-in-api-only"
 files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
-deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
+deny = ["ureq::**", "rustls::**", "webpki_roots::**", "tungstenite::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
 # The only child process `tyr` starts is the configured pinentry, in one module of `tyr-prompt`

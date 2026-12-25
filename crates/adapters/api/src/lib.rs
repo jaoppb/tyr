@@ -6,6 +6,7 @@
 //! (`TM-NET-1` to `TM-NET-6`). Answers are classified by status and structure as
 //! `bitwarden-contracts.md` section 8.1 says; the server's text is never read or shown.
 
+mod channel;
 mod client;
 mod form;
 mod sync_wire;
@@ -23,6 +24,7 @@ use tyr_identity_domain::{
 use tyr_vault::{FetchError, Fetched, ServerFailure, VaultServer};
 use zeroize::Zeroizing;
 
+pub use channel::{Channel, Deadlines, HttpNotifications};
 pub use client::CaFileError;
 use client::{Answer, MAX_SYNC_ANSWER, get, post, read_ca_file};
 use form::Form;
