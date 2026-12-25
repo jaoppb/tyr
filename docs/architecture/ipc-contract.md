@@ -22,7 +22,7 @@ In scope:
 
 Out of scope: the wire contract of the notification channel (`bitwarden-contracts.md`, #190), the
 state files and what serialises changes of them (`local-state.md`, #193), the SSH agent
-(`v0.5.0`), events pushed to a CLI connection, any transport other than a UNIX socket, and
+(`v0.6.0`), events pushed to a CLI connection, any transport other than a UNIX socket, and
 Windows.
 
 | Topic                                                  | Section |
@@ -1134,7 +1134,7 @@ until a consumer exists (#67). Chunked answers (4.1) are not events: every line 
 and carries its `id`. Also not part of it: a reload of the configuration, and the CLI starting
 the agent (#59).
 
-Later: `v0.5.0` puts the SSH agent protocol on its own separate socket (`TM-SSH-1`); the tyr
+Later: `v0.6.0` puts the SSH agent protocol on its own separate socket (`TM-SSH-1`); the tyr
 socket carries only tyr's protocol. The SSH agent protocol is specified in the IETF draft
 `draft-ietf-sshm-ssh-agent`, which uses its own framing and would not mix with JSON lines.
 
