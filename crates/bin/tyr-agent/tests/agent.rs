@@ -855,10 +855,8 @@ fn the_start_sync_stores_the_rotated_token_before_it_uses_the_answer() {
         session.request(RequestKind::Sync, Expect::Sync),
         Outcome::Ok(Payload::Sync(_))
     ));
-    assert_eq!(
-        *seen.sent.lock().unwrap(),
-        ["SYNTHETIC-REFRESH-TOKEN-0", "SYNTHETIC-ROTATED-1"]
-    );
+    // The access token is kept between runs (`local-state.md` section 6.6): one refresh.
+    assert_eq!(*seen.sent.lock().unwrap(), ["SYNTHETIC-REFRESH-TOKEN-0"]);
     terminate(&child);
     assert!(child.wait().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
@@ -937,7 +935,11 @@ fn a_switched_off_timer_makes_no_request_at_start() {
     let mock = Mock::start(|_: &Sent| Reply::json(500, "{}"));
     let dir = scratch();
     seed(&dir, &account, &mock.http_url());
-    configure(&dir, "[agent.sync]\nenabled = false\n", 0o600);
+    configure(
+        &dir,
+        "[agent.sync]\nenabled = false\n[agent.notifications]\nenabled = false\n",
+        0o600,
+    );
     let sock = dir.join("agent.sock");
     let mut child = agent(&dir, &sock, &[]);
     wait_for_socket(&sock);

@@ -16,9 +16,10 @@ use tyr_identity_domain::{
 };
 use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, Applied, CipherAnswers, CipherEditor, CipherIds,
-    CipherRead, CipherReader, CipherTargets, CipherUpdate, Clock, FetchError, Fetched,
-    FolderReader, ServerFailure, SnapshotStore, StoreError, StoredUri, TargetFacts, TokenError,
-    VaultServer, WriteFailure, WriteRequest, WriteServer,
+    CipherRead, CipherReader, CipherTargets, CipherUpdate, Clock, Closer, ConnectError, FetchError,
+    Fetched, FolderReader, NotificationConnection, NotificationSource, ServerFailure, Signal,
+    SnapshotStore, StoreError, StoredUri, TargetFacts, TokenError, VaultServer, WriteFailure,
+    WriteRequest, WriteServer,
 };
 use tyr_vault_domain::{Folder, ItemId, LoginItem, RawCipher, Snapshot, SyncTime};
 
@@ -125,6 +126,25 @@ impl AccountKeyCheck for Empty {
     }
 }
 
+/// A channel that is never had.
+pub struct NoChannel;
+
+impl NotificationSource<AccessToken> for NoChannel {
+    type Connection = Self;
+    fn connect(&self, _: &AccessToken) -> Result<Self, ConnectError> {
+        Err(ConnectError::Unavailable)
+    }
+}
+
+impl NotificationConnection for NoChannel {
+    fn next(&mut self) -> Signal {
+        Signal::Dropped
+    }
+    fn closer(&self) -> Closer {
+        Box::new(|| {})
+    }
+}
+
 impl CipherReader for Cached {
     fn read(&self, cipher: &RawCipher) -> CipherRead {
         let index: usize = cipher.as_str().parse().unwrap();
@@ -212,6 +232,7 @@ impl Backend for Nothing {
     type Tokens<S: LocalState> = Empty;
     type Vault = NoServer;
     type Writer = NoServer;
+    type Notifications = NoChannel;
     type KeyCheck = Empty;
     type Reader = Cached;
     type Folders = Empty;
@@ -236,8 +257,11 @@ impl Backend for Nothing {
     fn devices(&self) -> Empty {
         Empty
     }
-    fn tokens<S: LocalState>(&self, _: S, _: Option<AccessToken>) -> Empty {
+    fn tokens<S: LocalState>(&self, _: S) -> Empty {
         Empty
+    }
+    fn notifications(&self, _: &Account) -> NoChannel {
+        NoChannel
     }
     fn vault_server(&self, _: &Account) -> NoServer {
         NoServer

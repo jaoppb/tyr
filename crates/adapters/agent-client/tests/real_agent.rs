@@ -78,7 +78,9 @@ async fn start(account: &Account) -> Running {
         Arc::new(TokioClock),
     );
     let wiring = wiring::Wiring::new(Ok(StateDir::at(dir.join("state"))), LOCK_WAIT);
-    let server = bind(&sock, keyring, wiring, None).await.unwrap();
+    // arch-lint: allow(allow-dep) reason="test-only edge"
+    let off = tyr_agent_server::Timings::off();
+    let server = bind(&sock, keyring, wiring, off).await.unwrap();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
         let _ = rx.await;

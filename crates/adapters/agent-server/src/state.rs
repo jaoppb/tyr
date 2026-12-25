@@ -12,10 +12,11 @@ use tokio::time::sleep_until;
 
 use tyr_key_bridge::{KdfTurn, KeySlot};
 use tyr_keyring::{Clock, Keyring, WallClock};
-use tyr_vault::SyncTiming;
 
+use crate::Timings;
 use crate::backend::Backend;
 use crate::background::Background;
+use crate::link::Link;
 use crate::profile::Profile;
 
 /// The production clock: the runtime's, so that tests on paused time drive it.
@@ -49,6 +50,8 @@ pub struct Shared<B> {
     pub turn: Arc<KdfTurn>,
     /// The periodic sync of the profile.
     pub background: Background,
+    /// The notification channel of the profile.
+    pub channel: Link,
     /// The ports of the binary.
     pub backend: B,
     /// The `flock` on the state directory, held for the life of the agent once it was had
@@ -58,11 +61,12 @@ pub struct Shared<B> {
 }
 
 impl<B: Backend> Shared<B> {
-    pub fn new(keyring: Keyring, backend: B, sync: Option<SyncTiming>) -> Arc<Self> {
+    pub fn new(keyring: Keyring, backend: B, timings: Timings) -> Arc<Self> {
         Arc::new(Self {
             profile: Profile::new(KeySlot::new(keyring)),
             turn: KdfTurn::new(),
-            background: Background::new(sync),
+            background: Background::new(timings),
+            channel: Link::new(timings.notifications),
             backend,
             flock: Mutex::new(None),
             rearm: Notify::new(),

@@ -3,6 +3,7 @@
 use tyr_ipc::ErrorBody;
 
 use super::*;
+use crate::Timings;
 
 fn moment() -> Moment {
     Moment {
@@ -25,7 +26,7 @@ fn failed() -> SyncAnswer {
 
 #[test]
 fn a_request_joins_the_run_in_flight_and_gets_its_answer() {
-    let background = Background::new(None);
+    let background = Background::new(Timings::off());
     let Requested::Started { run, sender, .. } = background.sync_requested(moment()) else {
         panic!("no run");
     };
@@ -50,7 +51,7 @@ fn a_request_joins_the_run_in_flight_and_gets_its_answer() {
 
 #[test]
 fn an_abandoned_run_is_not_joined() {
-    let background = Background::new(None);
+    let background = Background::new(Timings::off());
     let Requested::Started { run, .. } = background.sync_requested(moment()) else {
         panic!("no run");
     };

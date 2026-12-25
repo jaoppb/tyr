@@ -320,13 +320,30 @@ pub struct SyncSettings {
     pub retry_max: Duration,
 }
 
+/// The timing of the sync on a notification and of the channel's reconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationSettings {
+    /// `agent.notifications.debounce`.
+    pub debounce: Duration,
+    /// `agent.notifications.min_gap`.
+    pub min_gap: Duration,
+    /// `agent.notifications.retry.min`.
+    pub retry_min: Duration,
+    /// `agent.notifications.retry.max`.
+    pub retry_max: Duration,
+}
+
 /// What `tyr-agent` uses of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSettings {
     /// `agent.idle_timeout`.
     pub idle_timeout: Duration,
-    /// The periodic sync, `None` when `agent.sync.enabled` is `false`.
-    pub sync: Option<SyncSettings>,
+    /// The timing of the sync, whether or not it is periodic.
+    pub sync: SyncSettings,
+    /// `agent.sync.enabled`.
+    pub periodic_sync: bool,
+    /// The notification channel, `None` when `agent.notifications.enabled` is `false`.
+    pub notifications: Option<NotificationSettings>,
     /// The unknown keys and tables the agent warns about, dotted, control characters as `?`.
     pub unknown: Vec<String>,
 }
@@ -335,10 +352,19 @@ impl AgentSettings {
     fn of(table: &AgentTable, unknown: Vec<String>) -> Self {
         Self {
             idle_timeout: table.duration(AgentKey::IdleTimeout),
-            sync: table.is_on(AgentKey::SyncEnabled).then(|| SyncSettings {
+            sync: SyncSettings {
                 interval: table.duration(AgentKey::SyncInterval),
                 retry_min: table.duration(AgentKey::SyncRetryMin),
                 retry_max: table.duration(AgentKey::SyncRetryMax),
+            },
+            periodic_sync: table.is_on(AgentKey::SyncEnabled),
+            notifications: table.is_on(AgentKey::NotificationsEnabled).then(|| {
+                NotificationSettings {
+                    debounce: table.duration(AgentKey::NotificationsDebounce),
+                    min_gap: table.duration(AgentKey::NotificationsMinGap),
+                    retry_min: table.duration(AgentKey::NotificationsRetryMin),
+                    retry_max: table.duration(AgentKey::NotificationsRetryMax),
+                }
             }),
             unknown,
         }

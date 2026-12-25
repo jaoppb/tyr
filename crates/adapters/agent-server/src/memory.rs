@@ -14,6 +14,7 @@ use tyr_vault_domain::Snapshot;
 
 use crate::backend::Backend;
 use crate::background::now;
+use crate::channel::Event as ChannelEvent;
 use crate::state::Shared;
 
 /// What the profile's files hold.
@@ -156,6 +157,8 @@ impl<B: Backend> Shared<B> {
                 *guard(&self.profile.memory.files) = Ok(files);
                 if session {
                     self.background.start(now(&self.backend));
+                    self.channel
+                        .send(ChannelEvent::SessionReady, now(&self.backend));
                 }
                 Ok(())
             }
@@ -166,13 +169,20 @@ impl<B: Backend> Shared<B> {
         }
     }
 
+    /// The session is over: nothing is due and the channel closes.
+    pub fn session_ended(&self) {
+        let at = now(&self.backend);
+        self.background.signed_out(at);
+        self.channel.send(ChannelEvent::SessionEnded, at);
+    }
+
     /// The error mode, entered later (8.2): as at a sign-out, with nothing deleted. The caller
     /// holds the commit lock.
     fn enter_error(&self, error: StateError) {
         *guard(&self.profile.memory.files) = Err(error);
         self.profile.stamp().fail();
         self.profile.slot.lock();
-        self.background.signed_out(now(&self.backend));
+        self.session_ended();
     }
 
     /// Forget the copy in memory, so that the files are read again: what a sign-out that stopped

@@ -9,7 +9,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tyr_agent_server::{Backend, StampFailure};
-use tyr_api::{HttpServer, HttpVault, HttpWriter, JsonFolderReader};
+use tyr_api::{HttpNotifications, HttpServer, HttpVault, HttpWriter, JsonFolderReader};
 use tyr_cipher_json::JsonCipherReader;
 use tyr_cipherstring::CipherString;
 use tyr_identity::{LocalState, RefreshError, ServerError, StateError, refresh_session};
@@ -59,14 +59,12 @@ const fn failure(error: ServerError) -> ServerFailure {
     }
 }
 
-/// The access token for the vault, over Identity's `refresh_session`. A run starts with none, or
-/// with the token of a password grant, and a refresh rotates the stored refresh token. No token is
-/// kept between runs, and every run refreshes inside its turn of the queue, so that two refreshes
-/// of the profile never happen at once.
+/// The access token for the vault, over Identity's `refresh_session`: a refresh rotates the stored
+/// refresh token. The server keeps the token in memory and lets one refresh run at a time
+/// (`local-state.md` section 6.6).
 pub struct Tokens<S> {
     state: S,
     server: HttpServer,
-    held: Option<AccessToken>,
 }
 
 impl<S: LocalState> Tokens<S> {
@@ -84,11 +82,10 @@ impl<S: LocalState> AccessTokenSource for Tokens<S> {
     type Token = AccessToken;
 
     fn current(&mut self) -> Result<AccessToken, TokenError> {
-        self.held.take().map_or_else(|| self.refresh(), Ok)
+        self.refresh()
     }
 
     fn renew(&mut self) -> Result<AccessToken, TokenError> {
-        self.held = None;
         self.refresh()
     }
 }
@@ -124,6 +121,7 @@ impl Backend for Wiring {
     type Tokens<S: LocalState> = Tokens<S>;
     type Vault = HttpVault;
     type Writer = HttpWriter;
+    type Notifications = HttpNotifications;
     type KeyCheck = SessionKey;
     type Reader = JsonCipherReader;
     type Folders = JsonFolderReader;
@@ -155,12 +153,19 @@ impl Backend for Wiring {
         RandomDeviceIds
     }
 
-    fn tokens<S: LocalState>(&self, state: S, held: Option<AccessToken>) -> Tokens<S> {
+    fn tokens<S: LocalState>(&self, state: S) -> Tokens<S> {
         Tokens {
             state,
             server: HttpServer::new(),
-            held,
         }
+    }
+
+    fn notifications(&self, account: &Account) -> HttpNotifications {
+        HttpNotifications::new(
+            account.server.clone(),
+            account.ca_file.clone(),
+            account.device_id.clone(),
+        )
     }
 
     fn vault_server(&self, account: &Account) -> HttpVault {

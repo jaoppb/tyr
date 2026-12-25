@@ -1,6 +1,8 @@
 //! The timing rules as events: no runtime, no thread and no wait. Time is what each event says it
 //! is, and the jitter is zero unless a test draws one.
 
+use tyr_vault::{NotificationTiming, SyncTiming};
+
 use super::*;
 
 const HOUR: Duration = Duration::from_hours(1);
@@ -19,6 +21,25 @@ const TIMING: SyncTiming = SyncTiming {
 const UNREACHABLE: Result<(), ErrorCode> = Err(ErrorCode::ServerUnreachable);
 const EXPIRED: Result<(), ErrorCode> = Err(ErrorCode::SessionExpired);
 
+const HINTS: NotificationTiming = NotificationTiming {
+    debounce: Duration::from_secs(2),
+    min_gap: Duration::from_secs(30),
+    retry_min: Duration::from_secs(5),
+    retry_max: Duration::from_mins(5),
+};
+
+/// The periodic sync on at `sync`, or off with the retry of [`TIMING`].
+const fn timings(sync: Option<SyncTiming>) -> Timings {
+    Timings {
+        periodic: sync.is_some(),
+        sync: match sync {
+            Some(sync) => sync,
+            None => TIMING,
+        },
+        notifications: Some(HINTS),
+    }
+}
+
 /// A scheduler and the two clocks it is told.
 struct Sim {
     scheduler: Scheduler,
@@ -28,7 +49,7 @@ struct Sim {
 impl Sim {
     fn new(timing: Option<SyncTiming>) -> Self {
         Self {
-            scheduler: Scheduler::new(timing),
+            scheduler: Scheduler::new(timings(timing)),
             now: Moment {
                 monotonic: Instant::now(),
                 wall: START,
@@ -375,4 +396,186 @@ fn the_draw_lengthens_the_wait() {
         draw: 100,
     });
     sim.due_after(HOUR + HOUR / 10);
+}
+
+impl Sim {
+    fn notify(&mut self) {
+        assert_eq!(self.send(Event::Notified), None);
+    }
+
+    /// The run a notification started, after `wait` and not a second before.
+    fn hinted_after(&mut self, wait: Duration) -> RunId {
+        self.due_after(wait)
+    }
+
+    fn nothing_for(&mut self, by: Duration) {
+        self.pass(by);
+        assert_eq!(self.tick(), None);
+    }
+}
+
+#[test]
+fn a_burst_of_notifications_gives_one_run_after_the_debounce() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    sim.pass(SECOND);
+    sim.notify();
+    sim.notify();
+    let run = sim.hinted_after(SECOND);
+    sim.end(run, Trigger::Timer, Ok(()));
+    assert_eq!(sim.report().last_success, Some(stamp(2)), "as a timer run");
+    sim.nothing_for(MINUTE);
+    sim.due_after(SHORT);
+}
+
+#[test]
+fn two_runs_of_notifications_are_the_minimum_gap_apart_start_to_start() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    let run = sim.hinted_after(HINTS.debounce);
+    sim.pass(SECOND * 10);
+    sim.end(run, Trigger::Timer, Ok(()));
+    sim.notify();
+    sim.hinted_after(SECOND * 20);
+}
+
+#[test]
+fn a_notification_during_a_run_gives_exactly_one_more_after_its_end_and_the_gap() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    let run = sim.hinted_after(HINTS.debounce);
+    sim.notify();
+    sim.notify();
+    sim.pass(MINUTE);
+    assert_eq!(sim.tick(), None, "not while the run is in flight");
+    assert_eq!(sim.scheduler.wait(sim.now), Some(MINUTE), "the timer only");
+    sim.end(run, Trigger::Timer, Ok(()));
+    assert_eq!(sim.scheduler.wait(sim.now), Some(Duration::ZERO));
+    let run = sim.tick().expect("one more");
+    sim.end(run, Trigger::Timer, Ok(()));
+    sim.nothing_for(MINUTE);
+
+    sim.notify();
+    let run = sim.hinted_after(HINTS.debounce);
+    sim.notify();
+    sim.end(run, Trigger::Timer, Ok(()));
+    sim.hinted_after(HINTS.min_gap);
+}
+
+#[test]
+fn a_command_that_starts_after_a_notification_stands_for_it() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    let run = sim.command();
+    sim.end(run, Trigger::Command, Ok(()));
+    sim.nothing_for(MINUTE);
+
+    // Its failure is one of the background: it is retried.
+    sim.notify();
+    let run = sim.command();
+    sim.end(run, Trigger::Command, UNREACHABLE);
+    assert_eq!(sim.report().last_failure, None);
+    sim.due_after(MINUTE);
+}
+
+#[test]
+fn the_sync_inside_a_write_stands_for_a_waiting_notification() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    sim.send(Event::InlineStarted);
+    sim.send(Event::Finished {
+        run: None,
+        trigger: Trigger::Command,
+        outcome: Some(Ok(())),
+        draw: 0,
+    });
+    sim.nothing_for(MINUTE);
+}
+
+#[test]
+fn a_notification_run_that_could_not_take_its_turn_waits_for_the_end_of_the_next_gap() {
+    for timing in [Some(TIMING), None] {
+        let mut sim = Sim::new(timing);
+        sim.notify();
+        let run = sim.hinted_after(HINTS.debounce);
+        assert_eq!(
+            sim.end(run, Trigger::Timer, Err(ErrorCode::StateBusy)),
+            None
+        );
+        assert_eq!(sim.report().last_failure, None, "no failure");
+        sim.hinted_after(HINTS.min_gap);
+    }
+}
+
+#[test]
+fn with_the_timer_off_a_failed_notification_sync_is_retried_until_one_succeeds() {
+    let mut sim = Sim::new(None);
+    sim.send(Event::SessionLoaded);
+    sim.nothing_for(HOUR);
+    sim.notify();
+    let run = sim.hinted_after(HINTS.debounce);
+    sim.end(run, Trigger::Timer, UNREACHABLE);
+    assert_eq!(sim.report().state, BackgroundState::Off);
+    assert!(sim.report().last_failure.is_some(), "reported although off");
+    let run = sim.due_after(MINUTE);
+    sim.end(run, Trigger::Timer, UNREACHABLE);
+    let run = sim.due_after(MINUTE * 2);
+    sim.end(run, Trigger::Timer, Ok(()));
+    assert!(sim.report().last_success.is_some());
+    sim.nothing_for(HOUR * 30);
+}
+
+#[test]
+fn with_the_timer_off_a_command_that_fails_arms_nothing_and_one_that_succeeds_ends_the_retry() {
+    let mut sim = Sim::new(None);
+    let run = sim.command();
+    sim.end(run, Trigger::Command, UNREACHABLE);
+    sim.nothing_for(HOUR * 30);
+
+    sim.notify();
+    let run = sim.hinted_after(HINTS.debounce);
+    sim.end(run, Trigger::Timer, UNREACHABLE);
+    let run = sim.command();
+    sim.end(run, Trigger::Command, Ok(()));
+    sim.nothing_for(HOUR * 30);
+}
+
+#[test]
+fn a_switched_off_channel_takes_no_notification() {
+    let mut sim = Sim::synced();
+    sim.scheduler.hints = None;
+    sim.notify();
+    sim.nothing_for(MINUTE);
+}
+
+#[test]
+fn a_rejected_session_stops_everything_and_takes_no_notification() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    sim.send(Event::SessionRejected);
+    sim.notify();
+    sim.pass(HOUR * 48);
+    assert_eq!(sim.tick(), None);
+    assert_eq!(sim.scheduler.wait(sim.now), None);
+    assert_eq!(sim.report().state, BackgroundState::Stopped);
+    assert_eq!(
+        sim.report().last_failure.map(|failure| failure.kind),
+        Some(ErrorCode::SessionExpired)
+    );
+}
+
+#[test]
+fn a_sign_out_forgets_a_waiting_notification_and_a_first_sync_keeps_a_later_one() {
+    let mut sim = Sim::synced();
+    sim.notify();
+    sim.send(Event::SignedOut);
+    sim.nothing_for(MINUTE);
+
+    let mut sim = Sim::new(Some(TIMING));
+    let Some(Effect::Start { run, .. }) = sim.send(Event::LoginStarted) else {
+        panic!("no run");
+    };
+    sim.notify();
+    sim.end(run, Trigger::Login, Ok(()));
+    sim.hinted_after(HINTS.debounce);
 }
