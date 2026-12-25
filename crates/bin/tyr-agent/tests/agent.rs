@@ -321,8 +321,8 @@ fn an_unknown_key_warns_once_and_the_cli_tables_are_not_looked_at() {
     let sock = dir.join("agent.sock");
     configure(
         &dir,
-        "[agent]\nshell = \"SYNTHETIC-VALUE\"\n[profile.work.agent]\nidle_timeout = 1\n\
-         [cli]\npicker = 3\n[pinentry]\nprogram = \"SYNTHETIC-PROGRAM\"\n",
+        "[agent]\nshell = \"SYNTHETIC-VALUE\"\n[profile.work.agent]\nfoo = \"SYNTHETIC-VALUE\"\n\
+         [profile.work.cli]\npicker = 3\n[cli]\npicker = 3\n[pinentry]\nprogram = \"SYNTHETIC-PROGRAM\"\n",
         0o600,
     );
     let mut child = command(&dir, &sock).stderr(Stdio::piped()).spawn().unwrap();
@@ -340,7 +340,7 @@ fn an_unknown_key_warns_once_and_the_cli_tables_are_not_looked_at() {
         "{output}"
     );
     assert!(
-        output.contains("agent.shell") && output.contains("profile"),
+        output.contains("agent.shell") && output.contains("profile.work.agent.foo"),
         "{output}"
     );
     assert!(!output.contains("SYNTHETIC"), "{output}");
@@ -1063,4 +1063,19 @@ fn leftover_temporary_files_are_removed_at_start() {
     terminate(&child);
     assert!(child.wait().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_profile_table_that_is_not_valid_stops_the_start() {
+    for text in [
+        "[profile.work.agent]\nidle_timeout = 1\n",
+        "[profile.\"SYNTHETIC NAME\".agent]\n",
+    ] {
+        let dir = scratch();
+        configure(&dir, text, 0o600);
+        let output = command(&dir, &dir.join("agent.sock")).output().unwrap();
+        assert_eq!(output.status.code(), Some(16), "{text}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(!log.contains("SYNTHETIC"), "{log}");
+    }
 }

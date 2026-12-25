@@ -642,7 +642,7 @@ fn an_agent_value_out_of_bounds_or_a_retry_order_is_a_usage_error_and_writes_not
 }
 
 #[test]
-fn a_bad_agent_table_stops_every_command_and_a_profile_table_only_warns() {
+fn a_bad_agent_table_stops_every_command_and_a_profile_table_is_known() {
     let home = ConfigHome::new();
     home.write("[agent.sync]\ninterval = \"1m\"\n", 0o600);
     assert_eq!(home.run(&["config", "list"]).status.code(), Some(16));
@@ -654,6 +654,33 @@ fn a_bad_agent_table_stops_every_command_and_a_profile_table_only_warns() {
     assert_eq!(stdout(&out), "15m\n");
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "tyr: warning: unknown configuration key profile\ntyr: warning: unknown configuration key agent.url\n"
+        "tyr: warning: unknown configuration key agent.url\n"
     );
+}
+
+/// `tyr-ipc` and `tyr-config-file` each hold the rule of a profile name (the second depends on no
+/// crate): they must say the same.
+#[test]
+fn the_protocol_and_the_file_accept_the_same_profile_names() {
+    let long = "a".repeat(33);
+    for name in [
+        "",
+        "a",
+        "0",
+        "-a",
+        "_a",
+        "a-b_2",
+        "A",
+        "a b",
+        "é",
+        "a.b",
+        &long,
+        &long[..32],
+    ] {
+        assert_eq!(
+            tyr_ipc::is_profile_name(name),
+            tyr_config::is_profile_name(name),
+            "{name}"
+        );
+    }
 }

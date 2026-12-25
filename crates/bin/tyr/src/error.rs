@@ -604,6 +604,7 @@ pub fn from_config_error(error: tyr_config::ConfigError) -> CliError {
         tyr_config::ConfigError::Invalid => CliError::config_invalid(),
         // A write only: reading reports such a file as invalid.
         tyr_config::ConfigError::RetryOrder(min) => crate::usage::retry_order(min),
+        tyr_config::ConfigError::TooManyProfiles => crate::usage::too_many_profile_tables(),
         tyr_config::ConfigError::Io => CliError::internal(),
     }
 }

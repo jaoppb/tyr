@@ -213,12 +213,33 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
         .map(secs)
 }
 
+/// Whether `name` is a profile name (`cli-surface.md` section 14).
+///
+/// 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or a digit. The
+/// protocol has the same rule (`tyr-ipc`); this crate depends on no other, and a test of `tyr`
+/// keeps the two equal.
+#[must_use]
+pub fn is_profile_name(name: &str) -> bool {
+    let lead = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.len() <= 32
+        && name.bytes().next().is_some_and(lead)
+        && name
+            .bytes()
+            .all(|byte| lead(byte) || byte == b'-' || byte == b'_')
+}
+
+/// The most profiles the file may give an `agent` table.
+pub const MAX_PROFILE_TABLES: usize = 8;
+
 /// Why the `agent` table is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TableError {
     /// A table that is not a table, or a key of the wrong type or out of bounds.
     #[error("the agent table is not valid")]
     Invalid,
+    /// More than [`MAX_PROFILE_TABLES`] profiles have an `agent` table.
+    #[error("too many profiles have an agent table")]
+    TooManyProfiles,
     /// A `retry.min` above its `retry.max`; the key is the `min`.
     #[error("a retry minimum is above its maximum")]
     RetryOrder(AgentKey),
@@ -248,6 +269,17 @@ impl AgentTable {
         // Not a `Result`: a validated text always parses.
         // arch-lint: allow(no-silent-result-drop)
         parse_duration(self.text(key)).unwrap_or(Duration::MAX)
+    }
+
+    /// This table with the keys `own` sets taking the place of these.
+    #[must_use]
+    pub fn overridden(&self, own: &Self) -> Self {
+        let mut values = self.values.clone();
+        values.extend(own.values.iter().map(|(key, text)| (*key, text.clone())));
+        Self {
+            values,
+            unknown: Vec::new(),
+        }
     }
 
     /// Whether the switch `key` is on.
@@ -292,19 +324,76 @@ fn walk<'a>(
     Ok(())
 }
 
+/// Read the value of the top-level key `agent` without the order of the retry pairs.
+fn read_keys(item: &Item) -> Result<AgentTable, TableError> {
+    let table = item.as_table_like().ok_or(TableError::Invalid)?;
+    let mut found = AgentTable::default();
+    walk(table, &mut vec!["agent"], &mut found)?;
+    Ok(found)
+}
+
+fn check_order(table: &AgentTable) -> Result<(), TableError> {
+    for (min, max) in RETRY_PAIRS {
+        if table.duration(min) > table.duration(max) {
+            return Err(TableError::RetryOrder(min));
+        }
+    }
+    Ok(())
+}
+
 /// Read and validate the value of the top-level key `agent`.
 ///
 /// # Errors
 ///
 /// [`TableError`].
 pub fn read_table(item: &Item) -> Result<AgentTable, TableError> {
-    let table = item.as_table_like().ok_or(TableError::Invalid)?;
-    let mut found = AgentTable::default();
-    walk(table, &mut vec!["agent"], &mut found)?;
-    for (min, max) in RETRY_PAIRS {
-        if found.duration(min) > found.duration(max) {
-            return Err(TableError::RetryOrder(min));
+    let found = read_keys(item)?;
+    check_order(&found)?;
+    Ok(found)
+}
+
+/// The `profile` table: the `agent` table of each profile that has one, and the unknown keys, in
+/// full. The `cli` and `pinentry` tables of a profile are not looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileTables {
+    /// What each profile's `agent` table sets, by name; its `unknown` is empty.
+    pub agent: BTreeMap<String, AgentTable>,
+    /// The unknown keys, such as `profile.work.agent.foo`.
+    pub unknown: Vec<String>,
+}
+
+/// Read and validate the `agent` tables of the top-level key `profile` over `base`: each retry
+/// pair is checked after the fallback to the base table.
+///
+/// # Errors
+///
+/// [`TableError`]; a table name that is not a profile name is invalid.
+pub fn read_profiles(item: &Item, base: &AgentTable) -> Result<ProfileTables, TableError> {
+    let profiles = item.as_table_like().ok_or(TableError::Invalid)?;
+    let mut found = ProfileTables::default();
+    for (name, item) in profiles.iter() {
+        if !is_profile_name(name) {
+            return Err(TableError::Invalid);
         }
+        let profile = item.as_table_like().ok_or(TableError::Invalid)?;
+        for (table, item) in profile.iter() {
+            match table {
+                "agent" => {
+                    let mut own = read_keys(item)?;
+                    let prefix = format!("profile.{name}.");
+                    found
+                        .unknown
+                        .extend(own.unknown.drain(..).map(|key| format!("{prefix}{key}")));
+                    check_order(&base.overridden(&own))?;
+                    found.agent.insert(name.to_owned(), own);
+                }
+                "cli" | "pinentry" => {}
+                other => found.unknown.push(format!("profile.{name}.{other}")),
+            }
+        }
+    }
+    if found.agent.len() > MAX_PROFILE_TABLES {
+        return Err(TableError::TooManyProfiles);
     }
     Ok(found)
 }
@@ -346,6 +435,8 @@ pub struct AgentSettings {
     pub notifications: Option<NotificationSettings>,
     /// The unknown keys and tables the agent warns about, dotted, control characters as `?`.
     pub unknown: Vec<String>,
+    /// The settings of each profile with an `agent` table of its own, resolved over the base.
+    pub profiles: BTreeMap<String, Self>,
 }
 
 impl AgentSettings {
@@ -367,6 +458,7 @@ impl AgentSettings {
                 }
             }),
             unknown,
+            profiles: BTreeMap::new(),
         }
     }
 }
@@ -409,15 +501,32 @@ pub fn load(path: &Path) -> Result<AgentSettings, LoadError> {
     };
     let mut table = AgentTable::default();
     let mut unknown = Vec::new();
+    let mut profile = None;
     for (name, item) in document.as_table() {
         match name {
             "agent" => table = read_table(item).map_err(|_| LoadError::Invalid)?,
+            // Read once the base table is known.
+            "profile" => profile = Some(item),
             "cli" | "pinentry" => {}
             other => unknown.push(printable(other)),
         }
     }
     unknown.extend(table.unknown.iter().map(|name| printable(name)));
-    Ok(AgentSettings::of(&table, unknown))
+    let profiles = match profile {
+        Some(item) => read_profiles(item, &table).map_err(|_| LoadError::Invalid)?,
+        None => ProfileTables::default(),
+    };
+    unknown.extend(profiles.unknown.iter().map(|name| printable(name)));
+    let mut settings = AgentSettings::of(&table, unknown);
+    settings.profiles = profiles
+        .agent
+        .iter()
+        .map(|(name, own)| {
+            let resolved = AgentSettings::of(&table.overridden(own), Vec::new());
+            (name.clone(), resolved)
+        })
+        .collect();
+    Ok(settings)
 }
 
 /// [`load`] the file that `XDG_CONFIG_HOME` and `HOME` name.

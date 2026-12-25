@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tyr_config::{
-    ConfigError, EntryKind, Key, Loaded, Source, Value, holder_readable, load, readable,
-    resolve_path, set, set_values, unset, writable,
+    AgentKey, ConfigError, EntryKind, Key, Loaded, Source, Target, Value, holder_readable, load,
+    readable, resolve_path, set, set_values, unset, writable,
 };
 
 fn scratch() -> PathBuf {
@@ -503,4 +503,128 @@ fn a_linked_directory_into_a_place_others_can_write_is_unsafe_on_read() {
     fs::set_permissions(&base, fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(load(&linked.join("config.toml")), Err(ConfigError::Unsafe));
     fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+const IDLE: Key = Key::Agent(AgentKey::IdleTimeout);
+
+#[test]
+fn a_profile_overrides_the_file_key_by_key_and_says_so() {
+    let (_dir, path) = place();
+    write_file(
+        &path,
+        "[agent]\nidle_timeout = \"10m\"\n[cli]\npicker = true\n\
+         [profile.work.agent]\nidle_timeout = \"5m\"\n\
+         [profile.work.cli]\ndefault_uri_match = \"host\"\n",
+        0o600,
+    );
+    let loaded = load(&path).unwrap();
+    let of = |profile, key| loaded.effective_for(profile, key, None);
+    assert_eq!(of(Some("work"), IDLE).value, "5m");
+    assert_eq!(of(Some("work"), IDLE).source, Source::Profile);
+    assert_eq!(of(None, IDLE).value, "10m");
+    assert_eq!(of(Some("home"), IDLE).source, Source::File);
+    assert_eq!(of(Some("work"), Key::CliPicker).source, Source::File);
+    assert_eq!(of(Some("work"), Key::CliDefaultUriMatch).value, "host");
+    assert_eq!(of(Some("work"), Key::CliFuzzyMatch).source, Source::Default);
+    assert_eq!(Source::Profile.word(), "profile");
+}
+
+#[test]
+fn a_profile_may_not_set_the_log_level_or_a_pinentry_and_unknown_keys_are_named_in_full() {
+    let (_dir, path) = place();
+    write_file(
+        &path,
+        "[profile.work]\nfoo = 1\n[profile.work.agent]\nbar = 1\n\
+         [profile.work.cli]\nlog_level = \"debug\"\n[profile.work.pinentry]\nprogram = \"/x\"\n",
+        0o600,
+    );
+    let mut unknown = load(&path).unwrap().unknown;
+    unknown.sort();
+    assert_eq!(
+        unknown,
+        [
+            "profile.work.agent.bar",
+            "profile.work.cli.log_level",
+            "profile.work.foo",
+            "profile.work.pinentry",
+        ]
+    );
+}
+
+#[test]
+fn a_profile_table_that_would_stop_the_agent_is_invalid() {
+    let nine: String = (0..9)
+        .map(|n| ["[profile.p", &n.to_string(), ".agent]\n"].concat())
+        .collect();
+    for text in [
+        "profile = 1\n",
+        "[profile.\"Not A Name\"]\n",
+        "[profile.work]\nagent = 1\n",
+        "[profile.work.agent]\nidle_timeout = \"0s\"\n",
+        // The order is checked after the fallback to the base table.
+        "[agent.sync.retry]\nmax = \"1m\"\n[profile.work.agent.sync.retry]\nmin = \"2m\"\n",
+        nine.as_str(),
+    ] {
+        let (_dir, path) = place();
+        write_file(&path, text, 0o600);
+        assert_eq!(load(&path), Err(ConfigError::Invalid), "{text}");
+    }
+}
+
+#[test]
+fn a_profile_key_is_written_and_removed_in_its_table_keeping_the_rest() {
+    let (_dir, path) = place();
+    write_file(
+        &path,
+        "# kept\n[agent]\nidle_timeout = \"10m\" # too\n",
+        0o600,
+    );
+    let key = Target::parse("profile.work.agent.idle_timeout").unwrap();
+    assert_eq!(key.name(), "profile.work.agent.idle_timeout");
+    set(&path, key.clone(), "5m").unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("# kept\n[agent]\nidle_timeout = \"10m\" # too\n"));
+    assert!(
+        text.contains("[profile.work.agent]\nidle_timeout = \"5m\""),
+        "{text}"
+    );
+    unset(&path, key).unwrap();
+    assert!(
+        !load(&path).unwrap().profiles.contains_key("work") || {
+            load(&path).unwrap().profiles["work"].is_empty()
+        }
+    );
+    for name in [
+        "profile.Work.agent.idle_timeout",
+        "profile.work.cli.log_level",
+        "profile.work.pinentry.program",
+        "profile.work",
+    ] {
+        assert_eq!(Target::parse(name), None, "{name}");
+    }
+}
+
+#[test]
+fn an_edit_that_breaks_the_order_in_any_profile_or_adds_a_ninth_is_refused() {
+    let (_dir, path) = place();
+    write_file(
+        &path,
+        "[profile.work.agent.sync.retry]\nmin = \"30m\"\n",
+        0o600,
+    );
+    let before = fs::read_to_string(&path).unwrap();
+    let max = Key::Agent(AgentKey::SyncRetryMax);
+    assert_eq!(
+        set(&path, max, "1m"),
+        Err(ConfigError::RetryOrder(AgentKey::SyncRetryMin))
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    let eight: String = (0..8)
+        .map(|n| ["[profile.p", &n.to_string(), ".agent]\n"].concat())
+        .collect();
+    write_file(&path, &eight, 0o600);
+    let ninth = Target::parse("profile.p9.agent.idle_timeout").unwrap();
+    assert_eq!(set(&path, ninth, "5m"), Err(ConfigError::TooManyProfiles));
+    assert_eq!(fs::read_to_string(&path).unwrap(), eight);
 }

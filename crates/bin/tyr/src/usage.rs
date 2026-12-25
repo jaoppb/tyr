@@ -56,6 +56,15 @@ pub fn restore_by_id_only() -> CliError {
     CliError::usage("item restore takes an item ID. Run: tyr item list --trash".to_owned())
 }
 
+/// A `config set` that would give a ninth profile an `agent` table.
+#[must_use]
+pub fn too_many_profile_tables() -> CliError {
+    CliError::usage(
+        "at most 8 profiles may have an agent table. Remove one first. Run: tyr config list"
+            .to_owned(),
+    )
+}
+
 /// A configuration key `tyr` does not know.
 #[must_use]
 pub fn unknown_config_key() -> CliError {
