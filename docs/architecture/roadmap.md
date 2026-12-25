@@ -19,7 +19,9 @@ milestone is refined when it starts; until then its epic holds only scope and no
 | `v0.2.0` | Pinentry, URL matching, config and colour on Vaultwarden | #42 | Ships #46, #47, #48, #75 and #103; bitwarden.com support moved to `Backlog` (section 4) |
 | `v0.3.0` | Write and edit vault items | #43 | Login items and folders can be created, edited, and deleted |
 | `v0.4.0` | Background sync and notifications | #44 | The agent owns the state, sync, reads and writes, and re-syncs on a timer and on server notifications |
-| `v0.5.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
+| `v0.5.0` | One process per account, and easier daily use | #236 | Each account runs in its own process behind one start, one socket and the same commands |
+| `v0.6.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
+| `v0.7.0` | More vault content | none yet | Other item types, custom fields and attachments can be read, written and deleted |
 | `Backlog` | Unscheduled | none | Not applicable |
 
 Each epic is a sub-issue of #1 and depends on the previous milestone's epic (`v0.2.0` on #4).
@@ -292,7 +294,24 @@ Only #193 waits for the store spike (#150). #194 moves the present store behind 
 its existing ports; if #150 recommends a new store, its story is filed from the spike's report,
 blocked by #194, and #200 waits for it.
 
-## 7. `v0.5.0`: SSH agent
+## 7. `v0.5.0`: one process per account, and easier daily use
+
+Epic: #236. Scope:
+
+- A supervisor with one child process per account, decided in
+  [agent-per-account.md](agent-per-account.md) (#233) and delivered under #66.
+- Errors and the agent's log say which account they mean, and the log records account events.
+- Service units, socket activation, and commands to start and stop the agent (#59).
+- Shell completions and man pages (#61).
+- Two fixes: the refused TLS handshakes with a private CA (#230), and a command that misses an
+  agent that has just started (#231).
+
+Non-goals: the SSH agent (`v0.6.0`), a sandbox around the agent's processes, and bitwarden.com.
+
+First step: the pin bump, then the design of the supervisor in the documents, before its code. #59
+is refined with that design, since both decide how the agent starts.
+
+## 8. `v0.6.0`: SSH agent
 
 Epic: #45. Scope: read the SSH-key item type; serve identities and signatures on a separate
 socket; refuse while locked; optional per-key confirmation, off by default; a `tyr ssh` noun;
@@ -300,29 +319,41 @@ create and import SSH keys.
 
 Non-goals: agent-forwarding features, certificates, and hardware-backed keys.
 
-Children: none yet.
+Children: none yet, apart from the spike on servers that refuse a client offering many keys (#72).
 
-First step: the pin bump, then amend the threat model and vet the signature crates. Recorded
-constraints: `TM-SSH-1` to `TM-SSH-5` and `TM-CRYPTO-4` (`threat-model.md` section 11).
+First step: the pin bump, then amend the threat model and vet the signature crates. #72 is answered
+before the contract of the SSH agent is written. Recorded constraints: `TM-SSH-1` to `TM-SSH-5`
+and `TM-CRYPTO-4` (`threat-model.md` section 11).
 
-## 8. `Backlog`
+## 9. `v0.7.0`: more vault content
+
+Epic: none yet. Scope, in this order:
+
+- Secure notes, cards, identities and custom fields (#51): read, create, edit and delete.
+- Attachments (#53): list, download, upload and delete.
+
+Non-goals: organizations and collections, sends, and import and export.
+
+First step: the pin bump, then the contracts of the new fields, the attachment keys and the file
+endpoints, before any code. Recorded constraints: every new field is SECRET unless classified
+otherwise (`TM-LEAK-3`), attachment bytes are SECRET (`TM-LEAK-6`), no decrypted attachment goes
+to disk by default (`TM-DISK-2`), and the `--json` documents grow in `cli-output.schema.json`
+first.
+
+## 10. `Backlog`
 
 Unscheduled items belong to the `Backlog` milestone and have no parent and no blockers. Nothing
 waits on them. They are listed by title; their issues are created once the milestone exists.
 
 - A guided field-by-field dialogue (wizard) for `item create` and `item edit` (#157)
 - Pseudo-terminal tests of the `item edit` secret prompt and Ctrl-C (#182)
-- Support secure notes, cards, identities, and custom fields
 - Support organizations and collections
-- Support attachments
 - Support sends
 - Support the email second factor
 - Support hardware second factors (Duo, YubiKey, WebAuthn)
 - Support SSO login
 - Support API-key login
-- Ship service units, socket activation, and agent start and stop commands
 - Store the refresh token in the OS keyring (`TM-DISK-8`)
-- Add shell completions and man pages
 - Add clipboard support
 - Support Windows
 - Support self-hosted official Bitwarden servers
@@ -331,7 +362,7 @@ waits on them. They are listed by title; their issues are created once the miles
 
 An item gets a parent epic and a real milestone when it is scheduled.
 
-## 9. Rules for changing the roadmap
+## 11. Rules for changing the roadmap
 
 - Milestones are declared in `tools.toml` and applied with `tools repo sync`; none is created by
   hand.
@@ -341,7 +372,7 @@ An item gets a parent epic and a real milestone when it is scheduled.
   and regenerating the vectors.
 - A scope change amends the epic and this document in the same PR.
 
-## 10. Risks
+## 12. Risks
 
 - **macOS hardening rests on one tested version.** `PT_DENY_ATTACH` was tested on macOS 26.7.3
   (`threat-model.md` section 4).
@@ -355,7 +386,7 @@ An item gets a parent epic and a real milestone when it is scheduled.
 - **The notification channel is unobserved.** Its contracts and dependencies are not known before
   #190; the stop rule of section 6 keeps the rest of `v0.4.0` shippable without it.
 
-## 11. References
+## 13. References
 
 - [bounded-contexts.md](bounded-contexts.md), [crate-layout.md](crate-layout.md)
 - [ipc-contract.md](ipc-contract.md), [cli-surface.md](cli-surface.md)

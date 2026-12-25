@@ -811,22 +811,22 @@ the agent logs at start (section 4) states the run-time outcome of `TM-MEM-9` an
 
 ## 11. Constraints for later milestones
 
-### SSH agent (`v0.5.0`)
+### SSH agent (`v0.6.0`)
 
 Recorded as constraints, not as a design. [`ssh-agent(1)`][ssh-agent] and
 [`ssh-add(1)`][ssh-add] are the prior art for the stance on same-user processes and for the
 confirmation option and forwarding.
 
-- `TM-SSH-1` (mandatory, `v0.5.0`): The SSH agent socket MUST be separate from the `tyr` IPC
+- `TM-SSH-1` (mandatory, `v0.6.0`): The SSH agent socket MUST be separate from the `tyr` IPC
   socket and MUST meet the same permission and peer-UID rules (`TM-SOCK-1` to `TM-SOCK-6`).
-- `TM-SSH-2` (mandatory, `v0.5.0`): Private keys MUST NOT be exported over the SSH agent socket
+- `TM-SSH-2` (mandatory, `v0.6.0`): Private keys MUST NOT be exported over the SSH agent socket
   and MUST NOT be written to disk. Only signatures leave the agent.
-- `TM-SSH-3` (mandatory, `v0.5.0`): A locked vault MUST refuse to sign. The idle-timeout rule
+- `TM-SSH-3` (mandatory, `v0.6.0`): A locked vault MUST refuse to sign. The idle-timeout rule
   `TM-MEM-2` covers SSH keys.
-- `TM-SSH-4` (mandatory, `v0.5.0`): Confirmation before signing MUST be available per key,
+- `TM-SSH-4` (mandatory, `v0.6.0`): Confirmation before signing MUST be available per key,
   because agent forwarding breaks the assumption that a same-user process is trusted. It MUST
   NOT be on by default.
-- `TM-SSH-5` (mandatory, `v0.5.0`): The `v0.5.0` epic MUST amend this threat model and vet its
+- `TM-SSH-5` (mandatory, `v0.6.0`): The `v0.6.0` epic MUST amend this threat model and vet its
   signature crates (`TM-CRYPTO-4`) before any code is written.
 
 ### Sync, tokens and cache in the agent (`v0.4.0`)
