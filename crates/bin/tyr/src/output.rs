@@ -10,6 +10,7 @@ use tyr_ipc::{
 };
 use zeroize::Zeroizing;
 
+use crate::globals::name_profile;
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
 
 /// The `vault_status` document: what the agent answered, without the account and the stamp.
@@ -622,7 +623,18 @@ pub fn blob_message(blobs: u64) -> String {
 /// A warning on stderr: `{"warning":{"message":...}}` under `--json`, `tyr: warning: ...`
 /// otherwise (`tyr:` and `warning:` painted when `color`). Written by `tyr` itself, independent
 /// of `TYR_LOG`.
-pub fn warn(message: &str, json: bool, color: bool, stderr: &mut impl Write) {
+///
+/// `profile` is the selected one, which the `Run:` hints of the message then name (see
+/// [`name_profile`]). A message that echoes outside text and has no hint passes `None`, so that
+/// the text is never rewritten.
+pub fn warn(
+    message: &str,
+    profile: Option<&str>,
+    json: bool,
+    color: bool,
+    stderr: &mut impl Write,
+) {
+    let message = name_profile(message.to_owned(), profile);
     let line = if json {
         serde_json::json!({ "warning": { "message": message } }).to_string()
     } else {
@@ -1108,11 +1120,23 @@ mod tests {
     }
 
     #[test]
+    fn a_hint_of_a_warning_names_the_selected_profile() {
+        let mut out = Vec::new();
+        warn(CACHE_STALE_MESSAGE, Some("work"), true, false, &mut out);
+        let document: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            document["warning"]["message"],
+            "the change was saved, but the local cache could not be updated. \
+             Run: tyr --profile work vault sync"
+        );
+    }
+
+    #[test]
     fn a_warning_is_painted_only_in_human_form_when_asked() {
         let (mut plain, mut painted, mut json) = (Vec::new(), Vec::new(), Vec::new());
-        warn("m", false, false, &mut plain);
-        warn("m", false, true, &mut painted);
-        warn("m", true, true, &mut json);
+        warn("m", None, false, false, &mut plain);
+        warn("m", None, false, true, &mut painted);
+        warn("m", None, true, true, &mut json);
         assert_eq!(plain, b"tyr: warning: m\n");
         let painted = String::from_utf8(painted).unwrap();
         assert!(painted.contains('\x1b') && painted.ends_with("warning:\x1b[0m m\n"));

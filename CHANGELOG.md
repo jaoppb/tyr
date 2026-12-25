@@ -77,6 +77,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `waiting for the server...` on stderr when a sign-in or a sync is unanswered after 5 seconds, on
   a terminal and without `--json` only.
 
+### Fixed
+
+- The `Run:` hint of a warning names the profile selected by `--profile` or `TYR_PROFILE`, as the
+  hints of errors do: after a write whose cache update failed, `Run: tyr --profile work vault
+  sync` syncs the profile that was changed.
+
 ## [0.3.1] - 2026-12-24
 
 **Warning for v0.3.0 users:** items whose URIs were written by `tyr` 0.3.0 (`item create`, or `item
