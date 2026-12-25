@@ -21,6 +21,9 @@ pub use pinentry::{Options as PinentryOptions, Pinentry};
 pub use stdin::{Fd0, NoPrompt, Stdin};
 pub use terminal::Terminal;
 
+/// The profile the prompts name when none is given.
+const DEFAULT_PROFILE: &str = "default";
+
 /// The longest line accepted, in bytes. A longer one is [`PromptError::TooLong`].
 pub const MAX_LINE: usize = 1024;
 

@@ -26,7 +26,7 @@ pub(crate) fn connect(
     stderr: &mut impl Write,
 ) -> Result<BlockingAgent, CliError> {
     let socket = tyr_ipc::socket_path_from_env();
-    BlockingAgent::connect(&socket).map_err(|error| {
+    let connected = BlockingAgent::connect(&socket).map_err(|error| {
         if let ConnectError::Unavailable(Unavailable::UnsafeLocation(reason)) = &error {
             warn(
                 &format!("not connecting to the agent: {reason}"),
@@ -37,6 +37,10 @@ pub(crate) fn connect(
         }
         tracing::debug!(%error, "cannot connect to the agent");
         from_connect_error(&error)
+    });
+    connected.map(|mut agent| {
+        agent.set_profile(globals.profile.map(str::to_owned));
+        agent
     })
 }
 
@@ -79,19 +83,21 @@ pub fn vault_unlock(
         .map_err(|error| write_failed(&error))
 }
 
-/// Run `vault lock`: connect and lock. It never reads the state directory, and no agent is an
-/// error.
+/// Run `vault lock`: connect and lock, one profile or every one with `all`. It never reads the
+/// state directory, and no agent is an error.
 ///
 /// # Errors
 ///
 /// `agent_unavailable`, `agent_version_mismatch` and `internal`.
 pub fn vault_lock(
     globals: Globals,
+    all: bool,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let mut agent = connect(globals, stderr)?;
-    agent.lock().map_err(|error| {
+    let locked = if all { agent.lock_all() } else { agent.lock() };
+    locked.map_err(|error| {
         tracing::debug!(%error, "lock failed");
         from_request_error(&error)
     })?;

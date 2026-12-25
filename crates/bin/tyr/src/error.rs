@@ -358,6 +358,8 @@ fixed! {
     pinentry_unsafe => PinentryUnsafe, "the pinentry program or its directory has unsafe ownership or permissions. Fix them, or choose another: tyr config set pinentry.program <PATH>";
     /// The pinentry program could not be used.
     pinentry_failed => PinentryFailed, "the pinentry program could not be used. Check it: tyr config get pinentry.program";
+    /// A ninth profile.
+    too_many_profiles => Usage, "this agent already holds 8 profiles. Log in under an existing one.";
     /// Another command holds the state lock past the bound; nothing changed.
     state_busy => StateBusy, "the agent is busy with another sync or change of this vault. Run the command again.";
     /// The ID is not in the cache: the item may be new on the server.
@@ -449,6 +451,22 @@ impl CliError {
             candidates,
             folders: true,
         }
+    }
+
+    /// The error with each `Run:` hint of a command that acts on a profile naming the selected
+    /// one, so that running the hint acts on the same profile. With no selector the message is
+    /// unchanged.
+    #[must_use]
+    pub fn for_profile(mut self, profile: Option<&str>) -> Self {
+        if let Some(name) = profile {
+            for command in ["auth", "vault", "item", "folder"] {
+                self.message = self.message.replace(
+                    &format!("tyr {command} "),
+                    &format!("tyr --profile {name} {command} "),
+                );
+            }
+        }
+        self
     }
 
     /// The `code` string.
@@ -715,6 +733,7 @@ fn usage_of(detail: Option<&str>) -> CliError {
         Some("server_invalid") => CliError::server_url_invalid(),
         Some("email_required" | "email_invalid") => CliError::email_invalid(),
         Some("ca_file_invalid") => CliError::ca_file_invalid(),
+        Some("too_many_profiles") => CliError::too_many_profiles(),
         _ => CliError::usage_default(),
     }
 }

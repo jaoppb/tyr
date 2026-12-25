@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use tyr_config::{Effective, KEYS, Key, Loaded, Value};
+use tyr_config::{Effective, KEYS, Key, Loaded, Target, Value};
 
 use crate::error::{CliError, from_config_error, from_config_write_error};
 use crate::globals::{Globals, Picker, PinentrySettings};
@@ -77,8 +77,11 @@ pub fn pinentry_settings(loaded: &Loaded) -> Option<PinentrySettings> {
 /// The rule of a URI that has none: `cli.default_uri_match` (`cli-surface.md` section 13.2). A
 /// value the key does not accept cannot be in a loaded file, so it reads as the default.
 #[must_use]
-pub fn default_match(loaded: &Loaded) -> DefaultMatch {
-    match effective(loaded, Key::CliDefaultUriMatch).value.as_text() {
+pub fn default_match(loaded: &Loaded, profile: &str) -> DefaultMatch {
+    match effective(loaded, profile, Key::CliDefaultUriMatch)
+        .value
+        .as_text()
+    {
         Some("host") => DefaultMatch::Host,
         Some("starts_with") => DefaultMatch::StartsWith,
         Some("exact") => DefaultMatch::Exact,
@@ -89,8 +92,8 @@ pub fn default_match(loaded: &Loaded) -> DefaultMatch {
 
 /// What the picker may offer: `cli.picker`, and then `cli.fuzzy_match`.
 #[must_use]
-pub fn picker(loaded: &Loaded) -> Picker {
-    let on = |key| effective(loaded, key).value.as_bool() == Some(true);
+pub fn picker(loaded: &Loaded, profile: &str) -> Picker {
+    let on = |key| effective(loaded, profile, key).value.as_bool() == Some(true);
     match (on(Key::CliPicker), on(Key::CliFuzzyMatch)) {
         (false, _) => Picker::Off,
         (true, false) => Picker::Exact,
@@ -98,13 +101,13 @@ pub fn picker(loaded: &Loaded) -> Picker {
     }
 }
 
-fn effective(loaded: &Loaded, key: Key) -> Effective {
-    loaded.effective(key, env(key).as_deref())
+fn effective(loaded: &Loaded, profile: &str, key: Key) -> Effective {
+    loaded.effective_for(Some(profile), key, env(key).as_deref())
 }
 
 /// The key the user typed, or the usage error.
-fn known(name: &str) -> Result<Key, CliError> {
-    Key::parse(name).ok_or_else(usage::unknown_config_key)
+fn known(name: &str) -> Result<Target, CliError> {
+    Target::parse(name).ok_or_else(usage::unknown_config_key)
 }
 
 /// Run `config list`.
@@ -121,7 +124,10 @@ pub fn config_list(
     let loaded = &loaded;
     let entries: Vec<ConfigEntry> = KEYS
         .into_iter()
-        .map(|key| ConfigEntry::new(&effective(loaded, key)))
+        .map(|key| {
+            let value = effective(loaded, globals.profile_name(), key);
+            ConfigEntry::new(key.name(), &value)
+        })
         .collect();
     write_config_list(&entries, globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
@@ -139,9 +145,16 @@ pub fn config_get(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let key = known(name)?;
+    let target = known(name)?;
     let loaded = load(globals.json, globals.colors.err, stderr)?;
-    ConfigEntry::new(&effective(&loaded, key))
+    // A key of a profile's table is asked for that profile; any other for the selected one.
+    let profile = target
+        .profile
+        .as_deref()
+        // arch-lint: allow(no-silent-result-drop)
+        .unwrap_or_else(|| globals.profile_name());
+    let value = effective(&loaded, profile, target.key);
+    ConfigEntry::new(&target.name(), &value)
         .write_get(globals.json, stdout)
         .map_err(|error| write_failed(&error))
 }
@@ -171,14 +184,16 @@ pub fn config_set(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let key = known(name)?;
+    let target = known(name)?;
+    let key = target.key;
     if !key.is_list() && values.len() != 1 {
         return Err(usage::config_value_count(key));
     }
     if !key.accepts_values(values) {
         return Err(usage::invalid_config_value(key));
     }
-    tyr_config::set_values(&path()?, key, values).map_err(from_config_write_error)?;
+    let full_name = target.name();
+    tyr_config::set_values(&path()?, target, values).map_err(from_config_write_error)?;
     if let Some(variable) = key
         .env_var()
         .filter(|name| std::env::var_os(name).is_some())
@@ -201,7 +216,7 @@ pub fn config_set(
             _ => String::new(),
         })
     };
-    ConfigSet::new(key.name(), &written)
+    ConfigSet::new(&full_name, &written)
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }
@@ -217,10 +232,12 @@ pub fn config_unset(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
-    let key = known(name)?;
-    tyr_config::unset(&path()?, key).map_err(from_config_write_error)?;
+    let target = known(name)?;
+    let key = target.key;
+    let full_name = target.name();
+    tyr_config::unset(&path()?, target).map_err(from_config_write_error)?;
     warn_restart(key, globals, stderr);
-    ConfigUnset::new(key.name())
+    ConfigUnset::new(&full_name)
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
 }

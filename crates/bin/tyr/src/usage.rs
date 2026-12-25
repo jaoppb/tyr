@@ -65,6 +65,26 @@ pub fn too_many_profile_tables() -> CliError {
     )
 }
 
+/// `--profile` with something that is not a profile name; what was typed is not echoed.
+#[must_use]
+pub fn invalid_profile_flag() -> CliError {
+    CliError::usage(
+        "--profile must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or a \
+         digit. Run: tyr --help"
+            .to_owned(),
+    )
+}
+
+/// `TYR_PROFILE` with something that is not a profile name.
+#[must_use]
+pub fn invalid_profile_env() -> CliError {
+    CliError::usage(
+        "TYR_PROFILE must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or \
+         a digit. Run: tyr --help"
+            .to_owned(),
+    )
+}
+
 /// A configuration key `tyr` does not know.
 #[must_use]
 pub fn unknown_config_key() -> CliError {

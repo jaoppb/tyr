@@ -138,7 +138,10 @@ fn the_password_is_read_with_echo_and_signals_off_and_the_settings_come_back() {
     assert_eq!(password.expose_bytes(), b"sentinel pass");
     assert_restored(&before, &pty.settings());
     let shown = String::from_utf8(pty.output()).unwrap();
-    assert!(shown.starts_with("Master password: "), "{shown:?}");
+    assert!(
+        shown.starts_with("Master password (default): "),
+        "{shown:?}"
+    );
     assert!(
         !shown.contains("sentinel"),
         "the password was echoed: {shown:?}"
@@ -154,7 +157,10 @@ fn the_code_is_trimmed_and_prompted_by_name() {
     pty.send(b"  123456 \n");
     assert_eq!(handle.join().unwrap().unwrap().expose_str(), "123456");
     let shown = String::from_utf8(pty.output()).unwrap();
-    assert!(shown.starts_with("Two-factor code: "), "{shown:?}");
+    assert!(
+        shown.starts_with("Two-factor code (default): "),
+        "{shown:?}"
+    );
     assert!(!shown.contains("123456"));
 }
 

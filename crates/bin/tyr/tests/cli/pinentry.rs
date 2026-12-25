@@ -67,7 +67,10 @@ fn unlock_asks_through_the_program_with_no_terminal_and_no_flag() {
     assert_eq!(world.state(), "unlocked");
     assert_eq!(world.pinentry.runs(), 1);
     let sent = world.pinentry.record("in", 1);
-    assert!(sent.contains("SETPROMPT Master password:\n"), "{sent}");
+    assert!(
+        sent.contains("SETPROMPT Master password (default):\n"),
+        "{sent}"
+    );
     assert!(!sent.contains("SETKEYINFO"));
 }
 
@@ -272,4 +275,28 @@ fn a_prompt_that_spans_a_logout_and_a_login_to_another_account_sends_no_unlock()
     );
     // The agent was never asked to unlock, whatever key it holds for the new account.
     assert_eq!(world.state(), "locked");
+}
+
+#[test]
+fn the_questions_name_the_selected_profile() {
+    let account = vectors::pbkdf2();
+    let home = StateHome::new();
+    home.seed_profile("work", "work@example.test", true);
+    let world = World {
+        agent: RealAgent::start(&home),
+        home,
+        pinentry: FakePinentry::new(),
+        account,
+    };
+    world.pinentry.answer_always("wrong synthetic password");
+    world.run(&["vault", "unlock", "--profile", "work", "--json"]);
+    let sent = world.pinentry.record("in", 1);
+    assert!(
+        sent.contains("SETPROMPT Master password (work):\n"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("SETDESC Enter the master password of the Bitwarden profile work.\n"),
+        "{sent}"
+    );
 }

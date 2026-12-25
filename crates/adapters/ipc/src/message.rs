@@ -354,13 +354,37 @@ struct ReadLine<'a, T> {
     id: &'a Id,
     #[serde(rename = "type")]
     kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a str>,
     #[serde(flatten)]
     body: &'a T,
 }
 
-fn encode_read<T: Serialize>(id: &Id, kind: &str, body: &T) -> Result<LineBuffer, LineTooLong> {
+/// The end of a request line: the profile, when it is not the default, and the brace.
+pub fn close_line(line: &mut LineBuffer, profile: Option<&str>) -> io::Result<()> {
+    if let Some(profile) = profile {
+        line.write_all(b",\"profile\":")?;
+        json(line, profile)?;
+    }
+    line.write_all(b"}")
+}
+
+fn encode_read<T: Serialize>(
+    id: &Id,
+    kind: &str,
+    body: &T,
+    profile: Option<&str>,
+) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
-    let result = json(&mut line, &ReadLine { id, kind, body });
+    let result = json(
+        &mut line,
+        &ReadLine {
+            id,
+            kind,
+            profile,
+            body,
+        },
+    );
     finish(result, line)
 }
 
@@ -442,15 +466,21 @@ fn finish(result: io::Result<()>, mut line: LineBuffer) -> Result<LineBuffer, Li
 ///
 /// [`LineTooLong`] when the line would pass the limit.
 pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
+    let profile = request.profile.as_deref();
     match &request.kind {
-        RequestKind::Unlock(unlock) => {
-            encode_unlock(&request.id, &unlock.password, unlock.stamp.as_deref())
+        RequestKind::Unlock(unlock) => encode_unlock(
+            &request.id,
+            &unlock.password,
+            unlock.stamp.as_deref(),
+            profile,
+        ),
+        RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref(), profile),
+        RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body, profile),
+        RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref(), profile),
+        RequestKind::ItemTotp(body) => {
+            encode_read(&request.id, "item-totp", body.as_ref(), profile)
         }
-        RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref()),
-        RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body),
-        RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref()),
-        RequestKind::ItemTotp(body) => encode_read(&request.id, "item-totp", body.as_ref()),
-        RequestKind::Write(write) => encode_write(&request.id, write),
+        RequestKind::Write(write) => encode_write(&request.id, write, profile),
         kind => {
             let mut line = LineBuffer::new();
             let result = (|| {
@@ -467,11 +497,7 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
                 ) {
                     line.write_all(b",\"all\":true")?;
                 }
-                if let Some(profile) = &request.profile {
-                    line.write_all(b",\"profile\":")?;
-                    json(&mut line, profile)?;
-                }
-                line.write_all(b"}")
+                close_line(&mut line, profile)
             })();
             finish(result, line)
         }
@@ -504,7 +530,11 @@ impl Sink for Counter {
 /// # Errors
 ///
 /// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_sign_in(id: &Id, sign_in: &SignIn) -> Result<LineBuffer, LineTooLong> {
+pub fn encode_sign_in(
+    id: &Id,
+    sign_in: &SignIn,
+    profile: Option<&str>,
+) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
     let result = (|| {
         line.write_all(b"{\"id\":")?;
@@ -532,7 +562,7 @@ pub fn encode_sign_in(id: &Id, sign_in: &SignIn) -> Result<LineBuffer, LineTooLo
         if sign_in.check {
             line.write_all(b",\"check\":true")?;
         }
-        line.write_all(b"}")
+        close_line(&mut line, profile)
     })();
     finish(result, line)
 }
@@ -546,6 +576,7 @@ pub fn encode_unlock(
     id: &Id,
     password: &SecretBytes,
     stamp: Option<&str>,
+    profile: Option<&str>,
 ) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
     let result = (|| {
@@ -556,7 +587,7 @@ pub fn encode_unlock(
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         line.write_all(b"\",\"stamp\":")?;
         json(&mut line, &stamp)?;
-        line.write_all(b"}")
+        close_line(&mut line, profile)
     })();
     finish(result, line)
 }
@@ -776,7 +807,7 @@ mod blob_tests {
             totp_code: Some(SecretBytes::new(b"123456".to_vec())),
             check: false,
         };
-        let line = encode_sign_in(&Id::Int(1), &sign_in).unwrap();
+        let line = encode_sign_in(&Id::Int(1), &sign_in, None).unwrap();
         let Ok(RequestKind::SignIn(back)) =
             parsed(std::str::from_utf8(line.as_bytes()).unwrap().trim_end())
         else {

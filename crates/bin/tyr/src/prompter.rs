@@ -34,7 +34,7 @@ impl Prompter {
         if password_stdin {
             return Self::Stdin(Stdin::fd0());
         }
-        let terminal = Terminal::new();
+        let terminal = Terminal::new().of_profile(globals.profile_name());
         let can_open = terminal.can_open();
         if !prompt_possible(globals.no_prompt, globals.pinentry.is_some(), can_open) {
             return Self::None(NoPrompt);
@@ -46,7 +46,8 @@ impl Prompter {
                     settings.program.clone(),
                     settings.args.clone(),
                     Pinentry::options_from_env(name),
-                ),
+                )
+                .of_profile(globals.profile_name()),
                 terminal,
             };
         }

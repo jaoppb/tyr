@@ -53,19 +53,28 @@ pub struct Pinentry {
     args: Vec<String>,
     options: Options,
     error: Option<String>,
+    profile: String,
 }
 
 impl Pinentry {
     /// A pinentry at the absolute path `program` with the fixed `args`. `options` carry the
     /// terminal and the locale of the caller, sent as `OPTION` lines.
     #[must_use]
-    pub const fn new(program: PathBuf, args: Vec<String>, options: Options) -> Self {
+    pub fn new(program: PathBuf, args: Vec<String>, options: Options) -> Self {
         Self {
             program,
             args,
             options,
             error: None,
+            profile: crate::DEFAULT_PROFILE.to_owned(),
         }
+    }
+
+    /// Name `profile` in the questions for the credentials of the account.
+    #[must_use]
+    pub fn of_profile(mut self, profile: &str) -> Self {
+        profile.clone_into(&mut self.profile);
+        self
     }
 
     /// The `OPTION` values the environment gives: `TERM`, and the locale in the order of
@@ -121,6 +130,7 @@ impl Pinentry {
             return Err(PromptError::PinentryFailed);
         };
         let result = Dialogue::new(stdout, stdin)
+            .of_profile(&self.profile)
             .ask(question, &self.options, error.as_deref())
             .inspect_err(|error| tracing::debug!(%error, "the pinentry dialogue failed"));
         // The pipes are closed with the dialogue. After an answer the child is given a moment to

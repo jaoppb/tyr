@@ -8,8 +8,8 @@ use tokio::runtime::{Builder, Runtime};
 
 use crate::{
     AccountOk, Agent, AgentStatus, CheckOk, ConnectError, FolderRow, ItemGetOk, ItemGetRequest,
-    ItemListRequest, ItemTotpOk, ItemTotpRequest, RequestError, Row, SecretBytes, SignInFields,
-    SignInOk, Skipped, SyncOk, WriteOk, WriteRequest,
+    ItemListRequest, ItemTotpOk, ItemTotpRequest, ProfileRow, RequestError, Row, SecretBytes,
+    SignInFields, SignInOk, Skipped, SyncOk, WriteOk, WriteRequest,
 };
 
 /// A connected agent that blocks the calling thread on every request.
@@ -128,6 +128,38 @@ impl BlockingAgent {
     /// [`RequestError`].
     pub fn sign_out(&mut self) -> Result<(), RequestError> {
         self.runtime.block_on(self.agent.sign_out())
+    }
+
+    /// As [`Agent::set_profile`].
+    pub fn set_profile(&mut self, profile: Option<String>) {
+        self.agent.set_profile(profile);
+    }
+
+    /// As [`Agent::sign_out_all`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn sign_out_all(&mut self) -> Result<u64, RequestError> {
+        self.runtime.block_on(self.agent.sign_out_all())
+    }
+
+    /// As [`Agent::profiles`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn profiles(&mut self) -> Result<Vec<ProfileRow>, RequestError> {
+        self.runtime.block_on(self.agent.profiles())
+    }
+
+    /// As [`Agent::lock_all`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn lock_all(&mut self) -> Result<(), RequestError> {
+        self.runtime.block_on(self.agent.lock_all())
     }
 
     /// As [`Agent::sync`].

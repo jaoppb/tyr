@@ -34,6 +34,7 @@ mod password_generate;
 mod picker;
 mod pinentry;
 mod preflight;
+mod profiles;
 mod state_errors;
 #[cfg(target_os = "linux")]
 mod terminal;

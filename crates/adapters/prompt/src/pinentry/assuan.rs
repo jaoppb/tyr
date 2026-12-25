@@ -33,23 +33,28 @@ pub enum Question {
 }
 
 impl Question {
-    const fn description(self) -> &'static str {
+    /// The dialog's description; the credentials of the account name the `profile`.
+    fn description(self, profile: &str) -> String {
         match self {
-            Self::MasterPassword => "Enter the master password of your Bitwarden vault.",
-            Self::TotpCode => "Enter the code from your authenticator app.",
-            Self::ItemPassword => "Enter the new password of the item.",
-            Self::ItemTotp => "Enter the TOTP secret of the item.",
-            Self::ItemNotes => "Enter the notes of the item (one line).",
+            Self::MasterPassword => {
+                format!("Enter the master password of the Bitwarden profile {profile}.")
+            }
+            Self::TotpCode => {
+                format!("Enter the code from your authenticator app for the profile {profile}.")
+            }
+            Self::ItemPassword => "Enter the new password of the item.".to_owned(),
+            Self::ItemTotp => "Enter the TOTP secret of the item.".to_owned(),
+            Self::ItemNotes => "Enter the notes of the item (one line).".to_owned(),
         }
     }
 
-    const fn prompt(self) -> &'static str {
+    fn prompt(self, profile: &str) -> String {
         match self {
-            Self::MasterPassword => "Master password:",
-            Self::TotpCode => "Two-factor code:",
-            Self::ItemPassword => "Password:",
-            Self::ItemTotp => "TOTP secret:",
-            Self::ItemNotes => "Notes:",
+            Self::MasterPassword => format!("Master password ({profile}):"),
+            Self::TotpCode => format!("Two-factor code ({profile}):"),
+            Self::ItemPassword => "Password:".to_owned(),
+            Self::ItemTotp => "TOTP secret:".to_owned(),
+            Self::ItemNotes => "Notes:".to_owned(),
         }
     }
 }
@@ -103,11 +108,22 @@ const fn hex(byte: u8) -> Option<u8> {
 pub struct Dialogue<R, W> {
     reader: R,
     writer: W,
+    profile: String,
 }
 
 impl<R: Read, W: Write> Dialogue<R, W> {
-    pub const fn new(reader: R, writer: W) -> Self {
-        Self { reader, writer }
+    pub fn new(reader: R, writer: W) -> Self {
+        Self {
+            reader,
+            writer,
+            profile: crate::DEFAULT_PROFILE.to_owned(),
+        }
+    }
+
+    /// Name `profile` in the questions for the credentials of the account.
+    pub fn of_profile(mut self, profile: &str) -> Self {
+        profile.clone_into(&mut self.profile);
+        self
     }
 
     /// Run the whole dialogue for one question and return what was typed.
@@ -142,8 +158,10 @@ impl<R: Read, W: Write> Dialogue<R, W> {
             }
         }
         self.command("SETTITLE tyr")?;
-        self.command(&format!("SETDESC {}", escape(question.description())))?;
-        self.command(&format!("SETPROMPT {}", escape(question.prompt())))?;
+        let description = question.description(&self.profile);
+        let prompt = question.prompt(&self.profile);
+        self.command(&format!("SETDESC {}", escape(&description)))?;
+        self.command(&format!("SETPROMPT {}", escape(&prompt)))?;
         if let Some(text) = error {
             self.command(&format!("SETERROR {}", escape(text)))?;
         }
@@ -319,8 +337,8 @@ mod tests {
             sent,
             "OPTION ttyname=/dev/tty\nOPTION ttytype=xterm\nOPTION lc-ctype=en_US.UTF-8\n\
              SETTITLE tyr\n\
-             SETDESC Enter the master password of your Bitwarden vault.\n\
-             SETPROMPT Master password:\nGETPIN\nBYE\n"
+             SETDESC Enter the master password of the Bitwarden profile default.\n\
+             SETPROMPT Master password (default):\nGETPIN\nBYE\n"
         );
         assert!(!sent.contains("SETKEYINFO"));
     }
@@ -376,8 +394,10 @@ mod tests {
             None,
         );
         assert_eq!(result.unwrap().into_code().unwrap().expose_str(), "123456");
-        assert!(sent.contains("SETDESC Enter the code from your authenticator app.\n"));
-        assert!(sent.contains("SETPROMPT Two-factor code:\n"));
+        assert!(sent.contains(
+            "SETDESC Enter the code from your authenticator app for the profile default.\n"
+        ));
+        assert!(sent.contains("SETPROMPT Two-factor code (default):\n"));
     }
 
     #[test]

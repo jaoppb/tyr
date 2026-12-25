@@ -651,7 +651,7 @@ fn a_bad_agent_table_stops_every_command_and_a_profile_table_is_known() {
         0o600,
     );
     let out = home.run(&["config", "get", "agent.idle_timeout"]);
-    assert_eq!(stdout(&out), "15m\n");
+    assert_eq!(stdout(&out), "1s\n");
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         "tyr: warning: unknown configuration key agent.url\n"
@@ -683,4 +683,64 @@ fn the_protocol_and_the_file_accept_the_same_profile_names() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_key_of_a_profile_table_is_written_read_and_reports_its_source() {
+    let home = ConfigHome::new();
+    home.write("[agent]\nidle_timeout = \"10m\"\n", 0o600);
+    let out = home.run(&["config", "set", "profile.work.agent.idle_timeout", "5m"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "tyr: warning: restart tyr-agent for this to take effect\n"
+    );
+    let get = |args: &[&str]| {
+        let out = home.run(args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let document = json_of(&out.stdout);
+        assert_valid("config_get", &document);
+        document
+    };
+    let own = json!({"key": "agent.idle_timeout", "value": "5m", "source": "profile"});
+    let base = json!({"key": "agent.idle_timeout", "value": "10m", "source": "file"});
+    assert_eq!(
+        get(&[
+            "config",
+            "get",
+            "agent.idle_timeout",
+            "--profile",
+            "work",
+            "--json"
+        ]),
+        own
+    );
+    assert_eq!(
+        get(&["config", "get", "agent.idle_timeout", "--json"]),
+        base
+    );
+    assert_eq!(
+        get(&["config", "get", "profile.work.agent.idle_timeout", "--json"]),
+        json!({"key": "profile.work.agent.idle_timeout", "value": "5m", "source": "profile"})
+    );
+    for key in [
+        "profile.work.cli.log_level",
+        "profile.Work.agent.idle_timeout",
+    ] {
+        let out = home.run(&["config", "set", key, "info"]);
+        assert_eq!(out.status.code(), Some(2), "{key}");
+    }
+    let out = home.run(&["config", "unset", "profile.work.agent.idle_timeout"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        get(&[
+            "config",
+            "get",
+            "agent.idle_timeout",
+            "--profile",
+            "work",
+            "--json"
+        ]),
+        base
+    );
 }

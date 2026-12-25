@@ -221,7 +221,7 @@ impl Session {
     fn unlock(&mut self, account: &vectors::Account) {
         let stamp = self.full_status().stamp;
         let password = SecretBytes::new(account.password.clone().into_bytes());
-        let line = self.next(|id| encode_unlock(&id, &password, stamp.as_deref()).unwrap());
+        let line = self.next(|id| encode_unlock(&id, &password, stamp.as_deref(), None).unwrap());
         assert!(matches!(
             self.answer(&line, Expect::Empty),
             Outcome::Ok(Payload::Empty)
@@ -508,7 +508,7 @@ fn driven_log(level: Option<&str>) -> (String, String, PathBuf) {
         check: false,
     };
     for expected_signed_in in [false, true] {
-        let line = session.next(|id| encode_sign_in(&id, &request).unwrap());
+        let line = session.next(|id| encode_sign_in(&id, &request, None).unwrap());
         let Outcome::Ok(Payload::SignIn(answer)) = session.answer(&line, Expect::SignIn) else {
             panic!("not a sign-in answer")
         };
@@ -743,11 +743,12 @@ fn a_write_over_the_real_agent_sends_ciphertext_only_and_the_logs_hold_no_secret
         }),
         secrets: Secrets::default(),
     };
-    let line = session.next(|id| encode_write(&id, &write(true, None)).unwrap());
+    let line = session.next(|id| encode_write(&id, &write(true, None), None).unwrap());
     let Outcome::Ok(Payload::Check(check)) = session.answer(&line, Expect::Check) else {
         panic!("not a check answer")
     };
-    let line = session.next(|id| encode_write(&id, &write(false, Some(check.stamp))).unwrap());
+    let line =
+        session.next(|id| encode_write(&id, &write(false, Some(check.stamp)), None).unwrap());
     let Outcome::Ok(Payload::Write(written)) = session.answer(&line, Expect::Write) else {
         panic!("not a write answer")
     };

@@ -31,9 +31,9 @@ pub use tyr_ipc::{
     EditSet, ErrorBody, ErrorCode, FieldName, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
     FolderRow, ItemContent, ItemCreateBody, ItemDeleteBody, ItemEditBody, ItemGetOk,
     ItemGetRequest, ItemListRequest, ItemRepairBody, ItemRestoreBody, ItemTotpOk, ItemTotpRequest,
-    LockState, NotificationState, RepairOk, RepairResult, RepairRow, Row, Secrecy, SecretBytes,
-    SecretField, SecretText, Secrets, Selector as ItemSelector, SignInOk, Skipped, StatusOk,
-    SyncFailure, SyncOk, UriEntry, View, WriteBody, WriteOk, WriteRequest,
+    LockState, NotificationState, ProfileRow, RepairOk, RepairResult, RepairRow, Row, Secrecy,
+    SecretBytes, SecretField, SecretText, Secrets, Selector as ItemSelector, SignInOk, Skipped,
+    StatusOk, SyncFailure, SyncOk, UriEntry, View, WriteBody, WriteOk, WriteRequest,
 };
 
 /// Time allowed to connect, and for each response of a quick request
@@ -190,6 +190,8 @@ pub struct Agent {
     next_id: i64,
     broken: bool,
     notice: Option<Notice>,
+    /// The profile every request names; `None` for the default one.
+    profile: Option<String>,
 }
 
 /// What can go wrong with one exchange, before it is given the shape of a request or connect
@@ -263,6 +265,7 @@ impl Agent {
             next_id: 1,
             broken: false,
             notice: None,
+            profile: None,
         };
         let line = agent
             .encode(RequestKind::Hello {
@@ -290,6 +293,11 @@ impl Agent {
         });
     }
 
+    /// Name `profile` in every request from now on, but `profiles` and those with `all`.
+    pub fn set_profile(&mut self, profile: Option<String>) {
+        self.profile = profile;
+    }
+
     const fn take_id(&mut self) -> Id {
         let id = Id::Int(self.next_id);
         self.next_id += 1;
@@ -298,10 +306,17 @@ impl Agent {
 
     fn encode(&mut self, kind: RequestKind) -> Result<(Id, LineBuffer), LineTooLong> {
         let id = self.take_id();
+        let profile = match &kind {
+            RequestKind::Hello { .. }
+            | RequestKind::Profiles
+            | RequestKind::Lock { all: true }
+            | RequestKind::SignOut { all: true } => None,
+            _ => self.profile.clone(),
+        };
         let line = encode_request(&Request {
             id: id.clone(),
             kind,
-            profile: None,
+            profile,
         })?;
         Ok((id, line))
     }
@@ -611,7 +626,8 @@ impl Agent {
             totp_code: code.map(copy),
             check: password.is_none(),
         };
-        let line = encode_sign_in(&id, &request).map_err(|_| RequestError::Oversized)?;
+        let line = encode_sign_in(&id, &request, self.profile.as_deref())
+            .map_err(|_| RequestError::Oversized)?;
         Ok((id, line))
     }
 
@@ -661,6 +677,54 @@ impl Agent {
         }
     }
 
+    /// Sign every profile out: how many were.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn sign_out_all(&mut self) -> Result<u64, RequestError> {
+        let line = self
+            .encode(RequestKind::SignOut { all: true })
+            .map_err(|_| RequestError::Oversized)?;
+        match self
+            .exchange(line, Expect::SignedOut, LOCAL_TIMEOUT)
+            .await?
+        {
+            Payload::SignedOut(answer) => Ok(answer.signed_out),
+            _ => Err(RequestError::Protocol("unexpected `sign-out` payload")),
+        }
+    }
+
+    /// Every profile the agent knows, ordered by name.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn profiles(&mut self) -> Result<Vec<ProfileRow>, RequestError> {
+        let line = self
+            .encode(RequestKind::Profiles)
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Profiles, LOCAL_TIMEOUT).await? {
+            Payload::Profiles(answer) if answer.last => Ok(answer.profiles),
+            _ => Err(RequestError::Protocol("unexpected `profiles` payload")),
+        }
+    }
+
+    /// Drop every key.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn lock_all(&mut self) -> Result<(), RequestError> {
+        let line = self
+            .encode(RequestKind::Lock { all: true })
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Empty, TIMEOUT).await? {
+            Payload::Empty => Ok(()),
+            _ => Err(RequestError::Protocol("unexpected `lock` payload")),
+        }
+    }
+
     /// Sync the vault.
     ///
     /// # Errors
@@ -688,7 +752,8 @@ impl Agent {
         stamp: Option<&str>,
     ) -> Result<(), RequestError> {
         let id = self.take_id();
-        let line = encode_unlock(&id, password, stamp).map_err(|_| RequestError::Oversized)?;
+        let line = encode_unlock(&id, password, stamp, self.profile.as_deref())
+            .map_err(|_| RequestError::Oversized)?;
         match self
             .exchange((id, line), Expect::Empty, KDF_TIMEOUT)
             .await?
@@ -721,7 +786,8 @@ impl Agent {
     /// [`RequestError`].
     pub async fn check_write(&mut self, request: &WriteRequest) -> Result<CheckOk, RequestError> {
         let id = self.take_id();
-        let line = encode_write(&id, request).map_err(|_| RequestError::Oversized)?;
+        let line = encode_write(&id, request, self.profile.as_deref())
+            .map_err(|_| RequestError::Oversized)?;
         match self
             .exchange((id, line), Expect::Check, LOCAL_TIMEOUT)
             .await?
@@ -742,7 +808,8 @@ impl Agent {
             return Err(RequestError::Closed);
         }
         let id = self.take_id();
-        let line = encode_write(&id, request).map_err(|_| RequestError::Oversized)?;
+        let line = encode_write(&id, request, self.profile.as_deref())
+            .map_err(|_| RequestError::Oversized)?;
         // A line that could not be written whole is not a request the agent reads.
         self.send(line, NETWORK_TIMEOUT).await.map_err(|error| {
             self.broken = true;

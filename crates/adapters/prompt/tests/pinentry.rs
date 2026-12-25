@@ -93,7 +93,7 @@ fn the_master_password_is_asked_through_the_program_and_the_child_is_reaped() {
     assert_eq!(password(&case, "value").unwrap(), b"example-secret");
     let sent = case.read("in.1");
     assert!(sent.contains("SETTITLE tyr\n"));
-    assert!(sent.contains("SETPROMPT Master password:\n"));
+    assert!(sent.contains("SETPROMPT Master password (default):\n"));
     assert!(sent.ends_with("GETPIN\nBYE\n"));
     assert!(!sent.contains("SETKEYINFO"));
     assert!(case.reaped(1));
@@ -124,7 +124,10 @@ fn the_code_has_its_own_dialog_text_and_a_retry_carries_the_error_line() {
     let case = Case::new();
     let mut pinentry = case.pinentry("code");
     assert_eq!(pinentry.totp_code().unwrap().expose_str(), "123456");
-    assert!(case.read("in.1").contains("SETPROMPT Two-factor code:\n"));
+    assert!(
+        case.read("in.1")
+            .contains("SETPROMPT Two-factor code (default):\n")
+    );
     assert!(!case.read("in.1").contains("SETERROR"));
     let mut pinentry = case.pinentry("value");
     pinentry.retry(2, 3);
