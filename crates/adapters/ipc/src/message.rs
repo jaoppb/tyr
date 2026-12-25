@@ -78,6 +78,8 @@ pub enum RequestKind {
     },
     /// Sync the vault.
     Sync,
+    /// What `auth list` prints: every profile. It names none.
+    Profiles,
     /// The login items of the read view.
     ItemList(ItemListRequest),
     /// One item.
@@ -105,6 +107,7 @@ impl RequestKind {
             Self::SignIn(_) => "sign-in",
             Self::SignOut { .. } => "sign-out",
             Self::Sync => "sync",
+            Self::Profiles => "profiles",
             Self::ItemList(_) => "item-list",
             Self::ItemGet(_) => "item-get",
             Self::ItemTotp(_) => "item-totp",
@@ -128,6 +131,7 @@ impl fmt::Debug for RequestKind {
             Self::SignIn(_) => f.write_str("SignIn"),
             Self::SignOut { all } => f.debug_struct("SignOut").field("all", all).finish(),
             Self::Sync => f.write_str("Sync"),
+            Self::Profiles => f.write_str("Profiles"),
             Self::ItemList(_) => f.write_str("ItemList"),
             Self::ItemGet(_) => f.write_str("ItemGet"),
             Self::ItemTotp(_) => f.write_str("ItemTotp"),
@@ -237,7 +241,8 @@ pub fn decode_secret(text: &str) -> Option<SecretBytes> {
 
 /// Whether `name` is a profile name: 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with
 /// a letter or a digit (`ipc-contract.md` section 6.1).
-fn is_profile_name(name: &str) -> bool {
+#[must_use]
+pub fn is_profile_name(name: &str) -> bool {
     let lead = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     name.len() <= 32
         && name.bytes().next().is_some_and(lead)
@@ -270,7 +275,7 @@ fn parse_profile(
     id: &Id,
 ) -> Result<Option<String>, InvalidRequest> {
     match (kind, profile) {
-        ("hello", _) | (_, None) => Ok(None),
+        ("hello" | "profiles", _) | (_, None) => Ok(None),
         (_, Some(Value::String(name))) if is_profile_name(&name) => Ok(Some(name)),
         (_, Some(_)) => Err(InvalidRequest {
             id: Some(id.clone()),
@@ -398,6 +403,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "status" => RequestKind::Status,
         "account" => RequestKind::Account,
         "sync" => RequestKind::Sync,
+        "profiles" => RequestKind::Profiles,
         "folder-list" => RequestKind::FolderList,
         "item-list" => RequestKind::ItemList(
             parse_read(line, ItemListRequest::is_valid).ok_or_else(|| bad(&id))?,
@@ -602,8 +608,11 @@ mod tests {
 
     #[test]
     fn unknown_types_are_well_formed() {
-        let request = parse_request(br#"{"id": 3, "type": "profiles", "x": "y"}"#).unwrap();
-        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "profiles"));
+        let request = parse_request(br#"{"id": 3, "type": "profiles", "profile": 1}"#).unwrap();
+        assert!(matches!(request.kind, RequestKind::Profiles));
+        assert_eq!(request.profile, None);
+        let request = parse_request(br#"{"id": 3, "type": "export", "x": "y"}"#).unwrap();
+        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "export"));
     }
 
     #[test]

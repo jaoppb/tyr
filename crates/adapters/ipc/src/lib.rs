@@ -15,8 +15,8 @@ mod write;
 
 pub use answer::{
     AccountOk, BackgroundState, BackgroundSync, ErrorBody, ErrorCode, Expect, HelloOk, LockState,
-    MalformedResponse, NotificationState, Outcome, Payload, Response, SignInOk, StatusOk,
-    SyncFailure, SyncOk, decode_response, encode_response,
+    MalformedResponse, NotificationState, Outcome, Payload, ProfileRow, ProfilesOk, Response,
+    SignInOk, SignedOutOk, StatusOk, SyncFailure, SyncOk, decode_response, encode_response,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
@@ -24,7 +24,7 @@ pub use framing::{
 };
 pub use message::{
     Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, SignIn, Unlock, encode_request,
-    encode_sign_in, encode_unlock, parse_request,
+    encode_sign_in, encode_unlock, is_profile_name, parse_request,
 };
 pub use read::{
     CandidatesOk, EntryTooLarge, FieldName, FolderListOk, FolderRow, ItemContent, ItemGetOk,

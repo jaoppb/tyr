@@ -725,6 +725,29 @@ impl Keyring {
         self
     }
 
+    /// A new keyring, locked, on the same clocks and random source, with its own idle timeout.
+    #[must_use]
+    pub fn sibling(&self, idle_timeout: IdleTimeout) -> Self {
+        Self {
+            idle_timeout,
+            clock: Arc::clone(&self.clock),
+            wall_clock: self.wall_clock.clone(),
+            random: self.random.clone(),
+            custody: Custody::locked(),
+        }
+    }
+
+    /// Change the idle timeout in place; a deadline that runs keeps its time until it is moved.
+    pub const fn set_idle_timeout(&mut self, idle_timeout: IdleTimeout) {
+        self.idle_timeout = idle_timeout;
+    }
+
+    /// The idle timeout.
+    #[must_use]
+    pub const fn idle_timeout(&self) -> IdleTimeout {
+        self.idle_timeout
+    }
+
     /// Set the random source that `encrypt` draws from. Without one, `encrypt` fails as a failed
     /// source does.
     #[must_use]

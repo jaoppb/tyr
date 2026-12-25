@@ -956,7 +956,10 @@ fn a_named_profile_lives_under_profiles_with_exact_modes() {
 #[test]
 fn the_default_profile_is_the_state_directory_itself() {
     let (parent, state, path) = fresh();
-    state.profile("default").save_account(&account(None)).unwrap();
+    state
+        .profile("default")
+        .save_account(&account(None))
+        .unwrap();
     assert!(path.join("account.json").exists());
     assert!(!path.join("profiles").exists());
     assert_eq!(state.profile_names().unwrap(), Vec::<String>::new());
@@ -988,13 +991,19 @@ fn a_profiles_or_profile_directory_that_is_not_safe_is_refused() {
     let dir = path.join("profiles/work");
 
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
-    assert_eq!(state.profile("work").load_account(), Err(StateError::Unsafe));
+    assert_eq!(
+        state.profile("work").load_account(),
+        Err(StateError::Unsafe)
+    );
     assert_eq!(state.profile("work").sweep(), Err(StateError::Unsafe));
     assert_eq!(state.profile("default").load_account(), Ok(None));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
 
     symlink(&dir, path.join("profiles/link")).unwrap();
-    assert_eq!(state.profile("link").load_account(), Err(StateError::Unsafe));
+    assert_eq!(
+        state.profile("link").load_account(),
+        Err(StateError::Unsafe)
+    );
     fs::write(path.join("profiles/file"), "").unwrap();
     assert_eq!(
         state.profile("file").save_account(&account(None)),
@@ -1004,12 +1013,18 @@ fn a_profiles_or_profile_directory_that_is_not_safe_is_refused() {
     let profiles = path.join("profiles");
     fs::set_permissions(&profiles, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(state.profile_names(), Err(StateError::Unsafe));
-    assert_eq!(state.profile("work").load_account(), Err(StateError::Unsafe));
+    assert_eq!(
+        state.profile("work").load_account(),
+        Err(StateError::Unsafe)
+    );
     fs::set_permissions(&profiles, fs::Permissions::from_mode(0o700)).unwrap();
     fs::rename(&profiles, parent.join("moved")).unwrap();
     symlink(parent.join("moved"), &profiles).unwrap();
     assert_eq!(state.profile_names(), Err(StateError::Unsafe));
-    assert_eq!(state.profile("work").load_account(), Err(StateError::Unsafe));
+    assert_eq!(
+        state.profile("work").load_account(),
+        Err(StateError::Unsafe)
+    );
     fs::remove_dir_all(parent).unwrap();
 }
 

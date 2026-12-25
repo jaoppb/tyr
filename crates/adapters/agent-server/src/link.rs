@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 use tyr_identity::LocalState;
 use tyr_identity_domain::AccessToken;
 use tyr_ipc::NotificationState;
@@ -151,16 +152,18 @@ pub fn spawn_channel<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
     if let Some(commands) = taken {
         let worker = Arc::clone(&entry);
         let runtime = Handle::current();
+        let span = entry.span();
         let spawned = std::thread::Builder::new()
             .name("tyr-notifications".to_owned())
-            .spawn(move || run(&worker, &runtime, &commands));
+            .spawn(move || span.in_scope(|| run(&worker, &runtime, &commands)));
         // Without the thread there is no channel; the timer goes on.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = spawned {
             tracing::warn!(%error, "cannot start the notification thread");
         }
     }
-    tokio::spawn(async move {
+    let span = entry.span();
+    let retries = async move {
         let link = &entry.channel;
         loop {
             let wait = guard(&link.inner).machine.wait(now(entry.backend()));
@@ -176,7 +179,8 @@ pub fn spawn_channel<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
             // Not `send`: a wake changes nothing to wake for.
             link.handle(Event::Woke, now(entry.backend()));
         }
-    })
+    };
+    tokio::spawn(retries.instrument(span))
 }
 
 /// The thread: one connection at a time, until it is told to stop.

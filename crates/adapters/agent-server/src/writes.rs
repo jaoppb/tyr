@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use tokio::sync::OwnedMutexGuard;
 use tokio::task::spawn_blocking;
+use tracing::Span;
 use tyr_identity::LocalState;
 use tyr_ipc::{
     CacheState, CheckOk, ClearField, ErrorBody, ErrorCode, ItemCreateBody, ItemEditBody, Payload,
@@ -91,7 +92,8 @@ pub async fn write<B: Backend>(
     if peer.gone() {
         return (Err(internal()), false);
     }
-    let run = spawn_blocking(move || apply(&entry, *request, epoch, turn));
+    let span = Span::current();
+    let run = spawn_blocking(move || span.in_scope(|| apply(&entry, *request, epoch, turn)));
     let answer = match run.await {
         Ok(answer) => answer,
         Err(error) => {
@@ -192,7 +194,7 @@ fn needs_key<B: Backend>(
 }
 
 fn require_unlocked<B: Backend>(entry: &Entry<B>, stamp: &str) -> Result<(), ErrorBody> {
-    if entry.profile.slot.status().state == LockState::Locked {
+    if entry.slot().status().state == LockState::Locked {
         return Err(locked(Some(stamp)));
     }
     Ok(())
@@ -444,7 +446,7 @@ fn check<B: Backend>(
     if key {
         require_unlocked(entry, &stamp)?;
     }
-    let mut keys = VaultKeys::new(Arc::clone(&entry.profile.slot));
+    let mut keys = VaultKeys::new(entry.slot());
     let announced = match &request.body {
         WriteBody::ItemEdit(fields) => fields.secrets.clone(),
         _ => Vec::new(),
@@ -575,7 +577,7 @@ fn apply<B: Backend>(
     let stamp = stamp_is(entry, wanted.as_deref())?;
     let cache = cache(entry, &body)?;
     let used_key = needs_key(entry, &cache, &body)?;
-    let mut keys = VaultKeys::new(Arc::clone(&entry.profile.slot));
+    let mut keys = VaultKeys::new(entry.slot());
     let sent = sent_secrets(&secrets);
     let resolved = resolve(entry, &cache, &body, &sent, &mut keys, &stamp)?;
 

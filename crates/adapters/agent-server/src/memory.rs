@@ -39,6 +39,28 @@ pub struct Memory {
     files: Mutex<Result<Files, StateError>>,
 }
 
+impl Memory {
+    /// Nothing, and no file to read.
+    pub const fn empty() -> Self {
+        Self {
+            commit: Mutex::new(()),
+            files: Mutex::new(Ok(Files {
+                account: None,
+                session: None,
+                cache: Ok(None),
+            })),
+        }
+    }
+
+    /// The error mode, of a defect above the profiles.
+    pub const fn failed(error: StateError) -> Self {
+        Self {
+            commit: Mutex::new(()),
+            files: Mutex::new(Err(error)),
+        }
+    }
+}
+
 impl Default for Memory {
     fn default() -> Self {
         Self {
@@ -94,14 +116,14 @@ impl<B: Backend> Entry<B> {
             }
             LockError::State(error) => error,
         })?;
-        self.backend().sweep()?;
-        let state = self.backend().state()?;
+        self.backend().sweep(self.name())?;
+        let state = self.backend().state(self.name())?;
         let account = state.load_account()?;
         let session = state.load_session()?;
         if session.is_some() && account.is_none() {
             return Err(StateError::Unreadable);
         }
-        let cache = match self.backend().snapshots()?.load() {
+        let cache = match self.backend().snapshots(self.name())?.load() {
             Err(StoreError::Unsafe) => return Err(StateError::Unsafe),
             cache => cache,
         };
@@ -123,6 +145,10 @@ impl<B: Backend> Entry<B> {
         if guard(&self.profile.memory.files).is_ok() {
             return Ok(());
         }
+        // A name the agent does not hold is never read.
+        if let Some(error) = self.above() {
+            return Err(error);
+        }
         let _commit = self.commit_lock();
         if guard(&self.profile.memory.files).is_ok() {
             return Ok(());
@@ -139,6 +165,13 @@ impl<B: Backend> Entry<B> {
         match loaded {
             Ok(files) => {
                 let session = files.has_session();
+                self.set_known(files.account.is_some());
+                // Before anything could unlock it: a key only goes into a slot of the block.
+                if files.account.is_some() {
+                    self.ensure_slot();
+                } else if !self.is_admitted() {
+                    self.release_slot();
+                }
                 *guard(&self.profile.memory.files) = Ok(files);
                 if session {
                     self.background.start(now(self.backend()));
@@ -148,10 +181,21 @@ impl<B: Backend> Entry<B> {
                 Ok(())
             }
             Err(error) => {
+                self.set_known(true);
+                self.ensure_slot();
                 *guard(&self.profile.memory.files) = Err(error);
                 Err(error)
             }
         }
+    }
+
+    /// [`Entry::load`] under the span of the profile.
+    ///
+    /// # Errors
+    ///
+    /// The [`StateError`] of the files.
+    pub fn load_logged(&self) -> Result<(), StateError> {
+        self.span().in_scope(|| self.load())
     }
 
     /// The session is over: nothing is due and the channel closes.
@@ -166,7 +210,7 @@ impl<B: Backend> Entry<B> {
     fn enter_error(&self, error: StateError) {
         *guard(&self.profile.memory.files) = Err(error);
         self.profile.stamp().fail();
-        self.profile.slot.lock();
+        self.slot().lock();
         self.session_ended();
     }
 
@@ -270,19 +314,26 @@ impl<B: Backend> LocalState for View<B> {
         self.commit(|files| {
             self.entry
                 .backend()
-                .snapshots()?
+                .snapshots(self.entry.name())?
                 .delete()
                 .map_err(state_error)?;
             files.cache = Ok(None);
-            self.entry.backend().state()?.save_account(account)?;
+            self.entry
+                .backend()
+                .state(self.entry.name())?
+                .save_account(account)?;
             files.account = Some(account.clone());
+            self.entry.set_known(true);
             Ok(())
         })
     }
 
     fn save_session(&mut self, session: &Session) -> Result<(), StateError> {
         self.commit(|files| {
-            self.entry.backend().state()?.save_session(session)?;
+            self.entry
+                .backend()
+                .state(self.entry.name())?
+                .save_session(session)?;
             files.session = Some(copy(session));
             Ok(())
         })
@@ -290,7 +341,10 @@ impl<B: Backend> LocalState for View<B> {
 
     fn delete_session(&mut self) -> Result<(), StateError> {
         self.commit(|files| {
-            self.entry.backend().state()?.delete_session()?;
+            self.entry
+                .backend()
+                .state(self.entry.name())?
+                .delete_session()?;
             files.session = None;
             Ok(())
         })
@@ -306,7 +360,7 @@ impl<B: Backend> SnapshotStore for View<B> {
 
     fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.commit(|files| {
-            let mut disk = self.entry.backend().snapshots()?;
+            let mut disk = self.entry.backend().snapshots(self.entry.name())?;
             disk.save(snapshot).map_err(state_error)?;
             files.cache = Ok(Some(snapshot.clone()));
             Ok(())
@@ -318,7 +372,7 @@ impl<B: Backend> SnapshotStore for View<B> {
         self.commit(|files| {
             // The copy goes first: a signed-out profile shows no cache whatever the delete does.
             files.cache = Ok(None);
-            let mut disk = self.entry.backend().snapshots()?;
+            let mut disk = self.entry.backend().snapshots(self.entry.name())?;
             disk.delete().map_err(state_error)
         })
         .map_err(store_error)

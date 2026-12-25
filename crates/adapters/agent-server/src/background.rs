@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
+use tracing::{Instrument, Span};
 use tyr_ipc::{BackgroundSync, ErrorCode};
 use tyr_vault::Clock as _;
 
@@ -232,7 +233,8 @@ pub fn draw<B: Backend>(backend: &B) -> u32 {
 
 /// The task that waits for the next run and starts it.
 pub fn spawn_scheduler<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    let span = entry.span();
+    let scheduler = async move {
         let background = &entry.background;
         loop {
             match background.wait(now(entry.backend())) {
@@ -253,14 +255,16 @@ pub fn spawn_scheduler<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
                 tick(&entry).await;
             }
         }
-    })
+    };
+    tokio::spawn(scheduler.instrument(span))
 }
 
 /// A due tick: nothing with no session, dropped with a run in flight, else a run.
 async fn tick<B: Backend>(entry: &Arc<Entry<B>>) {
     let reader = Arc::clone(entry);
     // Read without the lock: a state that cannot be read makes the run, which records why.
-    let session = spawn_blocking(move || reader.files(Files::has_session)).await;
+    let span = Span::current();
+    let session = spawn_blocking(move || span.in_scope(|| reader.files(Files::has_session))).await;
     // A panicked read is an unreadable state: the run says so.
     if matches!(session, Ok(Ok(false))) {
         return;

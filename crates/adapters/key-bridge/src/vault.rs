@@ -4,8 +4,6 @@
 //! answer "locked" (`TM-MEM-14`). No call restarts the idle timer: the server does, once, when the
 //! request is answered.
 
-use std::sync::Arc;
-
 use tyr_cipherstring::CipherString;
 use tyr_keyring::{
     BlobParts, BlobRequest as KeyringBlob, Comparison, EncryptEntry,
@@ -21,18 +19,18 @@ use tyr_vault::{
 };
 use tyr_vault_domain::{Blob, Plaintext};
 
-use crate::slot::KeySlot;
+use crate::slot::SlotRef;
 
 /// The ports of Vault on one slot.
 #[derive(Debug, Clone)]
 pub struct VaultKeys {
-    slot: Arc<KeySlot>,
+    slot: SlotRef,
 }
 
 impl VaultKeys {
     /// The ports on `slot`.
     #[must_use]
-    pub const fn new(slot: Arc<KeySlot>) -> Self {
+    pub const fn new(slot: SlotRef) -> Self {
         Self { slot }
     }
 }

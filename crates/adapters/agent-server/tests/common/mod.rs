@@ -8,6 +8,7 @@ pub mod vectors;
 
 // arch-lint: allow(allow-dep) reason="test-only edges"
 pub mod backend;
+pub mod scripted;
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

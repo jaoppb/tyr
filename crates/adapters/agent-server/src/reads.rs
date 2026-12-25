@@ -58,12 +58,12 @@ fn prepare<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Prepared, ErrorBody> {
             LoadError::NotSynced => failed(ErrorCode::NotSynced, "there is no cache"),
             LoadError::Store(error) => store_error(error),
         })?;
-    if entry.profile.slot.status().state == LockState::Locked {
+    if entry.slot().status().state == LockState::Locked {
         return Err(locked(stamp.as_deref()));
     }
     Ok(Prepared {
         view,
-        keys: VaultKeys::new(Arc::clone(&entry.profile.slot)),
+        keys: VaultKeys::new(entry.slot()),
         stamp,
     })
 }

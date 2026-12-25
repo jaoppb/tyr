@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tyr_identity::{CustodyError, KeyCustody, PasswordHasher};
 use tyr_identity_domain::{Email, Kdf, KdfParams, MasterPassword, ProtectedUserKey};
-use tyr_key_bridge::{KdfTurn, KeySlot, SlotKeys};
+use tyr_key_bridge::{KdfTurn, KeySlot, SlotKeys, SlotRef};
 use tyr_keyring::{Clock, Keyring, LockState};
 use tyr_keyring_domain::IdleTimeout;
 use vectors::Account;
@@ -24,7 +24,7 @@ impl Clock for RealClock {
     }
 }
 
-fn slot() -> Arc<KeySlot> {
+fn slot() -> SlotRef {
     let idle = IdleTimeout::new(Duration::from_mins(15)).unwrap();
     KeySlot::new(Keyring::new(idle, Arc::new(RealClock)))
 }
@@ -60,7 +60,7 @@ fn unlock(keys: &mut SlotKeys, account: &Account, password: &str) -> Result<(), 
 fn both_accounts_unlock_and_hash_and_a_wrong_password_holds_nothing() {
     for account in [vectors::pbkdf2(), vectors::argon2id()] {
         let slot = slot();
-        let mut keys = SlotKeys::new(Arc::clone(&slot), KdfTurn::new());
+        let mut keys = SlotKeys::new(slot.clone(), KdfTurn::new());
         assert_eq!(
             unlock(&mut keys, &account, "not the password"),
             Err(CustodyError::WrongPassword)
@@ -108,7 +108,7 @@ fn lock_and_status_do_not_wait_for_a_derivation_and_a_second_one_waits_its_turn(
     let turn = KdfTurn::new();
     let held = turn.take();
     let (done, finished) = mpsc::channel();
-    let mut keys = SlotKeys::new(Arc::clone(&slot), Arc::clone(&turn));
+    let mut keys = SlotKeys::new(slot.clone(), Arc::clone(&turn));
     let waiter = thread::spawn(move || {
         let result = unlock(&mut keys, &account, &account.password);
         done.send(()).unwrap();
@@ -127,7 +127,7 @@ fn lock_and_status_do_not_wait_for_a_derivation_and_a_second_one_waits_its_turn(
 fn a_stopped_slot_takes_no_key() {
     let account = vectors::pbkdf2();
     let slot = slot();
-    let mut keys = SlotKeys::new(Arc::clone(&slot), KdfTurn::new());
+    let mut keys = SlotKeys::new(slot.clone(), KdfTurn::new());
     slot.stop();
     assert_eq!(
         unlock(&mut keys, &account, &account.password),
