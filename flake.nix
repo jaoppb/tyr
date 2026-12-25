@@ -74,7 +74,10 @@
               tools.packages.${system}.default
             ];
             TYR_DEVSHELL = "1";
-          } // muslEnv);
+          } // muslEnv // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            # The acceptance scenario (#199) preloads it into tyr-agent to move its wall clock.
+            TYR_ACC_FAKETIME_LIB = "${pkgs.libfaketime}/lib/libfaketimeMT.so.1";
+          });
         });
     };
 }

@@ -1,15 +1,17 @@
 #!/bin/sh
 # tyr acceptance scenario: login -> unlock -> sync -> list -> get -> totp (v0.1.0), then the write
 # pass (v0.3.0, #140): folders and login items written by tyr and read back by another client.
-# It also reads a cipher stored as one blob, and trashes, restores and purges it (#177).
+# It also reads a cipher stored as one blob, and trashes, restores and purges it (#177), and ends
+# with the background pass (v0.4.0, #199): another client's changes reach tyr with no `vault sync`,
+# by notification, after a restart and by the periodic sync.
 # Specified in docs/architecture/cli-surface.md section 10. CI runs it through tests/live/run.sh
 # (`just acceptance`, #39) against a throwaway Vaultwarden, once per account.
 #
 # Run it once per account: once against a PBKDF2 account, once against an Argon2id account.
 # The no-terminal case of step 3 uses `setsid -w` and is skipped where setsid is absent.
 #
-# Tools: tyr, tyr-agent, jq, oathtool, check-jsonschema, and python3 with the modules of
-# tests/live/seed.py for the other client.
+# Tools: tyr, tyr-agent, jq, oathtool, check-jsonschema, libfaketime (Linux), and python3 with the
+# modules of tests/live/seed.py for the other client.
 #
 # Fixture (synthetic values only, TM-LEAK-7). One vaultwarden account with TOTP as its second
 # factor, one folder, and five login items:
@@ -45,6 +47,9 @@
 #   TYR_ACC_BLOB_URI          its first URI, stored with the exact match rule
 #   TYR_ACC_BLOB_OTHER_URI    its second URI, stored with no match rule
 #   TYR_ACC_OTHER_CLIENT      path of the other client (tests/live/other_client.py)
+#   TYR_ACC_OLD_AGENT         path of the fake protocol 1 agent (tests/live/old_agent.py)
+#   TYR_ACC_FAKETIME_LIB      path of libfaketimeMT.so.1 (the dev shell sets it); it is preloaded
+#                             into tyr-agent to move its wall clock past the sync interval
 #   TYR_ACC_TOTP_LAST_STEP    30-second step of the last account code already used at the server
 #                             (default: 0); a login code is never reused, so the script waits for a
 #                             newer step
@@ -65,14 +70,16 @@ MISSING_NAME="tyr-acc-no-such-item"
 for v in SERVER EMAIL PASSWORD ACCOUNT_TOTP_SEED FOLDER UNIQUE_NAME UNIQUE_PASSWORD \
     UNIQUE_TOTP_SEED UNIQUE_URI DUP_NAME DUP_USER_A DUP_USER_B RICH_NAME RICH_PASSWORD \
     RICH_HISTORY_PASSWORD RICH_FIELDS BLOB_NAME BLOB_USER BLOB_PASSWORD BLOB_TOTP_SEED BLOB_NOTES \
-    BLOB_URI BLOB_OTHER_URI OTHER_CLIENT; do
+    BLOB_URI BLOB_OTHER_URI OTHER_CLIENT OLD_AGENT FAKETIME_LIB; do
   eval "[ -n \"\${TYR_ACC_$v:-}\" ]" || { echo "missing TYR_ACC_$v" >&2; exit 1; }
 done
 
 TMP=$(mktemp -d)
 AGENT_PID=
+OLD_AGENT_PID=
 cleanup() {
   [ -z "$AGENT_PID" ] || kill "$AGENT_PID" 2>/dev/null || true
+  [ -z "$OLD_AGENT_PID" ] || kill "$OLD_AGENT_PID" 2>/dev/null || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -145,6 +152,33 @@ account_code() {
   echo "$now" > "$TMP/last_step"
   oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED"
 }
+# wait_for WHAT SECONDS CMD...: poll CMD until it succeeds; after SECONDS, fail and name WHAT.
+wait_for() {
+  what=$1; limit=$2; shift 2
+  deadline=$(( $(date +%s) + limit ))
+  until "$@"; do
+    [ "$(date +%s)" -le "$deadline" ] \
+      || fail "waited ${limit}s for $what; last vault status: $(cat "$TMP/status" 2>/dev/null)"
+    sleep 0.5
+  done
+}
+
+# start_agent [VAR=VALUE...]: start the agent with these variables and wait for its socket. Its
+# log is appended to, so that the last step checks every agent of the run.
+start_agent() {
+  env "$@" "$AGENT" >> "$TMP/agent.log" 2>&1 &
+  AGENT_PID=$!
+  wait_for "the agent's socket" 10 test -S "$TYR_AGENT_SOCK"
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+stop_agent() {
+  kill "$AGENT_PID"
+  wait_for "the agent to stop" 10 gone "$AGENT_PID"
+  wait "$AGENT_PID" 2>/dev/null || true
+  AGENT_PID=
+  rm -f "$TYR_AGENT_SOCK"
+}
+
 login_args="--server $TYR_ACC_SERVER --email $TYR_ACC_EMAIL --password-stdin"
 
 step "1 agent absent"
@@ -155,6 +189,7 @@ feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
 expect 11 "$TYR" auth login $login_args
 grep -q 'tyr-agent' "$TMP/err" || fail "message does not name tyr-agent"
+expect 11 "$TYR" vault sync
 
 step "1b password generate, with no account and no agent"
 # generated LENGTH CLASS...: $TMP/out holds LENGTH characters of the enabled classes only, each
@@ -187,13 +222,7 @@ expect 0 "$TYR" password generate --passphrase --words 4 --separator ' '
 [ "$(wc -w < "$TMP/out")" -eq 4 ] || fail "--words count"
 
 step "2 start the agent, log in"
-"$AGENT" > "$TMP/agent.log" 2>&1 &
-AGENT_PID=$!
-n=0
-while [ ! -S "$TYR_AGENT_SOCK" ]; do
-  n=$((n + 1)); [ "$n" -le 50 ] || fail "agent did not create its socket"
-  sleep 0.1
-done
+start_agent
 feed "wrong-$TYR_ACC_PASSWORD" "$(account_code)"
 # shellcheck disable=SC2086
 expect 5 "$TYR" auth login $login_args
@@ -575,12 +604,156 @@ expect 0 "$TYR" folder list --json
 jq -e --arg id "$FOLDER_ID" 'all(.id != $id)' "$TMP/out" > /dev/null || fail "folder still listed"
 echo "write pass: $(( $(date +%s) - WRITE_START )) s"
 
-step "17 logout"
+# --- Background pass (#199) ----------------------------------------------------------------------
+# The agent is restarted with its own settings. Only `vault status`, `item list` and `item get`
+# look for a change, and none of them syncs.
+BACKGROUND_START=$(date +%s)
+mkdir -m 700 "$XDG_CONFIG_HOME" "$XDG_CONFIG_HOME/tyr"
+CONFIG=$XDG_CONFIG_HOME/tyr/config.toml
+
+# status_is FILTER [JQ OPTIONS...]: whether `vault status --json` satisfies FILTER now.
+status_is() {
+  filter=$1; shift
+  expect 0 "$TYR" vault status --json
+  cp "$TMP/out" "$TMP/status"
+  jq -e "$@" "$filter" "$TMP/status" > /dev/null
+}
+# last_success: the time of the last background sync that the last status_is saw.
+last_success() { jq -r .background_sync.last_success "$TMP/status"; }
+# shows ID NAME: whether `item get` and `item list` both show the item under NAME; with an empty
+# NAME, whether neither shows it.
+shows() {
+  rc=0
+  "$TYR" item get "$1" --field name > "$TMP/out" 2> "$TMP/err" || rc=$?
+  cat "$TMP/err" >> "$TMP/all_err"
+  if [ -n "$2" ]; then
+    [ "$rc" -eq 0 ] && [ "$(cat "$TMP/out")" = "$2" ] || return 1
+  else
+    [ "$rc" -eq 8 ] || return 1
+  fi
+  expect 0 "$TYR" item list --json
+  jq -e --arg id "$1" --arg n "$2" \
+    '[.[] | select(.id == $id) | .name] == (if $n == "" then [] else [$n] end)' "$TMP/out" \
+    > /dev/null
+}
+# synced_since TIME: a background sync succeeded after the one at TIME, the last sync is as new,
+# and the channel is as CHANNEL says.
+synced_since() {
+  status_is '.background_sync.last_success != null and .background_sync.last_success > $t
+      and .last_sync > $t and .notifications == $c' --arg t "$1" --arg c "$CHANNEL"
+}
+# arrived TIME ID NAME: synced_since TIME, and the item is shown as `shows ID NAME` says.
+arrived() { synced_since "$1" && shows "$2" "$3"; }
+# first_sync: the agent finished a background sync and the channel is as CHANNEL says.
+first_sync() {
+  status_is '.background_sync.last_success != null and .notifications == $c' --arg c "$CHANNEL"
+}
+unlock() {
+  feed "$TYR_ACC_PASSWORD"
+  expect 0 "$TYR" vault unlock --password-stdin
+}
+# new_item NAME: the other client creates an item; ID gets its id.
+new_item() { ID=$(other create "$1"); }
+
+TYR_ACC_NEW_PASSWORD='other-client-pw tyr-acc-5'
+export TYR_ACC_NEW_PASSWORD
+secret "$TYR_ACC_NEW_PASSWORD"
+
+step "17 sync by notification"
+# The timer and its sync at start are off: the channel is the only thing that can sync. A change is
+# due at most min_gap (10s, its floor) after the one before, plus the sync itself.
+printf '[agent.sync]\nenabled = false\n[agent.notifications]\nmin_gap = "10s"\n' > "$CONFIG"
+CHANNEL=connected
+BOUND=30
+stop_agent
+start_agent
+# The sync that follows the connection must be over before anything changes.
+wait_for "the sync of the connection" "$BOUND" first_sync
+jq -e '.state == "locked" and .background_sync.state == "off"' "$TMP/status" > /dev/null \
+  || fail "vault status after the restart"
+valid vault_status "$TMP/status"
+unlock
+status_is true
+mark=$(last_success)
+new_item tyr-acc-pushed
+wait_for "the created item" "$BOUND" arrived "$mark" "$ID" tyr-acc-pushed
+mark=$(last_success)
+other change "$ID" tyr-acc-pushed-renamed
+wait_for "the edited item" "$BOUND" arrived "$mark" "$ID" tyr-acc-pushed-renamed
+mark=$(last_success)
+other remove "$ID"
+wait_for "the deletion" "$BOUND" arrived "$mark" "$ID" ""
+
+step "17b a change made while locked"
+expect 0 "$TYR" vault lock
+status_is true
+mark=$(last_success)
+new_item tyr-acc-pushed-locked
+wait_for "a sync while locked" "$BOUND" synced_since "$mark"
+jq -e '.state == "locked"' "$TMP/status" > /dev/null || fail "the agent is not locked"
+unlock
+shows "$ID" tyr-acc-pushed-locked || fail "the change is not there after the unlock"
+
+step "18 restart: locked, and synced before any unlock"
+# The channel is off from here on. The agent runs under libfaketime: the file holds the offset of
+# its wall clock, and its monotonic clock is left alone.
+printf '[agent.notifications]\nenabled = false\n[agent.sync]\ninterval = "5m"\n' > "$CONFIG"
+CHANNEL=off
+stop_agent
+new_item tyr-acc-while-stopped
+echo +0 > "$TMP/clock"
+start_agent LD_PRELOAD="$TYR_ACC_FAKETIME_LIB" FAKETIME_TIMESTAMP_FILE="$TMP/clock" \
+  FAKETIME_NO_CACHE=1 FAKETIME_DONT_FAKE_MONOTONIC=1
+wait_for "the sync at start" "$BOUND" first_sync
+jq -e '.state == "locked" and .background_sync.state == "on"' "$TMP/status" > /dev/null \
+  || fail "vault status after the restart"
+expect 4 "$TYR" item get "$ID" --no-prompt
+unlock
+shows "$ID" tyr-acc-while-stopped || fail "the change made while stopped is not there"
+
+step "19 sync by the timer"
+status_is true
+mark=$(last_success)
+new_item tyr-acc-timed
+# Nothing syncs before the interval is over.
+shows "$ID" "" || fail "the item arrived before the interval"
+# Past the interval and its jitter of at most 10 per cent (330s). The agent looks at the wall clock
+# at least every 60s.
+echo +360s > "$TMP/clock"
+wait_for "the periodic sync" 90 arrived "$mark" "$ID" tyr-acc-timed
+valid vault_status "$TMP/status"
+
+step "20 an agent of another protocol version"
+stop_agent
+python3 -B "$TYR_ACC_OLD_AGENT" "$TYR_AGENT_SOCK" "$TMP/old-agent.log" &
+OLD_AGENT_PID=$!
+wait_for "the old agent's socket" 10 test -S "$TYR_AGENT_SOCK"
+expect 12 "$TYR" vault status --json
+[ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+feed "$TYR_ACC_PASSWORD"
+expect 12 "$TYR" vault unlock --password-stdin
+expect 12 "$TYR" vault sync
+both_logged() { [ "$(wc -l < "$TMP/old-agent.log")" -ge 3 ]; }
+wait_for "the old agent's record" 10 both_logged
+# Each connection carried the `hello` line and nothing else: no password reached it.
+jq -es 'all(.[]; (.received | split("\n")) as $l
+    | ($l | length) == 2 and $l[1] == "" and ($l[0] | fromjson | .type) == "hello")' \
+  "$TMP/old-agent.log" > /dev/null || fail "the CLI sent more than hello to the old agent"
+kill "$OLD_AGENT_PID"
+wait "$OLD_AGENT_PID" 2>/dev/null || true
+OLD_AGENT_PID=
+rm -f "$TYR_AGENT_SOCK" "$CONFIG"
+start_agent
+echo "background pass: $(( $(date +%s) - BACKGROUND_START )) s"
+
+step "21 logout"
 expect 0 "$TYR" auth logout --json
 valid auth_logout "$TMP/out"
 expect 3 "$TYR" item list
 
-step "18 no secret in anything written to stderr"
-if grep -qF -f "$TMP/secrets" "$TMP/all_err" "$TMP/agent.log"; then fail "a secret on stderr"; fi
+step "22 no secret on stderr or in the agent's log"
+if grep -qF -f "$TMP/secrets" "$TMP/all_err" "$TMP/agent.log"; then
+  fail "a secret on stderr or in the agent's log"
+fi
 
 echo "PASS"

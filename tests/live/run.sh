@@ -94,6 +94,8 @@ command -v "$ENGINE" > /dev/null 2>&1 \
 for binary in "$TYR" "$TYR_AGENT"; do
   [[ -x $binary ]] || infra binaries "$binary is missing: run cargo build first"
 done
+[[ -r ${TYR_ACC_FAKETIME_LIB:-} ]] \
+  || infra binaries "TYR_ACC_FAKETIME_LIB does not name libfaketime: run inside the dev shell"
 for tool in python3 jq check-jsonschema oathtool; do
   command -v "$tool" > /dev/null 2>&1 || infra binaries "$tool is not on PATH: run inside the dev shell"
 done
@@ -205,6 +207,7 @@ for label in $(jq -r '.accounts | keys[]' "$SCRATCH/fixture.json"); do
     export TYR_ACC_BLOB_NAME TYR_ACC_BLOB_USER TYR_ACC_BLOB_PASSWORD TYR_ACC_BLOB_TOTP_SEED \
       TYR_ACC_BLOB_NOTES TYR_ACC_BLOB_URI TYR_ACC_BLOB_OTHER_URI
     export TYR_ACC_OTHER_CLIENT="$HERE/other_client.py"
+    export TYR_ACC_OLD_AGENT="$HERE/old_agent.py"
     export TYR_BIN="$TYR" TYR_AGENT_BIN="$TYR_AGENT"
     exec sh "$ROOT/docs/architecture/cli-acceptance.sh"
   ) || rc=$?
