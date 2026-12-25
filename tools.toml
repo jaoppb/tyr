@@ -53,7 +53,7 @@ items = [
     { title = "v0.2.0", description = "Pinentry, URL matching, config and colour on Vaultwarden", state = "closed" },
     { title = "v0.3.0", description = "Write and edit vault items", state = "closed" },
     { title = "v0.3.1", description = "Keep the URIs tyr writes in official clients", state = "closed" },
-    { title = "v0.4.0", description = "Background sync and notifications", state = "open" },
+    { title = "v0.4.0", description = "Background sync and notifications", state = "closed" },
     { title = "v0.5.0", description = "One process per account, and easier daily use", state = "open" },
     { title = "v0.6.0", description = "SSH agent", state = "open" },
     { title = "v0.7.0", description = "More vault content", state = "open" },
