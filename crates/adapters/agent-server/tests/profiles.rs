@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use base64ct::{Base64, Encoding};
-use common::scripted::{LIMIT, Scripted, World, bounded, paused};
+use common::scripted::{Fetch, LIMIT, Scripted, World, bounded, paused};
 use common::{Client, keyring, scratch, vectors};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::advance;
 use tyr_agent_server::{ProfileSettings, Settings, StateProbe, Timings, bind};
 use tyr_keyring_domain::IdleTimeout;
-use tyr_vault::{NotificationTiming, Signal, SyncTiming};
+use tyr_vault::{ConnectError, NotificationTiming, ServerFailure, Signal, SyncTiming};
 
 struct Agent {
     client: Client,
@@ -283,6 +283,103 @@ fn a_rejected_session_and_an_unsafe_state_stay_with_their_profile() {
     });
 }
 
+const HOURLY: SyncTiming = SyncTiming {
+    interval: Duration::from_hours(1),
+    retry_min: Duration::from_mins(1),
+    retry_max: Duration::from_hours(1),
+};
+
+/// The row of `profile` in the list.
+async fn row(agent: &mut Agent, profile: &str) -> Value {
+    let list = agent.list().await;
+    list["ok"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["profile"] == profile)
+        .unwrap_or_else(|| panic!("no {profile} in {list}"))
+        .clone()
+}
+
+#[test]
+fn one_list_tells_the_failing_profile_from_the_healthy_one() {
+    paused(async {
+        let (_default, work, backend) = two();
+        work.plan(&[Fetch::Fail(ServerFailure::Unreachable); 64]);
+        work.refusals
+            .lock()
+            .unwrap()
+            .extend([ConnectError::Unavailable; 64]);
+        let timings = Timings {
+            sync: HOURLY,
+            periodic: true,
+            notifications: Some(NotificationTiming {
+                debounce: Duration::from_secs(1),
+                min_gap: Duration::from_secs(1),
+                retry_min: Duration::from_hours(1),
+                retry_max: Duration::from_hours(1),
+            }),
+        };
+        let mut agent = Agent::start(backend, timings).await;
+        agent
+            .until("work", |s| {
+                !s["background_sync"]["last_failure"].is_null()
+                    && s["notifications"] == "unavailable"
+            })
+            .await;
+        agent
+            .until("default", |s| {
+                !s["background_sync"]["last_success"].is_null() && s["notifications"] == "connected"
+            })
+            .await;
+        let healthy = row(&mut agent, "default").await;
+        assert_eq!(healthy["sync_failure"], Value::Null);
+        assert_eq!(healthy["sync_stopped"], false);
+        assert_eq!(healthy["notifications"], "connected");
+        let failing = row(&mut agent, "work").await;
+        assert_eq!(failing["sync_failure"]["kind"], "server_unreachable");
+        assert_eq!(failing["sync_stopped"], false);
+        assert_eq!(failing["notifications"], "unavailable");
+
+        // A `sync` of any trigger that succeeds clears the failure; `status` keeps it.
+        work.plan.lock().unwrap().clear();
+        ok(&agent.request("sync", "work").await);
+        assert_eq!(row(&mut agent, "work").await["sync_failure"], Value::Null);
+        assert!(!agent.status("work").await["background_sync"]["last_failure"].is_null());
+
+        ok(&agent.request("sign-out", "work").await);
+        let gone = row(&mut agent, "work").await;
+        for key in ["sync_failure", "sync_stopped", "notifications"] {
+            assert_eq!(gone[key], Value::Null, "{key}");
+        }
+        agent.finish().await;
+    });
+}
+
+#[test]
+fn a_rejected_session_is_a_stopped_row_and_a_switch_is_no_failure() {
+    paused(async {
+        let (_default, work, backend) = two();
+        work.rejected.store(true, Ordering::SeqCst);
+        let mut agent = Agent::start(backend, Timings::off()).await;
+        for profile in ["default", "work"] {
+            let row = row(&mut agent, profile).await;
+            assert_eq!(row["sync_failure"], Value::Null);
+            assert_eq!(row["sync_stopped"], false);
+            assert_eq!(row["notifications"], "off");
+        }
+        assert_eq!(
+            code(&agent.request("sync", "work").await),
+            "session_expired"
+        );
+        let stopped = row(&mut agent, "work").await;
+        assert_eq!(stopped["sync_stopped"], true);
+        assert_eq!(stopped["sync_failure"]["kind"], "session_expired");
+        assert_eq!(row(&mut agent, "default").await["sync_stopped"], false);
+        agent.finish().await;
+    });
+}
+
 #[test]
 fn a_broken_profile_is_a_row_with_its_error_and_the_others_work() {
     paused(async {
@@ -293,7 +390,8 @@ fn a_broken_profile_is_a_row_with_its_error_and_the_others_work() {
         assert_eq!(
             list["ok"]["profiles"][1],
             json!({"profile": "work", "logged_in": null, "server": null, "email": null,
-                "state": null, "error": "state_unsafe"})
+                "state": null, "sync_failure": null, "sync_stopped": null, "notifications": null,
+                "error": "state_unsafe"})
         );
         ok(&agent.unlock("default").await);
         assert_eq!(code(&agent.request("status", "work").await), "state_unsafe");

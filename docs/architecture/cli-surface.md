@@ -341,9 +341,12 @@ Synopsis: `tyr vault lock [--all]`.
 
 ### 3.7 `tyr vault status`
 
-- Asks the agent (`status`, `ipc-contract.md` section 6.4) and reports, for the profile: locked or
+- Asks the agent (`status`, `ipc-contract.md` section 6.4) and reports, for the selected profile
+  ([section 14](#14-profiles)): its name, locked or
   unlocked, the idle timeout, the last sync, the background sync and the notification channel
   (D8 of #44). It needs no key and no network, and works logged out.
+- `profile` is the name `--profile` or `TYR_PROFILE` selected, else `default`. `tyr` fills it in
+  from the selection (#243).
 - **It needs the agent** (D13): with none it is exit 11, and with one of another protocol version
   exit 12, where `v0.3.0` printed `unreachable` and `incompatible` with exit 0. The `agent` field
   of the document is gone (P7 of #192): a reachable agent is the only case left to print.
@@ -362,11 +365,16 @@ Synopsis: `tyr vault lock [--all]`.
   the server rejected the session),
   `connecting`, `connected` or `unavailable` (the last attempt failed and the agent is retrying;
   the periodic sync keeps the vault fresh meanwhile).
-- This is the only place a background failure shows: the read commands stay silent and serve the
-  cache ([section 9](#9-network-and-cache-behaviour)).
-- Human output, one `label: value` line each, in this order: `state`, `idle timeout` (as a
-  duration, `15m`), `last sync` (the time, or `never`), `background sync` (`on`, `off` or
-  `stopped`, then `, last failure <time> (<kind>)` when there is one) and `notifications`.
+- A background failure shows here and in `tyr auth list`
+  ([section 3.27](#327-tyr-auth-list)): the read commands stay silent and serve the cache
+  ([section 9](#9-network-and-cache-behaviour)).
+- **The two can differ.** `last failure` here is the last failed background run, and stays after a
+  later success. `tyr auth list` shows whether the sync is failing now, so it may show nothing for
+  a profile whose `tyr vault status` still prints a failure that a later sync has made good.
+- Human output, one `label: value` line each, in this order: `profile`, `state`,
+  `idle timeout` (as a duration, `15m`), `last sync` (the time, or `never`),
+  `background sync` (`on`, `off` or `stopped`, then `, last failure <time> (<kind>)` when there is
+  one) and `notifications`.
 - An unsafe or unreadable state is exit 22. It does not restart the idle timer.
 - When the socket directory or file fails the safety check (`TM-SOCK-9`), `tyr` does not connect,
   prints one warning line on stderr that names the directory, and is exit 11. A missing directory
@@ -375,6 +383,7 @@ Synopsis: `tyr vault lock [--all]`.
 
 ```console
 $ tyr vault status
+profile: default
 state: unlocked
 idle timeout: 15m
 last sync: 2026-01-15T10:30:00Z
@@ -1057,16 +1066,38 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 Added by #66 (M10).
 
 - Lists every profile the agent knows, ordered by name: its name, whether it is logged in, the
-  server, the email, and locked or unlocked (`profiles`, `ipc-contract.md` section 6.6). It needs
+  server, the email, locked or unlocked, and whether its sync or its notification channel is
+  failing (`profiles`, `ipc-contract.md` section 6.6). It needs
   the agent, no key and no network, and ignores `--profile` and `TYR_PROFILE`.
 - A profile that logged out stays listed, as its server and email are kept. A profile whose state
   is unsafe or unreadable is listed with `error` set to `state_unsafe` or `state_unreadable` and
   the other fields `null`; the command still exits 0. A defect above the profiles (the state
   directory, its `lock` or `profiles`) is exit 22, since the list cannot be complete. Before the
   first login the list is empty: `[]` under `--json`, nothing in human mode.
+- **Health (#243).** Of a logged-in profile; each field is `null` for one that is logged out or has
+  an `error`:
+  - `sync_failure`: `null`, or the time (`at`) and the `kind` (as in
+    [section 3.7](#37-tyr-vault-status)) of the failure the sync is in now. A failed background run
+    (the timer or a notification) or a failed first sync of a login sets it; any later successful
+    sync (background, `tyr vault sync` or inside a write) clears it. A failed `tyr vault sync` or
+    write sets nothing: that command showed its error. A rejected session sets it, whoever found
+    out, with the kind `session_expired`.
+  - `sync_stopped`: whether the server rejected the session, so that nothing is synced until the
+    next `tyr auth login`.
+  - `notifications`: the word `tyr vault status` prints.
+  - A sync or a channel switched off in the configuration is not a failure. With
+    `agent.sync.enabled = false`, a failed sync that a notification asked for, and a rejected
+    session, still show.
+  - The agent keeps this in memory only: after a restart nothing fails until a sync has run.
+- **It can differ from `tyr vault status`**, whose `last failure` is the last failed background run
+  and stays after a later success: a profile may show no failure here while
+  `tyr vault status --profile <NAME>` still prints one.
 - Human output: one line per profile, no header, two spaces between columns: `<profile>  <logged
   in or logged out>  <locked or unlocked>  <email>  <server>`. A profile with an `error` is
   `<profile>  error: <state_unsafe or state_unreadable>`.
+- A line gains a note only when something is wrong, two spaces after the server: `sync failed
+  (<kind>)`, `notifications down` (the channel is `unavailable`), or both in that order. A stopped
+  profile has `sync stopped (session_expired)` alone.
 - A profile name is PUBLIC; the email and the server are not, and are printed here because the
   command exists to print them.
 - Exit codes: 11, 12, 22, 1. JSON: `auth_list`.
@@ -1074,7 +1105,7 @@ Added by #66 (M10).
 ```console
 $ tyr auth list
 default  logged in  unlocked  user@example.test  https://vault.example.test
-work  logged out  locked  work@example.test  https://vault.example.test
+work  logged in  locked  work@example.test  https://vault.example.test  sync failed (server_unreachable)  notifications down
 ```
 
 ### 3.28 `tyr item repair [<item>]`
@@ -1395,8 +1426,8 @@ say. With both off, selection is exactly the rules above.
   | `auth status` | `auth_status`: `logged_in`, `server`, `email` |
   | `vault unlock`, `vault lock` | `vault_unlock`, `vault_lock`: `state` |
   | `vault sync` | `vault_sync`: `items`, `folders`, `synced_at` |
-  | `vault status` | `vault_status`: `state`, `idle_timeout_secs`, `last_sync`, `background_sync` (`state`, `last_success`, `last_failure` with `at` and `kind`), `notifications`. Until `v0.3.0` it also had `agent`, removed in `v0.4.0` (below) |
-  | `auth list` (#66) | `auth_list`: array of `profile`, `logged_in`, `server`, `email`, `state`, and `error` for a profile whose state cannot be read |
+  | `vault status` | `vault_status`: `state`, `idle_timeout_secs`, `last_sync`, `background_sync` (`state`, `last_success`, `last_failure` with `at` and `kind`), `notifications`, and `profile`. Until `v0.3.0` it also had `agent`, removed in `v0.4.0` (below) |
+  | `auth list` (#66) | `auth_list`: array of `profile`, `logged_in`, `server`, `email`, `state`, `sync_failure`, `sync_stopped`, `notifications`, and `error` for a profile whose state cannot be read |
   | `item list` (also with `--trash`) | `item_list`: array of `id`, `name`, `username`, `folder` |
   | `item get` | `item_get`: `id`, `name`, `username`, `password`, `uris`, `folder`, `notes`, `has_totp` |
   | `item totp` | `item_totp`: `code`, `period`, `remaining_secs` (`code` is 6 to 8 digits, or 5 characters for a Steam secret) |
@@ -1747,7 +1778,8 @@ and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.
   `agent.sync.retry.*` until one succeeds. `last_success` and `last_failure` are kept and shown
   although the state is `off`.
 - **A failure is logged and kept** (D8): the agent logs the kind, at `warn`, with no SECRET or
-  PRIVATE value, and keeps the time and the kind of the last one for `tyr vault status`. No
+  PRIVATE value, and keeps the time and the kind of the last one for `tyr vault status`, and
+  whether the sync is failing now for `tyr auth list`. No
   command fails or warns because a background sync failed.
 
 ### 9.4 The sync on a notification
@@ -2366,8 +2398,12 @@ Every change a user or a script can notice, in one place, for the upgrade notes 
 (`Master password (default): `, and the same in the pinentry dialogues). A script that matches the
 old text has to change. Profile names appear in the logs and in errors.
 
+**The first line of `vault status`** is `profile: <name>` (#243), so a script that reads the human
+output by line number has to change.
+
 **New, additive.** The keys of the `agent` table (13.2); the fields `background_sync` and
-`notifications` of `vault_status`; and, with #208: `--profile`, `TYR_PROFILE`, `tyr
+`notifications` of `vault_status`; with #243, `profile` of `vault_status` and `sync_failure`,
+`sync_stopped` and `notifications` of `auth_list`; and, with #208: `--profile`, `TYR_PROFILE`, `tyr
 auth list`, `tyr vault lock --all`, `tyr auth logout --all`, the tables of a profile, the source
 `profile` in `config_get` and `config_list`, and the document `auth_list`.
 

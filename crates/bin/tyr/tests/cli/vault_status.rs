@@ -64,7 +64,7 @@ fn human_output_is_key_value_lines() {
     let out = tyr(&dir.join("agent.sock"), &["vault", "status"]);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "state: locked\nidle timeout: 15m\nlast sync: never\nbackground sync: off\nnotifications: off\n"
+        "profile: default\nstate: locked\nidle timeout: 15m\nlast sync: never\nbackground sync: off\nnotifications: off\n"
     );
     agent.join().unwrap();
     fs::remove_dir_all(dir).unwrap();
@@ -135,7 +135,7 @@ fn an_unlocked_agent_with_a_cache_reports_the_key_and_the_last_sync() {
     let out = tyr_state(&agent.sock(), home.path(), &["vault", "status", "--json"]);
     assert_eq!(
         json_of(&out.stdout),
-        json!({"state": "unlocked", "idle_timeout_secs": 900, "last_sync": SYNCED,
+        json!({"profile": "default", "state": "unlocked", "idle_timeout_secs": 900, "last_sync": SYNCED,
             "background_sync": {"state": "off", "last_success": null, "last_failure": null},
             "notifications": "off"})
     );
@@ -226,4 +226,18 @@ fn a_failed_background_sync_is_reported_as_the_schema_says() {
             && text.contains("(server_unreachable)"),
         "{text}"
     );
+}
+
+#[test]
+fn the_selected_profile_is_the_first_line_and_a_field() {
+    let dir = scratch();
+    let agent = fake_agent_answering(&dir, status_ok("locked"));
+    let out = tyr(
+        &dir.join("agent.sock"),
+        &["--profile", "work", "vault", "status"],
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("profile: work\n"), "{text}");
+    agent.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

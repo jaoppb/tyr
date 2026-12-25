@@ -90,7 +90,8 @@ others. See [the pinentry protocol](docs/architecture/pinentry-protocol.md).
 While you are logged in, the agent syncs when it starts and then every hour, also while the vault
 is locked: locked means no key, not no network. A failed sync keeps the previous cache and is
 tried again after 1 minute, doubling up to 1 hour. `tyr vault status` shows the last success and
-failure; no other command mentions them. A rejected session stops the background sync until the
+failure of a profile, and `tyr auth list` which profile is failing now; no other command mentions
+them. A rejected session stops the background sync until the
 next `tyr auth login`.
 
 The agent reads the `agent` table of `config.toml` once, when it starts, so restart it after a

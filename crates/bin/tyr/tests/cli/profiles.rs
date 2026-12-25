@@ -6,6 +6,7 @@ use std::process::Output;
 
 use serde_json::{Value, json};
 
+use crate::auth_login::vectors;
 use crate::harness::{
     RealAgent, StateHome, assert_error, assert_valid, error_of, example, json_of, no_socket,
     tyr_state, tyr_state_env,
@@ -181,7 +182,13 @@ fn auth_list_shows_every_profile_and_matches_the_schema() {
     let document = json_of(&out.stdout);
     assert_valid("auth_list", &document);
     let mut expected = example("auth-list");
+    // No sync and no channel run here, and `work` is logged out.
     expected[0]["state"] = json!("locked");
+    expected[0]["notifications"] = json!("off");
+    expected[1]["logged_in"] = json!(false);
+    for key in ["sync_failure", "sync_stopped", "notifications"] {
+        expected[1][key] = Value::Null;
+    }
     assert_eq!(document, expected);
     let out = run(&home, &agent, &["auth", "list"]);
     assert_eq!(
@@ -191,4 +198,42 @@ fn auth_list_shows_every_profile_and_matches_the_schema() {
     );
     let out = tyr_state(no_socket(), home.path(), &["auth", "list", "--json"]);
     assert_eq!(out.status.code(), Some(11));
+}
+
+#[test]
+fn auth_list_names_the_profile_whose_sync_fails() {
+    let account = vectors::pbkdf2();
+    let home = StateHome::new();
+    // Nothing listens on the discard port: the sync at start cannot reach the server.
+    home.seed_logged_in_for(
+        "http://127.0.0.1:9",
+        &account.protected_key,
+        "SYNTHETIC-REFRESH-TOKEN",
+    );
+    home.seed_profile("work", "work@example.test", false);
+    let agent = RealAgent::start_syncing(&home);
+    let start = std::time::Instant::now();
+    let document = loop {
+        let out = run(&home, &agent, &["auth", "list", "--json"]);
+        let document = json_of(&out.stdout);
+        if document[0]["sync_failure"] != Value::Null {
+            break document;
+        }
+        assert!(start.elapsed().as_secs() < 10, "{document}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_valid("auth_list", &document);
+    assert_eq!(document[0]["sync_failure"]["kind"], "server_unreachable");
+    assert_eq!(document[1]["sync_failure"], Value::Null);
+    let out = run(&home, &agent, &["auth", "list"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].ends_with("  sync failed (server_unreachable)"),
+        "{text}"
+    );
+    assert_eq!(
+        lines[1],
+        "work  logged out  locked  work@example.test  https://vault.example.test"
+    );
 }

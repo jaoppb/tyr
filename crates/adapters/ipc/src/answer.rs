@@ -295,6 +295,12 @@ pub struct ProfileRow {
     pub email: Option<String>,
     /// Whether it holds its key.
     pub state: Option<LockState>,
+    /// The failure its sync is in now; `None` with none, when logged out or when not reported.
+    pub sync_failure: Option<SyncFailure>,
+    /// Whether its session was rejected; `None` when logged out or when not reported.
+    pub sync_stopped: Option<bool>,
+    /// Its notification channel; `None` when logged out or when not reported.
+    pub notifications: Option<NotificationState>,
     /// Why its state cannot be read: `state_unsafe` or `state_unreadable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorCode>,
@@ -712,6 +718,19 @@ mod tests {
         assert!(line.contains(r#""sync":null"#));
         assert!(line.contains(r#""detail":"network""#));
         assert!(matches!(back, Payload::SignIn(s) if *s == failed));
+    }
+
+    #[test]
+    fn a_profile_row_without_the_health_fields_reports_none() {
+        let line = br#"{"id":4,"ok":{"final":true,"profiles":[{"profile":"default","logged_in":true,"server":null,"email":null,"state":"locked"}]}}"#;
+        let response = decode_response(line, Expect::Profiles).unwrap();
+        let Outcome::Ok(Payload::Profiles(answer)) = response.outcome else {
+            panic!("not the list");
+        };
+        let row = &answer.profiles[0];
+        assert_eq!(row.sync_failure, None);
+        assert_eq!(row.sync_stopped, None);
+        assert_eq!(row.notifications, None);
     }
 
     #[test]

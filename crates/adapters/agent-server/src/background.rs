@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tracing::{Instrument, Span};
-use tyr_ipc::{BackgroundSync, ErrorCode};
+use tyr_ipc::{BackgroundSync, ErrorCode, SyncFailure};
 use tyr_vault::Clock as _;
 
 use crate::Timings;
@@ -215,6 +215,11 @@ impl Background {
 
     fn wait(&self, now: Moment) -> Option<Duration> {
         self.driver().scheduler.wait(now)
+    }
+
+    /// What `profiles` reports, see [`Scheduler::health`].
+    pub fn health(&self) -> (Option<SyncFailure>, bool) {
+        self.driver().scheduler.health()
     }
 
     /// What `status` reports.

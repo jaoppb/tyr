@@ -355,15 +355,27 @@ prints (M10). Chunked. It has no `profile` field.
 {"id": 4, "type": "profiles"}
 {"id": 4, "ok": {"final": true, "profiles": [
   {"profile": "default", "logged_in": true, "server": "https://vault.example.test",
-   "email": "user@example.test", "state": "unlocked"},
-  {"profile": "work", "logged_in": false, "server": "https://vault.example.test",
-   "email": "work@example.test", "state": "locked"}]}}
+   "email": "user@example.test", "state": "unlocked", "sync_failure": null,
+   "sync_stopped": false, "notifications": "connected"},
+  {"profile": "work", "logged_in": true, "server": "https://vault.example.test",
+   "email": "work@example.test", "state": "locked",
+   "sync_failure": {"at": "2026-01-15T09:30:04Z", "kind": "server_unreachable"},
+   "sync_stopped": false, "notifications": "unavailable"}]}}
 ```
 
 A profile whose state is unsafe or unreadable is listed with `"error": "state_unsafe"` or
-`"error": "state_unreadable"` and `null` for `logged_in`, `server`, `email` and `state`; the
+`"error": "state_unreadable"` and `null` for `logged_in`, `server`, `email`, `state` and the three
+fields below; the
 request does not fail for it. A defect above the profiles (the state directory, its `lock` or
 `profiles`) is the error of the request, since the list cannot be complete.
+
+`sync_failure`, `sync_stopped` and `notifications` (#243, `cli-surface.md` section 3.27) are the
+health of a logged-in profile, and `null` for one that is logged out. `sync_failure` is `null` or
+`{"at", "kind"}`, the failure the sync is in now: unlike `last_failure` of 6.4, a later successful
+sync of any trigger clears it. `sync_stopped` is a boolean, `true` from a rejected session to the
+next sign-in, and `notifications` has the values of 6.4. An absent field means **not reported**
+(an agent built before them): `tyr` shows no failure for it, and its `--json` document has the key
+with `null`. They are additive, so the protocol stays `2`.
 
 Errors: `state_unsafe`, `state_unreadable`, `invalid_request`, `internal`. Class: quick. It does not
 restart an idle timer.

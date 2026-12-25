@@ -165,6 +165,9 @@ pub struct Scheduler {
     covering: bool,
     last_success: Option<String>,
     last_failure: Option<SyncFailure>,
+    /// The failure the sync is in now (`auth list`): a failed background run or first sync of a
+    /// sign-in, until a later sync of any trigger succeeds. A rejected session is one too.
+    failing: Option<SyncFailure>,
     /// The notification that waits for its sync.
     pending: Option<Due>,
     /// A wake took the waiting notification: the run that starts next is its run.
@@ -188,6 +191,7 @@ impl Scheduler {
             covering: false,
             last_success: None,
             last_failure: None,
+            failing: None,
             pending: None,
             taken: false,
             hinted: false,
@@ -242,11 +246,19 @@ impl Scheduler {
         });
     }
 
-    const fn stop(&mut self) {
+    fn stop(&mut self, now: Moment) {
         self.stopped = true;
+        self.fail(ErrorCode::SessionExpired, now);
         self.due = None;
         self.pending = None;
         self.taken = false;
+    }
+
+    fn fail(&mut self, code: ErrorCode, now: Moment) {
+        self.failing = Some(SyncFailure {
+            at: rfc3339(now),
+            kind: failure_kind(code),
+        });
     }
 
     fn forget(&mut self) {
@@ -256,6 +268,7 @@ impl Scheduler {
         self.schedule.succeeded();
         self.last_success = None;
         self.last_failure = None;
+        self.failing = None;
         self.pending = None;
         self.taken = false;
         self.hinted = false;
@@ -317,10 +330,13 @@ impl Scheduler {
                 self.periodic.then_some(wait)
             }
             Err(ErrorCode::SessionExpired) => {
-                self.stop();
+                self.stop(now);
                 None
             }
-            Err(_) => (self.periodic || hinted).then(|| self.schedule.failed()),
+            Err(code) => {
+                self.fail(code, now);
+                (self.periodic || hinted).then(|| self.schedule.failed())
+            }
         };
         if let Some(wait) = wait {
             self.arm(wait, now, draw);
@@ -348,6 +364,10 @@ impl Scheduler {
             Ok(()) => {
                 if timer {
                     self.last_success = Some(rfc3339(now));
+                }
+                // Nothing clears a rejected session but the next sign-in.
+                if !self.stopped {
+                    self.failing = None;
                 }
                 let wait = self.schedule.succeeded();
                 if !periodic {
@@ -383,9 +403,10 @@ impl Scheduler {
                         at: rfc3339(now),
                         kind: failure_kind(code),
                     });
+                    self.fail(code, now);
                 }
                 if code == ErrorCode::SessionExpired {
-                    self.stop();
+                    self.stop(now);
                     None
                 } else {
                     (covering || (periodic && self.due.is_none())).then(|| self.schedule.failed())
@@ -451,7 +472,7 @@ impl Scheduler {
             }
             Event::SessionRejected => {
                 if !self.stopped {
-                    self.stop();
+                    self.stop(now);
                     self.last_failure = Some(SyncFailure {
                         at: rfc3339(now),
                         kind: ErrorCode::SessionExpired,
@@ -494,6 +515,12 @@ impl Scheduler {
             .flatten()
             .map(|due| due.left(now))
             .min()
+    }
+
+    /// What `profiles` reports: the failure the sync is in now, and whether the session was
+    /// rejected.
+    pub fn health(&self) -> (Option<SyncFailure>, bool) {
+        (self.failing.clone(), self.stopped)
     }
 
     /// What `status` reports.
