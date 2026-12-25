@@ -24,6 +24,8 @@ fn scratch() -> PathBuf {
 /// A running agent whose stderr has been read up to the `hardening:` line.
 struct Agent {
     child: Child,
+    /// The lines before the `hardening:` one.
+    before: Vec<String>,
     hardening: String,
     dir: PathBuf,
     // Keeps the pipe open so that the agent never dies on a closed stderr.
@@ -32,8 +34,23 @@ struct Agent {
 
 impl Agent {
     fn start() -> Self {
+        Self::launch(Command::new(env!("CARGO_BIN_EXE_tyr-agent")))
+    }
+
+    /// The agent with `RLIMIT_MEMLOCK` lowered to `kib` KiB, through the shell's `ulimit`.
+    fn start_limited(kib: u64) -> Self {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            &format!("ulimit -l {kib} && exec \"$0\""),
+            env!("CARGO_BIN_EXE_tyr-agent"),
+        ]);
+        Self::launch(command)
+    }
+
+    fn launch(mut command: Command) -> Self {
         let dir = scratch();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tyr-agent"))
+        let mut child = command
             .env("TYR_AGENT_SOCK", dir.join("agent.sock"))
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -43,6 +60,7 @@ impl Agent {
             .spawn()
             .unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut before = Vec::new();
         let hardening = loop {
             let mut line = String::new();
             assert!(
@@ -52,9 +70,11 @@ impl Agent {
             if line.contains("hardening:") {
                 break line;
             }
+            before.push(line);
         };
         Self {
             child,
+            before,
             hardening,
             dir,
             _stderr: stderr,
@@ -214,4 +234,44 @@ mod macos {
             agent.hardening
         );
     }
+}
+
+/// Whether the limit binds this process: it does not bind root.
+fn is_root() -> bool {
+    let out = Command::new("id").arg("-u").output().unwrap();
+    out.stdout == b"0\n"
+}
+
+/// The eight key slots are one block smaller than a page, so 64 KiB, the lowest default of the
+/// release targets, is enough to lock it (K4 of #208).
+#[test]
+fn the_slots_are_locked_under_a_limit_of_64_kib() {
+    let agent = Agent::start_limited(64);
+    assert!(
+        agent.hardening.contains("mlock=applied"),
+        "{}",
+        agent.hardening
+    );
+}
+
+#[test]
+fn with_no_memory_to_lock_it_warns_once_and_serves() {
+    if is_root() {
+        eprintln!("skipped: the limit does not bind root");
+        return;
+    }
+    let agent = Agent::start_limited(0);
+    assert!(
+        agent.hardening.contains("mlock=failed"),
+        "{}",
+        agent.hardening
+    );
+    let warnings = agent
+        .before
+        .iter()
+        .filter(|line| line.contains("mlock of the key pages failed"))
+        .count();
+    assert_eq!(warnings, 1, "{:?}", agent.before);
+    let socket = agent.dir.join("agent.sock");
+    assert!(std::os::unix::net::UnixStream::connect(socket).is_ok());
 }

@@ -1080,3 +1080,100 @@ fn a_profile_table_that_is_not_valid_stops_the_start() {
         assert!(!log.contains("SYNTHETIC"), "{log}");
     }
 }
+
+/// Every line of the log about a profile says which one (P2 of #208), and none carries an email or
+/// a token.
+#[test]
+fn each_line_about_a_profile_names_it() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let account = vectors::pbkdf2();
+    // Nothing listens: each profile's sync at start fails, and is logged.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let server = format!("http://127.0.0.1:{port}");
+    seed(&dir, &account, &server);
+    let root = StateDir::at(dir.join("xdg").join("tyr"));
+    let mut work = root.profile("work");
+    work.save_account(&root.load_account().unwrap().unwrap())
+        .unwrap();
+    work.save_session(&root.load_session().unwrap().unwrap())
+        .unwrap();
+    let mut child = command(&dir, &sock)
+        .env("TYR_LOG", "debug")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(child.stderr.take().unwrap());
+    let log = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&log);
+    let reading = std::thread::spawn(move || {
+        for line in lines.lines().map_while(Result::ok) {
+            let mut log = sink.lock().unwrap();
+            log.push_str(&line);
+            log.push('\n');
+        }
+    });
+    let failed = |log: &str, name: &str| {
+        log.lines().any(|line| {
+            line.contains("background sync failed") && line.contains(&format!("profile={name}"))
+        })
+    };
+    let start = Instant::now();
+    loop {
+        let so_far = log.lock().unwrap().clone();
+        if failed(&so_far, "default") && failed(&so_far, "work") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{so_far}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    reading.join().unwrap();
+    let log = log.lock().unwrap().clone();
+    for line in log.lines().filter(|line| {
+        line.contains("sync") || line.contains("notification") || line.contains("stamp")
+    }) {
+        assert!(line.contains("profile="), "{line}");
+    }
+    assert!(!log.contains(&account.email), "{log}");
+    assert!(!log.contains("SYNTHETIC-REFRESH-TOKEN"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A state directory of one account, as `v0.3.0` left it, is the `default` profile: its files stay
+/// where and as they were, and no `profiles` directory appears.
+#[test]
+fn a_state_of_one_account_is_served_as_default_and_left_as_it_was() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let account = vectors::pbkdf2();
+    seed(&dir, &account, "https://vault.example.test");
+    let state = dir.join("xdg").join("tyr");
+    let before = [
+        fs::read(state.join("account.json")).unwrap(),
+        fs::read(state.join("session.json")).unwrap(),
+    ];
+    configure(
+        &dir,
+        "[agent.sync]\nenabled = false\n[agent.notifications]\nenabled = false\n",
+        0o600,
+    );
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    assert!(session.full_status().logged_in);
+    session.unlock(&account);
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    let after = [
+        fs::read(state.join("account.json")).unwrap(),
+        fs::read(state.join("session.json")).unwrap(),
+    ];
+    assert_eq!(before, after);
+    assert!(!state.join("profiles").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
