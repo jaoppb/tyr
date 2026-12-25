@@ -1828,9 +1828,11 @@ Fixture preconditions (synthetic values only, `TM-LEAK-7`):
 | `unique` | One login item with a unique name, a password, and a TOTP seed, in the folder |
 | `dup-a`, `dup-b` | Two login items with the same name and different usernames, no TOTP seed |
 | `rich` | One login item with custom fields, a password history entry, `favorite` and `reprompt` |
+| Second account | A second account of the same server, with TOTP, signed in as the profile `work` |
 | `blob` | One login item stored as one encrypted blob (`bitwarden-contracts.md` section 22), with a username, a password, a TOTP seed, notes and two URIs, the first with the exact match rule, in the folder. Its key is an item key on the PBKDF2 account and the user key on the Argon2id one |
 
 The scenario is run twice: once against a PBKDF2 account and once against an Argon2id account.
+Each run takes the other account as its second one.
 
 Steps, in order:
 
@@ -1895,9 +1897,18 @@ Steps, in order:
 20. **An old agent.** The agent is stopped and the stand-in answers `hello` with protocol 1:
     `vault status`, `vault unlock` and `vault sync` are exit 12, and each connection carried the
     `hello` line and nothing else. The agent is started again.
-21. `auth logout`; `item list` is exit 3.
-22. Nothing written to stderr, and nothing in the agent's log, holds the master password or an
-    item secret the script supplied or generated.
+21. **Two profiles** (steps 21 to 25). The agent is restarted as in step 17, so only the channel
+    syncs. The other account of the fixture signs in as the profile `work`; `auth list` shows
+    `default` and `work`.
+22. The other client creates an item in the account of `default`: `default` gets it, and `work`
+    starts no sync for 12s, longer than the gap and the debounce, and does not show it. The same
+    the other way round.
+23. `vault lock` of `work` leaves `default` unlocked; `vault lock --all` locks both.
+24. After a restart of the agent both profiles are listed, logged in and locked, and each unlocks.
+25. `auth logout` of `default` leaves `work` logged in, unlocked and with its items; `default`
+    signs in again, and `auth logout --all` signs both out: `item list` is exit 3 for each.
+26. Nothing written to stderr, and nothing in the agent's log, holds a master password or an item
+    secret the script supplied or generated.
 
 Every wait of the background pass polls for its condition until a deadline, and a failure names
 what it waited for and the last `vault status`.

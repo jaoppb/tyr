@@ -172,6 +172,10 @@ for label in $(jq -r '.accounts | keys[]' "$SCRATCH/fixture.json"); do
   echo "live-contract: acceptance: $label"
   acc=".accounts[\"$label\"]"
   fx() { jq -r "$acc$1" "$SCRATCH/fixture.json"; }
+  # The other account is the profile `work` of the two-profile steps.
+  second=$(jq -r --arg l "$label" 'first(.accounts | keys[] | select(. != $l))' \
+    "$SCRATCH/fixture.json")
+  fx2() { jq -r ".accounts[\"$second\"]$1" "$SCRATCH/fixture.json"; }
   rc=0
   # A subshell exports the values for the script alone and keeps them off every command line.
   (
@@ -206,6 +210,12 @@ for label in $(jq -r '.accounts | keys[]' "$SCRATCH/fixture.json"); do
       TYR_ACC_RICH_NAME TYR_ACC_RICH_PASSWORD TYR_ACC_RICH_HISTORY_PASSWORD TYR_ACC_RICH_FIELDS
     export TYR_ACC_BLOB_NAME TYR_ACC_BLOB_USER TYR_ACC_BLOB_PASSWORD TYR_ACC_BLOB_TOTP_SEED \
       TYR_ACC_BLOB_NOTES TYR_ACC_BLOB_URI TYR_ACC_BLOB_OTHER_URI
+    TYR_ACC_SECOND_EMAIL=$(fx2 .email)
+    TYR_ACC_SECOND_PASSWORD=$(fx2 .password)
+    TYR_ACC_SECOND_TOTP_SEED=$(fx2 .totp_seed)
+    TYR_ACC_SECOND_TOTP_LAST_STEP=$(fx2 .totp_last_step)
+    export TYR_ACC_SECOND_EMAIL TYR_ACC_SECOND_PASSWORD TYR_ACC_SECOND_TOTP_SEED \
+      TYR_ACC_SECOND_TOTP_LAST_STEP
     export TYR_ACC_OTHER_CLIENT="$HERE/other_client.py"
     export TYR_ACC_OLD_AGENT="$HERE/old_agent.py"
     export TYR_BIN="$TYR" TYR_AGENT_BIN="$TYR_AGENT"
