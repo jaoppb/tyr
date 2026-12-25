@@ -247,18 +247,16 @@ holds the user key.
 
 "The pages that hold key material" of `TM-MEM-9` and `TM-MEM-10` are the pages of the **resident
 slot**: the `Keyring` value (it contains `Custody`, which contains the user key) inside the shared
-state of `tyr-agent-server`; with several profiles (#66) there is one slot per profile, up to 8, each
-protected the same way when its profile is created, and each one's address does not change while
-the agent runs (the story of #66 checks what `RLIMIT_MEMLOCK` allows for 8 on the release targets
-and records the result); from the story that creates `tyr-key-bridge` (#194) the slot is that
-crate's (`crate-layout.md` section 4), with the same rule. Its address does not change while the
+state of `tyr-agent-server`; with several profiles (#66) there are 8 slots, one block of
+`tyr-key-bridge` (#194, `crate-layout.md` section 4) allocated at start, and a profile is given one
+when it is loaded or when its sign-in is admitted. The block's address does not change while the
 agent runs. The agent protects it once, at start, after it binds the socket and before it serves,
-while it is still locked (`tyr-hardening`, `protect_pages`). The range is the bytes of the value
-rounded out to whole pages, so other heap data on those pages is locked and excluded from dumps as
-well. Each failure logs one `warn` line and the agent continues; neither call is retried. The agent
-logs one `info` line when it starts, `hardening: core_dumps=off inspection=denied mlock=<outcome>
-dontdump=<outcome>`, with `applied`, `failed` or `unsupported` as the outcome: the run-time
-counterpart of the platform table in section 10.
+while every slot is empty (`tyr-hardening`, `protect_pages`), and nothing is ever unlocked. The
+range is the bytes of the value rounded out to whole pages, so other heap data on those pages is
+locked and excluded from dumps as well. Each failure logs one `warn` line and the agent continues;
+neither call is retried. The agent logs one `info` line when it starts, `hardening: core_dumps=off
+inspection=denied mlock=<outcome> dontdump=<outcome>`, with `applied`, `failed` or `unsupported` as
+the outcome: the run-time counterpart of the platform table in section 10.
 
 **Recorded limit.** Transient copies are neither locked nor marked: the stack and heap of the
 unlock worker (the master password, the master key, the stretched key and the user key on its way
@@ -268,6 +266,13 @@ tokens, the cache in memory (ciphertext) and the buffers of the HTTP client are 
 (section 3, accepted risks). Core dumps are prevented for the whole process by
 `TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret allocator,
 no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
+
+**`RLIMIT_MEMLOCK` for the 8 slots** (#208). A slot is 160 bytes, so the block is smaller than a
+page and touches at most 2 pages: 8 KiB with pages of 4 KiB, 32 KiB with 16 KiB and 128 KiB with
+64 KiB, the last over a limit of 64 KiB, where the agent logs the warning and goes on
+(`TM-MEM-9` is best effort). Measured on `x86_64` Linux with the limit lowered to 64 KiB:
+`mlock=applied` and `VmLck` of 8 kB. A test runs the agent under 64 KiB and under 0 on `x86_64`
+Linux and on macOS; `aarch64` Linux is calculated, since no pull request job runs tests there.
 
 ### Facts checked against the man pages
 
@@ -461,8 +466,8 @@ Three classes. Anything not classified is treated as SECRET.
 | Class | Data | Rule |
 | :-- | :-- | :-- |
 | SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes (the code of the second factor included), decrypted field values, cipherstring bodies, a raw cipher object (it holds cipherstring bodies), item plaintext on its way to the agent (a password, a TOTP secret, notes), generated passwords and passphrases, HTTP `Authorization` headers, HTTP request and response bodies, a line of the agent socket as a whole (a use-case request or its answer), the frames and the payload of a notification as received | Never in a log at any level, an error message, a panic message, or `Debug` output |
-| PRIVATE | Email, the name of a profile (#66), item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder) | Only in logs at debug level. Never in an error shown by default |
-| PUBLIC | Server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory, the name of a use-case request and the size of a line, the settings of the `agent` table in effect (durations and switches, after validation), the outcome of a background sync (its trigger, the time of the last success, the time and the kind of the last failure), the state of the notification channel and the time it changed, the type number of a notification | Always allowed |
+| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder) | Only in logs at debug level. Never in an error shown by default |
+| PUBLIC | The name of a valid profile (#66, #208), server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory, the name of a use-case request and the size of a line, the settings of the `agent` table in effect (durations and switches, after validation), the outcome of a background sync (its trigger, the time of the last success, the time and the kind of the last failure), the state of the notification channel and the time it changed, the type number of a notification | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
   error message, in a panic message or in `Debug` output.

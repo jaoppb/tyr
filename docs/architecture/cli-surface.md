@@ -76,15 +76,15 @@ Naming rule for later milestones:
 Binaries: `tyr` is the CLI and `tyr-agent` is the agent (`ipc-contract.md` section 2). Command
 names are lower-case ASCII and stable once released.
 
-Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`, and, from the
-story of #66, `--profile <NAME>` ([section 14](#14-profiles)).
+Global flags on every `tyr` command: `--json`, `--no-prompt`, `--help`, `--version`, and, from
+`v0.4.0`, `--profile <NAME>` ([section 14](#14-profiles)).
 
 Environment variables `tyr` reads: `TYR_AGENT_SOCK` (the socket path rule in `ipc-contract.md`
 section 3, which also reads `XDG_RUNTIME_DIR`), `XDG_STATE_HOME` and `HOME` (the state directory
 of `local-state.md`), `XDG_CONFIG_HOME` and `HOME` (the configuration file, [section
 13](#13-the-configuration-file)), `TYR_LOG` (the log level: `error`, `warn`, `info`,
-`debug` or `trace`; default `warn`; logs go to stderr only), `TYR_PROFILE` (the profile, from the
-story of #66, [section 14](#14-profiles)), `NO_COLOR`, and, only to pass them on
+`debug` or `trace`; default `warn`; logs go to stderr only), `TYR_PROFILE` (the profile,
+[section 14](#14-profiles)), `NO_COLOR`, and, only to pass them on
 to a configured pinentry, `TERM`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES` and `LANG`
 ([`pinentry-protocol.md`](pinentry-protocol.md)). No other variable
 changes `tyr`'s behaviour. From `v0.4.0` `tyr` no longer opens the state directory: `XDG_STATE_HOME`
@@ -222,8 +222,8 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
 
 ```console
 $ tyr auth login --server https://vault.example.test --email user@example.test
-Master password:
-Two-factor code:
+Master password (default):
+Two-factor code (default):
 logged in as user@example.test, 3 items, 1 folder
 ```
 
@@ -246,8 +246,11 @@ Synopsis: `tyr auth logout [--all]`.
   ([section 8](#8-errors)). It is never exit 18.
 - An error while deleting stops there: the agent holds no key, the disk may still say "logged
   in", the command is exit 1 and can be run again.
-- `--all` logs out every profile that is logged in ([section 14](#14-profiles)); exit 3 when none
-  is. It is exclusive with `--profile` (exit 2).
+- `--all` logs out every profile that is logged in ([section 14](#14-profiles)). It is exclusive
+  with `--profile` (exit 2). Every key is dropped first, then every profile that can be signed out
+  is. When a profile cannot be read, or `profiles` or the state directory cannot be used, it then
+  exits 22: exit 0 means that no profile the agent holds has a token on disk. Exit 3 is only when
+  every profile could be read and none has a session. The output is that of one logout.
 - Exit codes: 2, 3, 11, 12, 22, 1. JSON: `auth_logout`.
 
 ### 3.3 `tyr auth status`
@@ -297,9 +300,12 @@ Synopsis: `tyr vault lock [--all]`.
   unreadable state. A command in flight that still needs the key ends with exit 4.
 - `--all` drops the key of every profile in one request ([section 14](#14-profiles)). It is
   exclusive with `--profile` (exit 2). A screen-lock or suspend hook should run `tyr vault lock
-  --all`.
+  --all`. The output is that of one lock.
+- A lock that names a profile the agent does not hold is exit 3 (`not_logged_in`), so that a
+  mistyped name never reports `locked`. `default`, a profile the agent holds, signed out or with a
+  state it cannot read included, and `--all` always succeed.
 - It loads no configuration file ([section 13.4](#134-which-commands-load-it)).
-- Exit codes: 2, 11, 12, 1. JSON: `vault_lock`.
+- Exit codes: 2, 3, 11, 12, 1. JSON: `vault_lock`.
 
 ### 3.6 `tyr vault sync`
 
@@ -549,7 +555,7 @@ tyr item totp <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] [
 ### 3.12 `tyr config list`
 
 - Lists every known key with its effective value and its source (`default`, `file`, `env`, or
-  `profile` from the story of #66, [section 13](#13-the-configuration-file)). It reads the
+  `profile` from `v0.4.0`, [section 13](#13-the-configuration-file)). It reads the
   configuration file only: no agent, no network, no state directory, no account. The keys of the
   `agent` table are listed from #197; their values are the file's and the defaults, not what a
   running agent uses ([section 13.8](#138-the-agent-and-the-file)).
@@ -1048,20 +1054,22 @@ tyr item delete <item> --permanent [--username <NAME>] [--folder <NAME or ID>]
 
 ### 3.27 `tyr auth list`
 
-Added by #66 (M10); delivered by its story, after #198.
+Added by #66 (M10).
 
 - Lists every profile the agent knows, ordered by name: its name, whether it is logged in, the
   server, the email, and locked or unlocked (`profiles`, `ipc-contract.md` section 6.6). It needs
   the agent, no key and no network, and ignores `--profile` and `TYR_PROFILE`.
 - A profile that logged out stays listed, as its server and email are kept. A profile whose state
   is unsafe or unreadable is listed with `error` set to `state_unsafe` or `state_unreadable` and
-  the other fields `null`; the command still exits 0. Before the first login the list is empty:
-  `[]` under `--json`, nothing in human mode.
+  the other fields `null`; the command still exits 0. A defect above the profiles (the state
+  directory, its `lock` or `profiles`) is exit 22, since the list cannot be complete. Before the
+  first login the list is empty: `[]` under `--json`, nothing in human mode.
 - Human output: one line per profile, no header, two spaces between columns: `<profile>  <logged
-  in or logged out>  <locked or unlocked>  <email>  <server>`.
-- A profile name, like the email, is PRIVATE: printed here because the command exists to print
-  it, never in an error or a warning.
-- Exit codes: 11, 12, 1. JSON: `auth_list`.
+  in or logged out>  <locked or unlocked>  <email>  <server>`. A profile with an `error` is
+  `<profile>  error: <state_unsafe or state_unreadable>`.
+- A profile name is PUBLIC; the email and the server are not, and are printed here because the
+  command exists to print them.
+- Exit codes: 11, 12, 22, 1. JSON: `auth_list`.
 
 ```console
 $ tyr auth list
@@ -2210,8 +2218,7 @@ D7 of #44, R2 and R3 of #191, `TM-DISK-10`. #197 implements it (or #194, which m
 
 ### 13.9 Tables of a profile
 
-Added by #66 (M6); delivered by its story, after #198. Until then both readers treat `profile`
-as an unknown table: one warning, ignored, never an error. The file stays one file. A profile may
+Added by #66 (M6). The file stays one file. A profile may
 override some keys in tables of its own:
 
 ```toml
@@ -2248,9 +2255,7 @@ default_uri_match = "host"
 
 ## 14. Profiles
 
-Added by #66 (M1 to M11): several accounts in one agent. Designed here with protocol 2; **the
-stories #194 to #198 implement the `default` profile only**, and the story filed from #66 delivers
-what this section marks as new. Until then `tyr` has no `--profile` flag and ignores `TYR_PROFILE`.
+Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
 
 - **A profile is one account under a name.** The account of `v0.1.0` to `v0.3.0` is the profile
   `default`; its files stay where they are, so an upgrade needs no migration and no new login
@@ -2259,8 +2264,15 @@ what this section marks as new. Until then `tyr` has no `--profile` flag and ign
   when set and not empty, else `default`. There is no stored current profile and no command that
   switches one: two terminals can use two profiles at once. An invalid name is exit 2.
 - **A name** (M3) is 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or a
-  digit. It is PRIVATE (`TM-LEAK-2`): in argv and the environment by the person's choice, printed
-  by `tyr auth list`, never in an error or a warning.
+  digit. A valid name is PUBLIC (`threat-model.md` section 7): it appears in errors, warnings and
+  the agent's logs, so it should hold nothing sensitive. A text that is not a valid name is never
+  echoed. An invalid `--profile` is always exit 2; an invalid `TYR_PROFILE` only for a command
+  that uses the selection (not `config set`, `unset`, `path`, `auth list`, `password generate` or
+  anything with `--all`). An empty `TYR_PROFILE` is unset.
+- **Hints.** When `--profile` or `TYR_PROFILE` selected a profile, every `Run:` hint of an error
+  that names a command of `auth`, `vault`, `item` or `folder` repeats it (`Run: tyr --profile work
+  auth login`). With no selector the messages are unchanged.
+- **Prompts.** The master password and two-factor prompts name the profile, `default` included.
 - **Creating one**, new: `tyr auth login --profile <NAME>` creates the profile when it does not
   exist. One agent holds at most 8; a ninth login is exit 2 with `tyr: this agent already holds 8
   profiles. Log in under an existing one.` The same account may be logged in under two profiles;
@@ -2324,11 +2336,15 @@ Every change a user or a script can notice, in one place, for the upgrade notes 
 | `TYR_STATE_LOCK_WAIT_MS` (tests only) | read by `tyr` | read by `tyr-agent` | #196 |
 | A stale cache | only as old as the last `vault sync` | refreshed in the background; `tyr vault status` shows a failing refresh, the reads never do | #197 |
 
+**Prompts.** The master password and two-factor prompts name the profile, `default` included
+(`Master password (default): `, and the same in the pinentry dialogues). A script that matches the
+old text has to change. Profile names appear in the logs and in errors.
+
 **New, additive.** The keys of the `agent` table (13.2); the fields `background_sync` and
-`notifications` of `vault_status`; and, with the story of #66: `--profile`, `TYR_PROFILE`, `tyr
+`notifications` of `vault_status`; and, with #208: `--profile`, `TYR_PROFILE`, `tyr
 auth list`, `tyr vault lock --all`, `tyr auth logout --all`, the tables of a profile, the source
 `profile` in `config_get` and `config_list`, and the document `auth_list`.
 
 **Unchanged.** Every other command, flag, output, `--json` document, error `code` and exit
-number; the prompts and the pinentry dialogues (`pinentry-protocol.md`); the state files, so an
+number; the prompts of an item; the state files, so an
 upgrade needs no new login and no new sync (`local-state.md`, #193). No exit number is added.

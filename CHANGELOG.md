@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the master password and two-factor prompts name the profile, `default` included
+  (`Master password (default): `, and the pinentry dialogues likewise). A script that matches the
+  old text has to change.
 - **Breaking:** the agent now signs in, syncs and keeps the session. `tyr auth login`, `tyr auth
   logout`, `tyr auth status`, `tyr vault sync`, `tyr vault unlock`, `tyr vault lock` and `tyr
   vault status` need a running `tyr-agent`: without one they end with exit 11. Before, `auth
@@ -49,6 +52,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Several accounts in one agent, as **profiles**. `--profile <NAME>` or `TYR_PROFILE` selects one,
+  and `tyr auth login --profile <NAME>` creates it; with no selector it is `default`, which is the
+  account you had, so no new login is needed. Each profile has its own session, cache, key, idle
+  timer, background sync and notification channel. One agent holds at most 8.
+- `tyr auth list`, `tyr auth logout --all` and `tyr vault lock --all`. A screen-lock hook should
+  run `tyr vault lock --all`: plain `tyr vault lock` locks the selected profile only.
+- `[profile.<name>.agent]` and `[profile.<name>.cli]` tables in `config.toml` override the file's
+  own settings for one profile. A wrong one is `config_invalid` for `tyr` and stops the agent.
+- **Profile names are public:** they appear in errors and in the agent's logs, so put nothing
+  sensitive in one.
 - The agent keeps the server's notification channel open whenever you are signed in, locked or
   not, and syncs soon after the vault changes elsewhere. `tyr vault status` shows the channel as
   `connecting`, `connected` or `unavailable`; the periodic sync goes on when it cannot be had.

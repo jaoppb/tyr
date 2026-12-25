@@ -38,7 +38,7 @@ agent side:
 | `tyr-agent` | The wiring, and the start sequence of section 8 |
 
 The move lands in several stories. This document describes the final regime: for the `default`
-profile it holds from #196, and the named profiles come with the story filed from #66. Section
+profile it holds from #196, and for the named profiles from #208. Section
 10 says which rules hold after each story before that.
 
 `v0.3.0` changed `vault.json` (version 3, below) and added the state lock. `v0.4.0` changes no
@@ -97,8 +97,8 @@ $XDG_STATE_HOME/tyr/            0700   the state directory
   the agent loads `default` and then the others in the order of their names until it holds 8,
   and logs one `warn` line with the number left out, not their names. A profile left out does
   not exist for that agent.
-- **A profile name is PRIVATE**, like the paths it is part of: logged at debug level only, never
-  in an error.
+- **A valid profile name is PUBLIC** (`threat-model.md` section 7): it may appear in errors,
+  warnings and logs. The paths it is part of stay PRIVATE.
 - **One `lock` file** covers the whole state directory, the profiles included (section 6.1).
   There is none in a profile's directory.
 
@@ -531,8 +531,10 @@ In both cases the sign-out can be run again.
 
 **Sign-out of every profile** (`"all": true`, M10). The key of every profile is dropped first, as
 `tyr vault lock --all` does. Then each profile that has a session is signed out by steps 2 to 8,
-one after the other in the order of the names, each under its own commit lock only. A failure in
-one does not stop the others: all are tried, and the request then answers that failure.
+one after the other in the order of the names, each under its own commit lock only. A profile in
+the error mode tries to leave it first. A failure in one does not stop the others: all are tried,
+and the request then answers that failure, a state error before any other. A defect above the
+profiles is answered the same way.
 
 **Unlock** (`ipc-contract.md` section 6.9). The agent, not the CLI, reads the KDF parameters and
 the protected key: they are those of the profile's session in memory.
@@ -690,8 +692,8 @@ error is. **The error is that of one profile**; the others are not touched by it
 The first two rows are **the error mode** of a profile. A request "needs the state" when it
 reads or changes the account, the session or the cache: a sign-in, a sign-out, `account`,
 `status`, an unlock, a sync, every read and every write, check included. `lock` never does.
-`profiles` (`tyr auth list`) never fails for it: it lists the profile with its error
-(`ipc-contract.md` section 6.6).
+`profiles` (`tyr auth list`) never fails for the error of one profile: it lists the profile with
+its error (`ipc-contract.md` section 6.6). A defect above the profiles is its answer.
 
 **A defect above the profiles.** The state directory, `profiles` and the `lock` file are shared:
 
@@ -723,7 +725,8 @@ The rest holds per profile:
   reason (a full disk, an I/O error) does not: the operation fails, memory and disk both keep
   what they had, and the next sync tries again.
 
-The errors are logged without a path or a profile name above debug level (`TM-LEAK-2`), and the
+The errors are logged without a path above debug level (`TM-LEAK-2`); every line the agent logs
+about a profile carries `profile=<name>`, and the
 kind of the last failure of the background work is reported by `status` (`ipc-contract.md`
 section 6.4, D8 of #44).
 
@@ -794,7 +797,7 @@ between. Two things arrive late:
 - **The regime of sections 4, 6, 7 and 8 holds from #196.** Until then the CLI still patches
   `vault.json` and refreshes `session.json` for the write commands, so the agent cannot own the
   directory yet: **it behaves as one more `v0.3.0` command** towards the files (10.1).
-- **The named profiles come with the story of #66** (M11). #194 to #198 implement `default`
+- **The named profiles came with #208** (M11). #194 to #198 implemented `default`
   only: their agent refuses a request that names another profile (`ipc-contract.md` section
   6.1), never opens `profiles` and has one of everything that this document makes per profile.
   They build it per profile all the same (the entry of a profile holds its epoch, stamp, queue,
