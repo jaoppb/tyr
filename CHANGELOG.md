@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `tyr vault status` prints the profile it speaks of: `profile: <name>` is its first line, and the
+  `vault_status` document has a `profile` field.
+- `tyr auth list` shows which account is failing: `sync failed (<kind>)`, `notifications down` or
+  `sync stopped (session_expired)` at the end of its line, and `sync_failure`, `sync_stopped` and
+  `notifications` in the `auth_list` document. A later successful sync clears the failure, while
+  `tyr vault status` keeps showing the last failed background sync.
 - **Breaking:** the master password and two-factor prompts name the profile, `default` included
   (`Master password (default): `, and the pinentry dialogues likewise). A script that matches the
   old text has to change.

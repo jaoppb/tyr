@@ -109,10 +109,11 @@
       "enum": ["server_unreachable", "rate_limited", "sync_failed", "session_expired", "state_unsafe", "state_unreadable", "internal"]
     },
     "vault_status": {
-      "description": "tyr vault status from v0.4.0, for the selected profile. last_sync is null when the cache was never synced. background_sync.state is on, off (the timer is switched off, or nobody is logged in) or stopped (the session was rejected, until the next login); last_success and last_failure are null when there was none since the agent started or since the last login. notifications is off (switched off, nobody is logged in, or the session was rejected), connecting, connected or unavailable.",
+      "description": "tyr vault status from v0.4.0, for the selected profile. last_sync is null when the cache was never synced. background_sync.state is on, off (the timer is switched off, or nobody is logged in) or stopped (the session was rejected, until the next login); last_success and last_failure are null when there was none since the agent started or since the last login. last_failure stays after a later success; auth_list's sync_failure does not. notifications is off (switched off, nobody is logged in, or the session was rejected), connecting, connected or unavailable.",
       "type": "object",
-      "required": ["state", "idle_timeout_secs", "last_sync", "background_sync", "notifications"],
+      "required": ["profile", "state", "idle_timeout_secs", "last_sync", "background_sync", "notifications"],
       "properties": {
+        "profile": { "$ref": "#/$defs/profile_name" },
         "state": { "$ref": "#/$defs/lock_state" },
         "idle_timeout_secs": { "type": "integer", "minimum": 1 },
         "last_sync": { "oneOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
@@ -149,18 +150,34 @@
       "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
     },
     "auth_list": {
-      "description": "tyr auth list (#66): every profile the agent knows, ordered by name. A profile whose state cannot be read has error set and null for the other fields.",
+      "description": "tyr auth list (#66): every profile the agent knows, ordered by name. A profile whose state cannot be read has error set and null for the other fields. sync_failure, sync_stopped and notifications are the health of a logged-in profile, null when it is logged out: sync_failure is the failure the sync is in now (a later success clears it), sync_stopped is true after a rejected session until the next login. They are also null when the agent did not report them.",
       "type": "array",
       "maxItems": 8,
       "items": {
         "type": "object",
-        "required": ["profile", "logged_in", "server", "email", "state"],
+        "required": ["profile", "logged_in", "server", "email", "state", "sync_failure", "sync_stopped", "notifications"],
         "properties": {
           "profile": { "$ref": "#/$defs/profile_name" },
           "logged_in": { "type": ["boolean", "null"] },
           "server": { "type": ["string", "null"], "minLength": 1 },
           "email": { "type": ["string", "null"], "minLength": 1 },
           "state": { "oneOf": [{ "$ref": "#/$defs/lock_state" }, { "type": "null" }] },
+          "sync_failure": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "required": ["at", "kind"],
+                "properties": {
+                  "at": { "$ref": "#/$defs/timestamp" },
+                  "kind": { "$ref": "#/$defs/sync_failure_kind" }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "sync_stopped": { "type": ["boolean", "null"] },
+          "notifications": { "enum": ["off", "connecting", "connected", "unavailable", null] },
           "error": { "enum": ["state_unsafe", "state_unreadable"] }
         },
         "additionalProperties": false,
@@ -170,7 +187,10 @@
             "logged_in": { "type": "null" },
             "server": { "type": "null" },
             "email": { "type": "null" },
-            "state": { "type": "null" }
+            "state": { "type": "null" },
+            "sync_failure": { "type": "null" },
+            "sync_stopped": { "type": "null" },
+            "notifications": { "type": "null" }
           }
         },
         "else": {
