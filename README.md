@@ -11,12 +11,14 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 afford to lose. What is protected and what is not yet is in the **Security status** section of
 each release and in [the threat model](docs/architecture/threat-model.md).
 
-Version 0.3.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+Version 0.4.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
 logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
 items (list, get, the item's TOTP code) and folders, selecting an item by ID, name or URL
 (`--uri`). It creates, edits, trashes, restores and purges login items, creates, renames and
 deletes folders, and generates passwords and passphrases. It can ask for the master password
 through pinentry, reads a user-edited configuration file (`tyr config`) and colours human output.
+Its agent signs in and syncs on its own, on a timer and when the server notifies a change, and one
+agent holds several accounts as [profiles](#several-accounts).
 
 Writes are specified and tested on Vaultwarden 1.38.0 only, and reach personal login items and
 folders: organization items, other item types and attachments are never changed.
@@ -51,8 +53,8 @@ On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-ag
 
 `tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
 in memory only and locks itself after 15 minutes without use (`agent.idle_timeout` changes that).
-It also signs in, syncs and keeps the session: every `tyr auth` and `tyr vault` command needs it
-running, and ends with exit 11 without it.
+It also signs in, syncs and keeps the session: every command that touches an account (`tyr auth`,
+`vault`, `item` and `folder`) needs it running, and ends with exit 11 without it.
 
 ```sh
 # terminal 1: keep the agent running
@@ -71,9 +73,8 @@ unlocked and synced. After a lock, read commands ask for the master password aga
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
 Upgrade `tyr` and `tyr-agent` together and restart the agent: a `tyr` and an agent of different
-versions of the protocol end with exit 12. Upgrading from 0.2.0 or older, also run `tyr vault
-sync` once; the older cache reads as not synced (exit 14) until then. See
-[the changelog](CHANGELOG.md) for the way back.
+versions of the protocol end with exit 12. An upgrade from 0.3.x needs no new login and no new
+sync. See [the changelog](CHANGELOG.md) for what else changes and for the way back.
 
 To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
 plugin can unlock), name a pinentry program by its absolute path:
@@ -89,23 +90,45 @@ others. See [the pinentry protocol](docs/architecture/pinentry-protocol.md).
 
 While you are logged in, the agent syncs when it starts and then every hour, also while the vault
 is locked: locked means no key, not no network. A failed sync keeps the previous cache and is
-tried again after 1 minute, doubling up to 1 hour. `tyr vault status` shows the last success and
-failure of a profile, and `tyr auth list` which profile is failing now; no other command mentions
-them. A rejected session stops the background sync until the
-next `tyr auth login`.
+tried again after 1 minute, doubling up to 1 hour. The agent also keeps the server's notification
+channel open and syncs soon after the vault changes elsewhere; the timer goes on when the channel
+cannot be had.
+
+`tyr vault status` shows the last success and failure of a profile and the state of its channel,
+and `tyr auth list` which profile is failing now; no other command mentions them, so reads keep
+serving the last cache. A rejected session stops the background sync until the next
+`tyr auth login`.
 
 The agent reads the `agent` table of `config.toml` once, when it starts, so restart it after a
 change. An unsafe or invalid file stops it with exit 16.
 
 ```sh
 tyr config set agent.sync.interval 30m   # 5m to 24h
-tyr config set agent.sync.enabled false  # no background sync
+tyr config set agent.sync.enabled false  # no periodic sync
+tyr config set agent.notifications.enabled false  # no notification channel
 tyr config set agent.idle_timeout 5m
 ```
 
 The keys, their bounds and defaults are in
-[the CLI design](docs/architecture/cli-surface.md#132-keys). `agent.notifications.*` is accepted
-and not used yet.
+[the CLI design](docs/architecture/cli-surface.md#132-keys).
+
+Known limits: the channel over TLS was tried only against a Vaultwarden that serves TLS itself with
+a private CA, not behind a reverse proxy or with a public certificate authority. See **Known
+problems** in [the changelog](CHANGELOG.md).
+
+## Several accounts
+
+```sh
+tyr auth login --profile work --server https://vault.example.com --email you@example.com
+tyr --profile work item list      # or TYR_PROFILE=work
+tyr auth list
+tyr vault lock --all              # what a screen-lock hook should run
+tyr auth logout --all
+```
+
+With no selector a command acts on the profile `default`, so plain `tyr vault lock` locks that one
+only. One agent holds at most 8 profiles, and the master password prompt names the one it asks
+for. Profile names are public: they appear in errors and logs, so put nothing sensitive in one.
 
 ## Changing the vault
 

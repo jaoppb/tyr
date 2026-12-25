@@ -6,6 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security status
+
+`tyr` is pre-1.0 and has had no security audit. The threat model is
+[docs/architecture/threat-model.md](docs/architecture/threat-model.md).
+
+Protections not delivered yet (`TM-REL-3`):
+
+- `TM-DISK-8`: OS keyring for the refresh token (best-effort, Linux and macOS). The refresh token
+  stays in a state file only the user can read.
+- `TM-SSH-1` to `TM-SSH-4`: SSH agent constraints (mandatory, Linux and macOS), due in `v0.6.0`.
+  There is no SSH agent yet.
+
+Protections absent or best-effort per platform (`TM-MEM-13`):
+
+| Protection | Linux | macOS |
+| :-- | :-- | :-- |
+| `TM-MEM-9` `mlock` on key pages | best-effort: can fail under `RLIMIT_MEMLOCK` | best-effort: can fail under `RLIMIT_MEMLOCK` |
+| `TM-MEM-10` `MADV_DONTDUMP` on key pages | best-effort: `madvise` can fail | absent: macOS has no `MADV_DONTDUMP` |
+
+Other platforms are not supported: they do not build. The `info` line `tyr-agent` logs at start
+states the outcome of `TM-MEM-9` and `TM-MEM-10` on the running system.
+
+The agent now holds the user key in the same process that talks to the server and parses its
+answers, and stays on the network while the vault is locked. There is no privilege separation
+between those parts.
+
+### Upgrading from 0.3.x
+
+1. Replace both `tyr` and `tyr-agent`, then stop the running agent and start the new one. Until
+   then every command that needs the agent ends with exit 12.
+2. No new login and no new sync are needed: the state files are those of 0.3.x, and your account
+   is the profile `default`.
+3. Start the agent before anything that runs `tyr auth status`, `tyr auth logout`, `tyr vault
+   sync`, `tyr vault status`, or `item delete`, `item restore` and `folder delete` by ID: they
+   worked with no agent and now end with exit 11.
+4. Remove `--idle-timeout` from a service unit, and set `agent.idle_timeout` instead.
+5. Check what reads the old output:
+   - the master password and two-factor prompts now name the profile
+     (`Master password (default): `), in the terminal and in pinentry;
+   - the first line of `tyr vault status` is now `profile: <name>`;
+   - the `vault_status` document of `--json` has no `agent` field.
+6. Once you add a second profile, change a screen-lock hook to `tyr vault lock --all`.
+
+To go back to 0.3.x, first run `tyr auth logout --all` with the new version if you added profiles:
+0.3.x knows the `default` account only and would leave the tokens of the others on disk. Then stop
+the agent and start the old one.
+
+### Known problems
+
+- With a private CA (`--ca-file`), every request and every notification connection first makes a
+  TLS handshake that `tyr` refuses. A Vaultwarden that serves TLS itself (`ROCKET_TLS`) logs a
+  panic of one of its threads for each one (`unexpected polling after handshake`); it keeps
+  answering. Behind a reverse proxy this is not expected, and was not tried (#230).
+- A command run at once after `tyr-agent` starts can, rarely, end with exit 11 (no agent). It was
+  seen once. Run it again; a script that starts the agent should wait until `tyr vault status`
+  answers (#231).
+- Notifications over TLS were tried only against a Vaultwarden that serves TLS itself with a
+  private CA, not behind a reverse proxy or with a public certificate authority. If the channel
+  cannot connect, `tyr vault status` shows `unavailable` and the periodic sync goes on.
+
 ### Changed
 
 - `tyr vault status` prints the profile it speaks of: `profile: <name>` is its first line, and the
@@ -32,11 +92,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   have never synced or the state is unsafe, where they ended with exit 3, 14 or 22.
 - `tyr auth login` runs one KDF, or two when a second factor is wanted. The `--ca-file` is read by
   the agent.
-- `tyr item create`, `edit`, `delete`, `restore` and `tyr folder create`, `rename`, `delete` are run
-  by the agent: it selects, encrypts, sends the request and updates the cache, and `tyr` opens no
-  state file and makes no request to the server. The agent is checked first, also by a command
-  that names its item or folder by ID, which worked with no agent: without one they end with exit
-  11. A locked vault is still enough for those.
+- `tyr item create`, `edit`, `delete`, `restore`, `repair` and `tyr folder create`, `rename`,
+  `delete` are run by the agent: it selects, encrypts, sends the request and updates the cache,
+  and `tyr` opens no state file and makes no request to the server. The agent is checked first,
+  also by a command that names its item or folder by ID, which worked with no agent: without one
+  they end with exit 11. A locked vault is still enough for those.
 - A write that `tyr` sent to the agent is completed by it also when `tyr` is killed; a `tyr` that
   loses the agent after sending it ends with exit 21 (`outcome_unknown`).
 - **Breaking:** the agent takes the lock of the state directory when it starts and holds it: a
@@ -78,8 +138,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`on`, `off`, `stopped`), the last success and the last failure. A rejected session stops it
   until the next login.
 - The `agent` table: `agent.idle_timeout`, `agent.sync.enabled`, `agent.sync.interval` (`5m` to
-  `24h`), `agent.sync.retry.min` and `.max`, known to `tyr config set`, `get`, `list` and
-  `unset`. The `agent.notifications.*` keys are accepted and not used yet.
+  `24h`), `agent.sync.retry.min` and `.max` and `agent.notifications.*`, known to
+  `tyr config set`, `get`, `list` and `unset`.
 - `waiting for the server...` on stderr when a sign-in or a sync is unanswered after 5 seconds, on
   a terminal and without `--json` only.
 
