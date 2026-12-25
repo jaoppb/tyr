@@ -38,7 +38,7 @@ use tyr_vault::{NotificationTiming, SyncTiming};
 
 use crate::background::spawn_scheduler;
 use crate::link::spawn_channel;
-use crate::state::{Shared, spawn_watcher};
+use crate::state::{Agent, Entry, spawn_watcher};
 
 pub use backend::{Backend, StampFailure};
 pub use connection::peer_allowed;
@@ -102,7 +102,7 @@ impl Timings {
 pub struct Server<B> {
     listener: UnixListener,
     path: PathBuf,
-    shared: Arc<Shared<B>>,
+    entry: Arc<Entry<B>>,
 }
 
 /// A read-only view of the keyring state, for tests that watch the key without sending a request.
@@ -178,10 +178,10 @@ pub async fn bind<B: Backend>(
 
     // The state is taken and read before anything is served (`local-state.md` section 8.1). A
     // state error does not stop the start: the requests report it.
-    let shared = Shared::new(keyring, backend, timings);
-    let loading = Arc::clone(&shared);
+    let entry = Entry::new(Agent::new(backend), keyring, timings);
+    let loading = Arc::clone(&entry);
     let held = spawn_blocking(move || {
-        if matches!(loading.hold_directory(), Err(LockError::Busy)) {
+        if matches!(loading.agent.hold_directory(), Err(LockError::Busy)) {
             return false;
         }
         // A state error stops nothing: the requests that need the state report it.
@@ -205,7 +205,7 @@ pub async fn bind<B: Backend>(
     Ok(Server {
         listener,
         path: path.to_owned(),
-        shared,
+        entry,
     })
 }
 
@@ -213,10 +213,10 @@ impl<B: Backend> Server<B> {
     /// A view of the keyring state that does not send a request.
     #[must_use]
     pub fn probe(&self) -> StateProbe {
-        let shared = Arc::clone(&self.shared);
+        let entry = Arc::clone(&self.entry);
         StateProbe {
-            slot: Arc::clone(&self.shared.profile.slot),
-            forget: Arc::new(move || shared.unload()),
+            slot: Arc::clone(&self.entry.profile.slot),
+            forget: Arc::new(move || entry.unload()),
         }
     }
 
@@ -224,23 +224,23 @@ impl<B: Backend> Server<B> {
     /// does not change while the server lives, so the caller can protect the memory that holds the
     /// key (`TM-MEM-9`, `TM-MEM-10`). Call it before [`Server::serve`].
     pub fn with_key_memory<R>(&self, use_keyring: impl FnOnce(&Keyring) -> R) -> R {
-        self.shared.profile.slot.with_key_memory(use_keyring)
+        self.entry.profile.slot.with_key_memory(use_keyring)
     }
 
     /// Accept connections until `shutdown` completes, then lock the keyring (`TM-MEM-5`), stop
     /// the idle watcher and remove the socket file.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {
         let own_uid = current_uid();
-        let watcher = spawn_watcher(Arc::clone(&self.shared));
-        let scheduler = spawn_scheduler(Arc::clone(&self.shared));
-        let channel = spawn_channel(Arc::clone(&self.shared));
+        let watcher = spawn_watcher(Arc::clone(&self.entry));
+        let scheduler = spawn_scheduler(Arc::clone(&self.entry));
+        let channel = spawn_channel(Arc::clone(&self.entry));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 () = &mut shutdown => break,
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.shared)));
+                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.entry)));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "accept failed");
@@ -250,12 +250,12 @@ impl<B: Backend> Server<B> {
             }
         }
         // The key goes first; a KDF still running finishes on its thread and its result is dropped.
-        self.shared.profile.slot.stop();
+        self.entry.profile.slot.stop();
         watcher.abort();
         // A sync in flight runs on its own thread and is not waited for (`TM-MEM-14`).
         scheduler.abort();
         channel.abort();
-        self.shared.channel.stop();
+        self.entry.channel.stop();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = fs::remove_file(&self.path) {

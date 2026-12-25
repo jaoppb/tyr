@@ -1,5 +1,5 @@
 //! The access token of a profile (`local-state.md` sections 6.3 and 6.6): held in memory between
-//! runs, shared by the syncs, the writes and the notification channel, and refreshed by one at a
+//! runs, entry by the syncs, the writes and the notification channel, and refreshed by one at a
 //! time. Whoever waited for a refresh takes its result, a failure included, and sends nothing.
 //!
 //! The lock order is: the queue, the token refresh, the commit lock. The stamp, which holds the
@@ -11,7 +11,7 @@ use tyr_identity_domain::AccessToken;
 use tyr_vault::{AccessTokenSource, TokenError};
 
 use crate::backend::Backend;
-use crate::state::Shared;
+use crate::state::Entry;
 
 /// How the refreshes of a profile ended.
 #[derive(Debug, Default)]
@@ -38,7 +38,7 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The token source of one operation of the account of `epoch`: the token in hand, or a refresh
 /// through `inner`.
 pub struct SharedToken<B, T> {
-    shared: Arc<Shared<B>>,
+    entry: Arc<Entry<B>>,
     epoch: u64,
     inner: T,
     /// The number of the token this operation was last given.
@@ -46,9 +46,9 @@ pub struct SharedToken<B, T> {
 }
 
 impl<B: Backend, T: AccessTokenSource<Token = AccessToken>> SharedToken<B, T> {
-    pub fn new(shared: &Arc<Shared<B>>, epoch: u64, inner: T) -> Self {
+    pub fn new(entry: &Arc<Entry<B>>, epoch: u64, inner: T) -> Self {
         Self {
-            shared: Arc::clone(shared),
+            entry: Arc::clone(entry),
             epoch,
             inner,
             used: 0,
@@ -57,7 +57,7 @@ impl<B: Backend, T: AccessTokenSource<Token = AccessToken>> SharedToken<B, T> {
 
     /// The token in hand for this epoch, unless it is the one `refused`.
     fn in_hand(&mut self, refused: Option<u64>) -> Option<AccessToken> {
-        let stamp = self.shared.profile.stamp();
+        let stamp = self.entry.profile.stamp();
         if stamp.epoch() != self.epoch {
             return None;
         }
@@ -72,8 +72,8 @@ impl<B: Backend, T: AccessTokenSource<Token = AccessToken>> SharedToken<B, T> {
 
     /// A token that is not the one `refused`: another's refresh, or one of its own.
     fn refreshed(&mut self, refused: Option<u64>) -> Result<AccessToken, TokenError> {
-        let shared = Arc::clone(&self.shared);
-        let refresh = &shared.profile.refresh;
+        let entry = Arc::clone(&self.entry);
+        let refresh = &entry.profile.refresh;
         let seen = guard(&refresh.ended).count;
         let _one = guard(&refresh.running);
         {
@@ -88,12 +88,12 @@ impl<B: Backend, T: AccessTokenSource<Token = AccessToken>> SharedToken<B, T> {
         if let Some(token) = self.in_hand(refused) {
             return Ok(token);
         }
-        if shared.profile.stamp().epoch() != self.epoch {
+        if entry.profile.stamp().epoch() != self.epoch {
             return Err(TokenError::NotSignedIn);
         }
         let result = self.inner.renew();
         if let Ok(token) = &result {
-            let mut stamp = shared.profile.stamp();
+            let mut stamp = entry.profile.stamp();
             if stamp.epoch() == self.epoch {
                 self.used = stamp.hold(token);
             }

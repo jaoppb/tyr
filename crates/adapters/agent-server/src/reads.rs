@@ -25,7 +25,7 @@ use tyr_vault_domain::{ItemId, VaultView};
 
 use crate::backend::Backend;
 use crate::memory::View as Held;
-use crate::state::Shared;
+use crate::state::Entry;
 use crate::usecases::{account_and_stamp, blocking, failed, internal, store_error};
 
 /// The lines of an answer, in order: at least one.
@@ -48,22 +48,22 @@ pub fn locked(stamp: Option<&str>) -> ErrorBody {
 
 /// The state, the session, the cache and the key, in that order. The key is checked also when the
 /// cache holds nothing to decrypt, so the answer never depends on the content of the vault.
-fn prepare<B: Backend>(shared: &Arc<Shared<B>>) -> Result<Prepared, ErrorBody> {
-    let (status, stamp) = account_and_stamp(shared)?;
+fn prepare<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Prepared, ErrorBody> {
+    let (status, stamp) = account_and_stamp(entry)?;
     if !status.logged_in {
         return Err(failed(ErrorCode::NotLoggedIn, "not signed in"));
     }
     let view =
-        load_view(&Held::held(shared), &shared.backend.reader()).map_err(|error| match error {
+        load_view(&Held::held(entry), &entry.backend().reader()).map_err(|error| match error {
             LoadError::NotSynced => failed(ErrorCode::NotSynced, "there is no cache"),
             LoadError::Store(error) => store_error(error),
         })?;
-    if shared.profile.slot.status().state == LockState::Locked {
+    if entry.profile.slot.status().state == LockState::Locked {
         return Err(locked(stamp.as_deref()));
     }
     Ok(Prepared {
         view,
-        keys: VaultKeys::new(Arc::clone(&shared.profile.slot)),
+        keys: VaultKeys::new(Arc::clone(&entry.profile.slot)),
         stamp,
     })
 }
@@ -165,13 +165,13 @@ pub fn select_error(error: SelectError, stamp: Option<&str>) -> ErrorBody {
     }
 }
 
-pub async fn item_list<B: Backend>(shared: Arc<Shared<B>>, request: ItemListRequest) -> Lines {
+pub async fn item_list<B: Backend>(entry: Arc<Entry<B>>, request: ItemListRequest) -> Lines {
     blocking(move || {
         let Prepared {
             view,
             mut keys,
             stamp,
-        } = prepare(&shared)?;
+        } = prepare(&entry)?;
         let filter = ItemFilter {
             name: request.name,
             folder: request.folder,
@@ -206,13 +206,13 @@ pub async fn item_list<B: Backend>(shared: Arc<Shared<B>>, request: ItemListRequ
     .await
 }
 
-pub async fn folder_list<B: Backend>(shared: Arc<Shared<B>>) -> Lines {
+pub async fn folder_list<B: Backend>(entry: Arc<Entry<B>>) -> Lines {
     blocking(move || {
         let Prepared {
             view,
             mut keys,
             stamp,
-        } = prepare(&shared)?;
+        } = prepare(&entry)?;
         let list =
             list_folders(&view, &mut keys).map_err(|error| list_error(error, stamp.as_deref()))?;
         let folders = list
@@ -337,14 +337,14 @@ const fn want(view: View, field: Option<FieldName>) -> Want {
     }
 }
 
-pub async fn item_get<B: Backend>(shared: Arc<Shared<B>>, request: Box<ItemGetRequest>) -> Lines {
+pub async fn item_get<B: Backend>(entry: Arc<Entry<B>>, request: Box<ItemGetRequest>) -> Lines {
     blocking(move || {
         let request = *request;
         let Prepared {
             view,
             mut keys,
             stamp,
-        } = prepare(&shared)?;
+        } = prepare(&entry)?;
         let selection = match choose(
             &view,
             &mut keys,
@@ -422,7 +422,7 @@ pub async fn item_get<B: Backend>(shared: Arc<Shared<B>>, request: Box<ItemGetRe
 }
 
 pub async fn item_totp_request<B: Backend>(
-    shared: Arc<Shared<B>>,
+    entry: Arc<Entry<B>>,
     request: Box<ItemTotpRequest>,
 ) -> Lines {
     blocking(move || {
@@ -431,7 +431,7 @@ pub async fn item_totp_request<B: Backend>(
             view,
             mut keys,
             stamp,
-        } = prepare(&shared)?;
+        } = prepare(&entry)?;
         let selection = match choose(
             &view,
             &mut keys,

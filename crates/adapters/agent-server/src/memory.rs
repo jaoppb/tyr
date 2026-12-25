@@ -15,7 +15,7 @@ use tyr_vault_domain::Snapshot;
 use crate::backend::Backend;
 use crate::background::now;
 use crate::channel::Event as ChannelEvent;
-use crate::state::Shared;
+use crate::state::Entry;
 
 /// What the profile's files hold.
 pub struct Files {
@@ -79,44 +79,29 @@ fn copy(session: &Session) -> Session {
     }
 }
 
-impl<B: Backend> Shared<B> {
+impl<B: Backend> Entry<B> {
     /// The commit lock. Never held across a request to the server, a key derivation or a wait.
     pub fn commit_lock(&self) -> MutexGuard<'_, ()> {
         guard(&self.profile.memory.commit)
     }
 
-    /// Take the `flock` on the state directory, once, without waiting (`local-state.md` section
-    /// 6.1).
-    ///
-    /// # Errors
-    ///
-    /// [`LockError::Busy`] when another process holds it.
-    pub fn hold_directory(&self) -> Result<(), LockError> {
-        let mut held = guard(&self.flock);
-        if held.is_none() {
-            *held = Some(Box::new(self.backend.lock()?.acquire()?));
-        }
-        drop(held);
-        Ok(())
-    }
-
     /// Read the files (the steps of `local-state.md` section 8.1).
     fn read_files(&self) -> Result<Files, StateError> {
-        self.hold_directory().map_err(|error| match error {
+        self.agent.hold_directory().map_err(|error| match error {
             LockError::Busy => {
                 tracing::warn!("another process owns the state directory");
                 StateError::Unreadable
             }
             LockError::State(error) => error,
         })?;
-        self.backend.sweep()?;
-        let state = self.backend.state()?;
+        self.backend().sweep()?;
+        let state = self.backend().state()?;
         let account = state.load_account()?;
         let session = state.load_session()?;
         if session.is_some() && account.is_none() {
             return Err(StateError::Unreadable);
         }
-        let cache = match self.backend.snapshots()?.load() {
+        let cache = match self.backend().snapshots()?.load() {
             Err(StoreError::Unsafe) => return Err(StateError::Unsafe),
             cache => cache,
         };
@@ -144,7 +129,7 @@ impl<B: Backend> Shared<B> {
         }
         let loaded = self.read_files().and_then(|files| {
             if files.has_session() {
-                let bytes = self.backend.random_bytes().map_err(|_| StateError::Io)?;
+                let bytes = self.backend().random_bytes().map_err(|_| StateError::Io)?;
                 self.profile.stamp().draw(bytes);
             } else {
                 self.profile.stamp().clear();
@@ -156,9 +141,9 @@ impl<B: Backend> Shared<B> {
                 let session = files.has_session();
                 *guard(&self.profile.memory.files) = Ok(files);
                 if session {
-                    self.background.start(now(&self.backend));
+                    self.background.start(now(self.backend()));
                     self.channel
-                        .send(ChannelEvent::SessionReady, now(&self.backend));
+                        .send(ChannelEvent::SessionReady, now(self.backend()));
                 }
                 Ok(())
             }
@@ -171,7 +156,7 @@ impl<B: Backend> Shared<B> {
 
     /// The session is over: nothing is due and the channel closes.
     pub fn session_ended(&self) {
-        let at = now(&self.backend);
+        let at = now(self.backend());
         self.background.signed_out(at);
         self.channel.send(ChannelEvent::SessionEnded, at);
     }
@@ -207,7 +192,7 @@ impl<B: Backend> Shared<B> {
 
 /// The ports of the state over the copy in memory, for one operation.
 pub struct View<B> {
-    shared: Arc<Shared<B>>,
+    entry: Arc<Entry<B>>,
     /// The account epoch the operation started under; `None` when the caller holds the commit
     /// lock itself (sign-in and sign-out).
     epoch: Option<u64>,
@@ -217,18 +202,18 @@ pub struct View<B> {
 
 impl<B: Backend> View<B> {
     /// The view of an operation that commits under the epoch it started with.
-    pub fn since(shared: &Arc<Shared<B>>, epoch: u64) -> Self {
+    pub fn since(entry: &Arc<Entry<B>>, epoch: u64) -> Self {
         Self {
-            shared: Arc::clone(shared),
+            entry: Arc::clone(entry),
             epoch: Some(epoch),
             refused: Cell::new(false),
         }
     }
 
     /// The view of a caller that holds the commit lock, or changes nothing.
-    pub fn held(shared: &Arc<Shared<B>>) -> Self {
+    pub fn held(entry: &Arc<Entry<B>>) -> Self {
         Self {
-            shared: Arc::clone(shared),
+            entry: Arc::clone(entry),
             epoch: None,
             refused: Cell::new(false),
         }
@@ -241,8 +226,8 @@ impl<B: Backend> View<B> {
     ) -> Result<(), StateError> {
         let _commit = match self.epoch {
             Some(epoch) => {
-                let commit = self.shared.commit_lock();
-                if self.shared.profile.stamp().epoch() != epoch {
+                let commit = self.entry.commit_lock();
+                if self.entry.profile.stamp().epoch() != epoch {
                     self.refused.set(true);
                     return Err(StateError::Io);
                 }
@@ -252,14 +237,14 @@ impl<B: Backend> View<B> {
         };
         // A read that arrives meanwhile waits for this one change, and sees it whole or not.
         let changed = {
-            let mut files = guard(&self.shared.profile.memory.files);
+            let mut files = guard(&self.entry.profile.memory.files);
             match &mut *files {
                 Ok(files) => change(files),
                 Err(error) => return Err(*error),
             }
         };
         if changed == Err(StateError::Unsafe) {
-            self.shared.enter_error(StateError::Unsafe);
+            self.entry.enter_error(StateError::Unsafe);
         }
         changed
     }
@@ -272,24 +257,24 @@ impl<B: Backend> View<B> {
 
 impl<B: Backend> LocalState for View<B> {
     fn load_account(&self) -> Result<Option<Account>, StateError> {
-        self.shared.files(|files| files.account.clone())
+        self.entry.files(|files| files.account.clone())
     }
 
     fn load_session(&self) -> Result<Option<Session>, StateError> {
-        self.shared.files(|files| files.session.as_ref().map(copy))
+        self.entry.files(|files| files.session.as_ref().map(copy))
     }
 
     /// Only a sign-in writes the account: any cache left from before, and its leftovers, goes
     /// first, so that one account's cache is never under another's session (6.5).
     fn save_account(&mut self, account: &Account) -> Result<(), StateError> {
         self.commit(|files| {
-            self.shared
-                .backend
+            self.entry
+                .backend()
                 .snapshots()?
                 .delete()
                 .map_err(state_error)?;
             files.cache = Ok(None);
-            self.shared.backend.state()?.save_account(account)?;
+            self.entry.backend().state()?.save_account(account)?;
             files.account = Some(account.clone());
             Ok(())
         })
@@ -297,7 +282,7 @@ impl<B: Backend> LocalState for View<B> {
 
     fn save_session(&mut self, session: &Session) -> Result<(), StateError> {
         self.commit(|files| {
-            self.shared.backend.state()?.save_session(session)?;
+            self.entry.backend().state()?.save_session(session)?;
             files.session = Some(copy(session));
             Ok(())
         })
@@ -305,7 +290,7 @@ impl<B: Backend> LocalState for View<B> {
 
     fn delete_session(&mut self) -> Result<(), StateError> {
         self.commit(|files| {
-            self.shared.backend.state()?.delete_session()?;
+            self.entry.backend().state()?.delete_session()?;
             files.session = None;
             Ok(())
         })
@@ -314,14 +299,14 @@ impl<B: Backend> LocalState for View<B> {
 
 impl<B: Backend> SnapshotStore for View<B> {
     fn load(&self) -> Result<Option<Snapshot>, StoreError> {
-        self.shared
+        self.entry
             .files(|files| files.cache.clone())
             .map_err(store_error)?
     }
 
     fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError> {
         self.commit(|files| {
-            let mut disk = self.shared.backend.snapshots()?;
+            let mut disk = self.entry.backend().snapshots()?;
             disk.save(snapshot).map_err(state_error)?;
             files.cache = Ok(Some(snapshot.clone()));
             Ok(())
@@ -333,7 +318,7 @@ impl<B: Backend> SnapshotStore for View<B> {
         self.commit(|files| {
             // The copy goes first: a signed-out profile shows no cache whatever the delete does.
             files.cache = Ok(None);
-            let mut disk = self.shared.backend.snapshots()?;
+            let mut disk = self.entry.backend().snapshots()?;
             disk.delete().map_err(state_error)
         })
         .map_err(store_error)
@@ -350,7 +335,7 @@ impl<B: Backend> SignOutCleanup for Forget<B> {
 }
 
 /// The commit lock as Identity's state lock: held across the commit of a sign-in or a sign-out.
-pub struct Commit<'a, B>(pub &'a Shared<B>);
+pub struct Commit<'a, B>(pub &'a Entry<B>);
 
 impl<'a, B: Backend> StateLock for Commit<'a, B> {
     type Guard = MutexGuard<'a, ()>;

@@ -1,5 +1,5 @@
-//! State shared by every connection: the key slot, the turn at the KDF and the watcher that locks
-//! at the idle deadline.
+//! What the agent shares and what one profile has, and the watcher that locks at the idle
+//! deadline.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::sleep_until;
+use tyr_identity::{LockError, StateLock};
 
 use tyr_key_bridge::{KdfTurn, KeySlot};
 use tyr_keyring::{Clock, Keyring, WallClock};
@@ -41,40 +42,77 @@ impl WallClock for SystemWallClock {
     }
 }
 
-/// What every connection shares: the profile entry, the turn at the KDF, the watcher's wake-up and
-/// the ports of the binary.
-pub struct Shared<B> {
-    /// The one profile (`ipc-contract.md` section 6.1).
-    pub profile: Profile,
+/// What belongs to the agent and not to one profile: the turn at the KDF, the `flock` on the state
+/// directory and the ports of the binary.
+pub struct Agent<B> {
     /// One KDF at a time (`ipc-contract.md` section 8).
     pub turn: Arc<KdfTurn>,
-    /// The periodic sync of the profile.
-    pub background: Background,
-    /// The notification channel of the profile.
-    pub channel: Link,
     /// The ports of the binary.
     pub backend: B,
     /// The `flock` on the state directory, held for the life of the agent once it was had
     /// (`local-state.md` section 6.1).
-    pub flock: Mutex<Option<Box<dyn Any + Send>>>,
+    flock: Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+impl<B: Backend> Agent<B> {
+    pub fn new(backend: B) -> Arc<Self> {
+        Arc::new(Self {
+            turn: KdfTurn::new(),
+            backend,
+            flock: Mutex::new(None),
+        })
+    }
+
+    /// Take the `flock` on the state directory, once, without waiting (`local-state.md` section
+    /// 6.1).
+    ///
+    /// # Errors
+    ///
+    /// [`LockError::Busy`] when another process holds it.
+    pub fn hold_directory(&self) -> Result<(), LockError> {
+        let mut held = match self.flock.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if held.is_none() {
+            *held = Some(Box::new(self.backend.lock()?.acquire()?));
+        }
+        drop(held);
+        Ok(())
+    }
+}
+
+/// One profile as a use case sees it: its own state, and what belongs to the agent. A use case is
+/// given the entry of one profile and has no way to reach another.
+pub struct Entry<B> {
+    pub agent: Arc<Agent<B>>,
+    /// The state of the profile.
+    pub profile: Profile,
+    /// The periodic sync of the profile.
+    pub background: Background,
+    /// The notification channel of the profile.
+    pub channel: Link,
     rearm: Notify,
 }
 
-impl<B: Backend> Shared<B> {
-    pub fn new(keyring: Keyring, backend: B, timings: Timings) -> Arc<Self> {
+impl<B: Backend> Entry<B> {
+    pub fn new(agent: Arc<Agent<B>>, keyring: Keyring, timings: Timings) -> Arc<Self> {
         Arc::new(Self {
+            agent,
             profile: Profile::new(KeySlot::new(keyring)),
-            turn: KdfTurn::new(),
             background: Background::new(timings),
             channel: Link::new(timings.notifications),
-            backend,
-            flock: Mutex::new(None),
             rearm: Notify::new(),
         })
     }
 }
 
-impl<B> Shared<B> {
+impl<B> Entry<B> {
+    /// The ports of the binary.
+    pub fn backend(&self) -> &B {
+        &self.agent.backend
+    }
+
     /// Run `use_keyring` with the keyring locked. Never held across an `.await` or a KDF.
     pub fn with<T>(&self, use_keyring: impl FnOnce(&mut Keyring) -> T) -> T {
         self.profile.slot.with(use_keyring)
@@ -88,20 +126,20 @@ impl<B> Shared<B> {
 
 /// One task that sleeps until the deadline and locks the keyring then, so that the key is
 /// dropped even when no request arrives (`TM-MEM-2`, `TM-MEM-3`).
-pub fn spawn_watcher<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
+pub fn spawn_watcher<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let deadline = shared.profile.slot.deadline();
+            let deadline = entry.profile.slot.deadline();
             match deadline {
-                None => shared.rearm.notified().await,
+                None => entry.rearm.notified().await,
                 Some(deadline) => {
                     tokio::select! {
                         () = sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                            if shared.profile.slot.expire_if_due() {
+                            if entry.profile.slot.expire_if_due() {
                                 tracing::info!("idle timeout: locked");
                             }
                         }
-                        () = shared.rearm.notified() => {}
+                        () = entry.rearm.notified() => {}
                     }
                 }
             }

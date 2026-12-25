@@ -21,7 +21,7 @@ use tyr_ipc::{
 
 use crate::backend::Backend;
 use crate::reads::{self, Lines};
-use crate::state::Shared;
+use crate::state::Entry;
 use crate::usecases::{self, Reply};
 use crate::writes;
 
@@ -59,7 +59,7 @@ async fn read_line(reader: &mut LineReader, socket: &mut OwnedReadHalf) -> io::R
     }
 }
 
-pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, shared: Arc<Shared<B>>) {
+pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, entry: Arc<Entry<B>>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
@@ -75,7 +75,7 @@ pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, shared: Arc<Sh
     }
     // A connection that ends badly only affects its peer; the agent keeps serving.
     // arch-lint: allow(no-error-swallowing)
-    if let Err(error) = converse(stream, &shared).await {
+    if let Err(error) = converse(stream, &entry).await {
         tracing::debug!(%error, "connection ended");
     }
 }
@@ -88,7 +88,7 @@ async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::
     writer.write_all(line.as_bytes()).await
 }
 
-async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io::Result<()> {
+async fn converse<B: Backend>(stream: UnixStream, entry: &Arc<Entry<B>>) -> io::Result<()> {
     let peer = Peer::of(&stream);
     let (mut read_half, mut writer) = stream.into_split();
     let mut reader = LineReader::new();
@@ -111,7 +111,7 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
                 ErrorCode::InvalidRequest,
                 invalid.message,
             )),
-            Ok(request) => answer(request, &mut greeted, shared, &peer).await,
+            Ok(request) => answer(request, &mut greeted, entry, &peer).await,
         };
         let closes = outcome.close;
         let used_key = outcome.used_key;
@@ -131,7 +131,7 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
             };
             // The timer restarts once the final line fits.
             if responses.peek().is_none() {
-                restart_timer(shared, used_key);
+                restart_timer(entry, used_key);
             }
             writer.write_all(line.as_bytes()).await?;
         }
@@ -142,10 +142,10 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
 }
 
 /// Restart the idle timer after a request that used the key.
-fn restart_timer<B: Backend>(shared: &Shared<B>, used_key: bool) {
+fn restart_timer<B: Backend>(entry: &Entry<B>, used_key: bool) {
     if used_key {
-        shared.with(tyr_keyring::Keyring::confirm_decrypt);
-        shared.rearm();
+        entry.with(tyr_keyring::Keyring::confirm_decrypt);
+        entry.rearm();
     }
 }
 
@@ -209,7 +209,7 @@ impl Peer {
 async fn answer<B: Backend>(
     request: Request,
     greeted: &mut bool,
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     peer: &Peer,
 ) -> Answer {
     let id = Some(request.id);
@@ -239,38 +239,38 @@ async fn answer<B: Backend>(
             ErrorCode::Unsupported,
             "this agent serves the default profile only",
         )),
-        RequestKind::Status => reply(id, usecases::status(Arc::clone(shared)).await),
-        RequestKind::Account => reply(id, usecases::account(Arc::clone(shared)).await),
+        RequestKind::Status => reply(id, usecases::status(Arc::clone(entry)).await),
+        RequestKind::Account => reply(id, usecases::account(Arc::clone(entry)).await),
         RequestKind::SignIn(request) => reply(
             id,
-            usecases::sign_in_request(Arc::clone(shared), request).await,
+            usecases::sign_in_request(Arc::clone(entry), request).await,
         ),
         RequestKind::SignOut { .. } => {
-            reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
+            reply(id, usecases::sign_out_request(Arc::clone(entry)).await)
         }
-        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared), peer).await),
+        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(entry), peer).await),
         RequestKind::ItemList(request) => {
-            chunked(id, reads::item_list(Arc::clone(shared), request).await)
+            chunked(id, reads::item_list(Arc::clone(entry), request).await)
         }
         RequestKind::ItemGet(request) => {
-            chunked(id, reads::item_get(Arc::clone(shared), request).await)
+            chunked(id, reads::item_get(Arc::clone(entry), request).await)
         }
         RequestKind::ItemTotp(request) => chunked(
             id,
-            reads::item_totp_request(Arc::clone(shared), request).await,
+            reads::item_totp_request(Arc::clone(entry), request).await,
         ),
-        RequestKind::FolderList => chunked(id, reads::folder_list(Arc::clone(shared)).await),
+        RequestKind::FolderList => chunked(id, reads::folder_list(Arc::clone(entry)).await),
         RequestKind::Unlock(unlock) => reply(
             id,
-            usecases::unlock_request(Arc::clone(shared), unlock).await,
+            usecases::unlock_request(Arc::clone(entry), unlock).await,
         ),
         RequestKind::Lock { .. } => {
-            shared.with(tyr_keyring::Keyring::lock);
-            shared.rearm();
+            entry.with(tyr_keyring::Keyring::lock);
+            entry.rearm();
             Answer::reply(Response::ok(id, Payload::Empty))
         }
         RequestKind::Write(request) => {
-            let (outcome, used_key) = writes::write(Arc::clone(shared), request, peer).await;
+            let (outcome, used_key) = writes::write(Arc::clone(entry), request, peer).await;
             Answer {
                 used_key,
                 ..reply(id, outcome)

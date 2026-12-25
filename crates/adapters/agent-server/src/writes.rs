@@ -41,7 +41,7 @@ use crate::current::Current;
 use crate::memory::View;
 use crate::reads::{default_match, item_undecryptable, locked, select_error, skipped};
 use crate::scheduler::Trigger;
-use crate::state::Shared;
+use crate::state::Entry;
 use crate::token::SharedToken;
 use crate::usecases::{
     account_and_stamp, account_changed, blocking, busy, detailed, failed, internal, loaded,
@@ -57,15 +57,15 @@ pub type Answered = (Result<Payload, ErrorBody>, bool);
     reason = "the turn is handed to the thread that writes"
 )]
 pub async fn write<B: Backend>(
-    shared: Arc<Shared<B>>,
+    entry: Arc<Entry<B>>,
     request: Box<WriteRequest>,
     peer: &Peer,
 ) -> Answered {
     if request.check {
-        let answer = blocking(move || check(&shared, &request)).await;
+        let answer = blocking(move || check(&entry, &request)).await;
         return split(answer.map(|(ok, used_key)| (Payload::Check(ok), used_key)));
     }
-    let worker = Arc::clone(&shared);
+    let worker = Arc::clone(&entry);
     let precheck = blocking(move || {
         // Loading a profile moves the epoch: the write starts under the one that results.
         loaded(&worker)?;
@@ -80,8 +80,8 @@ pub async fn write<B: Backend>(
     // A request still waiting when its connection closes is removed without starting.
     let turn = tokio::select! {
         turn = tokio::time::timeout(
-            shared.backend.queue_wait(),
-            Arc::clone(&shared.profile.queue).lock_owned(),
+            entry.backend().queue_wait(),
+            Arc::clone(&entry.profile.queue).lock_owned(),
         ) => turn,
         () = peer.closed() => return (Err(internal()), false),
     };
@@ -91,7 +91,7 @@ pub async fn write<B: Backend>(
     if peer.gone() {
         return (Err(internal()), false);
     }
-    let run = spawn_blocking(move || apply(&shared, *request, epoch, turn));
+    let run = spawn_blocking(move || apply(&entry, *request, epoch, turn));
     let answer = match run.await {
         Ok(answer) => answer,
         Err(error) => {
@@ -110,19 +110,16 @@ fn split(answer: Result<(Payload, bool), ErrorBody>) -> Answered {
 }
 
 /// The session and, for a write, the stamp: the first steps of the order of a write.
-fn session<B: Backend>(shared: &Arc<Shared<B>>) -> Result<String, ErrorBody> {
-    let (status, stamp) = account_and_stamp(shared)?;
+fn session<B: Backend>(entry: &Arc<Entry<B>>) -> Result<String, ErrorBody> {
+    let (status, stamp) = account_and_stamp(entry)?;
     match stamp {
         Some(stamp) if status.logged_in => Ok(stamp),
         _ => Err(not_logged_in()),
     }
 }
 
-fn stamp_is<B: Backend>(
-    shared: &Arc<Shared<B>>,
-    wanted: Option<&str>,
-) -> Result<String, ErrorBody> {
-    let current = session(shared)?;
+fn stamp_is<B: Backend>(entry: &Arc<Entry<B>>, wanted: Option<&str>) -> Result<String, ErrorBody> {
+    let current = session(entry)?;
     if wanted == Some(current.as_str()) {
         Ok(current)
     } else {
@@ -137,10 +134,10 @@ struct Cache {
 }
 
 /// The cache; a create also needs the account's user id (`bitwarden-contracts.md` 21.10).
-fn cache<B: Backend>(shared: &Arc<Shared<B>>, body: &WriteBody) -> Result<Cache, ErrorBody> {
-    let store = View::held(shared);
+fn cache<B: Backend>(entry: &Arc<Entry<B>>, body: &WriteBody) -> Result<Cache, ErrorBody> {
+    let store = View::held(entry);
     let not_synced = || failed(ErrorCode::NotSynced, "there is no cache");
-    let view = load_view(&store, &shared.backend.reader()).map_err(|error| match error {
+    let view = load_view(&store, &entry.backend().reader()).map_err(|error| match error {
         LoadError::NotSynced => not_synced(),
         LoadError::Store(error) => store_error(error),
     })?;
@@ -169,7 +166,7 @@ fn wire_selector(selector: &WireSelector) -> Selector {
 
 /// Whether the write needs the key: it encrypts, or a name is used.
 fn needs_key<B: Backend>(
-    shared: &Shared<B>,
+    entry: &Entry<B>,
     cache: &Cache,
     body: &WriteBody,
 ) -> Result<bool, ErrorBody> {
@@ -188,14 +185,14 @@ fn needs_key<B: Backend>(
             &cache.view,
             &wire_selector(&fields.selector),
             fields.permanent,
-            &shared.backend.reader(),
+            &entry.backend().reader(),
         )
         .map_err(|error| target_error(error, None))?,
     })
 }
 
-fn require_unlocked<B: Backend>(shared: &Shared<B>, stamp: &str) -> Result<(), ErrorBody> {
-    if shared.profile.slot.status().state == LockState::Locked {
+fn require_unlocked<B: Backend>(entry: &Entry<B>, stamp: &str) -> Result<(), ErrorBody> {
+    if entry.profile.slot.status().state == LockState::Locked {
         return Err(locked(Some(stamp)));
     }
     Ok(())
@@ -294,14 +291,14 @@ fn sent_secrets(secrets: &Secrets) -> Vec<SecretField> {
 /// The selector, the refusals and the fields of `body`, against `cache`. `sent` are the secrets
 /// of an edit.
 fn resolve<B: Backend>(
-    shared: &Shared<B>,
+    entry: &Entry<B>,
     cache: &Cache,
     body: &WriteBody,
     sent: &[SecretField],
     keys: &mut VaultKeys,
     stamp: &str,
 ) -> Result<Resolved, ErrorBody> {
-    let reader = shared.backend.reader();
+    let reader = entry.backend().reader();
     let folders = &cache.view.folders;
     let of_target = |target: Target| Resolved {
         id: Some(target.id.as_str().to_owned()),
@@ -438,21 +435,21 @@ fn item_id(text: &str) -> Result<ItemId, ErrorBody> {
 
 /// The check: the steps of the order of a write that need no secret.
 fn check<B: Backend>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     request: &WriteRequest,
 ) -> Result<(CheckOk, bool), ErrorBody> {
-    let stamp = session(shared)?;
-    let cache = cache(shared, &request.body)?;
-    let key = needs_key(shared, &cache, &request.body)?;
+    let stamp = session(entry)?;
+    let cache = cache(entry, &request.body)?;
+    let key = needs_key(entry, &cache, &request.body)?;
     if key {
-        require_unlocked(shared, &stamp)?;
+        require_unlocked(entry, &stamp)?;
     }
-    let mut keys = VaultKeys::new(Arc::clone(&shared.profile.slot));
+    let mut keys = VaultKeys::new(Arc::clone(&entry.profile.slot));
     let announced = match &request.body {
         WriteBody::ItemEdit(fields) => fields.secrets.clone(),
         _ => Vec::new(),
     };
-    let resolved = resolve(shared, &cache, &request.body, &announced, &mut keys, &stamp)?;
+    let resolved = resolve(entry, &cache, &request.body, &announced, &mut keys, &stamp)?;
     let skipped = resolved.skipped();
     Ok((
         CheckOk {
@@ -465,11 +462,11 @@ fn check<B: Backend>(
 }
 
 /// What a write is refused for before it takes a turn.
-fn precheck<B: Backend>(shared: &Arc<Shared<B>>, request: &WriteRequest) -> Result<(), ErrorBody> {
-    let stamp = stamp_is(shared, request.stamp.as_deref())?;
-    let cache = cache(shared, &request.body)?;
-    if needs_key(shared, &cache, &request.body)? {
-        require_unlocked(shared, &stamp)?;
+fn precheck<B: Backend>(entry: &Arc<Entry<B>>, request: &WriteRequest) -> Result<(), ErrorBody> {
+    let stamp = stamp_is(entry, request.stamp.as_deref())?;
+    let cache = cache(entry, &request.body)?;
+    if needs_key(entry, &cache, &request.body)? {
+        require_unlocked(entry, &stamp)?;
     }
     Ok(())
 }
@@ -564,7 +561,7 @@ impl Done {
 /// use case. A sign-out that lands meanwhile ends it: with nothing sent it is `not_logged_in`, and
 /// once the request is on its way the outcome is unknown, since no cache is left to show it.
 fn apply<B: Backend>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     request: WriteRequest,
     epoch: u64,
     _turn: OwnedMutexGuard<()>,
@@ -575,17 +572,17 @@ fn apply<B: Backend>(
         secrets,
         ..
     } = request;
-    let stamp = stamp_is(shared, wanted.as_deref())?;
-    let cache = cache(shared, &body)?;
-    let used_key = needs_key(shared, &cache, &body)?;
-    let mut keys = VaultKeys::new(Arc::clone(&shared.profile.slot));
+    let stamp = stamp_is(entry, wanted.as_deref())?;
+    let cache = cache(entry, &body)?;
+    let used_key = needs_key(entry, &cache, &body)?;
+    let mut keys = VaultKeys::new(Arc::clone(&entry.profile.slot));
     let sent = sent_secrets(&secrets);
-    let resolved = resolve(shared, &cache, &body, &sent, &mut keys, &stamp)?;
+    let resolved = resolve(entry, &cache, &body, &sent, &mut keys, &stamp)?;
 
-    let current = Current::new(shared, epoch);
-    let mut store = View::since(shared, epoch);
+    let current = Current::new(entry, epoch);
+    let mut store = View::since(entry, epoch);
     let outcome = send(
-        shared, &current, &mut store, body, secrets, &resolved, &mut keys, &stamp,
+        entry, &current, &mut store, body, secrets, &resolved, &mut keys, &stamp,
     );
     let moved = current.signed_out();
     // The notification of its own write is skipped, so a write whose result the cache may not
@@ -603,7 +600,7 @@ fn apply<B: Backend>(
         Err(body) => body.code == ErrorCode::OutcomeUnknown,
     };
     if unseen && !moved && current.sent() {
-        shared.background.notified(now(&shared.backend));
+        entry.background.notified(now(entry.backend()));
     }
     match outcome {
         Ok(done) if current.sent() && (store.was_refused() || (moved && done.stale)) => {
@@ -649,7 +646,7 @@ fn signed_out() -> ErrorBody {
     reason = "the parts of one write, one arm per request"
 )]
 fn send<B: Backend>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     current: &Current<'_, B>,
     store: &mut View<B>,
     body: WriteBody,
@@ -658,7 +655,7 @@ fn send<B: Backend>(
     keys: &mut VaultKeys,
     stamp: &str,
 ) -> Result<Done, ErrorBody> {
-    let backend = &shared.backend;
+    let backend = entry.backend();
     let account = store
         .load_account()
         .map_err(crate::usecases::state_error)?
@@ -666,17 +663,17 @@ fn send<B: Backend>(
     // The epoch the write started under, never the present one: a sign-out since then makes
     // every one of these ports stale.
     let epoch = current.epoch();
-    let refresher = backend.tokens(View::since(shared, epoch));
-    let mut tokens = current.guard(SharedToken::new(shared, epoch, refresher));
+    let refresher = backend.tokens(View::since(entry, epoch));
+    let mut tokens = current.guard(SharedToken::new(entry, epoch, refresher));
     let mut server = current.guard(backend.writer(&account));
     let reader = backend.reader();
     let folders = backend.folders();
     // The one ordinary sync some writes need, inside the write's turn: it moves the background
     // schedule as `tyr vault sync` does.
     let resync = || {
-        shared.background.inline_started(now(&shared.backend));
-        let answer = run_sync(shared, epoch);
-        report(shared, epoch, Trigger::Command, None, &answer, || {});
+        entry.background.inline_started(now(entry.backend()));
+        let answer = run_sync(entry, epoch);
+        report(entry, epoch, Trigger::Command, None, &answer, || {});
         answer.is_ok()
     };
     let failed_folder = |error| folder_write_error(error, stamp);
