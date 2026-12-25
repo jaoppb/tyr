@@ -258,7 +258,9 @@ so a change of store must say how a downgrade cleans up.
 Not filed as issues. They are not a change of store.
 
 - The state ownership design of `v0.4.0` should hold the parsed cache in memory (section 1).
-- Sweep leftover `.vault.json.tmp.*` files under the state lock (section 5.3).
+  It does (`local-state.md` section 4).
+- Sweep leftover `.vault.json.tmp.*` files under the state lock (section 5.3). The `v0.4.0` agent
+  does at start (`local-state.md` section 8).
 - The musl build loads `vault.json` more slowly than the glibc one (67 against 27 ms at 10,000
   items), and `item list` takes 208 ms against 139. Writing alone was not slower. The load is
   worth profiling whatever the store.

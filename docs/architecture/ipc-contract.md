@@ -6,7 +6,7 @@ This document defines the contract between the `tyr` CLI and `tyr-agent`. It con
 examples use synthetic values only, and nothing is copied from `bitwarden/clients`,
 `bitwarden/sdk-internal`, or `vaultwarden`.
 
-Status: protocol version `2`, designed for `v0.4.0` (#44, #192) before the code. Protocol version
+Status: protocol version `2`, current through `v0.4.0` (designed in #192). Protocol version
 `1` (`v0.1.0` to `v0.3.0`) is in the Git history of this file at the tag `v0.3.0`; what became of
 each of its requests is [section 6.24](#624-the-requests-of-protocol-1).
 
@@ -64,7 +64,7 @@ model is checked by the use case in the agent and comes back as an error of the 
 (`crate-layout.md` section 4). The agent asks nobody and starts no child process (`TM-LEAK-5`):
 whatever a use case needs from the person arrives in the request.
 
-The split is delivered in three stories; until the last one the CLI still does what has not moved
+The split was delivered in three stories; until the last one the CLI still did what had not moved
 ([section 9](#9-the-move-story-by-story)).
 
 ## 3. Transport
@@ -176,7 +176,7 @@ open.
   announced again with another meaning: what they named is part of protocol 2 or gone
   ([section 6.24](#624-the-requests-of-protocol-1)). The CLI of `v0.4.0` reads no capability.
 
-- The version stays `2` across the three stories of the move: no release is cut between them
+- The version stayed `2` across the three stories of the move: no release was cut between them
   ([section 9](#9-the-move-story-by-story)).
 
 - After `v0.4.0`, additive changes are new capabilities and ignored unknown fields, with no
@@ -1116,8 +1116,9 @@ indefinitely.
 
 ## 9. The move, story by story
 
-`main` works after every story and no release is cut between them (D10 of #44), so the protocol
-is `2` from the first one and stays `2` (P9 of #192). What the socket carries after each:
+This section is the record of how the move was delivered; its interim rules hold in no release.
+`main` worked after every story and no release was cut between them (D10 of #44), so the protocol
+was `2` from the first one and stayed `2` (P9 of #192). What the socket carried after each:
 
 | Story | Adds | Removes | Still served from protocol 1, as the Git history at `v0.3.0` defines them |
 | :-- | :-- | :-- | :-- |
@@ -1128,16 +1129,16 @@ is `2` from the first one and stays `2` (P9 of #192). What the socket carries af
 | #198, the notification sync | the live values of `notifications` in `status` | nothing | nothing |
 | the story of #66 | `profile` with any name, `profiles`, `all` on `lock` and `sign-out` | the refusal of a profile other than `default` | nothing |
 
-- **The interim requests** keep their protocol 1 definition unchanged (fields, answers, errors,
-  the 2 second bound, the per-item errors) and are not announced as capabilities: a protocol 2
-  agent of the story serves them and the CLI of the same story calls them. A removed request is
+- **The interim requests** kept their protocol 1 definition unchanged (fields, answers, errors,
+  the 2 second bound, the per-item errors) and were not announced as capabilities: a protocol 2
+  agent of the story served them and the CLI of the same story called them. A removed request is
   answered `unsupported`.
-- From #194 `status` carries every field of 6.4; until #197 `background_sync.state` is `off` with
-  both times `null`, and until #198 `notifications` is `off`.
-- Until #196 the CLI still opens the cache for the commands that have not moved, and the agent
-  and the CLI serialise through the state lock of `v0.3.0` (S6 of #193). An unlock in that
-  interval is the request of 6.9: the CLI takes the stamp from `status`.
-- The order of the stories is #194, #195, #197, #196 (S6 of #193), then #198.
+- From #194 `status` carried every field of 6.4; until #197 `background_sync.state` was `off`
+  with both times `null`, and until #198 `notifications` was `off`.
+- Until #196 the CLI still opened the cache for the commands that had not moved, and the agent
+  and the CLI serialised through the state lock of `v0.3.0` (S6 of #193). An unlock in that
+  interval was the request of 6.9: the CLI took the stamp from `status`.
+- The order of the stories was #194, #195, #197, #196 (S6 of #193), then #198.
 
 **Not part of `v0.4.0`** (recorded, not designed): event lines pushed by the agent to a
 connection. Protocol 1 planned them as objects without a request `id`; nothing in `v0.4.0`

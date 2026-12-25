@@ -2,7 +2,7 @@
 
 ## 1. Scope, target server, and non-goals
 
-Status: current through `v0.3.0`.
+Status: current through `v0.4.0`.
 
 This document states the Bitwarden wire and cryptography contracts that `tyr` relies on. It has
 two target servers:
@@ -2736,7 +2736,7 @@ file are those of section 8.1.
 | Candidate | Licence | What it adds to `tyr-api`'s normal tree | Verdict |
 | :-- | :-- | :-- | :-- |
 | `tungstenite` 0.30.0, `default-features = false`, `handshake` | MIT OR Apache-2.0 | `data-encoding` (MIT), `sha1` 0.11.0, `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`, `const-oid`, `cpufeatures`, `cfg-if`, `libc`, `rand` 0.10.5, `rand_core`, `chacha20`, `getrandom` 0.4.4; only `tungstenite` and `const-oid` are new in `Cargo.lock` | **recommended**; needs the amendment. It takes any `Read + Write` stream, so `tyr` supplies its own `rustls` stream and enables no TLS feature |
-| `tokio-tungstenite` 0.30.0 | MIT | the above, `tokio`, `futures-core`, `futures-sink`, `futures-task`, `futures-util`, `slab` | passes; only if #198 wants an async client |
+| `tokio-tungstenite` 0.30.0 | MIT | the above, `tokio`, `futures-core`, `futures-sink`, `futures-task`, `futures-util`, `slab` | passes; not used (#198 needed no async client) |
 | `fastwebsockets` 0.10.0 | Apache-2.0 | `hyper`, `hyper-util`, `rand` 0.8, `rand_chacha`, `sha1` 0.10, `utf-8` and more | not recommended: `hyper`, and older majors of crypto crates (`TM-CRYPTO-5`) |
 | `rmp` 0.8.15 or `rmpv` 1.3.1 (MessagePack) | MIT | `num-traits` | pass; not needed if the reader is `tyr`'s own |
 
@@ -2750,7 +2750,7 @@ file are those of section 8.1.
   for `Sec-WebSocket-Accept` (which would have to be exposed by `tyr-crypto`, so the allowlist row
   of `sha1` widens anyway), and its own RFC 6455 framing, the part most worth not writing.
 
-#### Amendment text for `TM-CRYPTO-1` (#198 applies it with the dependency)
+#### Amendment text for `TM-CRYPTO-1` (applied by #198)
 
 Change the `sha1` row's purpose to: "HMAC-SHA1 for TOTP (RFC 6238), called from `tyr-crypto`;
 and, inside `tungstenite` only, the `Sec-WebSocket-Accept` check of the notification channel
@@ -2766,7 +2766,7 @@ The recommendation confirms the place [crate-layout.md](crate-layout.md) section
 `tyr-api`: it already owns the server origin and the loopback rule, the root sets and the account's
 CA file, the headers and the access token. `tungstenite` is blocking and needs no async runtime, so
 the condition that section names for a new adapter does not arise. A separate crate would have to
-share all of the above. #198 decides.
+share all of the above. #198 put it there.
 
 ### 23.11 A cheaper check than `/sync` (read; for a later milestone)
 
@@ -2785,8 +2785,8 @@ Sources: `VW:src/api/core/accounts.rs` (`revision_date`),
   [cli-surface.md](cli-surface.md) section 9.4, which #198 confirmed with their bounds. The default
   debounce of 2 seconds is far above the 170 milliseconds that 50 sequential creates took (23.6),
   and the server sends at least every 15 seconds, so a connection that lasts shows it quickly.
-- **#198**: 23.1, 23.2, 23.8 and 23.9 are the contract; every row of 23.8 gets a test against a
-  scripted server. Use the header, not the query. Sync after every connection. Keep the periodic
+- **#198**: 23.1, 23.2, 23.8 and 23.9 are the contract; every row of 23.8 was to get a test
+  against a scripted server. Use the header, not the query. Sync after every connection. Keep the periodic
   sync whatever the channel does (23.3).
 
 ### 23.13 How this section was observed
