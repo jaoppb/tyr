@@ -1177,3 +1177,34 @@ fn a_state_of_one_account_is_served_as_default_and_left_as_it_was() {
     assert!(!state.join("profiles").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// The `agent` table of a profile reaches that profile and no other (M6).
+#[test]
+fn a_profile_takes_the_idle_timeout_of_its_table() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    configure(
+        &dir,
+        "[agent]\nidle_timeout = \"40s\"\n[profile.work.agent]\nidle_timeout = \"30s\"\n",
+        0o600,
+    );
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    assert_eq!(session.status().1, 40);
+    let line = session.next(|id| {
+        encode_request(&Request {
+            profile: Some("work".to_owned()),
+            id,
+            kind: RequestKind::Status,
+        })
+        .unwrap()
+    });
+    let Outcome::Ok(Payload::Status(status)) = session.answer(&line, Expect::Status) else {
+        panic!("error answer")
+    };
+    assert_eq!(status.idle_timeout_secs, 30);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
