@@ -1804,18 +1804,18 @@ backoff.
 ## 10. Acceptance scenario
 
 `docs/architecture/cli-acceptance.sh` is the pass condition of the `v0.1.0` epic (login, unlock,
-sync, list, get, and the item's TOTP code, scripted) and, from `v0.3.0`, of the write commands
-(#43 D12, #140) and, from `v0.4.0`, of the background sync (#44, #199). It is `#!/bin/sh`, POSIX, `set -eu`, with
-the executable bit set. CI runs it (#39) through `tests/live/run.sh` against a throwaway
+sync, list, get, and the item's TOTP code, scripted) and, from `v0.3.0`, of the write commands (#43
+D12, #140) and, from `v0.4.0`, of the background sync (#44, #199). It is `#!/bin/sh`, POSIX, `set
+-eu`, with the executable bit set. CI runs it (#39) through `tests/live/run.sh` against a throwaway
 vaultwarden, once per account (`just acceptance`).
 
 It uses `jq`, `oathtool(1)`, and `check-jsonschema` (to validate `--json` output against the
 schema). The write pass also needs another client, `tests/live/other_client.py` (Python, written
-without `tyr-crypto`), named by `TYR_ACC_OTHER_CLIENT`: it signs in on its own, decrypts what
-`tyr` wrote, and creates, changes and deletes items behind `tyr`'s cache. The background pass also
-needs `libfaketime` (Linux; the dev shell names it in `TYR_ACC_FAKETIME_LIB`) and the stand-in for
-an old agent, `tests/live/old_agent.py`, named by `TYR_ACC_OLD_AGENT`. The script takes the server URL and the
-fixture values from documented environment variables, starts `tyr-agent` itself on a temporary
+without `tyr-crypto`), named by `TYR_ACC_OTHER_CLIENT`: it signs in on its own, decrypts what `tyr`
+wrote, and creates, changes and deletes items behind `tyr`'s cache. The background pass also needs
+`libfaketime` (Linux; the dev shell names it in `TYR_ACC_FAKETIME_LIB`) and the stand-in for an old
+agent, `tests/live/old_agent.py`, named by `TYR_ACC_OLD_AGENT`. The script takes the server URL and
+the fixture values from documented environment variables, starts `tyr-agent` itself on a temporary
 `TYR_AGENT_SOCK`, and stops it on exit with a `trap`. It asserts the exit code after every step,
 and the `--json` output with `jq` where there is data.
 

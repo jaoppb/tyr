@@ -45,8 +45,10 @@ def main(argv):
     signal.alarm(LIFETIME_SECONDS)
     os.umask(0o177)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind(path)
+        # The path appears only once the socket listens.
+        server.bind(path + ".new")
         server.listen()
+        os.rename(path + ".new", path)
         while True:
             connection, _ = server.accept()
             with connection:

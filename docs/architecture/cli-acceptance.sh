@@ -110,7 +110,14 @@ secret "$TYR_ACC_BLOB_NOTES"
 secret "$(printf '%s' "$TYR_ACC_RICH_FIELDS" | jq -r '.[] | select(.type == 1).value')"
 
 step() { STEP=$1; echo "== $1"; }
-fail() { echo "FAIL [$STEP]: $*" >&2; exit 1; }
+# The end of the agent's log goes with a failure, unless it holds a secret.
+fail() {
+  echo "FAIL [$STEP]: $*" >&2
+  if [ -s "$TMP/agent.log" ] && ! grep -qF -f "$TMP/secrets" "$TMP/agent.log"; then
+    tail -n 20 "$TMP/agent.log" >&2
+  fi
+  exit 1
+}
 
 # feed LINE...: the stdin of the next `expect`, one argument per line.
 feed() {
@@ -163,12 +170,14 @@ wait_for() {
   done
 }
 
-# start_agent [VAR=VALUE...]: start the agent with these variables and wait for its socket. Its
-# log is appended to, so that the last step checks every agent of the run.
+# start_agent [VAR=VALUE...]: start the agent with these variables and wait until it answers: the
+# socket file exists a moment before the agent listens. Its log is appended to, so that the last
+# step checks every agent of the run.
+answers() { "$TYR" vault status > /dev/null 2> "$TMP/err"; }
 start_agent() {
   env "$@" "$AGENT" >> "$TMP/agent.log" 2>&1 &
   AGENT_PID=$!
-  wait_for "the agent's socket" 10 test -S "$TYR_AGENT_SOCK"
+  wait_for "the agent to answer" 10 answers
 }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 stop_agent() {
