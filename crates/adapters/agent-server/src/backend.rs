@@ -45,12 +45,26 @@ pub trait Backend: Send + Sync + 'static {
     /// The time of a sync.
     type Clock: Clock;
 
-    /// The state.
+    /// The names of the directories of named profiles.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when they cannot be listed.
+    fn profile_names(&self) -> Result<Vec<String>, StateError>;
+
+    /// Create the directory of a profile that a sign-in was admitted to create.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when it cannot be created.
+    fn create_profile(&self, profile: &str) -> Result<(), StateError>;
+
+    /// The state of a profile.
     ///
     /// # Errors
     ///
     /// [`StateError`] when the directory cannot be used.
-    fn state(&self) -> Result<Self::State, StateError>;
+    fn state(&self, profile: &str) -> Result<Self::State, StateError>;
 
     /// The `flock`.
     ///
@@ -64,7 +78,7 @@ pub trait Backend: Send + Sync + 'static {
     /// # Errors
     ///
     /// [`StateError`] when the directory cannot be used.
-    fn sweep(&self) -> Result<(), StateError>;
+    fn sweep(&self, profile: &str) -> Result<(), StateError>;
 
     /// How long a sync or a write waits for its turn (`local-state.md` section 6.4).
     fn queue_wait(&self) -> Duration;
@@ -96,12 +110,12 @@ pub trait Backend: Send + Sync + 'static {
     /// The folder reader.
     fn folders(&self) -> Self::Folders;
 
-    /// The cache.
+    /// The cache of a profile.
     ///
     /// # Errors
     ///
     /// [`StateError`] when the directory cannot be used.
-    fn snapshots(&self) -> Result<Self::Snapshots, StateError>;
+    fn snapshots(&self, profile: &str) -> Result<Self::Snapshots, StateError>;
 
     /// The clock of the sync.
     fn clock(&self) -> Self::Clock;

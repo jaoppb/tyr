@@ -4,7 +4,10 @@
 use std::io::Write;
 
 use serde::Serialize;
-use tyr_ipc::{BackgroundState, BackgroundSync, LockState, NotificationState, StatusOk};
+use tyr_ipc::{
+    BackgroundState, BackgroundSync, ErrorCode as AgentCode, LockState, NotificationState,
+    ProfileRow, StatusOk,
+};
 use zeroize::Zeroizing;
 
 use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
@@ -244,6 +247,81 @@ impl AuthLogout {
         }
         writeln!(out, "{}", paint(color, ATTENTION, "logged out"))
     }
+}
+
+/// One profile of the `auth_list` document.
+#[derive(Serialize)]
+struct AuthListRow<'a> {
+    profile: &'a str,
+    logged_in: Option<bool>,
+    server: Option<&'a str>,
+    email: Option<&'a str>,
+    state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+}
+
+const fn state_word(state: LockState) -> &'static str {
+    match state {
+        LockState::Locked => "locked",
+        LockState::Unlocked => "unlocked",
+    }
+}
+
+/// Write the `auth_list` document, or one line per profile.
+///
+/// A line holds the name, whether it is logged in, whether it is locked, the email and the server.
+/// A profile whose state cannot be read is its name and the error.
+///
+/// # Errors
+///
+/// The error of writing to `out`.
+pub fn write_auth_list(
+    profiles: &[ProfileRow],
+    json: bool,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
+    let rows: Vec<AuthListRow<'_>> = profiles
+        .iter()
+        .map(|row| AuthListRow {
+            profile: &row.profile,
+            logged_in: row.logged_in,
+            server: row.server.as_deref(),
+            email: row.email.as_deref(),
+            state: row.state.map(state_word),
+            error: row.error.map(|code| {
+                if code == AgentCode::StateUnsafe {
+                    "state_unsafe"
+                } else {
+                    "state_unreadable"
+                }
+            }),
+        })
+        .collect();
+    if json {
+        return writeln!(out, "{}", serde_json::to_string(&rows).unwrap_or_default());
+    }
+    for row in rows {
+        let name = row.profile;
+        if let Some(error) = row.error {
+            writeln!(out, "{name}  error: {error}")?;
+            continue;
+        }
+        let logged = if row.logged_in == Some(true) {
+            "logged in"
+        } else {
+            "logged out"
+        };
+        // A row with no error has all three.
+        // arch-lint: allow(no-silent-result-drop)
+        let state = row.state.unwrap_or_default();
+        // arch-lint: allow(no-silent-result-drop)
+        let email = printable(row.email.unwrap_or_default());
+        // arch-lint: allow(no-silent-result-drop)
+        let server = printable(row.server.unwrap_or_default());
+        writeln!(out, "{name}  {logged}  {state}  {email}  {server}")?;
+    }
+    Ok(())
 }
 
 /// The `folder_create` document: the new folder's identifier, `null` only for an accepted create
@@ -1145,17 +1223,17 @@ impl ConfigValue {
 /// One key of the `config_list` and `config_get` documents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigEntry {
-    key: &'static str,
+    key: String,
     value: ConfigValue,
     source: &'static str,
 }
 
 impl ConfigEntry {
-    /// The entry for an effective value.
+    /// The entry of `key` for an effective value.
     #[must_use]
-    pub fn new(effective: &tyr_config::Effective) -> Self {
+    pub fn new(key: &str, effective: &tyr_config::Effective) -> Self {
         Self {
-            key: effective.key.name(),
+            key: key.to_owned(),
             value: ConfigValue::new(&effective.value),
             source: effective.source.word(),
         }
@@ -1196,7 +1274,7 @@ pub fn write_config_list(
         writeln!(
             out,
             "{}  {}  {}",
-            paint(color, LABEL, entry.key),
+            paint(color, LABEL, &entry.key),
             entry.value.human(),
             paint(color, DIM, entry.source)
         )?;

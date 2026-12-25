@@ -9,5 +9,5 @@ mod slot;
 mod vault;
 
 pub use identity::SlotKeys;
-pub use slot::{KdfTurn, KeySlot, Turn};
+pub use slot::{KdfTurn, KeySlot, SlotBlock, SlotRef, Turn};
 pub use vault::VaultKeys;

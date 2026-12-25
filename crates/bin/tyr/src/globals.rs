@@ -4,7 +4,9 @@ use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use crate::error::CliError;
 use crate::model::DefaultMatch;
+use crate::usage;
 
 /// What every command receives, computed once in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,49 @@ pub struct Globals {
     pub default_match: DefaultMatch,
     /// `cli.picker` and `cli.fuzzy_match`.
     pub picker: Picker,
+    /// The profile `--profile` or `TYR_PROFILE` selected; `None` with no selector, which means
+    /// the default one.
+    pub profile: Option<&'static str>,
+}
+
+impl Globals {
+    /// The name of the selected profile (`cli-surface.md` section 14).
+    #[must_use]
+    pub fn profile_name(&self) -> &'static str {
+        // No selector means the default profile.
+        // arch-lint: allow(no-silent-result-drop)
+        self.profile.unwrap_or("default")
+    }
+}
+
+/// The selection of M2: the flag, else the variable when set and not empty, else none.
+///
+/// An invalid flag is always refused; an invalid variable only by a command that `uses` the
+/// selection, and a command that does not use it selects nothing.
+///
+/// # Errors
+///
+/// `usage` for a name that is not one. The text is never echoed.
+pub fn select_profile(
+    flag: Option<&str>,
+    env: Option<&OsStr>,
+    uses: bool,
+) -> Result<Option<String>, CliError> {
+    if let Some(name) = flag {
+        if !tyr_ipc::is_profile_name(name) {
+            return Err(usage::invalid_profile_flag());
+        }
+        return Ok(uses.then(|| name.to_owned()));
+    }
+    env.filter(|value| uses && !value.is_empty())
+        .map(|value| {
+            value
+                .to_str()
+                .filter(|name| tyr_ipc::is_profile_name(name))
+                .map(str::to_owned)
+                .ok_or_else(usage::invalid_profile_env)
+        })
+        .transpose()
 }
 
 /// What `item get` and `item totp` may offer in the picker.
@@ -137,6 +182,30 @@ mod tests {
         assert!(!color_enabled(true, Some(&set)));
         assert!(!color_enabled(false, None));
         assert!(!color_enabled(false, Some(&set)));
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_variable_and_an_empty_variable_is_unset() {
+        let work = OsString::from("work");
+        let bad = OsString::from("Not A Name");
+        let empty = OsString::new();
+        let of = |flag, env, uses| select_profile(flag, env, uses).map_err(|e| e.exit_code());
+        assert_eq!(of(None, None, true), Ok(None));
+        assert_eq!(of(None, Some(&work), true), Ok(Some("work".to_owned())));
+        assert_eq!(
+            of(Some("home"), Some(&work), true),
+            Ok(Some("home".to_owned()))
+        );
+        assert_eq!(
+            of(Some("home"), Some(&bad), true),
+            Ok(Some("home".to_owned()))
+        );
+        assert_eq!(of(None, Some(&empty), true), Ok(None));
+        assert_eq!(of(None, Some(&bad), true), Err(2));
+        assert_eq!(of(None, Some(&bad), false), Ok(None));
+        assert_eq!(of(Some("home"), None, false), Ok(None));
+        assert_eq!(of(Some(""), None, true), Err(2));
+        assert_eq!(of(Some("Not A Name"), None, false), Err(2));
     }
 
     #[test]

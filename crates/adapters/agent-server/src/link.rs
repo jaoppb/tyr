@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 use tyr_identity::LocalState;
 use tyr_identity_domain::AccessToken;
 use tyr_ipc::NotificationState;
@@ -24,7 +25,7 @@ use crate::background::{draw, now};
 use crate::channel::{Effect, Event, Machine};
 use crate::memory::View;
 use crate::scheduler::Moment;
-use crate::state::Shared;
+use crate::state::Entry;
 use crate::token::SharedToken;
 
 /// What the thread of the connection is told.
@@ -146,24 +147,26 @@ impl Link {
 }
 
 /// Start the thread of the connection and the task that wakes the machine for a retry.
-pub fn spawn_channel<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
-    let taken = guard(&shared.channel.waiting).take();
+pub fn spawn_channel<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
+    let taken = guard(&entry.channel.waiting).take();
     if let Some(commands) = taken {
-        let worker = Arc::clone(&shared);
+        let worker = Arc::clone(&entry);
         let runtime = Handle::current();
+        let span = entry.span();
         let spawned = std::thread::Builder::new()
             .name("tyr-notifications".to_owned())
-            .spawn(move || run(&worker, &runtime, &commands));
+            .spawn(move || span.in_scope(|| run(&worker, &runtime, &commands)));
         // Without the thread there is no channel; the timer goes on.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = spawned {
             tracing::warn!(%error, "cannot start the notification thread");
         }
     }
-    tokio::spawn(async move {
-        let link = &shared.channel;
+    let span = entry.span();
+    let retries = async move {
+        let link = &entry.channel;
         loop {
-            let wait = guard(&link.inner).machine.wait(now(&shared.backend));
+            let wait = guard(&link.inner).machine.wait(now(entry.backend()));
             match wait {
                 None => link.changed.notified().await,
                 Some(wait) => {
@@ -174,37 +177,38 @@ pub fn spawn_channel<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
                 }
             }
             // Not `send`: a wake changes nothing to wake for.
-            link.handle(Event::Woke, now(&shared.backend));
+            link.handle(Event::Woke, now(entry.backend()));
         }
-    })
+    };
+    tokio::spawn(retries.instrument(span))
 }
 
 /// The thread: one connection at a time, until it is told to stop.
-fn run<B: Backend>(shared: &Arc<Shared<B>>, runtime: &Handle, commands: &Receiver<Command>) {
+fn run<B: Backend>(entry: &Arc<Entry<B>>, runtime: &Handle, commands: &Receiver<Command>) {
     // The clock of the runtime, which tests pause.
     let _clock = runtime.enter();
     while let Ok(Command::Connect(attempt)) = commands.recv() {
         // A panic would leave the channel "connecting" for ever; the panic hook has printed it.
-        if catch_unwind(AssertUnwindSafe(|| hold(shared, attempt))).is_err() {
-            failed(shared, attempt);
+        if catch_unwind(AssertUnwindSafe(|| hold(entry, attempt))).is_err() {
+            failed(entry, attempt);
         }
     }
 }
 
-fn failed<B: Backend>(shared: &Shared<B>, attempt: u64) {
-    let jitter = draw(&shared.backend);
+fn failed<B: Backend>(entry: &Entry<B>, attempt: u64) {
+    let jitter = draw(entry.backend());
     let event = Event::Failed {
         attempt,
         draw: jitter,
     };
-    shared.channel.send(event, now(&shared.backend));
+    entry.channel.send(event, now(entry.backend()));
 }
 
 /// Run `tell` if the account of `epoch` is still the profile's.
-fn while_current<B: Backend>(shared: &Shared<B>, epoch: u64, tell: impl FnOnce(Moment)) {
-    let commit = shared.commit_lock();
-    if shared.profile.stamp().epoch() == epoch {
-        tell(now(&shared.backend));
+fn while_current<B: Backend>(entry: &Entry<B>, epoch: u64, tell: impl FnOnce(Moment)) {
+    let commit = entry.commit_lock();
+    if entry.profile.stamp().epoch() == epoch {
+        tell(now(entry.backend()));
     }
     drop(commit);
 }
@@ -229,15 +233,15 @@ impl From<TokenError> for Refused {
 
 /// Connect with the profile's token; a refused one is renewed once (section 23.8).
 fn open<B: Backend, S: NotificationSource<AccessToken>>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     epoch: u64,
     source: &S,
 ) -> Result<S::Connection, Refused> {
-    let refresher = shared.backend.tokens(View::since(shared, epoch));
-    let mut tokens = SharedToken::new(shared, epoch, refresher);
+    let refresher = entry.backend().tokens(View::since(entry, epoch));
+    let mut tokens = SharedToken::new(entry, epoch, refresher);
     // The account of `epoch` is compared before each request.
     let connect = |token: &AccessToken| {
-        if shared.profile.stamp().epoch() == epoch {
+        if entry.profile.stamp().epoch() == epoch {
             source.connect(token)
         } else {
             Err(ConnectError::Unavailable)
@@ -256,52 +260,52 @@ fn open<B: Backend, S: NotificationSource<AccessToken>>(
 }
 
 /// One attempt, and the connection for as long as it lasts.
-fn hold<B: Backend>(shared: &Arc<Shared<B>>, attempt: u64) {
-    if !shared.channel.wants(attempt) {
+fn hold<B: Backend>(entry: &Arc<Entry<B>>, attempt: u64) {
+    if !entry.channel.wants(attempt) {
         return;
     }
-    let epoch = shared.profile.stamp().epoch();
-    let account = View::held(shared).load_account();
+    let epoch = entry.profile.stamp().epoch();
+    let account = View::held(entry).load_account();
     let Ok(Some(account)) = account else {
-        failed(shared, attempt);
+        failed(entry, attempt);
         return;
     };
-    let source = shared.backend.notifications(&account);
-    let mut connection = match open(shared, epoch, &source) {
+    let source = entry.backend().notifications(&account);
+    let mut connection = match open(entry, epoch, &source) {
         Ok(connection) => connection,
         Err(Refused::Unavailable) => {
-            failed(shared, attempt);
+            failed(entry, attempt);
             return;
         }
         Err(Refused::Session) => {
-            while_current(shared, epoch, |at| {
-                shared.background.session_rejected(at);
-                shared.channel.send(Event::SessionRejected, at);
+            while_current(entry, epoch, |at| {
+                entry.background.session_rejected(at);
+                entry.channel.send(Event::SessionRejected, at);
             });
             return;
         }
     };
-    if !shared
+    if !entry
         .channel
-        .opened(attempt, connection.closer(), now(&shared.backend))
+        .opened(attempt, connection.closer(), now(entry.backend()))
     {
         return;
     }
     // Every new connection counts as one notification: what changed before it was not announced.
-    while_current(shared, epoch, |at| shared.background.notified(at));
+    while_current(entry, epoch, |at| entry.background.notified(at));
     loop {
         match connection.next() {
             Signal::Changed => {
-                while_current(shared, epoch, |at| shared.background.notified(at));
+                while_current(entry, epoch, |at| entry.background.notified(at));
             }
             Signal::OwnChange => {}
             Signal::Dropped => break,
         }
     }
-    let jitter = draw(&shared.backend);
+    let jitter = draw(entry.backend());
     let event = Event::Dropped {
         attempt,
         draw: jitter,
     };
-    shared.channel.send(event, now(&shared.backend));
+    entry.channel.send(event, now(entry.backend()));
 }

@@ -274,10 +274,58 @@ pub enum SignInOk {
     },
 }
 
+/// The `ok` payload of `sign-out` with `all`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOutOk {
+    /// The profiles that were signed out.
+    pub signed_out: u64,
+}
+
+/// One profile of the `profiles` answer. The server and the email are PRIVATE: `Debug` shows
+/// neither. With `error` set the other fields are `null`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRow {
+    /// The name, which is PUBLIC.
+    pub profile: String,
+    /// Whether it has a session.
+    pub logged_in: Option<bool>,
+    /// The server, kept across a sign-out.
+    pub server: Option<String>,
+    /// The email, kept across a sign-out.
+    pub email: Option<String>,
+    /// Whether it holds its key.
+    pub state: Option<LockState>,
+    /// Why its state cannot be read: `state_unsafe` or `state_unreadable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorCode>,
+}
+
+impl fmt::Debug for ProfileRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileRow")
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `ok` payload of `profiles`. There are at most eight rows, so one line holds them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfilesOk {
+    /// Always `true`: the only line.
+    #[serde(rename = "final")]
+    pub last: bool,
+    /// Every profile, ordered by name.
+    pub profiles: Vec<ProfileRow>,
+}
+
 /// The `ok` payload of a response.
 pub enum Payload {
     /// `{}`: `unlock` and `lock`.
     Empty,
+    /// The answer of `sign-out` with `all`.
+    SignedOut(SignedOutOk),
+    /// The `profiles` answer.
+    Profiles(ProfilesOk),
     /// The `hello` answer.
     Hello(HelloOk),
     /// The `status` answer.
@@ -306,6 +354,8 @@ impl fmt::Debug for Payload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Empty => "Empty",
+            Self::SignedOut(_) => "SignedOut",
+            Self::Profiles(_) => "Profiles",
             Self::Hello(_) => "Hello",
             Self::Status(_) => "Status",
             Self::Account(_) => "Account",
@@ -374,6 +424,8 @@ fn json<W: Write, T: Serialize + ?Sized>(writer: &mut W, value: &T) -> io::Resul
 fn write_payload(line: &mut LineBuffer, payload: &Payload) -> io::Result<()> {
     match payload {
         Payload::Empty => line.write_all(b"{}"),
+        Payload::SignedOut(answer) => json(line, answer),
+        Payload::Profiles(answer) => json(line, answer),
         Payload::Hello(hello) => json(line, hello),
         Payload::Status(status) => json(line, status),
         Payload::Account(account) => json(line, account),
@@ -426,6 +478,10 @@ pub struct MalformedResponse;
 pub enum Expect {
     /// `{}`.
     Empty,
+    /// The answer of `sign-out` with `all`.
+    SignedOut,
+    /// The `profiles` answer.
+    Profiles,
     /// The `hello` answer.
     Hello,
     /// The `status` answer.
@@ -486,6 +542,8 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
                 payload::<EmptyOk>(line)?;
                 Payload::Empty
             }
+            Expect::SignedOut => Payload::SignedOut(payload(line)?),
+            Expect::Profiles => Payload::Profiles(payload(line)?),
             Expect::Hello => Payload::Hello(payload(line)?),
             Expect::Status => Payload::Status(payload(line)?),
             Expect::Account => Payload::Account(payload(line)?),

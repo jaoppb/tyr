@@ -11,20 +11,20 @@ use tyr_vault::{
 };
 
 use crate::backend::Backend;
-use crate::state::Shared;
+use crate::state::Entry;
 
 /// The epoch one operation started under, and what it did to the server.
 pub struct Current<'a, B: Backend> {
-    shared: &'a Arc<Shared<B>>,
+    entry: &'a Arc<Entry<B>>,
     epoch: u64,
     /// A write request was handed to the server.
     sent: Cell<bool>,
 }
 
 impl<'a, B: Backend> Current<'a, B> {
-    pub const fn new(shared: &'a Arc<Shared<B>>, epoch: u64) -> Self {
+    pub const fn new(entry: &'a Arc<Entry<B>>, epoch: u64) -> Self {
         Self {
-            shared,
+            entry,
             epoch,
             sent: Cell::new(false),
         }
@@ -37,12 +37,12 @@ impl<'a, B: Backend> Current<'a, B> {
 
     /// Whether the account is still the one the operation started with.
     pub fn is_current(&self) -> bool {
-        self.shared.profile.stamp().epoch() == self.epoch
+        self.entry.profile.stamp().epoch() == self.epoch
     }
 
     /// Whether that account was signed out, or replaced, since.
     pub fn signed_out(&self) -> bool {
-        self.shared.profile.stamp().signed_out_since(self.epoch)
+        self.entry.profile.stamp().signed_out_since(self.epoch)
     }
 
     /// Whether a write was sent.

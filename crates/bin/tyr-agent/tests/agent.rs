@@ -221,7 +221,7 @@ impl Session {
     fn unlock(&mut self, account: &vectors::Account) {
         let stamp = self.full_status().stamp;
         let password = SecretBytes::new(account.password.clone().into_bytes());
-        let line = self.next(|id| encode_unlock(&id, &password, stamp.as_deref()).unwrap());
+        let line = self.next(|id| encode_unlock(&id, &password, stamp.as_deref(), None).unwrap());
         assert!(matches!(
             self.answer(&line, Expect::Empty),
             Outcome::Ok(Payload::Empty)
@@ -321,8 +321,8 @@ fn an_unknown_key_warns_once_and_the_cli_tables_are_not_looked_at() {
     let sock = dir.join("agent.sock");
     configure(
         &dir,
-        "[agent]\nshell = \"SYNTHETIC-VALUE\"\n[profile.work.agent]\nidle_timeout = 1\n\
-         [cli]\npicker = 3\n[pinentry]\nprogram = \"SYNTHETIC-PROGRAM\"\n",
+        "[agent]\nshell = \"SYNTHETIC-VALUE\"\n[profile.work.agent]\nfoo = \"SYNTHETIC-VALUE\"\n\
+         [profile.work.cli]\npicker = 3\n[cli]\npicker = 3\n[pinentry]\nprogram = \"SYNTHETIC-PROGRAM\"\n",
         0o600,
     );
     let mut child = command(&dir, &sock).stderr(Stdio::piped()).spawn().unwrap();
@@ -340,7 +340,7 @@ fn an_unknown_key_warns_once_and_the_cli_tables_are_not_looked_at() {
         "{output}"
     );
     assert!(
-        output.contains("agent.shell") && output.contains("profile"),
+        output.contains("agent.shell") && output.contains("profile.work.agent.foo"),
         "{output}"
     );
     assert!(!output.contains("SYNTHETIC"), "{output}");
@@ -508,7 +508,7 @@ fn driven_log(level: Option<&str>) -> (String, String, PathBuf) {
         check: false,
     };
     for expected_signed_in in [false, true] {
-        let line = session.next(|id| encode_sign_in(&id, &request).unwrap());
+        let line = session.next(|id| encode_sign_in(&id, &request, None).unwrap());
         let Outcome::Ok(Payload::SignIn(answer)) = session.answer(&line, Expect::SignIn) else {
             panic!("not a sign-in answer")
         };
@@ -743,11 +743,12 @@ fn a_write_over_the_real_agent_sends_ciphertext_only_and_the_logs_hold_no_secret
         }),
         secrets: Secrets::default(),
     };
-    let line = session.next(|id| encode_write(&id, &write(true, None)).unwrap());
+    let line = session.next(|id| encode_write(&id, &write(true, None), None).unwrap());
     let Outcome::Ok(Payload::Check(check)) = session.answer(&line, Expect::Check) else {
         panic!("not a check answer")
     };
-    let line = session.next(|id| encode_write(&id, &write(false, Some(check.stamp))).unwrap());
+    let line =
+        session.next(|id| encode_write(&id, &write(false, Some(check.stamp)), None).unwrap());
     let Outcome::Ok(Payload::Write(written)) = session.answer(&line, Expect::Write) else {
         panic!("not a write answer")
     };
@@ -1062,5 +1063,148 @@ fn leftover_temporary_files_are_removed_at_start() {
     assert!(!leftover.exists());
     terminate(&child);
     assert!(child.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_profile_table_that_is_not_valid_stops_the_start() {
+    for text in [
+        "[profile.work.agent]\nidle_timeout = 1\n",
+        "[profile.\"SYNTHETIC NAME\".agent]\n",
+    ] {
+        let dir = scratch();
+        configure(&dir, text, 0o600);
+        let output = command(&dir, &dir.join("agent.sock")).output().unwrap();
+        assert_eq!(output.status.code(), Some(16), "{text}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(!log.contains("SYNTHETIC"), "{log}");
+    }
+}
+
+/// Every line of the log about a profile says which one (P2 of #208), and none carries an email or
+/// a token.
+#[test]
+fn each_line_about_a_profile_names_it() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let account = vectors::pbkdf2();
+    // Nothing listens: each profile's sync at start fails, and is logged.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let server = format!("http://127.0.0.1:{port}");
+    seed(&dir, &account, &server);
+    let root = StateDir::at(dir.join("xdg").join("tyr"));
+    let mut work = root.profile("work");
+    work.save_account(&root.load_account().unwrap().unwrap())
+        .unwrap();
+    work.save_session(&root.load_session().unwrap().unwrap())
+        .unwrap();
+    let mut child = command(&dir, &sock)
+        .env("TYR_LOG", "debug")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(child.stderr.take().unwrap());
+    let log = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&log);
+    let reading = std::thread::spawn(move || {
+        for line in lines.lines().map_while(Result::ok) {
+            let mut log = sink.lock().unwrap();
+            log.push_str(&line);
+            log.push('\n');
+        }
+    });
+    let failed = |log: &str, name: &str| {
+        log.lines().any(|line| {
+            line.contains("background sync failed") && line.contains(&format!("profile={name}"))
+        })
+    };
+    let start = Instant::now();
+    loop {
+        let so_far = log.lock().unwrap().clone();
+        if failed(&so_far, "default") && failed(&so_far, "work") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{so_far}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    reading.join().unwrap();
+    let log = log.lock().unwrap().clone();
+    for line in log.lines().filter(|line| {
+        line.contains("sync") || line.contains("notification") || line.contains("stamp")
+    }) {
+        assert!(line.contains("profile="), "{line}");
+    }
+    assert!(!log.contains(&account.email), "{log}");
+    assert!(!log.contains("SYNTHETIC-REFRESH-TOKEN"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A state directory of one account, as `v0.3.0` left it, is the `default` profile: its files stay
+/// where and as they were, and no `profiles` directory appears.
+#[test]
+fn a_state_of_one_account_is_served_as_default_and_left_as_it_was() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    let account = vectors::pbkdf2();
+    seed(&dir, &account, "https://vault.example.test");
+    let state = dir.join("xdg").join("tyr");
+    let before = [
+        fs::read(state.join("account.json")).unwrap(),
+        fs::read(state.join("session.json")).unwrap(),
+    ];
+    configure(
+        &dir,
+        "[agent.sync]\nenabled = false\n[agent.notifications]\nenabled = false\n",
+        0o600,
+    );
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    assert!(session.full_status().logged_in);
+    session.unlock(&account);
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    let after = [
+        fs::read(state.join("account.json")).unwrap(),
+        fs::read(state.join("session.json")).unwrap(),
+    ];
+    assert_eq!(before, after);
+    assert!(!state.join("profiles").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The `agent` table of a profile reaches that profile and no other (M6).
+#[test]
+fn a_profile_takes_the_idle_timeout_of_its_table() {
+    let dir = scratch();
+    let sock = dir.join("agent.sock");
+    configure(
+        &dir,
+        "[agent]\nidle_timeout = \"40s\"\n[profile.work.agent]\nidle_timeout = \"30s\"\n",
+        0o600,
+    );
+    let mut child = agent(&dir, &sock, &[]);
+    wait_for_socket(&sock);
+    let mut session = Session::open(&sock);
+    assert_eq!(session.status().1, 40);
+    let line = session.next(|id| {
+        encode_request(&Request {
+            profile: Some("work".to_owned()),
+            id,
+            kind: RequestKind::Status,
+        })
+        .unwrap()
+    });
+    let Outcome::Ok(Payload::Status(status)) = session.answer(&line, Expect::Status) else {
+        panic!("error answer")
+    };
+    assert_eq!(status.idle_timeout_secs, 30);
+    child.kill().unwrap();
+    child.wait().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }

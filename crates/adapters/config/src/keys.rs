@@ -1,6 +1,6 @@
 //! The known keys and their value rules (`cli-surface.md` section 13.2).
 
-use crate::{AgentKey, Value};
+use crate::{AgentKey, Value, is_profile_name};
 
 /// A known configuration key. Declared in the order of their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +41,57 @@ pub const ALL: [Key; 16] = [
     Key::PinentryArgs,
     Key::PinentryProgram,
 ];
+
+/// A key as it is written on the command line: of the file's own tables, or of a profile's
+/// (`profile.<name>.agent.*` and `profile.<name>.cli.*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The profile whose table it is in, `None` for the file's own.
+    pub profile: Option<String>,
+    /// The key.
+    pub key: Key,
+}
+
+impl From<Key> for Target {
+    fn from(key: Key) -> Self {
+        Self { profile: None, key }
+    }
+}
+
+impl Target {
+    /// The key named `name`, if it is known. A profile may set the keys of the `agent` table and
+    /// the per-profile ones of `cli`; its name has to be one.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let Some(rest) = name.strip_prefix("profile.") else {
+            return Key::parse(name).map(Self::from);
+        };
+        let (profile, key) = rest.split_once('.')?;
+        let key = Key::parse(key).filter(|key| key.per_profile())?;
+        is_profile_name(profile).then(|| Self {
+            profile: Some(profile.to_owned()),
+            key,
+        })
+    }
+
+    /// The dotted name.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.path().join(".")
+    }
+
+    /// The tables and the key inside them, from the root.
+    pub(crate) fn path(&self) -> Vec<&str> {
+        let own = self.key.path().iter().copied();
+        match &self.profile {
+            None => own.collect(),
+            Some(profile) => ["profile", profile.as_str()]
+                .into_iter()
+                .chain(own)
+                .collect(),
+        }
+    }
+}
 
 /// The values `cli.default_uri_match` accepts.
 pub const URI_MATCHES: [&str; 5] = ["domain", "host", "starts_with", "exact", "never"];
@@ -84,6 +135,17 @@ impl Key {
             Self::CliPicker => &["cli", "picker"],
             Self::PinentryArgs => &["pinentry", "args"],
             Self::PinentryProgram => &["pinentry", "program"],
+        }
+    }
+
+    /// Whether a profile's tables may set the key: never `cli.log_level` or a key of `pinentry`.
+    #[must_use]
+    pub const fn per_profile(self) -> bool {
+        match self {
+            Self::Agent(_) | Self::CliDefaultUriMatch | Self::CliFuzzyMatch | Self::CliPicker => {
+                true
+            }
+            Self::CliLogLevel | Self::PinentryArgs | Self::PinentryProgram => false,
         }
     }
 

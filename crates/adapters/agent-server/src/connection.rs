@@ -14,15 +14,17 @@ use rustix::net::RecvFlags;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tracing::Instrument;
 use tyr_ipc::{
     ErrorCode, HelloOk, Id, LineReader, PROTOCOL_VERSION, Payload, Request, RequestKind, Response,
-    Step, encode_response, parse_request,
+    SignIn, Step, encode_response, parse_request,
 };
 
 use crate::backend::Backend;
 use crate::reads::{self, Lines};
-use crate::state::Shared;
-use crate::usecases::{self, Reply};
+use crate::state::{DEFAULT, Entry};
+use crate::table::Table;
+use crate::usecases::{self, Limit, Reply};
 use crate::writes;
 
 /// The capabilities this agent announces in `hello`: none; protocol 2 reset the list
@@ -59,7 +61,7 @@ async fn read_line(reader: &mut LineReader, socket: &mut OwnedReadHalf) -> io::R
     }
 }
 
-pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, shared: Arc<Shared<B>>) {
+pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, table: Arc<Table<B>>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
@@ -75,7 +77,7 @@ pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, shared: Arc<Sh
     }
     // A connection that ends badly only affects its peer; the agent keeps serving.
     // arch-lint: allow(no-error-swallowing)
-    if let Err(error) = converse(stream, &shared).await {
+    if let Err(error) = converse(stream, &table).await {
         tracing::debug!(%error, "connection ended");
     }
 }
@@ -88,7 +90,7 @@ async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::
     writer.write_all(line.as_bytes()).await
 }
 
-async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io::Result<()> {
+async fn converse<B: Backend>(stream: UnixStream, table: &Arc<Table<B>>) -> io::Result<()> {
     let peer = Peer::of(&stream);
     let (mut read_half, mut writer) = stream.into_split();
     let mut reader = LineReader::new();
@@ -111,7 +113,7 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
                 ErrorCode::InvalidRequest,
                 invalid.message,
             )),
-            Ok(request) => answer(request, &mut greeted, shared, &peer).await,
+            Ok(request) => answer(request, &mut greeted, table, &peer).await,
         };
         let closes = outcome.close;
         let used_key = outcome.used_key;
@@ -131,7 +133,7 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
             };
             // The timer restarts once the final line fits.
             if responses.peek().is_none() {
-                restart_timer(shared, used_key);
+                restart_timer(used_key.as_deref());
             }
             writer.write_all(line.as_bytes()).await?;
         }
@@ -141,31 +143,32 @@ async fn converse<B: Backend>(stream: UnixStream, shared: &Arc<Shared<B>>) -> io
     }
 }
 
-/// Restart the idle timer after a request that used the key.
-fn restart_timer<B: Backend>(shared: &Shared<B>, used_key: bool) {
-    if used_key {
-        shared.with(tyr_keyring::Keyring::confirm_decrypt);
-        shared.rearm();
+/// Restart the idle timer of the profile whose key a request used.
+fn restart_timer<B: Backend>(used_key: Option<&Entry<B>>) {
+    if let Some(entry) = used_key {
+        entry.with(tyr_keyring::Keyring::confirm_decrypt);
+        entry.rearm();
     }
 }
 
 /// What to do after one request: the response, whether the connection closes after it, and
 /// whether the idle timer restarts.
-struct Answer {
+struct Answer<B> {
     response: Response,
     /// The lines of a chunked answer after the first.
     rest: Vec<Response>,
     close: bool,
-    used_key: bool,
+    /// The profile whose key was used.
+    used_key: Option<Arc<Entry<B>>>,
 }
 
-impl Answer {
+impl<B> Answer<B> {
     const fn reply(response: Response) -> Self {
         Self {
             response,
             rest: Vec::new(),
             close: false,
-            used_key: false,
+            used_key: None,
         }
     }
 }
@@ -209,10 +212,11 @@ impl Peer {
 async fn answer<B: Backend>(
     request: Request,
     greeted: &mut bool,
-    shared: &Arc<Shared<B>>,
+    table: &Arc<Table<B>>,
     peer: &Peer,
-) -> Answer {
+) -> Answer<B> {
     let id = Some(request.id);
+    let name = request.profile;
     match request.kind {
         RequestKind::Hello { protocol } => {
             let hello = HelloOk {
@@ -226,7 +230,7 @@ async fn answer<B: Backend>(
                 response: Response::ok(id, Payload::Hello(hello)),
                 rest: Vec::new(),
                 close: !matches,
-                used_key: false,
+                used_key: None,
             }
         }
         _ if !*greeted => Answer::reply(Response::error(
@@ -234,68 +238,146 @@ async fn answer<B: Backend>(
             ErrorCode::InvalidRequest,
             "send `hello` first",
         )),
-        kind if !served(request.profile.as_deref(), &kind) => Answer::reply(Response::error(
-            id,
-            ErrorCode::Unsupported,
-            "this agent serves the default profile only",
-        )),
-        RequestKind::Status => reply(id, usecases::status(Arc::clone(shared)).await),
-        RequestKind::Account => reply(id, usecases::account(Arc::clone(shared)).await),
-        RequestKind::SignIn(request) => reply(
-            id,
-            usecases::sign_in_request(Arc::clone(shared), request).await,
-        ),
-        RequestKind::SignOut { .. } => {
-            reply(id, usecases::sign_out_request(Arc::clone(shared)).await)
-        }
-        RequestKind::Sync => reply(id, usecases::sync(Arc::clone(shared), peer).await),
-        RequestKind::ItemList(request) => {
-            chunked(id, reads::item_list(Arc::clone(shared), request).await)
-        }
-        RequestKind::ItemGet(request) => {
-            chunked(id, reads::item_get(Arc::clone(shared), request).await)
-        }
-        RequestKind::ItemTotp(request) => chunked(
-            id,
-            reads::item_totp_request(Arc::clone(shared), request).await,
-        ),
-        RequestKind::FolderList => chunked(id, reads::folder_list(Arc::clone(shared)).await),
-        RequestKind::Unlock(unlock) => reply(
-            id,
-            usecases::unlock_request(Arc::clone(shared), unlock).await,
-        ),
-        RequestKind::Lock { .. } => {
-            shared.with(tyr_keyring::Keyring::lock);
-            shared.rearm();
+        // A lock reads nothing and waits for nothing (`TM-MEM-14`).
+        RequestKind::Lock { all: true } => {
+            table.lock_all();
             Answer::reply(Response::ok(id, Payload::Empty))
         }
-        RequestKind::Write(request) => {
-            let (outcome, used_key) = writes::write(Arc::clone(shared), request, peer).await;
-            Answer {
-                used_key,
-                ..reply(id, outcome)
-            }
+        RequestKind::Lock { all: false } => lock(id, table, name.as_deref()),
+        RequestKind::SignOut { all: true } => {
+            // Every key goes first, before anything is read.
+            table.lock_all();
+            repair(table).await;
+            reply(
+                id,
+                usecases::sign_out_all(table.existing(), table.above()).await,
+            )
+        }
+        RequestKind::Profiles => {
+            repair(table).await;
+            reply(
+                id,
+                usecases::profiles(table.existing(), table.above()).await,
+            )
         }
         RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
             "this request is not implemented",
         )),
+        RequestKind::SignIn(sign_in) => {
+            repair(table).await;
+            sign_in_answer(id, table, name.as_deref(), sign_in).await
+        }
+        kind => {
+            repair(table).await;
+            let entry = table.lookup(name.as_deref());
+            let span = entry.span();
+            profile_answer(id, kind, entry, peer).instrument(span).await
+        }
     }
 }
 
-/// Whether the agent serves this request: the default profile only, and no `all`
-/// (`ipc-contract.md` section 6.1, delivery).
-fn served(profile: Option<&str>, kind: &RequestKind) -> bool {
-    profile.is_none_or(|name| name == "default")
-        && !matches!(
-            kind,
-            RequestKind::Lock { all: true } | RequestKind::SignOut { all: true }
-        )
+/// Find the profiles again when the defect was above them, off the runtime.
+async fn repair<B: Backend>(table: &Arc<Table<B>>) {
+    if table.above().is_none() {
+        return;
+    }
+    let table = Arc::clone(table);
+    // The defect stays, and the request answers it.
+    // arch-lint: allow(no-error-swallowing)
+    if let Err(error) = tokio::task::spawn_blocking(move || table.repair()).await {
+        tracing::warn!(%error, "the profiles were not read");
+    }
+}
+
+/// `lock` of one profile: a named one the agent does not hold is `not_logged_in`, so that a typo
+/// never reports `locked`.
+fn lock<B: Backend>(id: Option<Id>, table: &Table<B>, name: Option<&str>) -> Answer<B> {
+    // No name is the default profile.
+    // arch-lint: allow(no-silent-result-drop)
+    let Some(entry) = table.held(name.unwrap_or(DEFAULT)) else {
+        return reply(id, Err(usecases::not_logged_in()));
+    };
+    entry.with(tyr_keyring::Keyring::lock);
+    entry.rearm();
+    Answer::reply(Response::ok(id, Payload::Empty))
+}
+
+async fn sign_in_answer<B: Backend>(
+    id: Option<Id>,
+    table: &Arc<Table<B>>,
+    name: Option<&str>,
+    request: Box<SignIn>,
+) -> Answer<B> {
+    let ticket = match table.begin_sign_in(name) {
+        Ok(ticket) => ticket,
+        Err(error) => return reply(id, Err(usecases::state_error(error))),
+    };
+    let entry = Arc::clone(&ticket.entry);
+    let admitting = (Arc::clone(table), Arc::clone(&entry));
+    let limit = Limit {
+        full: table.is_full_for(&entry),
+        admit: Box::new(move || admitting.0.admit(&admitting.1)),
+    };
+    // A task of its own, so that it ends when the CLI is gone. The ticket lives until then: it
+    // keeps a pending profile in the table.
+    let span = entry.span();
+    let signed_in = tokio::spawn(
+        async move {
+            let answer = usecases::sign_in_request(Arc::clone(&ticket.entry), request, limit).await;
+            drop(ticket);
+            answer
+        }
+        .instrument(span),
+    );
+    // A task that panicked has no answer of its own.
+    // arch-lint: allow(no-error-swallowing, no-silent-result-drop)
+    let outcome = signed_in.await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "a sign-in did not finish");
+        Err(usecases::internal())
+    });
+    reply(id, outcome)
+}
+
+/// A request that acts on one profile.
+async fn profile_answer<B: Backend>(
+    id: Option<Id>,
+    kind: RequestKind,
+    entry: Arc<Entry<B>>,
+    peer: &Peer,
+) -> Answer<B> {
+    let used = Arc::clone(&entry);
+    match kind {
+        RequestKind::Status => reply(id, usecases::status(entry).await),
+        RequestKind::Account => reply(id, usecases::account(entry).await),
+        RequestKind::SignOut { .. } => reply(id, usecases::sign_out_request(entry).await),
+        RequestKind::Sync => reply(id, usecases::sync(entry, peer).await),
+        RequestKind::ItemList(request) => chunked(id, reads::item_list(entry, request).await, used),
+        RequestKind::ItemGet(request) => chunked(id, reads::item_get(entry, request).await, used),
+        RequestKind::ItemTotp(request) => {
+            chunked(id, reads::item_totp_request(entry, request).await, used)
+        }
+        RequestKind::FolderList => chunked(id, reads::folder_list(entry).await, used),
+        RequestKind::Unlock(unlock) => reply(id, usecases::unlock_request(entry, unlock).await),
+        RequestKind::Write(request) => {
+            let (outcome, used_key) = writes::write(entry, request, peer).await;
+            Answer {
+                used_key: used_key.then_some(used),
+                ..reply(id, outcome)
+            }
+        }
+        // Answered before a profile is looked up.
+        RequestKind::Hello { .. }
+        | RequestKind::Lock { .. }
+        | RequestKind::SignIn(_)
+        | RequestKind::Profiles
+        | RequestKind::Other(_) => reply(id, Err(usecases::internal())),
+    }
 }
 
 /// The answer of a read: its lines, or one error. A line that is too large closes the connection.
-fn chunked(id: Option<Id>, outcome: Lines) -> Answer {
+fn chunked<B>(id: Option<Id>, outcome: Lines, entry: Arc<Entry<B>>) -> Answer<B> {
     let lines = match outcome {
         Ok(lines) => lines,
         Err(body) => {
@@ -316,12 +398,12 @@ fn chunked(id: Option<Id>, outcome: Lines) -> Answer {
         response,
         rest: responses.collect(),
         close: false,
-        used_key: true,
+        used_key: Some(entry),
     }
 }
 
 /// The answer of a use-case request.
-fn reply(id: Option<Id>, outcome: Reply) -> Answer {
+fn reply<B>(id: Option<Id>, outcome: Reply) -> Answer<B> {
     Answer::reply(match outcome {
         Ok(payload) => Response::ok(id, payload),
         Err(body) => {

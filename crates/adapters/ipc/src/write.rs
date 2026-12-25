@@ -471,7 +471,11 @@ fn write_fields(line: &mut LineBuffer, request: &WriteRequest) -> io::Result<()>
 /// # Errors
 ///
 /// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_write(id: &Id, request: &WriteRequest) -> Result<LineBuffer, LineTooLong> {
+pub fn encode_write(
+    id: &Id,
+    request: &WriteRequest,
+    profile: Option<&str>,
+) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
     let result = (|| {
         line.write_all(b"{\"id\":")?;
@@ -485,7 +489,7 @@ pub fn encode_write(id: &Id, request: &WriteRequest) -> Result<LineBuffer, LineT
             serde_json::to_writer(&mut line, stamp).map_err(io::Error::from)?;
         }
         write_fields(&mut line, request)?;
-        line.write_all(b"}")
+        crate::message::close_line(&mut line, profile)
     })();
     result.map_err(|_| LineTooLong)?;
     line.finish()?;
@@ -553,7 +557,7 @@ mod tests {
     }
 
     fn round_trip(request: &WriteRequest) -> WriteRequest {
-        let line = encode_write(&Id::Int(1), request).unwrap();
+        let line = encode_write(&Id::Int(1), request, None).unwrap();
         parsed(std::str::from_utf8(line.as_bytes()).unwrap().trim_end()).unwrap()
     }
 
@@ -577,7 +581,7 @@ mod tests {
                 notes: Some(secret("")),
             },
         };
-        let line = encode_write(&Id::Int(1), &request).unwrap();
+        let line = encode_write(&Id::Int(1), &request, None).unwrap();
         let text = std::str::from_utf8(line.as_bytes()).unwrap();
         assert!(
             text.contains(r#""password":"ZXhhbXBsZS12YWx1ZQ==""#),

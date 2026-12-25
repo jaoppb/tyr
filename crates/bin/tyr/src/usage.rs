@@ -56,6 +56,35 @@ pub fn restore_by_id_only() -> CliError {
     CliError::usage("item restore takes an item ID. Run: tyr item list --trash".to_owned())
 }
 
+/// A `config set` that would give a ninth profile an `agent` table.
+#[must_use]
+pub fn too_many_profile_tables() -> CliError {
+    CliError::usage(
+        "at most 8 profiles may have an agent table. Remove one first. Run: tyr config list"
+            .to_owned(),
+    )
+}
+
+/// `--profile` with something that is not a profile name; what was typed is not echoed.
+#[must_use]
+pub fn invalid_profile_flag() -> CliError {
+    CliError::usage(
+        "--profile must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or a \
+         digit. Run: tyr --help"
+            .to_owned(),
+    )
+}
+
+/// `TYR_PROFILE` with something that is not a profile name.
+#[must_use]
+pub fn invalid_profile_env() -> CliError {
+    CliError::usage(
+        "TYR_PROFILE must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or \
+         a digit. Run: tyr --help"
+            .to_owned(),
+    )
+}
+
 /// A configuration key `tyr` does not know.
 #[must_use]
 pub fn unknown_config_key() -> CliError {

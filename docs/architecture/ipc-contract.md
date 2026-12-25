@@ -226,14 +226,13 @@ on its own (M1, M4). A request acts on one profile and never disturbs another.
   not exist is answered as for a profile with no session: `not_logged_in` where the request needs
   an account, and the logged-out answer for `status` and `account`. Only `sign-in` creates one; a
   ninth is refused with `usage`, detail `too_many_profiles`.
-- A profile name is PRIVATE (`threat-model.md` section 7; the amendment is tracked in #66):
-  logged at debug level only, never in an error message.
+- A valid profile name is PUBLIC (`threat-model.md` section 7): it may appear in errors,
+  warnings and logs. A value that is not one is never echoed.
 - `lock` and `sign-out` take `"all": true` instead of a `profile` (M9, M10).
 - The reserved `account` field of protocol 1 is retired; an agent ignores it, as any unknown
   field.
-- **Delivery (M11).** #194 to #198 implement the `default` profile only: their agent answers a
-  request whose `profile` is anything but absent, `null` or `"default"` with `unsupported`, and
-  `profiles` and `all` likewise. The story filed from #66 lifts that; the protocol stays `2`.
+- **Delivery (M11).** #208 implemented the named profiles, `profiles` and `all`; the protocol
+  stays `2`.
 
 ### 6.2 Secrets on the wire
 
@@ -363,9 +362,11 @@ prints (M10). Chunked. It has no `profile` field.
 
 A profile whose state is unsafe or unreadable is listed with `"error": "state_unsafe"` or
 `"error": "state_unreadable"` and `null` for `logged_in`, `server`, `email` and `state`; the
-request does not fail for it.
+request does not fail for it. A defect above the profiles (the state directory, its `lock` or
+`profiles`) is the error of the request, since the list cannot be complete.
 
-Errors: `invalid_request`, `internal`. Class: quick. It does not restart an idle timer.
+Errors: `state_unsafe`, `state_unreadable`, `invalid_request`, `internal`. Class: quick. It does not
+restart an idle timer.
 
 ### 6.7 `sign-in`
 
@@ -456,9 +457,12 @@ device identifier are kept. No server call is made.
 - **It never waits and never answers `state_busy`** (S1, S7). A sync or a write of the profile
   that is in flight sends nothing more and commits nothing; what its own CLI gets is
   [section 8.3](#83-concurrency-inside-the-agent).
-- `"all": true` (M10) signs out every profile that has a session and answers the number in
-  `signed_out`; `profile` together with `all` is `invalid_request`. With no session at all it is
-  `not_logged_in`, as for one profile.
+- `"all": true` (M10) drops every key, then signs out every profile that has a session, and
+  answers the number in `signed_out`; `profile` together with `all` is `invalid_request`. It tries
+  to leave the error mode first. When a profile is still in it, or `profiles` or the state
+  directory cannot be used, the answer is `state_unsafe` or `state_unreadable` after the others
+  were signed out. `not_logged_in` is the answer only when every profile could be read and none
+  has a session, so `ok` means no profile the agent holds has a token on disk.
 - A sign-out that could not delete a file leaves the disk saying "logged in": the agent answers
   `internal`, holds no key, and the command can be run again (S8).
 
@@ -504,8 +508,9 @@ Class: KDF. A successful `unlock` starts the idle timer, also a re-unlock.
 ### 6.10 `lock`
 
 Drops the user key of the profile; the agent keeps running and the profile stays signed in, with
-its background work (`TM-MEM-3`). It succeeds when already locked, with no session and for a
-profile that does not exist.
+its background work (`TM-MEM-3`). It succeeds when already locked, with no session and for
+`default`. A named profile the agent does not hold is `not_logged_in`, decided from the profile
+table in memory: nothing is read and nothing waits (`TM-MEM-14`).
 
 ```json
 {"id": 10, "type": "lock"}
@@ -521,7 +526,7 @@ profile that does not exist.
   case in flight gets `locked` at its next use of the key
   ([section 8.3](#83-concurrency-inside-the-agent)).
 
-Errors: `invalid_request`, `internal`. Class: quick.
+Errors: `not_logged_in`, `invalid_request`, `internal`. Class: quick.
 
 ### 6.11 `sync`
 

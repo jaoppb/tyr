@@ -38,6 +38,10 @@ impl Wiring {
     fn dir(&self) -> Result<StateDir, StateError> {
         self.state_dir.clone()
     }
+
+    fn of(&self, profile: &str) -> Result<StateDir, StateError> {
+        Ok(self.dir()?.profile(profile))
+    }
 }
 
 const fn store_error(error: StateError) -> StoreError {
@@ -128,8 +132,16 @@ impl Backend for Wiring {
     type Snapshots = StateDir;
     type Clock = SystemClock;
 
-    fn state(&self) -> Result<StateDir, StateError> {
-        self.dir()
+    fn profile_names(&self) -> Result<Vec<String>, StateError> {
+        self.dir()?.profile_names()
+    }
+
+    fn create_profile(&self, profile: &str) -> Result<(), StateError> {
+        self.of(profile)?.create()
+    }
+
+    fn state(&self, profile: &str) -> Result<StateDir, StateError> {
+        self.of(profile)
     }
 
     fn lock(&self) -> Result<StateLocker, StateError> {
@@ -137,8 +149,8 @@ impl Backend for Wiring {
         Ok(StateLocker::new(self.dir()?, Duration::ZERO))
     }
 
-    fn sweep(&self) -> Result<(), StateError> {
-        self.dir()?.sweep()
+    fn sweep(&self, profile: &str) -> Result<(), StateError> {
+        self.of(profile)?.sweep()
     }
 
     fn queue_wait(&self) -> Duration {
@@ -188,8 +200,8 @@ impl Backend for Wiring {
         JsonFolderReader
     }
 
-    fn snapshots(&self) -> Result<StateDir, StateError> {
-        self.dir()
+    fn snapshots(&self, profile: &str) -> Result<StateDir, StateError> {
+        self.of(profile)
     }
 
     fn clock(&self) -> SystemClock {

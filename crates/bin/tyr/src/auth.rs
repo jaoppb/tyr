@@ -16,7 +16,7 @@ use tyr_prompt::CredentialPrompt;
 use crate::error::{Answering, CliError, from_agent_error, from_prompt_error, from_request_in};
 use crate::globals::Globals;
 use crate::lock::{connect, say_when_slow};
-use crate::output::{AuthLogin, AuthLogout, AuthStatus};
+use crate::output::{AuthLogin, AuthLogout, AuthStatus, write_auth_list};
 use crate::prompter::Prompter;
 use crate::vault::warn_sync;
 
@@ -50,7 +50,7 @@ pub fn auth_status(
         .map_err(|error| write_failed(&error))
 }
 
-/// Run `auth logout`: one `sign-out` request.
+/// Run `auth logout`: one `sign-out` request, of the selected profile or of every one with `all`.
 ///
 /// # Errors
 ///
@@ -58,13 +58,33 @@ pub fn auth_status(
 /// and `internal`.
 pub fn auth_logout(
     globals: Globals,
+    all: bool,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CliError> {
     let mut agent = connect(globals, stderr)?;
-    agent.sign_out().map_err(refused(Answering::Request))?;
+    if all {
+        agent.sign_out_all().map_err(refused(Answering::Request))?;
+    } else {
+        agent.sign_out().map_err(refused(Answering::Request))?;
+    }
     AuthLogout::write(globals.json, globals.colors.out, stdout)
         .map_err(|error| write_failed(&error))
+}
+
+/// Run `auth list`: every profile the agent knows.
+///
+/// # Errors
+///
+/// `agent_unavailable`, `agent_version_mismatch`, the state errors and `internal`.
+pub fn auth_list(
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    let mut agent = connect(globals, stderr)?;
+    let profiles = agent.profiles().map_err(refused(Answering::Request))?;
+    write_auth_list(&profiles, globals.json, stdout).map_err(|error| write_failed(&error))
 }
 
 /// What `auth login` was asked, as typed. The email and the CA path are PRIVATE (`TM-LEAK-2`):

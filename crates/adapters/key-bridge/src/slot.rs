@@ -1,5 +1,6 @@
 //! The slot and the turn at the key derivation.
 
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -32,6 +33,49 @@ impl KdfTurn {
     }
 }
 
+/// A slot of a block: it stays where it is while any reference to it lives.
+#[derive(Debug, Clone)]
+pub struct SlotRef {
+    block: Arc<[KeySlot]>,
+    index: usize,
+}
+
+impl Deref for SlotRef {
+    type Target = KeySlot;
+
+    fn deref(&self) -> &KeySlot {
+        &self.block[self.index]
+    }
+}
+
+/// Slots side by side in one allocation, so that one call protects all the memory that can hold a
+/// key (`TM-MEM-9`, `TM-MEM-10`). Its address never changes.
+#[derive(Debug, Clone)]
+pub struct SlotBlock(Arc<[KeySlot]>);
+
+impl SlotBlock {
+    /// One slot for each keyring.
+    #[must_use]
+    pub fn new(keyrings: impl IntoIterator<Item = Keyring>) -> Self {
+        Self(keyrings.into_iter().map(KeySlot::of).collect())
+    }
+
+    /// The slot at `index`, `None` past the end.
+    #[must_use]
+    pub fn slot(&self, index: usize) -> Option<SlotRef> {
+        (index < self.0.len()).then(|| SlotRef {
+            block: Arc::clone(&self.0),
+            index,
+        })
+    }
+
+    /// Every slot, in the memory they are in.
+    #[must_use]
+    pub fn slots(&self) -> &[KeySlot] {
+        &self.0
+    }
+}
+
 /// The resident slot of one profile: the keyring, and whether the agent is stopping.
 ///
 /// The slot's address does not change while it lives, so that the memory that holds the key can
@@ -43,13 +87,24 @@ pub struct KeySlot {
 }
 
 impl KeySlot {
-    /// A slot that holds `keyring`.
+    /// A slot on its own, that holds `keyring`.
     #[must_use]
-    pub fn new(keyring: Keyring) -> Arc<Self> {
-        Arc::new(Self {
+    #[allow(
+        clippy::new_ret_no_self,
+        reason = "a slot is only reached through its reference"
+    )]
+    pub fn new(keyring: Keyring) -> SlotRef {
+        SlotRef {
+            block: Arc::from([Self::of(keyring)]),
+            index: 0,
+        }
+    }
+
+    const fn of(keyring: Keyring) -> Self {
+        Self {
             keyring: Mutex::new(keyring),
             stopped: AtomicBool::new(false),
-        })
+        }
     }
 
     /// Run `use_keyring` with the keyring locked. Never held across an `.await` or a KDF.
@@ -112,10 +167,16 @@ impl KeySlot {
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+}
 
-    /// Run `use_keyring` on the keyring in its resident slot, so that the caller can protect the
-    /// memory that holds the key (`TM-MEM-9`, `TM-MEM-10`).
-    pub fn with_key_memory<R>(&self, use_keyring: impl FnOnce(&Keyring) -> R) -> R {
-        self.with(|keyring| use_keyring(keyring))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 8 slots of the agent stay under one page, so they touch at most two (`threat-model.md`
+    /// section 4).
+    #[test]
+    fn eight_slots_are_smaller_than_a_page() {
+        assert!(8 * size_of::<KeySlot>() < 4096, "{}", size_of::<KeySlot>());
     }
 }

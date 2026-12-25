@@ -84,7 +84,7 @@ stories of the move have landed (#194, #195, #196); section 4 says what each sto
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule and the socket safety check; context-free. From `v0.4.0` its request and answer types are the CLI's whole model of an account, an item or a folder |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | CLI | until `v0.3.0`: implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC. From `v0.4.0`: a typed client, one call per use-case request, over `tyr-ipc` only; it implements no port |
-| `crates/adapters/key-bridge` | `tyr-key-bridge` | adapter | (new) | agent | joins Vault and Identity to Keyring inside the agent (`v0.4.0`, #191): it holds the resident slot (the `Keyring` value with the user key) and the idle deadline, and implements on them the ports `tyr-agent-client` served over IPC: Vault's decrypt (blobs included), encrypt, URI match and TOTP code, Identity's password hash and key handover. Every use of the user key goes through it. No I/O, no runtime, no JSON |
+| `crates/adapters/key-bridge` | `tyr-key-bridge` | adapter | (new) | agent | joins Vault and Identity to Keyring inside the agent (`v0.4.0`, #191): it holds the resident slots (one block of 8 `Keyring` values with the user keys, one per profile) and their idle deadlines, and implements on them the ports `tyr-agent-client` served over IPC: Vault's decrypt (blobs included), encrypt, URI match and TOTP code, Identity's password hash and key handover. Every use of the user key goes through it. No I/O, no runtime, no JSON |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | agent | serves the socket and drives the use cases: until `v0.3.0` Keyring's; from `v0.4.0` those of all three contexts, each request on a blocking thread, and the tasks of the background sync. Generic over the ports: it never depends on an adapter that does I/O |
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | CLI | composition root of the CLI: flags, prompts, requests, rendering |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | agent | composition root; from `v0.4.0` of all three contexts |
@@ -267,11 +267,13 @@ This is the layout of `v0.3.0`; it holds until #196.
   the four ports that are glue between contexts (the access-token source, the account-key check,
   the clock and the sign-out cleanup, `bounded-contexts.md` section 2) and hands everything to
   `tyr-agent-server`. It hardens the process and protects the key pages as before.
-- **`tyr-agent-server`** serves the socket and owns the tasks. It runs each use-case request, and
-  each run of the background sync, on a blocking thread (section 6), and drives the use cases of
+- **`tyr-agent-server`** serves the socket and owns the tasks. It keeps the profile table and, per
+  profile, an entry that a use case receives alone: it has no way to reach another profile. It
+  runs each use-case request, and each run of the background sync, on a blocking thread (section
+  6), and drives the use cases of
   Identity, Vault and Keyring through the ports it is given. It is generic over those ports: it
   links no adapter that does I/O, so the CLI tests and its own tests can give it fakes.
-- **`tyr-key-bridge`** owns the resident slot and the idle deadline. `tyr-agent-server` asks it
+- **`tyr-key-bridge`** owns the resident slots and their idle deadlines. `tyr-agent-server` asks it
   for the status, to lock and whether the deadline has passed; the use cases reach the key only
   through the ports it implements. Lock takes the slot's own mutex and nothing else, and that
   mutex is never held across a network or a disk call (`TM-MEM-14`): the bridge does no I/O, so

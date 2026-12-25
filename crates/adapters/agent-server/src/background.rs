@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
+use tracing::{Instrument, Span};
 use tyr_ipc::{BackgroundSync, ErrorCode};
 use tyr_vault::Clock as _;
 
@@ -18,7 +19,7 @@ use crate::backend::Backend;
 use crate::memory::Files;
 use crate::profile::{SyncAnswer, SyncReceiver, SyncSender};
 use crate::scheduler::{Effect, Event, Moment, RunId, Scheduler, Trigger};
-use crate::state::Shared;
+use crate::state::Entry;
 use crate::usecases::start_run;
 
 /// Now, with the wall time of the backend.
@@ -231,11 +232,12 @@ pub fn draw<B: Backend>(backend: &B) -> u32 {
 }
 
 /// The task that waits for the next run and starts it.
-pub fn spawn_scheduler<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let background = &shared.background;
+pub fn spawn_scheduler<B: Backend>(entry: Arc<Entry<B>>) -> JoinHandle<()> {
+    let span = entry.span();
+    let scheduler = async move {
+        let background = &entry.background;
         loop {
-            match background.wait(now(&shared.backend)) {
+            match background.wait(now(entry.backend())) {
                 None => background.changed.notified().await,
                 Some(wait) => {
                     tokio::select! {
@@ -248,29 +250,31 @@ pub fn spawn_scheduler<B: Backend>(shared: Arc<Shared<B>>) -> JoinHandle<()> {
             let effect = background
                 .driver()
                 .scheduler
-                .handle(Event::Woke, now(&shared.backend));
+                .handle(Event::Woke, now(entry.backend()));
             if effect == Some(Effect::CheckSession) {
-                tick(&shared).await;
+                tick(&entry).await;
             }
         }
-    })
+    };
+    tokio::spawn(scheduler.instrument(span))
 }
 
 /// A due tick: nothing with no session, dropped with a run in flight, else a run.
-async fn tick<B: Backend>(shared: &Arc<Shared<B>>) {
-    let reader = Arc::clone(shared);
+async fn tick<B: Backend>(entry: &Arc<Entry<B>>) {
+    let reader = Arc::clone(entry);
     // Read without the lock: a state that cannot be read makes the run, which records why.
-    let session = spawn_blocking(move || reader.files(Files::has_session)).await;
+    let span = Span::current();
+    let session = spawn_blocking(move || span.in_scope(|| reader.files(Files::has_session))).await;
     // A panicked read is an unreadable state: the run says so.
     if matches!(session, Ok(Ok(false))) {
         return;
     }
-    let draw = draw(&shared.backend);
-    let started = shared
+    let draw = draw(entry.backend());
+    let started = entry
         .background
-        .tick_with_session(now(&shared.backend), draw);
+        .tick_with_session(now(entry.backend()), draw);
     if let Some((run, sender)) = started {
-        start_run(shared, Trigger::Timer, run, sender);
+        start_run(entry, Trigger::Timer, run, sender);
     }
 }
 

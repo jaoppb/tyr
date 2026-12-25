@@ -1,6 +1,5 @@
-//! The entry of one profile: its key slot, its account stamp and epoch, its copy of the state,
-//! the queue of its syncs and writes. Only the default profile
-//! exists (`ipc-contract.md` section 6.1).
+//! The state of one profile: its key slot, its account stamp and epoch, its copy of the state and
+//! the queue of its syncs and writes (`ipc-contract.md` section 6.1).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -8,7 +7,7 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use tokio::sync::watch;
 use tyr_identity_domain::AccessToken;
 use tyr_ipc::{ErrorBody, SyncOk};
-use tyr_key_bridge::KeySlot;
+use tyr_key_bridge::SlotRef;
 
 use crate::memory::Memory;
 use crate::token::Refresh;
@@ -106,10 +105,15 @@ impl Stamp {
     }
 }
 
-/// The entry of one profile.
+/// The slot of the user key and the idle deadline, and which slot of the block it is.
+pub struct HeldSlot {
+    pub slot: SlotRef,
+    pub index: Option<usize>,
+}
+
+/// The state of one profile.
 pub struct Profile {
-    /// The user key and the idle deadline.
-    pub slot: Arc<KeySlot>,
+    slot: Mutex<HeldSlot>,
     stamp: Mutex<Stamp>,
     /// The copy of the state and the commit lock.
     pub memory: Memory,
@@ -127,15 +131,20 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Profile {
-    /// The entry over `slot`.
-    pub fn new(slot: Arc<KeySlot>) -> Self {
+    /// The state over `slot`, which is not one of the block.
+    pub fn new(slot: SlotRef, memory: Memory) -> Self {
         Self {
-            slot,
+            slot: Mutex::new(HeldSlot { slot, index: None }),
             stamp: Mutex::default(),
-            memory: Memory::default(),
+            memory,
             refresh: Refresh::default(),
             queue: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// The slot, locked. Never held across a use of the keyring that waits.
+    pub fn slot(&self) -> MutexGuard<'_, HeldSlot> {
+        guard(&self.slot)
     }
 
     /// The stamp, locked. Never held across a network call.
@@ -151,6 +160,8 @@ mod tests {
     use tyr_keyring::{Clock, Keyring};
     use tyr_keyring_domain::IdleTimeout;
 
+    use tyr_key_bridge::KeySlot;
+
     use super::*;
 
     struct Real;
@@ -163,7 +174,10 @@ mod tests {
 
     fn profile() -> Profile {
         let idle = IdleTimeout::new(Duration::from_mins(15)).unwrap();
-        Profile::new(KeySlot::new(Keyring::new(idle, Arc::new(Real))))
+        Profile::new(
+            KeySlot::new(Keyring::new(idle, Arc::new(Real))),
+            Memory::default(),
+        )
     }
 
     #[test]

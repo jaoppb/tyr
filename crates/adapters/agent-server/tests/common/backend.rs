@@ -239,13 +239,19 @@ impl Backend for Nothing {
     type Snapshots = Cached;
     type Clock = Empty;
 
-    fn state(&self) -> Result<Held, StateError> {
+    fn profile_names(&self) -> Result<Vec<String>, StateError> {
+        Ok(Vec::new())
+    }
+    fn create_profile(&self, _: &str) -> Result<(), StateError> {
+        Ok(())
+    }
+    fn state(&self, _: &str) -> Result<Held, StateError> {
         Ok(Held(Arc::clone(&self.0)))
     }
     fn lock(&self) -> Result<Free, StateError> {
         Ok(Free)
     }
-    fn sweep(&self) -> Result<(), StateError> {
+    fn sweep(&self, _: &str) -> Result<(), StateError> {
         Ok(())
     }
     fn queue_wait(&self) -> Duration {
@@ -278,7 +284,7 @@ impl Backend for Nothing {
     fn folders(&self) -> Empty {
         Empty
     }
-    fn snapshots(&self) -> Result<Cached, StateError> {
+    fn snapshots(&self, _: &str) -> Result<Cached, StateError> {
         Ok(Cached(Arc::clone(&self.1)))
     }
     fn clock(&self) -> Empty {

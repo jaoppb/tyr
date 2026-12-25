@@ -58,7 +58,7 @@ impl StateDir {
     /// [`LockError::Busy`] when the bound passes; [`LockError::State`] when the directory or the
     /// file is unsafe or cannot be used.
     pub fn lock(&self, wait: Duration) -> Result<StateGuard, LockError> {
-        let dir = self.open_or_create_dir()?;
+        let dir = self.open_or_create_root()?;
         let flags = OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = match rustix::fs::openat(&dir, LOCK, flags, Mode::from_raw_mode(0o600)) {
             Ok(fd) => fd,

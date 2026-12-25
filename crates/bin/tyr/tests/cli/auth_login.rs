@@ -1193,3 +1193,44 @@ fn a_redirect_is_not_followed() {
     assert_error(&out, "server_unreachable");
     assert_eq!(elsewhere.connections(), 0);
 }
+
+#[test]
+fn a_login_under_a_new_profile_leaves_the_default_alone_and_is_listed() {
+    let world = World::argon2id(Mode::Normal);
+    let out = world.login(
+        &["--profile", "work", "--password-stdin"],
+        &world.password_stdin(false),
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!world.state_file("account.json").exists());
+    assert!(world.state_file("profiles/work/session.json").exists());
+
+    let out = world.run(&["auth", "status", "--json"], &[], "");
+    assert_eq!(json_of(&out.stdout)["logged_in"], false);
+    let out = world.run(&["auth", "list", "--json"], &[], "");
+    let list = json_of(&out.stdout);
+    assert_valid("auth_list", &list);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["profile"], "work");
+    assert_eq!(list[0]["state"], "unlocked");
+}
+
+#[test]
+fn the_same_account_under_two_profiles_has_two_device_identifiers() {
+    let world = World::argon2id(Mode::Normal);
+    for extra in [
+        &["--password-stdin"][..],
+        &["--profile", "work", "--password-stdin"],
+    ] {
+        let out = world.login(extra, &world.password_stdin(false));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    let device = |name: &str| {
+        let text = fs::read_to_string(world.state_file(name)).unwrap();
+        json_of(text.as_bytes())["device_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_ne!(device("account.json"), device("profiles/work/account.json"));
+}

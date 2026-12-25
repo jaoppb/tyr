@@ -131,12 +131,13 @@ same parsing as the terminal code (trimmed of ASCII white space, valid UTF-8).
 
 ### 5.3 The dialog text
 
-The text is fixed and carries no account data (no email, no server, no item name):
+The text is fixed but for the profile name (`default` when none is selected), which is PUBLIC; it
+carries no account data (no email, no server, no item name):
 
 | Question | `SETDESC` | `SETPROMPT` |
 | :-- | :-- | :-- |
-| Master password | `Enter the master password of your Bitwarden vault.` | `Master password:` |
-| TOTP code | `Enter the code from your authenticator app.` | `Two-factor code:` |
+| Master password | `Enter the master password of the Bitwarden profile <name>.` | `Master password (<name>):` |
+| TOTP code | `Enter the code from your authenticator app for the profile <name>.` | `Two-factor code (<name>):` |
 | Item password (`v0.3.0`) | `Enter the new password of the item.` | `Password:` |
 | Item TOTP secret (`v0.3.0`) | `Enter the TOTP secret of the item.` | `TOTP secret:` |
 | Item notes (`v0.3.0`) | `Enter the notes of the item (one line).` | `Notes:` |

@@ -78,6 +78,8 @@ pub enum RequestKind {
     },
     /// Sync the vault.
     Sync,
+    /// What `auth list` prints: every profile. It names none.
+    Profiles,
     /// The login items of the read view.
     ItemList(ItemListRequest),
     /// One item.
@@ -105,6 +107,7 @@ impl RequestKind {
             Self::SignIn(_) => "sign-in",
             Self::SignOut { .. } => "sign-out",
             Self::Sync => "sync",
+            Self::Profiles => "profiles",
             Self::ItemList(_) => "item-list",
             Self::ItemGet(_) => "item-get",
             Self::ItemTotp(_) => "item-totp",
@@ -128,6 +131,7 @@ impl fmt::Debug for RequestKind {
             Self::SignIn(_) => f.write_str("SignIn"),
             Self::SignOut { all } => f.debug_struct("SignOut").field("all", all).finish(),
             Self::Sync => f.write_str("Sync"),
+            Self::Profiles => f.write_str("Profiles"),
             Self::ItemList(_) => f.write_str("ItemList"),
             Self::ItemGet(_) => f.write_str("ItemGet"),
             Self::ItemTotp(_) => f.write_str("ItemTotp"),
@@ -237,7 +241,8 @@ pub fn decode_secret(text: &str) -> Option<SecretBytes> {
 
 /// Whether `name` is a profile name: 1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with
 /// a letter or a digit (`ipc-contract.md` section 6.1).
-fn is_profile_name(name: &str) -> bool {
+#[must_use]
+pub fn is_profile_name(name: &str) -> bool {
     let lead = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     name.len() <= 32
         && name.bytes().next().is_some_and(lead)
@@ -270,7 +275,7 @@ fn parse_profile(
     id: &Id,
 ) -> Result<Option<String>, InvalidRequest> {
     match (kind, profile) {
-        ("hello", _) | (_, None) => Ok(None),
+        ("hello" | "profiles", _) | (_, None) => Ok(None),
         (_, Some(Value::String(name))) if is_profile_name(&name) => Ok(Some(name)),
         (_, Some(_)) => Err(InvalidRequest {
             id: Some(id.clone()),
@@ -349,13 +354,37 @@ struct ReadLine<'a, T> {
     id: &'a Id,
     #[serde(rename = "type")]
     kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a str>,
     #[serde(flatten)]
     body: &'a T,
 }
 
-fn encode_read<T: Serialize>(id: &Id, kind: &str, body: &T) -> Result<LineBuffer, LineTooLong> {
+/// The end of a request line: the profile, when it is not the default, and the brace.
+pub fn close_line(line: &mut LineBuffer, profile: Option<&str>) -> io::Result<()> {
+    if let Some(profile) = profile {
+        line.write_all(b",\"profile\":")?;
+        json(line, profile)?;
+    }
+    line.write_all(b"}")
+}
+
+fn encode_read<T: Serialize>(
+    id: &Id,
+    kind: &str,
+    body: &T,
+    profile: Option<&str>,
+) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
-    let result = json(&mut line, &ReadLine { id, kind, body });
+    let result = json(
+        &mut line,
+        &ReadLine {
+            id,
+            kind,
+            profile,
+            body,
+        },
+    );
     finish(result, line)
 }
 
@@ -398,6 +427,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "status" => RequestKind::Status,
         "account" => RequestKind::Account,
         "sync" => RequestKind::Sync,
+        "profiles" => RequestKind::Profiles,
         "folder-list" => RequestKind::FolderList,
         "item-list" => RequestKind::ItemList(
             parse_read(line, ItemListRequest::is_valid).ok_or_else(|| bad(&id))?,
@@ -436,15 +466,21 @@ fn finish(result: io::Result<()>, mut line: LineBuffer) -> Result<LineBuffer, Li
 ///
 /// [`LineTooLong`] when the line would pass the limit.
 pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
+    let profile = request.profile.as_deref();
     match &request.kind {
-        RequestKind::Unlock(unlock) => {
-            encode_unlock(&request.id, &unlock.password, unlock.stamp.as_deref())
+        RequestKind::Unlock(unlock) => encode_unlock(
+            &request.id,
+            &unlock.password,
+            unlock.stamp.as_deref(),
+            profile,
+        ),
+        RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref(), profile),
+        RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body, profile),
+        RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref(), profile),
+        RequestKind::ItemTotp(body) => {
+            encode_read(&request.id, "item-totp", body.as_ref(), profile)
         }
-        RequestKind::SignIn(sign_in) => encode_sign_in(&request.id, sign_in.as_ref()),
-        RequestKind::ItemList(body) => encode_read(&request.id, "item-list", body),
-        RequestKind::ItemGet(body) => encode_read(&request.id, "item-get", body.as_ref()),
-        RequestKind::ItemTotp(body) => encode_read(&request.id, "item-totp", body.as_ref()),
-        RequestKind::Write(write) => encode_write(&request.id, write),
+        RequestKind::Write(write) => encode_write(&request.id, write, profile),
         kind => {
             let mut line = LineBuffer::new();
             let result = (|| {
@@ -461,11 +497,7 @@ pub fn encode_request(request: &Request) -> Result<LineBuffer, LineTooLong> {
                 ) {
                     line.write_all(b",\"all\":true")?;
                 }
-                if let Some(profile) = &request.profile {
-                    line.write_all(b",\"profile\":")?;
-                    json(&mut line, profile)?;
-                }
-                line.write_all(b"}")
+                close_line(&mut line, profile)
             })();
             finish(result, line)
         }
@@ -498,7 +530,11 @@ impl Sink for Counter {
 /// # Errors
 ///
 /// [`LineTooLong`] when the line would pass the limit.
-pub fn encode_sign_in(id: &Id, sign_in: &SignIn) -> Result<LineBuffer, LineTooLong> {
+pub fn encode_sign_in(
+    id: &Id,
+    sign_in: &SignIn,
+    profile: Option<&str>,
+) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
     let result = (|| {
         line.write_all(b"{\"id\":")?;
@@ -526,7 +562,7 @@ pub fn encode_sign_in(id: &Id, sign_in: &SignIn) -> Result<LineBuffer, LineTooLo
         if sign_in.check {
             line.write_all(b",\"check\":true")?;
         }
-        line.write_all(b"}")
+        close_line(&mut line, profile)
     })();
     finish(result, line)
 }
@@ -540,6 +576,7 @@ pub fn encode_unlock(
     id: &Id,
     password: &SecretBytes,
     stamp: Option<&str>,
+    profile: Option<&str>,
 ) -> Result<LineBuffer, LineTooLong> {
     let mut line = LineBuffer::new();
     let result = (|| {
@@ -550,7 +587,7 @@ pub fn encode_unlock(
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         line.write_all(b"\",\"stamp\":")?;
         json(&mut line, &stamp)?;
-        line.write_all(b"}")
+        close_line(&mut line, profile)
     })();
     finish(result, line)
 }
@@ -602,8 +639,11 @@ mod tests {
 
     #[test]
     fn unknown_types_are_well_formed() {
-        let request = parse_request(br#"{"id": 3, "type": "profiles", "x": "y"}"#).unwrap();
-        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "profiles"));
+        let request = parse_request(br#"{"id": 3, "type": "profiles", "profile": 1}"#).unwrap();
+        assert!(matches!(request.kind, RequestKind::Profiles));
+        assert_eq!(request.profile, None);
+        let request = parse_request(br#"{"id": 3, "type": "export", "x": "y"}"#).unwrap();
+        assert!(matches!(request.kind, RequestKind::Other(ref name) if name == "export"));
     }
 
     #[test]
@@ -767,7 +807,7 @@ mod blob_tests {
             totp_code: Some(SecretBytes::new(b"123456".to_vec())),
             check: false,
         };
-        let line = encode_sign_in(&Id::Int(1), &sign_in).unwrap();
+        let line = encode_sign_in(&Id::Int(1), &sign_in, None).unwrap();
         let Ok(RequestKind::SignIn(back)) =
             parsed(std::str::from_utf8(line.as_bytes()).unwrap().trim_end())
         else {

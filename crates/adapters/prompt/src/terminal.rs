@@ -19,6 +19,7 @@ use crate::line::{Line, item_secret_error};
 #[derive(Debug, Clone)]
 pub struct Terminal {
     path: PathBuf,
+    profile: String,
 }
 
 impl Default for Terminal {
@@ -55,7 +56,17 @@ impl Terminal {
     /// A terminal at `path`; tests use a pseudo-terminal.
     #[must_use]
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            profile: crate::DEFAULT_PROFILE.to_owned(),
+        }
+    }
+
+    /// Name `profile` in the prompts for the credentials of the account.
+    #[must_use]
+    pub fn of_profile(mut self, profile: &str) -> Self {
+        profile.clone_into(&mut self.profile);
+        self
     }
 
     /// Whether the terminal can be opened: whether a prompt is possible.
@@ -146,12 +157,13 @@ impl CredentialPrompt for Terminal {
     }
 
     fn master_password(&mut self) -> Result<Password, PromptError> {
-        self.ask("Master password: ", false)
-            .map(Line::into_password)
+        let text = format!("Master password ({}): ", self.profile);
+        self.ask(&text, false).map(Line::into_password)
     }
 
     fn totp_code(&mut self) -> Result<Code, PromptError> {
-        self.ask("Two-factor code: ", false)?.into_code()
+        let text = format!("Two-factor code ({}): ", self.profile);
+        self.ask(&text, false)?.into_code()
     }
 }
 

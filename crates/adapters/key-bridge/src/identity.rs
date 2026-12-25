@@ -9,19 +9,19 @@ use tyr_identity_domain::{
 use tyr_keyring::{UnlockPlan, VerifiedUserKey, password_hash};
 use tyr_keyring_domain::{KdfFailure, KdfParams as KeyringKdf, UnlockError};
 
-use crate::slot::{KdfTurn, KeySlot};
+use crate::slot::{KdfTurn, SlotRef};
 
 /// A handle to one slot, with the turn its derivations wait for.
 #[derive(Debug, Clone)]
 pub struct SlotKeys {
-    slot: Arc<KeySlot>,
+    slot: SlotRef,
     turn: Arc<KdfTurn>,
 }
 
 impl SlotKeys {
     /// The ports on `slot`.
     #[must_use]
-    pub const fn new(slot: Arc<KeySlot>, turn: Arc<KdfTurn>) -> Self {
+    pub const fn new(slot: SlotRef, turn: Arc<KdfTurn>) -> Self {
         Self { slot, turn }
     }
 }

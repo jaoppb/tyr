@@ -3,19 +3,25 @@
 //! end whether or not its CLI is still there (section 8.2). Nothing of a request is logged above
 //! debug, and no secret at any level (`TM-LEAK-1`, `TM-LEAK-2`).
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 use tokio::task::spawn_blocking;
+use tracing::{Instrument, Span};
 use tyr_identity::{
-    CustodyError, LocalState, ServerError, SignInError, SignInOutcome, SignInRequest, SignOutError,
-    StateError, UnlockError, account_status, check_sign_in, sign_in, sign_out,
+    CustodyError, KeyCustody, LocalState, LockError, PasswordHasher, ServerError, SignInError,
+    SignInOutcome, SignInRequest, SignOutError, StateError, StateLock, UnlockError, account_status,
+    check_sign_in, sign_in, sign_out,
 };
-use tyr_identity_domain::{CaFile, Email, MasterPassword, ServerUrl, TotpCode as IdentityCode};
+use tyr_identity_domain::{
+    CaFile, Email, Kdf, KdfParams, MasterPassword, MasterPasswordHash, ProtectedUserKey, ServerUrl,
+    TotpCode as IdentityCode,
+};
 use tyr_ipc::{
-    AccountOk, ErrorBody, ErrorCode, LockState, Payload, SecretBytes, SignIn, SignInOk, StatusOk,
-    SyncOk, Unlock,
+    AccountOk, ErrorBody, ErrorCode, LockState, Payload, ProfileRow, ProfilesOk, SecretBytes,
+    SignIn, SignInOk, SignedOutOk, StatusOk, SyncOk, Unlock,
 };
 use tyr_key_bridge::SlotKeys;
 use tyr_keyring_domain::LockState as DomainLockState;
@@ -30,7 +36,7 @@ use crate::current::Current;
 use crate::memory::{Commit, Forget, View};
 use crate::profile::{SyncAnswer, SyncReceiver, SyncSender};
 use crate::scheduler::{RunId, Trigger};
-use crate::state::Shared;
+use crate::state::Entry;
 use crate::token::SharedToken;
 
 /// What a use-case request answers.
@@ -160,7 +166,8 @@ fn sync_error(error: SyncError) -> ErrorBody {
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, ErrorBody> + Send + 'static,
 ) -> Result<T, ErrorBody> {
-    match spawn_blocking(work).await {
+    let span = Span::current();
+    match spawn_blocking(move || span.in_scope(work)).await {
         Ok(result) => result,
         Err(error) => {
             tracing::warn!(%error, "a use case did not finish");
@@ -170,18 +177,18 @@ pub async fn blocking<T: Send + 'static>(
 }
 
 /// Load the profile when it is not loaded; a state error is the answer of the request.
-pub fn loaded<B: Backend>(shared: &Shared<B>) -> Result<(), ErrorBody> {
-    shared.load().map_err(state_error)
+pub fn loaded<B: Backend>(entry: &Entry<B>) -> Result<(), ErrorBody> {
+    entry.load().map_err(state_error)
 }
 
 /// The account and whether it is signed in, and the stamp that goes with it.
 pub fn account_and_stamp<B: Backend>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
 ) -> Result<(tyr_identity::AccountStatus, Option<String>), ErrorBody> {
-    loaded(shared)?;
+    loaded(entry)?;
     // Held across the read, so that the stamp answers what was read.
-    let stamp = shared.profile.stamp();
-    let status = account_status(&View::held(shared)).map_err(state_error)?;
+    let stamp = entry.profile.stamp();
+    let status = account_status(&View::held(entry)).map_err(state_error)?;
     let value = stamp.value().map(str::to_owned);
     drop(stamp);
     Ok((status, value))
@@ -189,11 +196,11 @@ pub fn account_and_stamp<B: Backend>(
 
 /// `status`: the idle deadline first, which the slot applies with its own mutex and no blocking
 /// thread (`TM-MEM-14`); then the state. It does not restart the idle timer.
-pub async fn status<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
-    let key = shared.profile.slot.status();
+pub async fn status<B: Backend>(entry: Arc<Entry<B>>) -> Reply {
+    let key = entry.slot().status();
     blocking(move || {
-        let (status, stamp) = account_and_stamp(&shared)?;
-        let last_sync = tyr_vault::last_sync(&View::held(&shared))
+        let (status, stamp) = account_and_stamp(&entry)?;
+        let last_sync = tyr_vault::last_sync(&View::held(&entry))
             .map_err(store_error)?
             .map(SyncTime::to_rfc3339);
         Ok(Payload::Status(StatusOk {
@@ -205,17 +212,17 @@ pub async fn status<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
             },
             idle_timeout_secs: key.idle_timeout.as_secs(),
             last_sync,
-            background_sync: shared.background.report(status.logged_in),
-            notifications: shared.channel.state(status.logged_in),
+            background_sync: entry.background.report(status.logged_in),
+            notifications: entry.channel.state(status.logged_in),
         }))
     })
     .await
 }
 
 /// `account`: what `auth status` prints.
-pub async fn account<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
+pub async fn account<B: Backend>(entry: Arc<Entry<B>>) -> Reply {
     blocking(move || {
-        let (status, stamp) = account_and_stamp(&shared)?;
+        let (status, stamp) = account_and_stamp(&entry)?;
         let (server, email) = status.account.map_or((None, None), |account| {
             (
                 Some(account.server.as_str().to_owned()),
@@ -296,15 +303,15 @@ async fn joined(mut receiver: SyncReceiver) -> Reply {
 /// `sync`: join the run of the profile when one runs, otherwise start one as a task of its own,
 /// so that it ends when the CLI is gone (P4 of #192). A caller that closes its connection stops
 /// waiting, and a run nobody waits for any more does not start.
-pub async fn sync<B: Backend>(shared: Arc<Shared<B>>, peer: &Peer) -> Reply {
-    let receiver = match shared.background.sync_requested(now(&shared.backend)) {
+pub async fn sync<B: Backend>(entry: Arc<Entry<B>>, peer: &Peer) -> Reply {
+    let receiver = match entry.background.sync_requested(now(entry.backend())) {
         Requested::Joined(receiver) => receiver,
         Requested::Started {
             run,
             sender,
             receiver,
         } => {
-            start_run(&shared, Trigger::Command, run, sender);
+            start_run(&entry, Trigger::Command, run, sender);
             receiver
         }
     };
@@ -316,7 +323,7 @@ pub async fn sync<B: Backend>(shared: Arc<Shared<B>>, peer: &Peer) -> Reply {
 
 /// A run as its task holds it: one that is dropped before it ended is not joined any more.
 struct Registered<B: Backend> {
-    shared: Arc<Shared<B>>,
+    entry: Arc<Entry<B>>,
     run: RunId,
     ended: bool,
 }
@@ -324,8 +331,8 @@ struct Registered<B: Backend> {
 impl<B: Backend> Drop for Registered<B> {
     fn drop(&mut self) {
         if !self.ended {
-            let at = now(&self.shared.backend);
-            self.shared.background.abandoned(self.run, at);
+            let at = now(self.entry.backend());
+            self.entry.background.abandoned(self.run, at);
         }
     }
 }
@@ -333,17 +340,18 @@ impl<B: Backend> Drop for Registered<B> {
 /// Run `run` as a task of its own, which waits for its turn and answers those that wait for it.
 /// A run that was joined keeps the trigger it was started with.
 pub fn start_run<B: Backend>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     trigger: Trigger,
     run: RunId,
     sender: SyncSender,
 ) {
     let registered = Registered {
-        shared: Arc::clone(shared),
+        entry: Arc::clone(entry),
         run,
         ended: false,
     };
-    drop(tokio::spawn(queued_run(registered, trigger, sender)));
+    let run = queued_run(registered, trigger, sender).instrument(entry.span());
+    drop(tokio::spawn(run));
 }
 
 /// One run: its turn in the queue, within the bound, then the sync on a blocking thread.
@@ -356,19 +364,19 @@ async fn queued_run<B: Backend>(
     trigger: Trigger,
     sender: SyncSender,
 ) {
-    let shared = Arc::clone(&registered.shared);
+    let entry = Arc::clone(&registered.entry);
     // A profile in the error mode is loaded again first: loading it moves the epoch, and the run
     // starts under the epoch that results.
-    let worker = Arc::clone(&shared);
+    let worker = Arc::clone(&entry);
     // arch-lint: allow(no-error-swallowing)
     if let Err(body) = blocking(move || loaded(&worker)).await {
         // The run records and answers the state's error.
         tracing::debug!(code = ?body.code, "the state cannot be used");
     }
-    let epoch = shared.profile.stamp().epoch();
+    let epoch = entry.profile.stamp().epoch();
     let turn = tokio::time::timeout(
-        shared.backend.queue_wait(),
-        Arc::clone(&shared.profile.queue).lock_owned(),
+        entry.backend().queue_wait(),
+        Arc::clone(&entry.profile.queue).lock_owned(),
     )
     .await;
     let answer = match turn {
@@ -377,8 +385,10 @@ async fn queued_run<B: Backend>(
         // nobody started is not one of them.
         Ok(_) if trigger == Trigger::Command && sender.receiver_count() <= 1 => Err(busy()),
         Ok(turn) => {
-            let worker = Arc::clone(&shared);
+            let worker = Arc::clone(&entry);
+            let span = Span::current();
             let run = spawn_blocking(move || {
+                let _span = span.entered();
                 let _turn = turn;
                 // A run that panics is a failed run: the timer must not be left with nothing
                 // due. The panic hook has printed it; its payload is not read.
@@ -397,7 +407,7 @@ async fn queued_run<B: Backend>(
         }
     };
     report(
-        &shared,
+        &entry,
         epoch,
         trigger,
         Some(registered.run),
@@ -415,45 +425,45 @@ async fn queued_run<B: Backend>(
 /// Tell the scheduler how a sync ended, and then `answer` it. A sync of an account that is gone
 /// says nothing about the schedule: the background state was reset already.
 pub fn report<B: Backend>(
-    shared: &Shared<B>,
+    entry: &Entry<B>,
     epoch: u64,
     trigger: Trigger,
     run: Option<RunId>,
     answer: &SyncAnswer,
     respond: impl FnOnce(),
 ) {
-    let jitter = draw(&shared.backend);
-    let at = now(&shared.backend);
-    let commit = shared.commit_lock();
+    let jitter = draw(entry.backend());
+    let at = now(entry.backend());
+    let commit = entry.commit_lock();
     let ended = Ended {
         run,
         trigger,
-        answer: (shared.profile.stamp().epoch() == epoch).then_some(answer),
+        answer: (entry.profile.stamp().epoch() == epoch).then_some(answer),
     };
     let current = ended.answer.is_some();
-    shared.background.ended(&ended, at, jitter, respond);
+    entry.background.ended(&ended, at, jitter, respond);
     // A rejected sync closes the channel.
-    if current && shared.background.stopped() {
-        shared.channel.send(ChannelEvent::SessionRejected, at);
+    if current && entry.background.stopped() {
+        entry.channel.send(ChannelEvent::SessionRejected, at);
     }
     drop(commit);
 }
 
 /// One sync of the account of `epoch`, in the turn the caller has. An account that is gone, at
 /// any point of it, is `not_logged_in`: nothing more was sent and nothing was stored.
-pub fn run_sync<B: Backend>(shared: &Arc<Shared<B>>, epoch: u64) -> SyncAnswer {
-    loaded(shared)?;
-    let mut view = View::since(shared, epoch);
+pub fn run_sync<B: Backend>(entry: &Arc<Entry<B>>, epoch: u64) -> SyncAnswer {
+    loaded(entry)?;
+    let mut view = View::since(entry, epoch);
     let (Some(account), Some(session)) = (
         view.load_account().map_err(state_error)?,
         view.load_session().map_err(state_error)?,
     ) else {
         return Err(not_logged_in());
     };
-    let backend = &shared.backend;
-    let current = Current::new(shared, epoch);
-    let refresher = backend.tokens(View::since(shared, epoch));
-    let mut tokens = current.guard(SharedToken::new(shared, epoch, refresher));
+    let backend = entry.backend();
+    let current = Current::new(entry, epoch);
+    let refresher = backend.tokens(View::since(entry, epoch));
+    let mut tokens = current.guard(SharedToken::new(entry, epoch, refresher));
     let mut server = current.guard(backend.vault_server(&account));
     let result = tyr_vault::sync(
         &mut tokens,
@@ -472,11 +482,23 @@ pub fn run_sync<B: Backend>(shared: &Arc<Shared<B>>, epoch: u64) -> SyncAnswer {
     })
 }
 
+/// The limit of 8 profiles, as the table knows it. A use case asks, and reaches no other profile.
+pub struct Limit {
+    /// The sign-in would create a ninth profile.
+    pub full: bool,
+    /// Step 3 of the commit: admit the profile; `false` when 8 exist already.
+    pub admit: Box<dyn Fn() -> bool + Send>,
+}
+
 /// `sign-in`: the check, or the sign-in with its first sync (`ipc-contract.md` section 6.7).
-pub async fn sign_in_request<B: Backend>(shared: Arc<Shared<B>>, request: Box<SignIn>) -> Reply {
-    let worker = Arc::clone(&shared);
-    let signed_in = blocking(move || run_sign_in(&worker, &request)).await;
-    shared.rearm();
+pub async fn sign_in_request<B: Backend>(
+    entry: Arc<Entry<B>>,
+    request: Box<SignIn>,
+    limit: Limit,
+) -> Reply {
+    let worker = Arc::clone(&entry);
+    let signed_in = blocking(move || run_sign_in(&worker, &request, &limit)).await;
+    entry.rearm();
     let stamp = match signed_in? {
         Committed::Answer(payload) => return Ok(payload),
         Committed::SignedIn { stamp } => stamp,
@@ -487,15 +509,15 @@ pub async fn sign_in_request<B: Backend>(shared: Arc<Shared<B>>, request: Box<Si
         run,
         sender,
         receiver,
-    } = shared.background.login_started(now(&shared.backend))
+    } = entry.background.login_started(now(entry.backend()))
     else {
         return Err(internal());
     };
-    start_run(&shared, Trigger::Login, run, sender);
+    start_run(&entry, Trigger::Login, run, sender);
     // After the first sync was asked for, so that it is not taken for the channel's.
-    shared
+    entry
         .channel
-        .send(ChannelEvent::SessionReady, now(&shared.backend));
+        .send(ChannelEvent::SessionReady, now(entry.backend()));
     let (sync, sync_error) = match joined(receiver).await {
         Ok(Payload::Sync(sync)) => (Some(sync), None),
         Ok(_) => return Err(internal()),
@@ -522,13 +544,18 @@ enum Committed {
     reason = "the guard of the commit lock is held until the epoch moved"
 )]
 fn run_sign_in<B: Backend>(
-    shared: &Arc<Shared<B>>,
+    entry: &Arc<Entry<B>>,
     request: &SignIn,
+    limit: &Limit,
 ) -> Result<Committed, ErrorBody> {
     let parsed = request_of(request)?;
-    loaded(shared)?;
-    let backend = &shared.backend;
-    let mut state = View::held(shared);
+    loaded(entry)?;
+    // A profile that does not exist has no session, so the order of the contract holds.
+    if limit.full {
+        return Err(usage(TOO_MANY));
+    }
+    let backend = entry.backend();
+    let mut state = View::held(entry);
     let mut server = backend.server();
     let Some(password) = request.password.as_ref() else {
         check_sign_in(parsed, &state, &server).map_err(sign_in_error)?;
@@ -536,7 +563,12 @@ fn run_sign_in<B: Backend>(
     };
     let password = password_of(password);
     let code = request.totp_code.as_ref().map(code_of).transpose()?;
-    let mut keys = SlotKeys::new(Arc::clone(&shared.profile.slot), Arc::clone(&shared.turn));
+    let mut keys = ProfileKeys(Arc::clone(entry));
+    let admitting = Admitting {
+        entry,
+        admit: &limit.admit,
+        refused: Cell::new(false),
+    };
     let outcome = sign_in(
         parsed,
         &password,
@@ -545,15 +577,18 @@ fn run_sign_in<B: Backend>(
         &mut server,
         &mut keys,
         &mut backend.devices(),
-        &Commit(shared),
+        &admitting,
     )
     .map_err(|error| {
         tracing::debug!(%error, "sign-in failed");
+        if admitting.refused.get() {
+            return usage(TOO_MANY);
+        }
         if matches!(error, SignInError::State(_)) {
-            shared.profile.stamp().end();
-            shared
+            entry.profile.stamp().end();
+            entry
                 .channel
-                .send(ChannelEvent::SessionEnded, now(&shared.backend));
+                .send(ChannelEvent::SessionEnded, now(entry.backend()));
         }
         sign_in_error(error)
     })?;
@@ -570,13 +605,86 @@ fn run_sign_in<B: Backend>(
         ..
     } = signed_in;
     let bytes = backend.random_bytes().map_err(|_| internal())?;
-    shared.session_ended();
-    let mut held = shared.profile.stamp();
+    entry.session_ended();
+    let mut held = entry.profile.stamp();
     let stamp = held.draw(bytes);
     held.hold(&access_token);
     drop(held);
     drop(guard);
     Ok(Committed::SignedIn { stamp })
+}
+
+const TOO_MANY: &str = "too_many_profiles";
+
+/// The commit lock of a sign-in, with the admission of a new profile taken under it (6.5).
+struct Admitting<'a, B> {
+    entry: &'a Entry<B>,
+    admit: &'a (dyn Fn() -> bool + Send),
+    refused: Cell<bool>,
+}
+
+impl<'a, B: Backend> StateLock for Admitting<'a, B> {
+    type Guard = MutexGuard<'a, ()>;
+
+    fn acquire(&self) -> Result<Self::Guard, LockError> {
+        let guard = self.entry.commit_lock();
+        if !(self.admit)() {
+            self.refused.set(true);
+            return Err(LockError::Busy);
+        }
+        // A new profile has its directories from its admission on (6.5, step 3).
+        if !self.entry.is_known() {
+            self.entry.backend().create_profile(self.entry.name())?;
+        }
+        Ok(guard)
+    }
+}
+
+/// The key custody of a sign-in: the slot is looked up at each use, since the admission gives the
+/// profile its slot after the derivation.
+struct ProfileKeys<B>(Arc<Entry<B>>);
+
+impl<B: Backend> ProfileKeys<B> {
+    fn keys(&self) -> SlotKeys {
+        SlotKeys::new(self.0.slot(), Arc::clone(&self.0.agent.turn))
+    }
+}
+
+impl<B: Backend> PasswordHasher for ProfileKeys<B> {
+    fn password_hash(
+        &mut self,
+        password: &MasterPassword,
+        email: &Email,
+        kdf: &Kdf,
+    ) -> Result<MasterPasswordHash, CustodyError> {
+        self.keys().password_hash(password, email, kdf)
+    }
+}
+
+impl<B: Backend> KeyCustody for ProfileKeys<B> {
+    type Derived = <SlotKeys as KeyCustody>::Derived;
+
+    fn derive(
+        &mut self,
+        password: &MasterPassword,
+        email: &Email,
+        kdf: &KdfParams,
+        protected_key: &ProtectedUserKey,
+    ) -> Result<Self::Derived, CustodyError> {
+        self.keys().derive(password, email, kdf, protected_key)
+    }
+
+    fn install(&mut self, key: Self::Derived) -> Result<(), CustodyError> {
+        // A key only goes into a slot of the block, which is the memory that was protected.
+        if !self.0.has_slot() {
+            return Err(CustodyError::Failed);
+        }
+        self.keys().install(key)
+    }
+
+    fn lock(&mut self) -> Result<(), CustodyError> {
+        self.keys().lock()
+    }
 }
 
 fn unlock_error(error: UnlockError) -> ErrorBody {
@@ -608,10 +716,10 @@ pub fn account_changed() -> ErrorBody {
 /// lock, so that a password typed for one account never unlocks another. No session is
 /// `not_logged_in`, and a stale or missing stamp the same with a detail. It never waits behind a
 /// sync or a write.
-pub async fn unlock_request<B: Backend>(shared: Arc<Shared<B>>, request: Unlock) -> Reply {
-    let rearm = Arc::clone(&shared);
+pub async fn unlock_request<B: Backend>(entry: Arc<Entry<B>>, request: Unlock) -> Reply {
+    let rearm = Arc::clone(&entry);
     let reply = blocking(move || {
-        let (status, current) = account_and_stamp(&shared)?;
+        let (status, current) = account_and_stamp(&entry)?;
         if !status.logged_in {
             return Err(not_logged_in());
         }
@@ -624,14 +732,14 @@ pub async fn unlock_request<B: Backend>(shared: Arc<Shared<B>>, request: Unlock)
         let password = password_of(&request.password);
         // The request, password included, is dropped (and wiped) here (`TM-MEM-12`).
         drop(request.password);
-        let mut keys = SlotKeys::new(Arc::clone(&shared.profile.slot), Arc::clone(&shared.turn));
-        let still_current = || shared.profile.stamp().value() == Some(stamp.as_str());
+        let mut keys = ProfileKeys(Arc::clone(&entry));
+        let still_current = || entry.profile.stamp().value() == Some(stamp.as_str());
         tyr_identity::unlock(
-            &View::held(&shared),
+            &View::held(&entry),
             &mut keys,
             &password,
             &still_current,
-            &Commit(&shared),
+            &Commit(&entry),
         )
         .map_err(|error| {
             tracing::debug!(%error, "unlock failed");
@@ -646,48 +754,155 @@ pub async fn unlock_request<B: Backend>(shared: Arc<Shared<B>>, request: Unlock)
 
 /// `sign-out`: the key first, then under the commit lock the epoch, the cache and the session. It
 /// waits for no request to the server.
-pub async fn sign_out_request<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
-    let rearm = Arc::clone(&shared);
+pub async fn sign_out_request<B: Backend>(entry: Arc<Entry<B>>) -> Reply {
+    let rearm = Arc::clone(&entry);
     let reply = blocking(move || {
-        loaded(&shared)?;
-        let mut state = View::held(&shared);
-        let mut cleanup = Forget(View::held(&shared));
-        let mut keys = SlotKeys::new(Arc::clone(&shared.profile.slot), Arc::clone(&shared.turn));
-        let mut ended = false;
-        let outcome = sign_out(
-            &mut state,
-            Some(&mut keys),
-            &mut cleanup,
-            &Commit(&shared),
-            || {
-                shared.profile.stamp().end();
-                shared.session_ended();
-                ended = true;
-            },
-        );
-        outcome.map_err(|error| {
-            // Half done: the disk may still hold the session, so the state is read again, as at
-            // start, and its background work goes on.
-            if ended {
-                shared.unload();
-                // The sign-out's own error is the answer; a state that cannot be read now is
-                // reported by the next request.
-                // arch-lint: allow(no-error-swallowing)
-                if let Err(load) = shared.load() {
-                    tracing::debug!(%load, "the state cannot be used");
-                }
-            }
-            tracing::debug!(%error, "sign-out failed");
-            match error {
-                SignOutError::NotSignedIn => not_logged_in(),
-                SignOutError::State(StateError::Io) | SignOutError::Custody(_) => internal(),
-                SignOutError::State(error) => state_error(error),
-                SignOutError::StateBusy => busy(),
-            }
-        })?;
+        sign_out_profile(&entry)?;
         Ok(Payload::Empty)
     })
     .await;
     rearm.rearm();
     reply
+}
+
+/// Sign one profile out, on the thread of the caller.
+pub fn sign_out_profile<B: Backend>(entry: &Arc<Entry<B>>) -> Result<(), ErrorBody> {
+    loaded(entry)?;
+    let mut state = View::held(entry);
+    let mut cleanup = Forget(View::held(entry));
+    let mut keys = SlotKeys::new(entry.slot(), Arc::clone(&entry.agent.turn));
+    let mut ended = false;
+    let outcome = sign_out(
+        &mut state,
+        Some(&mut keys),
+        &mut cleanup,
+        &Commit(entry),
+        || {
+            entry.profile.stamp().end();
+            entry.session_ended();
+            ended = true;
+        },
+    );
+    outcome.map_err(|error| {
+        // Half done: the disk may still hold the session, so the state is read again, as at
+        // start, and its background work goes on.
+        if ended {
+            entry.unload();
+            // The sign-out's own error is the answer; a state that cannot be read now is
+            // reported by the next request.
+            // arch-lint: allow(no-error-swallowing)
+            if let Err(load) = entry.load() {
+                tracing::debug!(%load, "the state cannot be used");
+            }
+        }
+        tracing::debug!(%error, "sign-out failed");
+        match error {
+            SignOutError::NotSignedIn => not_logged_in(),
+            SignOutError::State(StateError::Io) | SignOutError::Custody(_) => internal(),
+            SignOutError::State(error) => state_error(error),
+            SignOutError::StateBusy => busy(),
+        }
+    })
+}
+
+/// `sign-out` with `all`, once every key was dropped: every profile that has a session, in the
+/// order of the names, each under its own commit lock. A failure does not stop the others. A
+/// profile that cannot be used, or the defect `above` them, is answered with its state error, so
+/// that a success means no profile the agent holds has a token on disk.
+pub async fn sign_out_all<B: Backend>(
+    entries: Vec<Arc<Entry<B>>>,
+    above: Option<StateError>,
+) -> Reply {
+    blocking(move || {
+        let mut signed_out = 0_u64;
+        let mut failures: Vec<ErrorBody> = above.map(state_error).into_iter().collect();
+        for entry in entries {
+            entry.span().in_scope(|| match sign_out_profile(&entry) {
+                Ok(()) => signed_out += 1,
+                Err(body) if body.code == ErrorCode::NotLoggedIn => {}
+                Err(body) => failures.push(body),
+            });
+            entry.rearm();
+        }
+        // A state error first: it is what says that a token may be left.
+        // None of them is a state error: the first is the answer.
+        // arch-lint: allow(no-silent-result-drop)
+        let worst = failures
+            .iter()
+            .position(|body| {
+                matches!(
+                    body.code,
+                    ErrorCode::StateUnsafe | ErrorCode::StateUnreadable
+                )
+            })
+            // arch-lint: allow(no-silent-result-drop)
+            .unwrap_or_default();
+        if !failures.is_empty() {
+            return Err(failures.swap_remove(worst));
+        }
+        if signed_out == 0 {
+            return Err(not_logged_in());
+        }
+        Ok(Payload::SignedOut(SignedOutOk { signed_out }))
+    })
+    .await
+}
+
+/// The row of a profile; `None` when it has no account any more.
+fn row<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Option<ProfileRow>, ErrorBody> {
+    let mut row = ProfileRow {
+        profile: entry.name().to_owned(),
+        logged_in: None,
+        server: None,
+        email: None,
+        state: None,
+        error: None,
+    };
+    let status =
+        loaded(entry).and_then(|()| account_status(&View::held(entry)).map_err(state_error));
+    match status {
+        Ok(status) => {
+            let Some(account) = status.account else {
+                return Ok(None);
+            };
+            row.logged_in = Some(status.logged_in);
+            row.server = Some(account.server.as_str().to_owned());
+            row.email = Some(account.email.as_str().to_owned());
+            row.state = Some(match entry.slot().status().state {
+                DomainLockState::Locked => LockState::Locked,
+                DomainLockState::Unlocked => LockState::Unlocked,
+            });
+        }
+        Err(body)
+            if matches!(
+                body.code,
+                ErrorCode::StateUnsafe | ErrorCode::StateUnreadable
+            ) =>
+        {
+            row.error = Some(body.code);
+        }
+        Err(body) => return Err(body),
+    }
+    Ok(Some(row))
+}
+
+/// `profiles` (`ipc-contract.md` section 6.6): every profile that exists, by name. A defect above
+/// them is the answer, since the list cannot be complete; the defect of one is its row.
+pub async fn profiles<B: Backend>(entries: Vec<Arc<Entry<B>>>, above: Option<StateError>) -> Reply {
+    blocking(move || {
+        if let Some(error) = above {
+            return Err(state_error(error));
+        }
+        let mut rows = Vec::new();
+        for entry in entries {
+            if let Some(row) = entry.span().in_scope(|| row(&entry))? {
+                rows.push(row);
+            }
+        }
+        Ok(Payload::Profiles(ProfilesOk {
+            last: true,
+            profiles: rows,
+        }))
+    })
+    .await
 }

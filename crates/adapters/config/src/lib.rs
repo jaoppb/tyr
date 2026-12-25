@@ -21,8 +21,8 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike};
 use tyr_config_file::agent::{self, TableError};
 use tyr_config_file::file::{self, FileError, kind_of, open_dir, parent_of, read_bytes, user};
 
-pub use keys::{ALL as KEYS, BOOLS, Key, LOG_LEVELS, MAX_ARGS, URI_MATCHES};
-pub use tyr_config_file::agent::AgentKey;
+pub use keys::{ALL as KEYS, BOOLS, Key, LOG_LEVELS, MAX_ARGS, Target, URI_MATCHES};
+pub use tyr_config_file::agent::{AgentKey, MAX_PROFILE_TABLES, is_profile_name};
 pub use tyr_config_file::file::{
     EntryKind, MAX_FILE_LEN, holder_readable, readable, resolve_path, writable,
 };
@@ -42,6 +42,9 @@ pub enum ConfigError {
     /// The write would leave this `retry.min` above its `retry.max`; the file is as it was.
     #[error("a retry minimum would be above its maximum")]
     RetryOrder(AgentKey),
+    /// The write would give a ninth profile an `agent` table; the file is as it was.
+    #[error("too many profiles would have an agent table")]
+    TooManyProfiles,
 }
 
 impl From<FileError> for ConfigError {
@@ -134,6 +137,8 @@ impl PartialEq<&str> for Value {
 pub struct Loaded {
     /// The known keys the file sets.
     pub values: BTreeMap<Key, Value>,
+    /// The keys the tables of each profile set.
+    pub profiles: BTreeMap<String, BTreeMap<Key, Value>>,
     /// The unknown keys, dotted; for an unknown table, the table name.
     pub unknown: Vec<String>,
     /// Whether the file exists.
@@ -147,6 +152,8 @@ pub enum Source {
     Default,
     /// The file.
     File,
+    /// The table of the selected profile.
+    Profile,
     /// The environment variable.
     Env,
 }
@@ -158,6 +165,7 @@ impl Source {
         match self {
             Self::Default => "default",
             Self::File => "file",
+            Self::Profile => "profile",
             Self::Env => "env",
         }
     }
@@ -179,11 +187,28 @@ impl Loaded {
     /// then the file, then the default.
     #[must_use]
     pub fn effective(&self, key: Key, env: Option<&str>) -> Effective {
+        self.effective_for(None, key, env)
+    }
+
+    /// [`Loaded::effective`] for a profile: the environment, then the table of the profile, then
+    /// the file's own table, then the default.
+    #[must_use]
+    pub fn effective_for(&self, profile: Option<&str>, key: Key, env: Option<&str>) -> Effective {
         if let Some(value) = env.filter(|value| key.accepts(value)) {
             return Effective {
                 key,
                 value: Value::Text(value.to_owned()),
                 source: Source::Env,
+            };
+        }
+        if let Some(value) = profile
+            .and_then(|name| self.profiles.get(name))
+            .and_then(|own| own.get(&key))
+        {
+            return Effective {
+                key,
+                value: value.clone(),
+                source: Source::Profile,
             };
         }
         self.values.get(&key).map_or_else(
@@ -230,23 +255,115 @@ fn read_value(key: Key, entry: &Item) -> Result<Value, ConfigError> {
     ))
 }
 
+fn agent_value(key: AgentKey, text: &str) -> Value {
+    if key.is_bool() {
+        Value::Bool(text == "true")
+    } else {
+        Value::Text(text.to_owned())
+    }
+}
+
+/// One entry of the `cli` table of the file or of a profile, checked.
+fn read_entry(key: Key, entry: &Item) -> Result<Value, ConfigError> {
+    let value = read_value(key, entry)?;
+    let values = match &value {
+        Value::Text(text) => vec![text.clone()],
+        Value::Bool(value) => vec![value.to_string()],
+        Value::List(items) => items.clone(),
+    };
+    if key.accepts_values(&values) {
+        Ok(value)
+    } else {
+        Err(ConfigError::Invalid)
+    }
+}
+
+/// The `agent` and `cli` tables of every profile (13.9), over the file's `agent` table.
+fn read_profiles(
+    item: &Item,
+    base: &agent::AgentTable,
+    loaded: &mut Loaded,
+) -> Result<(), ConfigError> {
+    let tables = agent::read_profiles(item, base).map_err(table_error)?;
+    for (name, table) in &tables.agent {
+        let own = loaded.profiles.entry(name.clone()).or_default();
+        own.extend(
+            table
+                .values
+                .iter()
+                .map(|(key, text)| (Key::Agent(*key), agent_value(*key, text))),
+        );
+    }
+    loaded.unknown.extend(tables.unknown);
+    // `read_profiles` checked the shape of `profile` and of each of its tables.
+    let profiles = item.as_table_like().ok_or(ConfigError::Invalid)?;
+    for (name, profile) in profiles.iter() {
+        let profile = profile.as_table_like().ok_or(ConfigError::Invalid)?;
+        let Some(cli) = profile.get("cli") else {
+            continue;
+        };
+        let cli = cli.as_table_like().ok_or(ConfigError::Invalid)?;
+        for (entry_name, entry) in cli.iter() {
+            let known = KEYS
+                .into_iter()
+                .find(|key| key.per_profile() && key.path() == ["cli", entry_name]);
+            let Some(key) = known else {
+                loaded
+                    .unknown
+                    .push(format!("profile.{name}.cli.{entry_name}"));
+                continue;
+            };
+            let value = read_entry(key, entry)?;
+            loaded
+                .profiles
+                .entry(name.to_owned())
+                .or_default()
+                .insert(key, value);
+        }
+    }
+    // A `pinentry` table of a profile is unknown, and `read_profiles` leaves it to the readers
+    // that know it.
+    for (name, profile) in profiles.iter() {
+        if profile
+            .as_table_like()
+            .is_some_and(|profile| profile.contains_key("pinentry"))
+        {
+            loaded.unknown.push(format!("profile.{name}.pinentry"));
+        }
+    }
+    Ok(())
+}
+
+const fn table_error(error: TableError) -> ConfigError {
+    match error {
+        TableError::Invalid => ConfigError::Invalid,
+        TableError::TooManyProfiles => ConfigError::TooManyProfiles,
+        TableError::RetryOrder(key) => ConfigError::RetryOrder(key),
+    }
+}
+
 fn interpret(document: &DocumentMut) -> Result<Loaded, ConfigError> {
     let mut loaded = Loaded {
         exists: true,
         ..Loaded::default()
     };
+    let mut base = agent::AgentTable::default();
+    let mut profile = None;
     for (table_name, item) in document.as_table() {
         if table_name == "agent" {
             let table = agent::read_table(item).map_err(|_| ConfigError::Invalid)?;
-            loaded.values.extend(table.values.iter().map(|(key, text)| {
-                let value = if key.is_bool() {
-                    Value::Bool(text == "true")
-                } else {
-                    Value::Text(text.clone())
-                };
-                (Key::Agent(*key), value)
-            }));
-            loaded.unknown.extend(table.unknown);
+            loaded.values.extend(
+                table
+                    .values
+                    .iter()
+                    .map(|(key, text)| (Key::Agent(*key), agent_value(*key, text))),
+            );
+            loaded.unknown.extend(table.unknown.iter().cloned());
+            base = table;
+            continue;
+        }
+        if table_name == "profile" {
+            profile = Some(item);
             continue;
         }
         if !keys::is_known_table(table_name) {
@@ -262,17 +379,15 @@ fn interpret(document: &DocumentMut) -> Result<Loaded, ConfigError> {
                 loaded.unknown.push(format!("{table_name}.{name}"));
                 continue;
             };
-            let value = read_value(key, entry)?;
-            let values = match &value {
-                Value::Text(text) => vec![text.clone()],
-                Value::Bool(value) => vec![value.to_string()],
-                Value::List(items) => items.clone(),
-            };
-            if !key.accepts_values(&values) {
-                return Err(ConfigError::Invalid);
-            }
-            loaded.values.insert(key, value);
+            loaded.values.insert(key, read_entry(key, entry)?);
         }
+    }
+    if let Some(item) = profile {
+        // A file that stops the agent is invalid for every reader (G1).
+        read_profiles(item, &base, &mut loaded).map_err(|error| match error {
+            ConfigError::RetryOrder(_) | ConfigError::TooManyProfiles => ConfigError::Invalid,
+            other => other,
+        })?;
     }
     Ok(loaded)
 }
@@ -333,8 +448,8 @@ pub fn exists(path: &Path) -> bool {
 
 /// What `set` and `unset` do to the document.
 enum Edit<'a> {
-    Set(Key, &'a [String]),
-    Unset(Key),
+    Set(&'a Target, &'a [String]),
+    Unset(&'a Target),
 }
 
 /// The table that holds the key at `parents`, creating the missing ones when `create`. A table
@@ -366,8 +481,10 @@ fn holder<'a>(
 
 fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
     match edit {
-        Edit::Set(key, values) => {
-            let Some((name, parents)) = key.path().split_last() else {
+        Edit::Set(target, values) => {
+            let key = target.key;
+            let path = target.path();
+            let Some((name, parents)) = path.split_last() else {
                 return;
             };
             if let Some(table) = holder(document, parents, true) {
@@ -394,8 +511,8 @@ fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
                 }
             }
         }
-        Edit::Unset(key) => {
-            if let Some((name, parents)) = key.path().split_last()
+        Edit::Unset(target) => {
+            if let Some((name, parents)) = target.path().split_last()
                 && let Some(table) = holder(document, parents, false)
             {
                 table.remove(name);
@@ -404,16 +521,22 @@ fn apply(document: &mut DocumentMut, edit: &Edit<'_>) {
     }
 }
 
-/// An edit of an `agent` key may not leave a `retry.min` above its `retry.max`.
-fn check_retry_order(document: &DocumentMut) -> Result<(), ConfigError> {
-    let Some(item) = document.as_table().get("agent") else {
-        return Ok(());
-    };
-    match agent::read_table(item) {
-        Ok(_) => Ok(()),
-        Err(TableError::RetryOrder(key)) => Err(ConfigError::RetryOrder(key)),
-        Err(TableError::Invalid) => Err(ConfigError::Invalid),
+/// An edit may not leave a `retry.min` above its `retry.max` in the base table or in any profile,
+/// nor give a ninth profile an `agent` table.
+fn check_edit(document: &DocumentMut) -> Result<(), ConfigError> {
+    let base = document
+        .as_table()
+        .get("agent")
+        .map(agent::read_table)
+        .transpose()
+        .map_err(table_error)?
+        // No table is the table of the defaults.
+        // arch-lint: allow(no-silent-result-drop)
+        .unwrap_or_default();
+    if let Some(item) = document.as_table().get("profile") {
+        agent::read_profiles(item, &base).map_err(table_error)?;
     }
+    Ok(())
 }
 
 /// Write `key = value` to the file at `path`.
@@ -424,8 +547,8 @@ fn check_retry_order(document: &DocumentMut) -> Result<(), ConfigError> {
 /// user or has a group or other write bit; [`ConfigError::Invalid`] when the file exists and is
 /// not valid (it is never rewritten); [`ConfigError::Io`] for another failure, with the old file
 /// untouched. The caller validates `value` against [`Key::accepts`].
-pub fn set(path: &Path, key: Key, value: &str) -> Result<(), ConfigError> {
-    write(path, &Edit::Set(key, &[value.to_owned()]))
+pub fn set(path: &Path, key: impl Into<Target>, value: &str) -> Result<(), ConfigError> {
+    write(path, &Edit::Set(&key.into(), &[value.to_owned()]))
 }
 
 /// Write `key = values` to the file at `path`: one string for a scalar key, an array for
@@ -434,8 +557,12 @@ pub fn set(path: &Path, key: Key, value: &str) -> Result<(), ConfigError> {
 /// # Errors
 ///
 /// As [`set`]. The caller validates `values` against [`Key::accepts_values`].
-pub fn set_values(path: &Path, key: Key, values: &[String]) -> Result<(), ConfigError> {
-    write(path, &Edit::Set(key, values))
+pub fn set_values(
+    path: &Path,
+    key: impl Into<Target>,
+    values: &[String],
+) -> Result<(), ConfigError> {
+    write(path, &Edit::Set(&key.into(), values))
 }
 
 /// Remove `key` from the file at `path`. Nothing is written, and it succeeds, when the file is
@@ -444,12 +571,21 @@ pub fn set_values(path: &Path, key: Key, values: &[String]) -> Result<(), Config
 /// # Errors
 ///
 /// As [`set`].
-pub fn unset(path: &Path, key: Key) -> Result<(), ConfigError> {
+pub fn unset(path: &Path, key: impl Into<Target>) -> Result<(), ConfigError> {
+    let target = key.into();
     // The read rule first: an invalid file is reported, and an absent key writes nothing.
-    if !load(path)?.values.contains_key(&key) {
+    let loaded = load(path)?;
+    let set = match &target.profile {
+        None => loaded.values.contains_key(&target.key),
+        Some(name) => loaded
+            .profiles
+            .get(name)
+            .is_some_and(|own| own.contains_key(&target.key)),
+    };
+    if !set {
         return Ok(());
     }
-    write(path, &Edit::Unset(key))
+    write(path, &Edit::Unset(&target))
 }
 
 fn write(path: &Path, edit: &Edit<'_>) -> Result<(), ConfigError> {
@@ -467,7 +603,7 @@ fn write(path: &Path, edit: &Edit<'_>) -> Result<(), ConfigError> {
         None => (DocumentMut::new(), 0o600),
     };
     apply(&mut document, edit);
-    check_retry_order(&document)?;
+    check_edit(&document)?;
     let temporary = format!(".{}.tmp.{}", name.to_string_lossy(), std::process::id());
     // A leftover of an earlier process with this id is ours to replace.
     match rustix::fs::unlinkat(&dir, &temporary, AtFlags::empty()) {

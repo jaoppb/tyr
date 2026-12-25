@@ -936,3 +936,119 @@ fn a_lock_file_that_is_a_symbolic_link_or_unsafe_is_refused() {
         LockError::State(StateError::Unsafe)
     );
 }
+
+#[test]
+fn a_named_profile_lives_under_profiles_with_exact_modes() {
+    let (parent, state, path) = fresh();
+    let mut work = state.profile("work");
+    work.save_account(&account(None)).unwrap();
+    work.save_session(&session(PBKDF2)).unwrap();
+    assert_eq!(mode(&path.join("profiles")), 0o700);
+    assert_eq!(mode(&path.join("profiles/work")), 0o700);
+    assert_eq!(mode(&path.join("profiles/work/session.json")), 0o600);
+    assert!(work.load_session().unwrap().is_some());
+    // Nothing is shared: the default profile holds nothing.
+    assert_eq!(state.profile("default").load_account().unwrap(), None);
+    assert!(!path.join("account.json").exists());
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn the_default_profile_is_the_state_directory_itself() {
+    let (parent, state, path) = fresh();
+    state
+        .profile("default")
+        .save_account(&account(None))
+        .unwrap();
+    assert!(path.join("account.json").exists());
+    assert!(!path.join("profiles").exists());
+    assert_eq!(state.profile_names().unwrap(), Vec::<String>::new());
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn only_directories_are_listed_and_nothing_is_removed() {
+    let (parent, state, path) = fresh();
+    for name in ["work", "home", "default", "Not A Name"] {
+        state.profile("seed").save_account(&account(None)).unwrap();
+        fs::create_dir_all(path.join("profiles").join(name)).unwrap();
+    }
+    fs::write(path.join("profiles/notes"), "").unwrap();
+    symlink(&parent, path.join("profiles/link")).unwrap();
+    assert_eq!(
+        state.profile_names().unwrap(),
+        ["Not A Name", "default", "home", "seed", "work"]
+    );
+    assert!(path.join("profiles/notes").exists());
+    assert!(path.join("profiles/link").symlink_metadata().is_ok());
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn a_profiles_or_profile_directory_that_is_not_safe_is_refused() {
+    let (parent, state, path) = fresh();
+    state.profile("work").save_account(&account(None)).unwrap();
+    let dir = path.join("profiles/work");
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(
+        state.profile("work").load_account(),
+        Err(StateError::Unsafe)
+    );
+    assert_eq!(state.profile("work").sweep(), Err(StateError::Unsafe));
+    assert_eq!(state.profile("default").load_account(), Ok(None));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    symlink(&dir, path.join("profiles/link")).unwrap();
+    assert_eq!(
+        state.profile("link").load_account(),
+        Err(StateError::Unsafe)
+    );
+    fs::write(path.join("profiles/file"), "").unwrap();
+    assert_eq!(
+        state.profile("file").save_account(&account(None)),
+        Err(StateError::Unsafe)
+    );
+
+    let profiles = path.join("profiles");
+    fs::set_permissions(&profiles, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(state.profile_names(), Err(StateError::Unsafe));
+    assert_eq!(
+        state.profile("work").load_account(),
+        Err(StateError::Unsafe)
+    );
+    fs::set_permissions(&profiles, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&profiles, parent.join("moved")).unwrap();
+    symlink(parent.join("moved"), &profiles).unwrap();
+    assert_eq!(state.profile_names(), Err(StateError::Unsafe));
+    assert_eq!(
+        state.profile("work").load_account(),
+        Err(StateError::Unsafe)
+    );
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn creating_a_profile_makes_its_directories_and_refuses_a_link() {
+    let (parent, state, path) = fresh();
+    state.profile("work").create().unwrap();
+    assert_eq!(mode(&path.join("profiles/work")), 0o700);
+    assert_eq!(names(&path.join("profiles/work")), Vec::<String>::new());
+    symlink(&parent, path.join("profiles/link")).unwrap();
+    assert_eq!(state.profile("link").create(), Err(StateError::Unsafe));
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn the_sweep_stays_in_its_profile() {
+    let (parent, state, path) = fresh();
+    state.profile("work").save_account(&account(None)).unwrap();
+    let here = path.join("profiles/work/.session.json.tmp.1");
+    let there = path.join(".session.json.tmp.1");
+    fs::write(&here, "").unwrap();
+    fs::write(&there, "").unwrap();
+    state.profile("work").sweep().unwrap();
+    assert!(!here.exists());
+    assert!(there.exists());
+    fs::remove_dir_all(parent).unwrap();
+}

@@ -15,10 +15,12 @@ mod profile;
 mod reads;
 mod scheduler;
 mod state;
+mod table;
 mod token;
 mod usecases;
 mod writes;
 
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::future::Future;
 use std::io;
@@ -29,20 +31,22 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::runtime::Handle;
 use tokio::task::spawn_blocking;
 use tyr_identity::LockError;
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
-use tyr_key_bridge::KeySlot;
 use tyr_keyring::Keyring;
+use tyr_keyring_domain::IdleTimeout;
 use tyr_vault::{NotificationTiming, SyncTiming};
 
-use crate::background::spawn_scheduler;
-use crate::link::spawn_channel;
-use crate::state::{Shared, spawn_watcher};
+use crate::state::Agent;
+use crate::table::Table;
 
 pub use backend::{Backend, StampFailure};
 pub use connection::peer_allowed;
 pub use state::{SystemWallClock, TokioClock};
+pub use table::MAX_PROFILES;
+pub use tyr_key_bridge::KeySlot;
 
 /// Why the agent could not start listening.
 #[derive(Debug, Error)]
@@ -98,28 +102,73 @@ impl Timings {
     }
 }
 
+/// What `config.toml` says for one profile with a table of its own.
+#[derive(Debug, Clone, Copy)]
+pub struct ProfileSettings {
+    /// The idle timeout.
+    pub idle_timeout: IdleTimeout,
+    /// The sync and the channel.
+    pub timings: Timings,
+}
+
+/// The settings of every profile, resolved once at start: a profile that is created later uses
+/// its table if there was one, else the base.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The settings of a profile with no table. Its idle timeout is the keyring's.
+    pub timings: Timings,
+    /// The profiles with a table of their own.
+    pub profiles: BTreeMap<String, ProfileSettings>,
+}
+
+impl Settings {
+    fn of(&self, name: &str, base_timeout: IdleTimeout) -> (IdleTimeout, Timings) {
+        self.profiles
+            .get(name)
+            .map_or((base_timeout, self.timings), |own| {
+                (own.idle_timeout, own.timings)
+            })
+    }
+}
+
+impl From<Timings> for Settings {
+    fn from(timings: Timings) -> Self {
+        Self {
+            timings,
+            profiles: BTreeMap::new(),
+        }
+    }
+}
+
 /// A bound agent socket, ready to serve.
-pub struct Server<B> {
+pub struct Server<B: Backend> {
     listener: UnixListener,
     path: PathBuf,
-    shared: Arc<Shared<B>>,
+    table: Arc<Table<B>>,
 }
 
 /// A read-only view of the keyring state, for tests that watch the key without sending a request.
 #[derive(Clone)]
 pub struct StateProbe {
-    slot: Arc<KeySlot>,
+    holds_key: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     forget: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl StateProbe {
-    /// Whether the agent holds the user key, without reading the clock or applying the deadline.
+    /// Whether the agent holds the user key of `default`, without reading the clock or applying
+    /// the deadline.
     #[must_use]
     pub fn holds_key(&self) -> bool {
-        self.slot.holds_key()
+        self.holds_key_of("default")
     }
 
-    /// Forget the copy of the state, so that the next request reads the files again. For tests
+    /// [`StateProbe::holds_key`] for one profile.
+    #[must_use]
+    pub fn holds_key_of(&self, profile: &str) -> bool {
+        (self.holds_key)(profile)
+    }
+
+    /// Forget the copies of the state, so that the next request reads the files again. For tests
     /// whose fake files change under a running agent; the binary never calls it, since memory is
     /// the authority (`local-state.md` section 4).
     #[doc(hidden)]
@@ -139,12 +188,13 @@ impl StateProbe {
 /// Returns [`StartError`] when the location is unsafe, a live agent owns the socket or setting
 /// up the directory or socket fails.
 ///
-/// `timings` says when the agent syncs by itself and holds the notification channel.
+/// `settings` says, for each profile, when the agent syncs by itself and holds the notification
+/// channel; `keyring` gives the idle timeout of the base and the clocks of every slot.
 pub async fn bind<B: Backend>(
     path: &Path,
     keyring: Keyring,
     backend: B,
-    timings: Timings,
+    settings: impl Into<Settings> + Send,
 ) -> Result<Server<B>, StartError> {
     let io_error = |source| StartError::Io {
         path: path.to_owned(),
@@ -178,17 +228,13 @@ pub async fn bind<B: Backend>(
 
     // The state is taken and read before anything is served (`local-state.md` section 8.1). A
     // state error does not stop the start: the requests report it.
-    let shared = Shared::new(keyring, backend, timings);
-    let loading = Arc::clone(&shared);
+    let table = Table::new(Agent::new(backend, keyring), settings.into());
+    let loading = Arc::clone(&table);
     let held = spawn_blocking(move || {
-        if matches!(loading.hold_directory(), Err(LockError::Busy)) {
+        if matches!(loading.agent.hold_directory(), Err(LockError::Busy)) {
             return false;
         }
-        // A state error stops nothing: the requests that need the state report it.
-        // arch-lint: allow(no-error-swallowing)
-        if let Err(error) = loading.load() {
-            tracing::debug!(%error, "the state cannot be used");
-        }
+        loading.start();
         true
     })
     .await;
@@ -205,7 +251,7 @@ pub async fn bind<B: Backend>(
     Ok(Server {
         listener,
         path: path.to_owned(),
-        shared,
+        table,
     })
 }
 
@@ -213,34 +259,37 @@ impl<B: Backend> Server<B> {
     /// A view of the keyring state that does not send a request.
     #[must_use]
     pub fn probe(&self) -> StateProbe {
-        let shared = Arc::clone(&self.shared);
+        let holds = Arc::clone(&self.table);
+        let forget = Arc::clone(&self.table);
         StateProbe {
-            slot: Arc::clone(&self.shared.profile.slot),
-            forget: Arc::new(move || shared.unload()),
+            holds_key: Arc::new(move |name| {
+                holds
+                    .held(name)
+                    .is_some_and(|entry| entry.slot().holds_key())
+            }),
+            forget: Arc::new(move || forget.unload_all()),
         }
     }
 
-    /// Run `use_keyring` on the keyring in its resident slot, under its mutex. The slot's address
-    /// does not change while the server lives, so the caller can protect the memory that holds the
-    /// key (`TM-MEM-9`, `TM-MEM-10`). Call it before [`Server::serve`].
-    pub fn with_key_memory<R>(&self, use_keyring: impl FnOnce(&Keyring) -> R) -> R {
-        self.shared.profile.slot.with_key_memory(use_keyring)
+    /// Run `use_memory` on the block of key slots, the only memory a key is held in. Its address
+    /// does not change while the server lives, so the caller can protect it, once, while it is
+    /// empty (`TM-MEM-9`, `TM-MEM-10`). Call it before [`Server::serve`].
+    pub fn with_key_memory<R>(&self, use_memory: impl FnOnce(&[KeySlot]) -> R) -> R {
+        use_memory(self.table.agent.slots.all())
     }
 
-    /// Accept connections until `shutdown` completes, then lock the keyring (`TM-MEM-5`), stop
-    /// the idle watcher and remove the socket file.
+    /// Accept connections until `shutdown` completes, then drop every key (`TM-MEM-5`), stop
+    /// the tasks of the profiles and remove the socket file.
     pub async fn serve(self, shutdown: impl Future<Output = ()>) {
         let own_uid = current_uid();
-        let watcher = spawn_watcher(Arc::clone(&self.shared));
-        let scheduler = spawn_scheduler(Arc::clone(&self.shared));
-        let channel = spawn_channel(Arc::clone(&self.shared));
+        self.table.serve(Handle::current());
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 () = &mut shutdown => break,
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.shared)));
+                        tokio::spawn(connection::handle(stream, own_uid, Arc::clone(&self.table)));
                     }
                     Err(error) => {
                         tracing::warn!(%error, "accept failed");
@@ -249,13 +298,7 @@ impl<B: Backend> Server<B> {
                 },
             }
         }
-        // The key goes first; a KDF still running finishes on its thread and its result is dropped.
-        self.shared.profile.slot.stop();
-        watcher.abort();
-        // A sync in flight runs on its own thread and is not waited for (`TM-MEM-14`).
-        scheduler.abort();
-        channel.abort();
-        self.shared.channel.stop();
+        self.table.shutdown();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = fs::remove_file(&self.path) {

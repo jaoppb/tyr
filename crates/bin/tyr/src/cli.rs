@@ -10,11 +10,11 @@ use tyr_agent_client::FieldName as Field;
 use crate::model::DefaultMatch;
 use crate::writes;
 
-use crate::auth::{LoginOptions, auth_login, auth_logout, auth_status};
+use crate::auth::{LoginOptions, auth_list, auth_login, auth_logout, auth_status};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
 use crate::error::{CliError, report_color};
 use crate::folder::{folder_create, folder_delete, folder_rename};
-use crate::globals::{Colors, Globals, Picker};
+use crate::globals::{Colors, Globals, Picker, select_profile};
 use crate::item::{Ending, ItemTarget, item_get, item_totp_command};
 use crate::item_create::item_create;
 use crate::item_delete::{item_delete, item_restore};
@@ -42,6 +42,9 @@ struct Cli {
     /// Never prompt: a read command on a locked vault fails instead of asking for the master password.
     #[arg(long, global = true)]
     no_prompt: bool,
+    /// Use this profile instead of `TYR_PROFILE` or the default one.
+    #[arg(long, global = true, value_name = "NAME")]
+    profile: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -611,9 +614,18 @@ enum AuthCommand {
     /// Log in and unlock.
     Login(LoginArgs),
     /// Lock, then delete the session; the account is kept.
-    Logout,
+    Logout(AllArgs),
     /// Show whether an account is logged in.
     Status,
+    /// List the profiles the agent knows.
+    List,
+}
+
+#[derive(Debug, Args)]
+struct AllArgs {
+    /// Every profile; excludes --profile.
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Args)]
@@ -652,7 +664,7 @@ enum VaultCommand {
     /// Ask for the master password and unlock the vault in the agent.
     Unlock(UnlockArgs),
     /// Lock the vault: the agent drops the key.
-    Lock,
+    Lock(AllArgs),
     /// Fetch the vault from the server into the local cache.
     Sync,
 }
@@ -779,7 +791,7 @@ fn load_configuration(
     let loads_configuration = !matches!(
         command,
         Command::Vault(VaultArgs {
-            command: VaultCommand::Lock
+            command: VaultCommand::Lock(_)
         }) | Command::Config(_)
             | Command::Password(_)
     );
@@ -788,10 +800,42 @@ fn load_configuration(
         // Kept for the life of the process: the one place the file is read for the prompts.
         globals.pinentry = crate::config::pinentry_settings(&loaded)
             .map(|settings| &*Box::leak(Box::new(settings)));
-        globals.default_match = crate::config::default_match(&loaded);
-        globals.picker = crate::config::picker(&loaded);
+        globals.default_match = crate::config::default_match(&loaded, globals.profile_name());
+        globals.picker = crate::config::picker(&loaded, globals.profile_name());
     }
     Ok(())
+}
+
+/// The profile the command acts on, or the usage error of its selection. `--all` excludes
+/// `--profile`; a command that reaches every profile, or none, does not read `TYR_PROFILE`.
+fn selection(cli: &Cli) -> Result<Option<String>, CliError> {
+    let all = matches!(
+        &cli.command,
+        Command::Auth(AuthArgs {
+            command: AuthCommand::Logout(AllArgs { all: true }),
+        }) | Command::Vault(VaultArgs {
+            command: VaultCommand::Lock(AllArgs { all: true }),
+        })
+    );
+    if all && cli.profile.is_some() {
+        return Err(usage::from_kind(clap::error::ErrorKind::ArgumentConflict));
+    }
+    let uses = !all
+        && !matches!(
+            &cli.command,
+            Command::Password(_)
+                | Command::Auth(AuthArgs {
+                    command: AuthCommand::List,
+                })
+                | Command::Config(ConfigArgs {
+                    command: ConfigCommand::Set(_) | ConfigCommand::Unset(_) | ConfigCommand::Path,
+                })
+        );
+    select_profile(
+        cli.profile.as_deref(),
+        std::env::var_os("TYR_PROFILE").as_deref(),
+        uses,
+    )
 }
 
 /// Help and version are plain text on stdout, exit 0; painted only when stdout is.
@@ -1001,10 +1045,19 @@ pub fn run_with(
         pinentry: None,
         default_match: DefaultMatch::default(),
         picker: Picker::Off,
+        profile: None,
     };
+    // Usage first: the selection (`cli-surface.md` section 14).
+    let selected = match selection(&cli) {
+        Ok(selected) => selected,
+        Err(error) => return report_color(&error, cli.json, globals.colors.err, stderr),
+    };
+    // Kept for the life of the process, as the prompts' settings are.
+    globals.profile = selected.map(|name| &*name.leak());
     let stdout_is_terminal = std::io::stdout().is_terminal();
     // Usage is checked; now the configuration (`cli-surface.md` section 13.4).
     if let Err(error) = load_configuration(&cli.command, &mut globals, stderr) {
+        let error = error.for_profile(globals.profile);
         return report_color(&error, cli.json, globals.colors.err, stderr);
     }
     let result: Result<(), CliError> = match cli.command {
@@ -1025,8 +1078,11 @@ pub fn run_with(
             stderr,
         ),
         Command::Auth(AuthArgs {
-            command: AuthCommand::Logout,
-        }) => auth_logout(globals, stdout, stderr),
+            command: AuthCommand::Logout(args),
+        }) => auth_logout(globals, args.all, stdout, stderr),
+        Command::Auth(AuthArgs {
+            command: AuthCommand::List,
+        }) => auth_list(globals, stdout, stderr),
         Command::Auth(AuthArgs {
             command: AuthCommand::Status,
         }) => auth_status(globals, stdout, stderr),
@@ -1037,8 +1093,8 @@ pub fn run_with(
             command: VaultCommand::Unlock(args),
         }) => vault_unlock(globals, args.password_stdin, stdout, stderr),
         Command::Vault(VaultArgs {
-            command: VaultCommand::Lock,
-        }) => vault_lock(globals, stdout, stderr),
+            command: VaultCommand::Lock(args),
+        }) => vault_lock(globals, args.all, stdout, stderr),
         Command::Vault(VaultArgs {
             command: VaultCommand::Sync,
         }) => vault_sync(globals, stdout, stderr),
@@ -1050,6 +1106,9 @@ pub fn run_with(
     };
     match result {
         Ok(()) => 0,
-        Err(error) => report_color(&error, globals.json, globals.colors.err, stderr),
+        Err(error) => {
+            let error = error.for_profile(globals.profile);
+            report_color(&error, globals.json, globals.colors.err, stderr)
+        }
     }
 }

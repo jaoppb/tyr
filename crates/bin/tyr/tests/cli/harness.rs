@@ -593,6 +593,20 @@ impl StateHome {
         self.reload();
     }
 
+    /// Write the account of the named profile `name` with `email`, and its session when
+    /// `logged_in`. Seed before the agent starts: a profile that appears later is not seen.
+    pub fn seed_profile(&self, name: &str, email: &str, logged_in: bool) {
+        self.ensure_dir();
+        let mut account = account();
+        account.email = Email::parse(email).unwrap();
+        let mut store = self.store().profile(name);
+        store.save_account(&account).unwrap();
+        if logged_in {
+            store.save_session(&session(REFRESH_SENTINEL)).unwrap();
+        }
+        self.reload();
+    }
+
     /// Write `account.json` and `session.json` with a sentinel refresh token.
     pub fn seed_logged_in(&self) {
         self.seed_account();
