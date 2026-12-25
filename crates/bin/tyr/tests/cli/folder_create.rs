@@ -13,8 +13,8 @@ use crate::auth_login::mock::{Mock, Reply, Request};
 use crate::auth_login::vectors::{self, Account};
 use crate::harness::{
     FakePinentry, LONG_LOCK_WAIT, RealAgent, SHORT_LOCK_WAIT, StateHome, assert_error,
-    assert_valid, error_of, example, json_of, no_socket, stderr_lines, tyr_state, tyr_stdin,
-    vector_snapshot,
+    assert_valid, error_of, example, json_of, make_dir, no_socket, stderr_lines, tyr_state,
+    tyr_stdin, vector_snapshot,
 };
 
 pub const NEW_ID: &str = "f0000002-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -573,6 +573,73 @@ fn a_cache_that_cannot_be_updated_after_an_accepted_write_is_exit_0_with_the_war
     );
     // The update failed; the next sync is the way back.
     assert!(cache.is_dir());
+}
+
+/// Move the account the world seeded to the profile `work`, then start the agent.
+fn start_as_work(home: &StateHome) -> RealAgent {
+    let state = home.state_dir();
+    let work = state.join("profiles").join("work");
+    make_dir(&state.join("profiles"));
+    make_dir(&work);
+    for file in ["account.json", "session.json", "vault.json"] {
+        fs::rename(state.join(file), work.join(file)).unwrap();
+    }
+    RealAgent::start(home)
+}
+
+/// A world whose accepted write is followed by a failed sync, so the cache is stale.
+fn stale_world(unlocked: bool, start: fn(&StateHome) -> RealAgent) -> World {
+    World::build_on(
+        vectors::pbkdf2(),
+        vec![Post::Fixed(Reply::json(200, "not json"))],
+        Some(Reply::json(500, "{}")),
+        unlocked,
+        true,
+        start,
+    )
+}
+
+/// What a stale write writes on stderr, in human form and under `--json`.
+fn assert_stale_warning(world: &World, selector: &[&str], env: &[(&str, &str)], hint: &str) {
+    let message =
+        format!("the change was saved, but the local cache could not be updated. Run: {hint}");
+    let create = ["--no-prompt", "folder", "create", TYPED];
+    for (json, expected) in [
+        (&[][..], format!("tyr: warning: {message}\n")),
+        (
+            &["--json"],
+            format!("{{\"warning\":{{\"message\":\"{message}\"}}}}\n"),
+        ),
+    ] {
+        let out = world.run_with(&[selector, json, &create].concat(), "", env);
+        assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), expected);
+    }
+}
+
+#[test]
+fn with_no_selector_the_stale_warning_is_unchanged() {
+    let world = stale_world(true, RealAgent::start);
+    assert_stale_warning(&world, &[], &[], "tyr vault sync");
+}
+
+#[test]
+fn the_hint_of_the_stale_warning_names_the_selected_profile() {
+    let world = stale_world(false, start_as_work);
+    let unlocked = world.run_with(
+        &["--profile", "work", "vault", "unlock", "--password-stdin"],
+        &format!("{}\n", world.account.password),
+        &[],
+    );
+    assert_eq!(
+        unlocked.status.code(),
+        Some(0),
+        "{:?}",
+        stderr_lines(&unlocked)
+    );
+    let hint = "tyr --profile work vault sync";
+    assert_stale_warning(&world, &["--profile", "work"], &[], hint);
+    assert_stale_warning(&world, &[], &[("TYR_PROFILE", "work")], hint);
 }
 
 #[test]

@@ -30,6 +30,8 @@ pub(crate) fn connect(
         if let ConnectError::Unavailable(Unavailable::UnsafeLocation(reason)) = &error {
             warn(
                 &format!("not connecting to the agent: {reason}"),
+                // No hint, and the reason may hold a path.
+                None,
                 globals.json,
                 globals.colors.err,
                 stderr,

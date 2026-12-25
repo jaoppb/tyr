@@ -117,7 +117,13 @@ pub fn warn_unverified(count: usize, globals: Globals, stderr: &mut impl Write) 
              clients hide them and delete them when they save the item; replace them with \
              --clear-uris and --add-uri."
         );
-        warn(&message, globals.json, globals.colors.err, stderr);
+        warn(
+            &message,
+            globals.profile,
+            globals.json,
+            globals.colors.err,
+            stderr,
+        );
     }
 }
 
@@ -126,6 +132,7 @@ pub fn warn_stale(cache: CacheState, globals: Globals, stderr: &mut impl Write) 
     if cache == CacheState::Stale {
         warn(
             CACHE_STALE_MESSAGE,
+            globals.profile,
             globals.json,
             globals.colors.err,
             stderr,

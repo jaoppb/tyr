@@ -38,6 +38,26 @@ impl Globals {
     }
 }
 
+/// Name the selected profile in the `Run:` hints of `text`.
+///
+/// Each hint of a command that acts on a profile gets it, so
+/// that running the hint acts on the same profile. With no selector the text is unchanged. The one
+/// rule of errors and warnings (`cli-surface.md` section 14).
+#[must_use]
+pub fn name_profile(text: String, profile: Option<&str>) -> String {
+    let Some(name) = profile else {
+        return text;
+    };
+    ["auth", "vault", "item", "folder"]
+        .into_iter()
+        .fold(text, |text, command| {
+            text.replace(
+                &format!("tyr {command} "),
+                &format!("tyr --profile {name} {command} "),
+            )
+        })
+}
+
 /// The selection of M2: the flag, else the variable when set and not empty, else none.
 ///
 /// An invalid flag is always refused; an invalid variable only by a command that `uses` the

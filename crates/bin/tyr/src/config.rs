@@ -47,6 +47,8 @@ pub fn load(json: bool, color: bool, stderr: &mut impl Write) -> Result<Loaded, 
     for name in &loaded.unknown {
         warn(
             &format!("unknown configuration key {}", printable(name)),
+            // No hint, and the key is the file's own text.
+            None,
             json,
             color,
             stderr,
@@ -164,6 +166,7 @@ fn warn_restart(key: Key, globals: Globals, stderr: &mut impl Write) {
     if matches!(key, Key::Agent(_)) {
         warn(
             "restart tyr-agent for this to take effect",
+            globals.profile,
             globals.json,
             globals.colors.err,
             stderr,
@@ -200,6 +203,7 @@ pub fn config_set(
     {
         warn(
             &format!("{variable} is set and overrides the configuration file"),
+            globals.profile,
             globals.json,
             globals.colors.err,
             stderr,

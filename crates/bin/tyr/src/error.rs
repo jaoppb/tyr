@@ -17,6 +17,7 @@ use serde::Serialize;
 use tyr_agent_client::{ConnectError, Refusal, RequestError};
 use tyr_prompt::{ItemSecretError, PromptError};
 
+use crate::globals::name_profile;
 use crate::style::{ERROR, paint};
 
 /// The `code` strings of `cli-surface.md` section 8, in the order of the schema enum.
@@ -453,19 +454,10 @@ impl CliError {
         }
     }
 
-    /// The error with each `Run:` hint of a command that acts on a profile naming the selected
-    /// one, so that running the hint acts on the same profile. With no selector the message is
-    /// unchanged.
+    /// The error with its `Run:` hints naming the selected profile; see [`name_profile`].
     #[must_use]
     pub fn for_profile(mut self, profile: Option<&str>) -> Self {
-        if let Some(name) = profile {
-            for command in ["auth", "vault", "item", "folder"] {
-                self.message = self.message.replace(
-                    &format!("tyr {command} "),
-                    &format!("tyr --profile {name} {command} "),
-                );
-            }
-        }
+        self.message = name_profile(self.message, profile);
         self
     }
 

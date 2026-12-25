@@ -2294,8 +2294,10 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
   that uses the selection (not `config set`, `unset`, `path`, `auth list`, `password generate` or
   anything with `--all`). An empty `TYR_PROFILE` is unset.
 - **Hints.** When `--profile` or `TYR_PROFILE` selected a profile, every `Run:` hint of an error
-  that names a command of `auth`, `vault`, `item` or `folder` repeats it (`Run: tyr --profile work
-  auth login`). With no selector the messages are unchanged.
+  or a warning that names a command of `auth`, `vault`, `item` or `folder` repeats it (`Run: tyr
+  --profile work auth login`). With no selector the messages are unchanged. So the warning of a
+  stale cache ([section 3.18](#318-the-write-commands-in-common)) then reads `Run: tyr --profile
+  work vault sync`.
 - **Prompts.** The master password and two-factor prompts name the profile, `default` included.
 - **Creating one**, new: `tyr auth login --profile <NAME>` creates the profile when it does not
   exist. One agent holds at most 8; a ninth login is exit 2 with `tyr: this agent already holds 8
