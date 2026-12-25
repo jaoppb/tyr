@@ -1,15 +1,18 @@
 #!/bin/sh
 # tyr acceptance scenario: login -> unlock -> sync -> list -> get -> totp (v0.1.0), then the write
 # pass (v0.3.0, #140): folders and login items written by tyr and read back by another client.
-# It also reads a cipher stored as one blob, and trashes, restores and purges it (#177).
+# It also reads a cipher stored as one blob, and trashes, restores and purges it (#177), and ends
+# with the background pass (v0.4.0, #199): another client's changes reach tyr with no `vault sync`,
+# by notification, after a restart and by the periodic sync. It then signs a second account in as
+# the profile `work` and proves the two profiles independent.
 # Specified in docs/architecture/cli-surface.md section 10. CI runs it through tests/live/run.sh
 # (`just acceptance`, #39) against a throwaway Vaultwarden, once per account.
 #
 # Run it once per account: once against a PBKDF2 account, once against an Argon2id account.
 # The no-terminal case of step 3 uses `setsid -w` and is skipped where setsid is absent.
 #
-# Tools: tyr, tyr-agent, jq, oathtool, check-jsonschema, and python3 with the modules of
-# tests/live/seed.py for the other client.
+# Tools: tyr, tyr-agent, jq, oathtool, check-jsonschema, libfaketime (Linux), and python3 with the
+# modules of tests/live/seed.py for the other client.
 #
 # Fixture (synthetic values only, TM-LEAK-7). One vaultwarden account with TOTP as its second
 # factor, one folder, and five login items:
@@ -25,6 +28,10 @@
 #   TYR_ACC_EMAIL             account email
 #   TYR_ACC_PASSWORD          master password
 #   TYR_ACC_ACCOUNT_TOTP_SEED base32 seed of the account's second factor
+#   TYR_ACC_SECOND_EMAIL      email of a second account, the profile `work`
+#   TYR_ACC_SECOND_PASSWORD   its master password
+#   TYR_ACC_SECOND_TOTP_SEED  base32 seed of its second factor
+#   TYR_ACC_SECOND_TOTP_LAST_STEP  as TYR_ACC_TOTP_LAST_STEP, for that account (default: 0)
 #   TYR_ACC_FOLDER            folder name
 #   TYR_ACC_UNIQUE_NAME       name of the unique item
 #   TYR_ACC_UNIQUE_PASSWORD   its password
@@ -45,6 +52,9 @@
 #   TYR_ACC_BLOB_URI          its first URI, stored with the exact match rule
 #   TYR_ACC_BLOB_OTHER_URI    its second URI, stored with no match rule
 #   TYR_ACC_OTHER_CLIENT      path of the other client (tests/live/other_client.py)
+#   TYR_ACC_OLD_AGENT         path of the fake protocol 1 agent (tests/live/old_agent.py)
+#   TYR_ACC_FAKETIME_LIB      path of libfaketimeMT.so.1 (the dev shell sets it); it is preloaded
+#                             into tyr-agent to move its wall clock past the sync interval
 #   TYR_ACC_TOTP_LAST_STEP    30-second step of the last account code already used at the server
 #                             (default: 0); a login code is never reused, so the script waits for a
 #                             newer step
@@ -52,8 +62,9 @@
 #   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent)
 #
 # Exit 0 when every assertion held; otherwise 1 with the failed step on stderr.
-# The jq programs are single-quoted on purpose.
-# shellcheck disable=SC2016
+# The jq programs are single-quoted on purpose, and the second account's variables are exported in
+# a subshell only, for the other client.
+# shellcheck disable=SC2016,SC2030,SC2031
 set -eu
 
 TYR=${TYR_BIN:-tyr}
@@ -62,17 +73,19 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 SCHEMA=$HERE/cli-output.schema.json
 MISSING_NAME="tyr-acc-no-such-item"
 
-for v in SERVER EMAIL PASSWORD ACCOUNT_TOTP_SEED FOLDER UNIQUE_NAME UNIQUE_PASSWORD \
+for v in SERVER EMAIL PASSWORD ACCOUNT_TOTP_SEED SECOND_EMAIL SECOND_PASSWORD SECOND_TOTP_SEED FOLDER UNIQUE_NAME UNIQUE_PASSWORD \
     UNIQUE_TOTP_SEED UNIQUE_URI DUP_NAME DUP_USER_A DUP_USER_B RICH_NAME RICH_PASSWORD \
     RICH_HISTORY_PASSWORD RICH_FIELDS BLOB_NAME BLOB_USER BLOB_PASSWORD BLOB_TOTP_SEED BLOB_NOTES \
-    BLOB_URI BLOB_OTHER_URI OTHER_CLIENT; do
+    BLOB_URI BLOB_OTHER_URI OTHER_CLIENT OLD_AGENT FAKETIME_LIB; do
   eval "[ -n \"\${TYR_ACC_$v:-}\" ]" || { echo "missing TYR_ACC_$v" >&2; exit 1; }
 done
 
 TMP=$(mktemp -d)
 AGENT_PID=
+OLD_AGENT_PID=
 cleanup() {
   [ -z "$AGENT_PID" ] || kill "$AGENT_PID" 2>/dev/null || true
+  [ -z "$OLD_AGENT_PID" ] || kill "$OLD_AGENT_PID" 2>/dev/null || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -85,7 +98,10 @@ mkdir -m 700 "$XDG_STATE_HOME"
 # The agent and the CLI read a configuration file: none of the user's.
 XDG_CONFIG_HOME=$TMP/config
 export TYR_AGENT_SOCK XDG_STATE_HOME XDG_CONFIG_HOME
+unset TYR_PROFILE
 echo "${TYR_ACC_TOTP_LAST_STEP:-0}" > "$TMP/last_step"
+mkdir -m 700 "$TMP/second"
+echo "${TYR_ACC_SECOND_TOTP_LAST_STEP:-0}" > "$TMP/second/last_step"
 STEP=
 IN=/dev/null
 export TYR_ACC_WORK="$TMP"
@@ -93,6 +109,7 @@ export TYR_ACC_WORK="$TMP"
 # Every item secret the script knows; none may reach stderr. `secret` adds one.
 secret() { printf '%s\n' "$1" >> "$TMP/secrets"; }
 secret "$TYR_ACC_PASSWORD"
+secret "$TYR_ACC_SECOND_PASSWORD"
 secret "$TYR_ACC_UNIQUE_PASSWORD"
 secret "$TYR_ACC_UNIQUE_TOTP_SEED"
 secret "$TYR_ACC_RICH_PASSWORD"
@@ -103,7 +120,14 @@ secret "$TYR_ACC_BLOB_NOTES"
 secret "$(printf '%s' "$TYR_ACC_RICH_FIELDS" | jq -r '.[] | select(.type == 1).value')"
 
 step() { STEP=$1; echo "== $1"; }
-fail() { echo "FAIL [$STEP]: $*" >&2; exit 1; }
+# The end of the agent's log goes with a failure, unless it holds a secret.
+fail() {
+  echo "FAIL [$STEP]: $*" >&2
+  if [ -s "$TMP/agent.log" ] && ! grep -qF -f "$TMP/secrets" "$TMP/agent.log"; then
+    tail -n 20 "$TMP/agent.log" >&2
+  fi
+  exit 1
+}
 
 # feed LINE...: the stdin of the next `expect`, one argument per line.
 feed() {
@@ -134,17 +158,52 @@ valid() {
     || fail "$2 does not validate against \$defs/$1"
 }
 
-# A code the server has not seen: wait for a 30-second step newer than the last one used.
-account_code() {
-  last=$(cat "$TMP/last_step")
+# step_after FILE: wait for a 30-second step newer than the one in FILE, and print it.
+step_after() {
+  last=$(cat "$1")
   now=$(( $(date +%s) / 30 ))
   while [ "$now" -le "$last" ]; do
     sleep 1
     now=$(( $(date +%s) / 30 ))
   done
-  echo "$now" > "$TMP/last_step"
-  oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED"
+  echo "$now"
 }
+# code_for SEED FILE: a code the server has not seen; FILE keeps the step of the last one used.
+code_for() {
+  step_after "$2" > "$TMP/step_now"
+  cp "$TMP/step_now" "$2"
+  oathtool --totp -b "$1"
+}
+account_code() { code_for "$TYR_ACC_ACCOUNT_TOTP_SEED" "$TMP/last_step"; }
+# wait_for WHAT SECONDS CMD...: poll CMD until it succeeds; after SECONDS, fail and name WHAT.
+wait_for() {
+  what=$1; limit=$2; shift 2
+  deadline=$(( $(date +%s) + limit ))
+  until "$@"; do
+    [ "$(date +%s)" -le "$deadline" ] \
+      || fail "waited ${limit}s for $what; last vault status: $(cat "$TMP/status" 2>/dev/null)"
+    sleep 0.5
+  done
+}
+
+# start_agent [VAR=VALUE...]: start the agent with these variables and wait until it answers: the
+# socket file exists a moment before the agent listens. Its log is appended to, so that the last
+# step checks every agent of the run.
+answers() { "$TYR" vault status > /dev/null 2> "$TMP/err"; }
+start_agent() {
+  env "$@" "$AGENT" >> "$TMP/agent.log" 2>&1 &
+  AGENT_PID=$!
+  wait_for "the agent to answer" 10 answers
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+stop_agent() {
+  kill "$AGENT_PID"
+  wait_for "the agent to stop" 10 gone "$AGENT_PID"
+  wait "$AGENT_PID" 2>/dev/null || true
+  AGENT_PID=
+  rm -f "$TYR_AGENT_SOCK"
+}
+
 login_args="--server $TYR_ACC_SERVER --email $TYR_ACC_EMAIL --password-stdin"
 
 step "1 agent absent"
@@ -155,6 +214,7 @@ feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
 expect 11 "$TYR" auth login $login_args
 grep -q 'tyr-agent' "$TMP/err" || fail "message does not name tyr-agent"
+expect 11 "$TYR" vault sync
 
 step "1b password generate, with no account and no agent"
 # generated LENGTH CLASS...: $TMP/out holds LENGTH characters of the enabled classes only, each
@@ -187,13 +247,7 @@ expect 0 "$TYR" password generate --passphrase --words 4 --separator ' '
 [ "$(wc -w < "$TMP/out")" -eq 4 ] || fail "--words count"
 
 step "2 start the agent, log in"
-"$AGENT" > "$TMP/agent.log" 2>&1 &
-AGENT_PID=$!
-n=0
-while [ ! -S "$TYR_AGENT_SOCK" ]; do
-  n=$((n + 1)); [ "$n" -le 50 ] || fail "agent did not create its socket"
-  sleep 0.1
-done
+start_agent
 feed "wrong-$TYR_ACC_PASSWORD" "$(account_code)"
 # shellcheck disable=SC2086
 expect 5 "$TYR" auth login $login_args
@@ -575,12 +629,278 @@ expect 0 "$TYR" folder list --json
 jq -e --arg id "$FOLDER_ID" 'all(.id != $id)' "$TMP/out" > /dev/null || fail "folder still listed"
 echo "write pass: $(( $(date +%s) - WRITE_START )) s"
 
-step "17 logout"
+# --- Background pass (#199) ----------------------------------------------------------------------
+# The agent is restarted with its own settings. Only `vault status`, `item list` and `item get`
+# look for a change, and none of them syncs.
+BACKGROUND_START=$(date +%s)
+mkdir -m 700 "$XDG_CONFIG_HOME" "$XDG_CONFIG_HOME/tyr"
+CONFIG=$XDG_CONFIG_HOME/tyr/config.toml
+
+# status_is FILTER [JQ OPTIONS...]: whether `vault status --json` satisfies FILTER now.
+status_is() {
+  filter=$1; shift
+  expect 0 "$TYR" vault status --json
+  cp "$TMP/out" "$TMP/status"
+  jq -e "$@" "$filter" "$TMP/status" > /dev/null
+}
+# last_success: the time of the last background sync that the last status_is saw.
+last_success() { jq -r .background_sync.last_success "$TMP/status"; }
+# shows ID NAME: whether `item get` and `item list` both show the item under NAME; with an empty
+# NAME, whether neither shows it.
+shows() {
+  rc=0
+  "$TYR" item get "$1" --field name > "$TMP/out" 2> "$TMP/err" || rc=$?
+  cat "$TMP/err" >> "$TMP/all_err"
+  if [ -n "$2" ]; then
+    [ "$rc" -eq 0 ] && [ "$(cat "$TMP/out")" = "$2" ] || return 1
+  else
+    [ "$rc" -eq 8 ] || return 1
+  fi
+  expect 0 "$TYR" item list --json
+  jq -e --arg id "$1" --arg n "$2" \
+    '[.[] | select(.id == $id) | .name] == (if $n == "" then [] else [$n] end)' "$TMP/out" \
+    > /dev/null
+}
+# synced_since TIME: a background sync succeeded after the one at TIME, the last sync is as new,
+# and the channel is as CHANNEL says.
+synced_since() {
+  status_is '.background_sync.last_success != null and .background_sync.last_success > $t
+      and .last_sync > $t and .notifications == $c' --arg t "$1" --arg c "$CHANNEL"
+}
+# arrived TIME ID NAME: synced_since TIME, and the item is shown as `shows ID NAME` says.
+arrived() { synced_since "$1" && shows "$2" "$3"; }
+# first_sync: the agent finished a background sync and the channel is as CHANNEL says.
+first_sync() {
+  status_is '.background_sync.last_success != null and .notifications == $c' --arg c "$CHANNEL"
+}
+# use PROFILE: the profile of the next commands, `default` or `work`, and of the next unlock.
+PASSWORD_NOW=$TYR_ACC_PASSWORD
+use() {
+  if [ "$1" = default ]; then
+    unset TYR_PROFILE
+    PASSWORD_NOW=$TYR_ACC_PASSWORD
+  else
+    export TYR_PROFILE="$1"
+    PASSWORD_NOW=$TYR_ACC_SECOND_PASSWORD
+  fi
+}
+unlock() {
+  feed "$PASSWORD_NOW"
+  expect 0 "$TYR" vault unlock --password-stdin
+}
+# new_item NAME: the other client creates an item; ID gets its id.
+new_item() { ID=$(other create "$1"); }
+
+TYR_ACC_NEW_PASSWORD='other-client-pw tyr-acc-5'
+export TYR_ACC_NEW_PASSWORD
+secret "$TYR_ACC_NEW_PASSWORD"
+
+# The other client signs in to the second account now, so that the code `tyr` needs for it in step
+# 21 is already a new one.
+second_other() {
+  (
+    export TYR_ACC_EMAIL="$TYR_ACC_SECOND_EMAIL" TYR_ACC_PASSWORD="$TYR_ACC_SECOND_PASSWORD"
+    export TYR_ACC_ACCOUNT_TOTP_SEED="$TYR_ACC_SECOND_TOTP_SEED" TYR_ACC_WORK="$TMP/second"
+    other "$@"
+  )
+}
+echo '{"folders": {}, "items": {}, "absent": []}' > "$TMP/second/nothing.json"
+second_other verify "$TMP/second/nothing.json"
+
+step "17 sync by notification"
+# The timer and its sync at start are off: the channel is the only thing that can sync. A change is
+# due at most min_gap (10s, its floor) after the one before, plus the sync itself.
+printf '[agent.sync]\nenabled = false\n[agent.notifications]\nmin_gap = "10s"\n' > "$CONFIG"
+CHANNEL=connected
+BOUND=30
+stop_agent
+start_agent
+# The sync that follows the connection must be over before anything changes.
+wait_for "the sync of the connection" "$BOUND" first_sync
+jq -e '.state == "locked" and .background_sync.state == "off"' "$TMP/status" > /dev/null \
+  || fail "vault status after the restart"
+valid vault_status "$TMP/status"
+unlock
+status_is true
+mark=$(last_success)
+new_item tyr-acc-pushed
+wait_for "the created item" "$BOUND" arrived "$mark" "$ID" tyr-acc-pushed
+mark=$(last_success)
+other change "$ID" tyr-acc-pushed-renamed
+wait_for "the edited item" "$BOUND" arrived "$mark" "$ID" tyr-acc-pushed-renamed
+mark=$(last_success)
+other remove "$ID"
+wait_for "the deletion" "$BOUND" arrived "$mark" "$ID" ""
+
+step "17b a change made while locked"
+expect 0 "$TYR" vault lock
+status_is true
+mark=$(last_success)
+new_item tyr-acc-pushed-locked
+wait_for "a sync while locked" "$BOUND" synced_since "$mark"
+jq -e '.state == "locked"' "$TMP/status" > /dev/null || fail "the agent is not locked"
+unlock
+shows "$ID" tyr-acc-pushed-locked || fail "the change is not there after the unlock"
+
+step "18 restart: locked, and synced before any unlock"
+# The channel is off from here on. The agent runs under libfaketime: the file holds the offset of
+# its wall clock, and its monotonic clock is left alone.
+printf '[agent.notifications]\nenabled = false\n[agent.sync]\ninterval = "5m"\n' > "$CONFIG"
+CHANNEL=off
+stop_agent
+new_item tyr-acc-while-stopped
+echo +0 > "$TMP/clock"
+start_agent LD_PRELOAD="$TYR_ACC_FAKETIME_LIB" FAKETIME_TIMESTAMP_FILE="$TMP/clock" \
+  FAKETIME_NO_CACHE=1 FAKETIME_DONT_FAKE_MONOTONIC=1
+wait_for "the sync at start" "$BOUND" first_sync
+jq -e '.state == "locked" and .background_sync.state == "on"' "$TMP/status" > /dev/null \
+  || fail "vault status after the restart"
+expect 4 "$TYR" item get "$ID" --no-prompt
+unlock
+shows "$ID" tyr-acc-while-stopped || fail "the change made while stopped is not there"
+
+step "19 sync by the timer"
+status_is true
+mark=$(last_success)
+new_item tyr-acc-timed
+# Nothing syncs before the interval is over.
+shows "$ID" "" || fail "the item arrived before the interval"
+# Past the interval and its jitter of at most 10 per cent (330s). The agent looks at the wall clock
+# at least every 60s.
+echo +360s > "$TMP/clock"
+wait_for "the periodic sync" 90 arrived "$mark" "$ID" tyr-acc-timed
+valid vault_status "$TMP/status"
+
+step "20 an agent of another protocol version"
+stop_agent
+python3 -B "$TYR_ACC_OLD_AGENT" "$TYR_AGENT_SOCK" "$TMP/old-agent.log" &
+OLD_AGENT_PID=$!
+wait_for "the old agent's socket" 10 test -S "$TYR_AGENT_SOCK"
+expect 12 "$TYR" vault status --json
+[ ! -s "$TMP/out" ] || fail "stdout must stay empty on an error"
+feed "$TYR_ACC_PASSWORD"
+expect 12 "$TYR" vault unlock --password-stdin
+expect 12 "$TYR" vault sync
+both_logged() { [ "$(wc -l < "$TMP/old-agent.log")" -ge 3 ]; }
+wait_for "the old agent's record" 10 both_logged
+# Each connection carried the `hello` line and nothing else: no password reached it.
+jq -es 'all(.[]; (.received | split("\n")) as $l
+    | ($l | length) == 2 and $l[1] == "" and ($l[0] | fromjson | .type) == "hello")' \
+  "$TMP/old-agent.log" > /dev/null || fail "the CLI sent more than hello to the old agent"
+kill "$OLD_AGENT_PID"
+wait "$OLD_AGENT_PID" 2>/dev/null || true
+OLD_AGENT_PID=
+rm -f "$TYR_AGENT_SOCK" "$CONFIG"
+start_agent
+echo "background pass: $(( $(date +%s) - BACKGROUND_START )) s"
+
+# --- Two profiles (#199, #208) -------------------------------------------------------------------
+TWO_START=$(date +%s)
+
+step "21 two profiles"
+# The channel is again the only thing that syncs.
+printf '[agent.sync]\nenabled = false\n[agent.notifications]\nmin_gap = "10s"\n' > "$CONFIG"
+CHANNEL=connected
+stop_agent
+start_agent
+wait_for "the sync of the connection" "$BOUND" first_sync
+unlock
+code=$(code_for "$TYR_ACC_SECOND_TOTP_SEED" "$TMP/second/last_step")
+feed "$TYR_ACC_SECOND_PASSWORD" "$code"
+expect 0 "$TYR" --profile work auth login --server "$TYR_ACC_SERVER" \
+  --email "$TYR_ACC_SECOND_EMAIL" --password-stdin --json
+valid auth_login "$TMP/out"
+
+# listed_profiles FILTER: `auth list --json` holds `default` and `work`, and FILTER is true of it.
+listed_profiles() {
+  expect 0 "$TYR" auth list --json
+  valid auth_list "$TMP/out"
+  jq -e --arg d "$TYR_ACC_EMAIL" --arg w "$TYR_ACC_SECOND_EMAIL" \
+    "[.[] | [.profile, .email]] == [[\"default\", \$d], [\"work\", \$w]] and ($1)" "$TMP/out" \
+    > /dev/null || fail "auth list: $(jq -c '[.[] | {profile, logged_in, state}]' "$TMP/out")"
+}
+listed_profiles 'all(.[]; .logged_in and .state == "unlocked")'
+use work
+wait_for "the sync of the connection of work" "$BOUND" first_sync
+
+step "22 a change reaches only its profile"
+# stays_at TIME: the profile in use starts no sync for longer than the gap and the debounce.
+stays_at() {
+  quiet_until=$(( $(date +%s) + 12 ))
+  while [ "$(date +%s)" -le "$quiet_until" ]; do
+    status_is '.background_sync.last_success == $t' --arg t "$1" \
+      || fail "the other profile's change started a sync"
+    sleep 0.5
+  done
+}
+use default
+status_is true
+mark=$(last_success)
+use work
+status_is true
+work_mark=$(last_success)
+new_item tyr-acc-for-default
+use default
+wait_for "the item of default" "$BOUND" arrived "$mark" "$ID" tyr-acc-for-default
+mark=$(last_success)
+use work
+stays_at "$work_mark"
+shows "$ID" "" || fail "work shows the item of default"
+ID=$(second_other create tyr-acc-for-work)
+wait_for "the item of work" "$BOUND" arrived "$work_mark" "$ID" tyr-acc-for-work
+use default
+stays_at "$mark"
+shows "$ID" "" || fail "default shows the item of work"
+
+step "23 lock one profile, then both"
+use work
+expect 0 "$TYR" vault lock
+expect 4 "$TYR" item get "$ID" --no-prompt
+listed_profiles '[.[].state] == ["unlocked", "locked"]'
+unlock
+expect 0 "$TYR" vault lock --all --json
+valid vault_lock "$TMP/out"
+listed_profiles '[.[].state] == ["locked", "locked"]'
+
+step "24 restart: both profiles come back, locked"
+use default
+unlock
+use work
+unlock
+stop_agent
+start_agent
+listed_profiles 'all(.[]; .logged_in and .state == "locked")'
+unlock
+shows "$ID" tyr-acc-for-work || fail "work lost its item over the restart"
+use default
+unlock
+
+step "25 sign out one profile, then all"
 expect 0 "$TYR" auth logout --json
 valid auth_logout "$TMP/out"
 expect 3 "$TYR" item list
+listed_profiles '[.[] | [.logged_in, .state]] == [[false, "locked"], [true, "unlocked"]]'
+use work
+shows "$ID" tyr-acc-for-work || fail "work is not as it was"
+use default
+feed "$TYR_ACC_PASSWORD" "$(account_code)"
+# shellcheck disable=SC2086
+expect 0 "$TYR" auth login $login_args
+listed_profiles 'all(.[]; .logged_in and .state == "unlocked")'
+# The next run of the script counts the items of the second account.
+second_other remove "$ID"
+expect 0 "$TYR" auth logout --all --json
+valid auth_logout "$TMP/out"
+listed_profiles 'all(.[]; .logged_in == false and .state == "locked")'
+expect 3 "$TYR" item list
+expect 3 "$TYR" --profile work item list
+# The server refuses a code twice: the next run of the script may sign in to the second account.
+step_after "$TMP/second/last_step" > /dev/null
+echo "two profiles: $(( $(date +%s) - TWO_START )) s"
 
-step "18 no secret in anything written to stderr"
-if grep -qF -f "$TMP/secrets" "$TMP/all_err" "$TMP/agent.log"; then fail "a secret on stderr"; fi
+step "26 no secret on stderr or in the agent's log"
+if grep -qF -f "$TMP/secrets" "$TMP/all_err" "$TMP/agent.log"; then
+  fail "a secret on stderr or in the agent's log"
+fi
 
 echo "PASS"

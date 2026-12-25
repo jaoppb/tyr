@@ -1804,16 +1804,18 @@ backoff.
 ## 10. Acceptance scenario
 
 `docs/architecture/cli-acceptance.sh` is the pass condition of the `v0.1.0` epic (login, unlock,
-sync, list, get, and the item's TOTP code, scripted) and, from `v0.3.0`, of the write commands
-(#43 D12, #140). It is `#!/bin/sh`, POSIX, `set -eu`, with
-the executable bit set. CI runs it (#39) through `tests/live/run.sh` against a throwaway
+sync, list, get, and the item's TOTP code, scripted) and, from `v0.3.0`, of the write commands (#43
+D12, #140) and, from `v0.4.0`, of the background sync (#44, #199). It is `#!/bin/sh`, POSIX, `set
+-eu`, with the executable bit set. CI runs it (#39) through `tests/live/run.sh` against a throwaway
 vaultwarden, once per account (`just acceptance`).
 
 It uses `jq`, `oathtool(1)`, and `check-jsonschema` (to validate `--json` output against the
 schema). The write pass also needs another client, `tests/live/other_client.py` (Python, written
-without `tyr-crypto`), named by `TYR_ACC_OTHER_CLIENT`: it signs in on its own, decrypts what
-`tyr` wrote, and changes an item behind `tyr`'s cache. The script takes the server URL and the
-fixture values from documented environment variables, starts `tyr-agent` itself on a temporary
+without `tyr-crypto`), named by `TYR_ACC_OTHER_CLIENT`: it signs in on its own, decrypts what `tyr`
+wrote, and creates, changes and deletes items behind `tyr`'s cache. The background pass also needs
+`libfaketime` (Linux; the dev shell names it in `TYR_ACC_FAKETIME_LIB`) and the stand-in for an old
+agent, `tests/live/old_agent.py`, named by `TYR_ACC_OLD_AGENT`. The script takes the server URL and
+the fixture values from documented environment variables, starts `tyr-agent` itself on a temporary
 `TYR_AGENT_SOCK`, and stops it on exit with a `trap`. It asserts the exit code after every step,
 and the `--json` output with `jq` where there is data.
 
@@ -1826,14 +1828,16 @@ Fixture preconditions (synthetic values only, `TM-LEAK-7`):
 | `unique` | One login item with a unique name, a password, and a TOTP seed, in the folder |
 | `dup-a`, `dup-b` | Two login items with the same name and different usernames, no TOTP seed |
 | `rich` | One login item with custom fields, a password history entry, `favorite` and `reprompt` |
+| Second account | A second account of the same server, with TOTP, signed in as the profile `work` |
 | `blob` | One login item stored as one encrypted blob (`bitwarden-contracts.md` section 22), with a username, a password, a TOTP seed, notes and two URIs, the first with the exact match rule, in the folder. Its key is an item key on the PBKDF2 account and the user key on the Argon2id one |
 
 The scenario is run twice: once against a PBKDF2 account and once against an Argon2id account.
+Each run takes the other account as its second one.
 
 Steps, in order:
 
-1. `vault status --json` before the agent starts reports the agent unreachable (exit 0);
-   `auth login` is exit 11. Still with no agent and no account, `password generate` gives the
+1. `vault status --json`, `auth login` and `vault sync` before the agent starts are exit 11, and
+   stdout stays empty. Still with no agent and no account, `password generate` gives the
    requested length, classes (with their minimum counts) and word count.
 2. Start `tyr-agent`. `auth login` with a wrong password is exit 5. `auth login` with the right
    password and code on stdin is exit 0. `auth status` and `vault status` report logged in and
@@ -1874,25 +1878,45 @@ Steps, in order:
     the server's object is untouched; `item delete`, `item restore` and `item delete --permanent`
     succeed, the other client finding `data` and `key` unchanged byte for byte, then the item gone.
 16. `folder delete`; the other client finds the folder gone and its item without one.
-17. `auth logout`; `item list` is exit 3.
-18. Nothing written to stderr, by `tyr` or by the agent, holds the master password or an item
+17. **By notification** (the background pass, steps 17 to 20, adds at most two minutes per
+    account). The agent is restarted with `agent.sync.enabled = false` and
+    `agent.notifications.min_gap = "10s"`, so only the channel can start a sync. `vault status`
+    shows it locked, and the script waits for the sync of the connection. After the unlock the
+    other client creates, renames and deletes an item; each time, within 30s, `vault status` shows
+    `notifications: connected` and a newer last sync, and `item get` and `item list` show the
+    change. No `vault sync` runs. Then, locked, the other client creates an item: a background sync
+    succeeds while the agent is locked, and the item is there after the unlock.
+18. **Restart.** The other client creates an item while the agent is stopped. The agent is started
+    with `agent.notifications.enabled = false` and `agent.sync.interval = "5m"` under
+    `libfaketime`; it comes back locked, syncs before any unlock, and the item is there after it.
+19. **By timer.** The other client creates an item, which `item get` does not find. The script
+    moves the agent's wall clock 360s ahead (past the interval and its jitter; the monotonic clock
+    is left alone), and within 90s the periodic sync brings it: the agent looks at the wall clock
+    at least every 60s ([9.3](#93-the-periodic-sync)). This proves the interval against the wall
+    clock, not 5 real minutes.
+20. **An old agent.** The agent is stopped and the stand-in answers `hello` with protocol 1:
+    `vault status`, `vault unlock` and `vault sync` are exit 12, and each connection carried the
+    `hello` line and nothing else. The agent is started again.
+21. **Two profiles** (steps 21 to 25). The agent is restarted as in step 17, so only the channel
+    syncs. The other account of the fixture signs in as the profile `work`; `auth list` shows
+    `default` and `work`.
+22. The other client creates an item in the account of `default`: `default` gets it, and `work`
+    starts no sync for 12s, longer than the gap and the debounce, and does not show it. The same
+    the other way round.
+23. `vault lock` of `work` leaves `default` unlocked; `vault lock --all` locks both.
+24. After a restart of the agent both profiles are listed, logged in and locked, and each unlocks.
+25. `auth logout` of `default` leaves `work` logged in, unlocked and with its items; `default`
+    signs in again, and `auth logout --all` signs both out: `item list` is exit 3 for each.
+26. Nothing written to stderr, and nothing in the agent's log, holds a master password or an item
     secret the script supplied or generated.
+
+Every wait of the background pass polls for its condition until a deadline, and a failure names
+what it waited for and the last `vault status`.
 
 Every `--json` output of a step is validated against the schema.
 
-The steps above are the script as it is at `v0.3.0`. What the stories of `v0.4.0` change in it
-(#192 edits no script):
-
-- #194: step 1, `vault status --json` with no agent is exit 11 with an empty stdout, not a
-  document with `.agent == "unreachable"`; step 2, the assertion on `.agent == "reachable"` goes
-  (the document has no `agent`), and `vault status --json` must show `background_sync` and
-  `notifications`; `auth status` and `auth logout` run while the agent is up, and step 17 stays
-  before the agent is stopped. `tests/e2e/walking-skeleton.sh` asserts the same two `agent`
-  values and changes the same way.
-- #197 and #198: the background-sync pass is the scenario of #199.
-
 Not covered by the script, and left to the feature issues: exit 6 (session expired), exit 7
-(server unreachable), exit 12 (version mismatch), and for the writes a rate limit, an unknown
+(server unreachable), and for the writes a rate limit, an unknown
 outcome (exit 21), the refusals of an organization item and of an unsupported TOTP secret, and the
 terminal prompts of the item secrets.
 

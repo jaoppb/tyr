@@ -7,6 +7,8 @@ Usage: other_client.py verify <expected-json>
        other_client.py kept <cipher-id> <snapshot-json> live|trashed
        other_client.py roundtrip <cipher-id> <snapshot-json>
        other_client.py change <cipher-id> <new-name>
+       other_client.py create <name>
+       other_client.py remove <cipher-id>
 
 It signs in to the server on its own, syncs and decrypts with the code of seed.py, which is written
 without `tyr-crypto`. `docs/architecture/cli-acceptance.sh` calls it through TYR_ACC_OTHER_CLIENT.
@@ -20,6 +22,8 @@ without `tyr-crypto`. `docs/architecture/cli-acceptance.sh` calls it through TYR
   roundtrip  after a password edit of the rich item, nothing but the password, its history and the
              revision dates changed, and they changed as bitwarden-contracts.md section 21.11 says
   change     rename the item behind tyr's cache, late enough for tyr's next edit to be refused
+  create     create a login item with the password TYR_ACC_NEW_PASSWORD and print its id
+  remove     delete the item for good
 
 Environment:
   TYR_ACC_SERVER, TYR_ACC_EMAIL, TYR_ACC_PASSWORD, TYR_ACC_ACCOUNT_TOTP_SEED  the account
@@ -260,6 +264,30 @@ def change(client, cipher_id, name):
     )
 
 
+def create(client, name):
+    client.sync()
+
+    def seal(value):
+        return seed.enc_string(value, client.user_key)
+
+    body = {
+        "type": 1,
+        "name": seal(name),
+        "folderId": None,
+        "key": None,
+        "login": {"password": seal(os.environ["TYR_ACC_NEW_PASSWORD"]), "uris": []},
+        "encryptedFor": client.user_id,
+    }
+    answer = seed.request(
+        client.server, "POST", "/api/ciphers", json_body=body, token=client.token
+    )
+    print(answer["id"])
+
+
+def remove(client, cipher_id):
+    seed.request(client.server, "DELETE", f"/api/ciphers/{cipher_id}", token=client.token)
+
+
 def run(command, args):
     client = Client()
     if command == "verify":
@@ -277,10 +305,14 @@ def run(command, args):
         roundtrip(client, *args)
     elif command == "change":
         change(client, *args)
+    elif command == "create":
+        create(client, *args)
+    elif command == "remove":
+        remove(client, *args)
 
 
 def main(argv):
-    arity = {"verify": 1, "snapshot": 2, "same": 2, "kept": 3, "roundtrip": 2, "change": 2}
+    arity = {"verify": 1, "snapshot": 2, "same": 2, "kept": 3, "roundtrip": 2, "change": 2, "create": 1, "remove": 1}
     if len(argv) < 2 or arity.get(argv[1]) != len(argv) - 2:
         print(__doc__, file=sys.stderr)
         return 2
