@@ -110,7 +110,6 @@ impl<B: Backend> Table<B> {
                 return;
             }
         };
-        *guard(&self.above) = None;
         let mut left_out = 0_usize;
         for name in names {
             if name == DEFAULT
@@ -141,6 +140,9 @@ impl<B: Backend> Table<B> {
                 "more than 8 profiles on disk; some are left out"
             );
         }
+        // Only now: until the profiles are read, a request for one still answers the defect, and
+        // no sign-in can put an entry in the table beside this discovery.
+        *guard(&self.above) = None;
     }
 
     /// Find the profiles again when the defect was above them: at a request that needs the state.
