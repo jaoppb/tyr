@@ -3,14 +3,14 @@
 ## 1. Purpose, scope, and status
 
 This document defines the bounded contexts of `tyr`, how they relate, and the ubiquitous language
-that crate, module, and type names follow. It is written before any crate exists. It contains no
+that crate, module, and type names follow. It was written before any crate existed. It contains no
 code and nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
 Crate names, paths, and dependency rules are in [crate-layout.md](crate-layout.md).
 
-Status: proposed. It follows the decisions of the parent epics (#1, #2): layers are crates, a
-feature is organised by context, and the agent shipped in `v0.1.0` is minimal. Amended for
-`v0.4.0` (#44, designed in #191): all three contexts are hosted by the agent, and the CLI hosts
-none. The contexts themselves do not change.
+Status: current through `v0.4.0`. It follows the decisions of the parent epics (#1, #2): layers
+are crates, a feature is organised by context, and the agent shipped in `v0.1.0` is minimal.
+Amended for `v0.4.0` (#44, designed in #191): all three contexts are hosted by the agent, and the
+CLI hosts none. The contexts themselves do not change.
 
 In scope for `v0.1.0`: three contexts (Identity, Vault, Keyring), a shared kernel of three crates,
 and the glossary. Out of scope: contexts for later milestones, the IPC protocol (#5, merged), the
@@ -121,9 +121,9 @@ the contexts stay ports, and the user key still never exists in the CLI. What ch
 calls: a use case is started by a use-case request from the socket or by the background sync,
 never by a command line.
 
-The move lands in three stories and `main` works after each: #194 hosts Identity and the sync of
-Vault in the agent, #195 the reads of Vault, #196 its writes. Until #196 the CLI still composes
-the use cases of the commands that have not moved (`crate-layout.md` section 4).
+The move landed in three stories and `main` worked after each: #194 hosted Identity and the sync of
+Vault in the agent, #195 the reads of Vault, #196 its writes. Until #196 the CLI still composed
+the use cases of the commands that had not moved (`crate-layout.md` section 4).
 
 ## 3. The contexts
 

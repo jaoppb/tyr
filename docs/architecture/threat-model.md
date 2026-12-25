@@ -156,7 +156,7 @@ allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child pro
   account, not one. The profiles share no state and no key; the process is the boundary, as it is
   for one account. A screen-lock hook that runs plain `tyr vault lock` locks `default` only: the
   hook must say `--all`. A split into a supervisor with one process
-  per account is decided for after `v0.4.0`
+  per account is decided for `v0.5.0`
   ([`agent-per-account.md`](agent-per-account.md), #233).
 - **A locked agent is on the network.** A person who locks the vault has not stopped the traffic,
   and the server keeps seeing the device. Stopping it takes `tyr auth logout`, the switches of
@@ -166,8 +166,8 @@ allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child pro
 
 ## 4. Memory
 
-Whether decryption runs in the CLI or in the agent is #5's decision. The requirements below are
-written so they hold either way: where a rule names the agent, it applies to whichever process
+Whether decryption runs in the CLI or in the agent was #5's decision: the agent. The requirements
+below are written so they hold either way: where a rule names the agent, it applies to whichever process
 holds the user key.
 
 ### Retention and lifetime
@@ -265,9 +265,12 @@ unlock worker (the master password, the master key, the stretched key and the us
 to the slot), the Argon2 memory, decrypted values and the IPC buffers. They live briefly and are
 zeroized on drop (`TM-MEM-8`, `TM-MEM-12`). From `v0.4.0` the same holds for what lives long: the
 tokens, the cache in memory (ciphertext) and the buffers of the HTTP client are not locked
-(section 3, accepted risks). Core dumps are prevented for the whole process by
-`TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret allocator,
-no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
+(section 3, accepted risks). The copies of the access
+token in the request headers that the HTTP library (`ureq`) and the WebSocket library
+(`tungstenite`) hold are **not wiped**: `tyr` zeroizes the header value it builds, not theirs, and
+those copies can stay in freed memory until it is reused. Core dumps are prevented for the whole
+process by `TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret
+allocator, no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
 
 **`RLIMIT_MEMLOCK` for the 8 slots** (#208). A slot is 160 bytes, so the block is smaller than a
 page and touches at most 2 pages: 8 KiB with pages of 4 KiB, 32 KiB with 16 KiB and 128 KiB with
@@ -565,7 +568,7 @@ Notes:
   none is kept off the list. `ring` has an informational "unmaintained" notice
   ([RUSTSEC-2025-0010][ra-ring]) that does not apply to versions from 0.17 on; it is not on the
   list because of the provider choice below, not because of the notice.
-- The advisory status is a snapshot. Nothing re-checks it until `cargo-deny` runs in CI (#3).
+- The advisory status is a snapshot. `just deny` re-checks it in CI (#3).
 - A "none found" audit entry means a search of the repository, crates.io and the web found
   none. It does not mean the code is unsound.
 
@@ -735,7 +738,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-ACTOR-8` | Pinentry only from the configured absolute path, checked before every start, no fallback | mandatory | Linux, macOS | `v0.2.0` |
 | `TM-ASSET-2` | Device identifier is random and local | mandatory | all | `v0.1.0` |
 | `TM-MEM-1` | Of the key hierarchy the agent keeps the user key only (from `v0.4.0` it also holds the tokens and the ciphertext cache) | mandatory | all | `v0.1.0`, restated `v0.4.0` |
-| `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes) | mandatory | all | `v0.1.0` |
+| `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes by default, one timer per profile) | mandatory | all | `v0.1.0`, restated `v0.4.0` |
 | `TM-MEM-3` | Lock zeroizes key and decrypted values; the tokens, the cache and the background sync stay | mandatory | all | `v0.1.0`, restated `v0.4.0` |
 | `TM-MEM-4` | Logout deletes token file and cache; from `v0.4.0` the agent does it, stops the background work and drops its copies in memory | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-MEM-5` | Exit zeroizes like lock, and the tokens in memory | mandatory | all | `v0.1.0`, widened `v0.4.0` |
@@ -783,7 +786,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-NET-6` | Bundled `webpki-roots` trust roots | mandatory | all | `v0.1.0` |
 | `TM-NET-7` | Every server answer bounded in size and in time | mandatory | all | `v0.4.0` |
 | `TM-NET-8` | A notification only schedules a sync; debounce, minimum gap and backoff | mandatory | all | `v0.4.0` |
-| `TM-CRYPTO-1` | Closed allowlist of crypto crates | mandatory | all | `v0.1.0` |
+| `TM-CRYPTO-1` | Closed allowlist of crypto crates | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-CRYPTO-2` | Primitives from RustCrypto, plus `subtle` and `getrandom` | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` (AES-256-GCM of blob ciphers included from `v0.3.0`) | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-4` | RSA, organisation and SSH signature crates unvetted, not used | mandatory | all | `v0.1.0` |
@@ -867,10 +870,10 @@ What does not move: `TM-MEM-11` (the CLI still handles the master password and d
 briefly, so it still disables core dumps and obeys the type rule), `TM-SOCK-9`, `TM-ACTOR-8` and
 the prompts.
 
-During the milestone the move lands in three stories (#194 the account commands and the sync, #195
-the reads, #196 the writes), and `main` works after each. Until #196 the CLI still opens the cache
-and makes the requests of the commands that have not moved; the rules above bind it for those, as in
-`v0.3.0`. No release is cut in between.
+The move landed in three stories (#194 the account commands and the sync, #195 the reads, #196 the
+writes), and `main` worked after each. Until #196 the CLI still opened the cache and made the
+requests of the commands that had not moved; the rules above bound it for those, as in `v0.3.0`. No
+release was cut in between.
 
 ### OS keyring
 

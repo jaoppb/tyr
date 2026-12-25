@@ -37,9 +37,9 @@ agent side:
 | `tyr-key-bridge` | The key slots, one per profile, each filled by an unlock only under the epoch it started with, and the one turn at the KDF (section 6) |
 | `tyr-agent` | The wiring, and the start sequence of section 8 |
 
-The move lands in several stories. This document describes the final regime: for the `default`
-profile it holds from #196, and for the named profiles from #208. Section
-10 says which rules hold after each story before that.
+The move landed in several stories. This document describes the final regime, that of `v0.4.0`:
+for the `default` profile it held from #196, and for the named profiles from #208. Section
+10 records which rules held after each story before that.
 
 `v0.3.0` changed `vault.json` (version 3, below) and added the state lock. `v0.4.0` changes no
 file format and no field. The spike #150 looked for a better store and kept JSON
@@ -751,7 +751,7 @@ A `v0.3.0` agent left running across the upgrade answers the new `tyr` with a ve
 **An older `tyr` beside a running `v0.4.0` agent.** Both binaries cannot be upgraded apart
 (D9), but an old `tyr` can stay on the `PATH`. Checked on 2026-12-23 with the released `v0.3.0`
 binary (`x86_64-unknown-linux-musl`), a synthetic state directory in the format above, and a
-stand-in for the agent, because no `v0.4.0` agent exists before #194: a process that answers
+stand-in for the agent, because no `v0.4.0` agent existed before #194: a process that answers
 `hello` with protocol `2` and holds the `flock` on `lock`, which is what this document and D9
 make the agent do.
 
@@ -790,9 +790,10 @@ sync and the state of the notification channel are kept in memory only.
 
 ## 10. The move, story by story
 
-The stories land in this order: #194, then #195, then #197, then #196, then #198, and after
-them the story filed from #66. `main` works after each (D10 of #44) and no release is cut in
-between. Two things arrive late:
+This section is the record of the delivery; the interim rules of 10.1 and 10.3 hold in no release.
+The stories landed in this order: #194, then #195, then #197, then #196, then #198, and after
+them #208, filed from #66. `main` worked after each (D10 of #44) and no release was cut in
+between. Two things arrived late:
 
 - **The regime of sections 4, 6, 7 and 8 holds from #196.** Until then the CLI still patches
   `vault.json` and refreshes `session.json` for the write commands, so the agent cannot own the

@@ -4,9 +4,10 @@ Spike #233. Status: decided on 2026-12-25. It answers whether the one agent that
 profiles (#66, delivered by #208) is split into one process per account.
 
 **Decision of the maintainer: split into a supervisor with one child process per account, after
-`v0.4.0`.** `v0.4.0` ships the one agent. This differs from the recommendation below, which was to
-keep one agent: the maintainer counts the containment of a memory disclosure (section 3) as worth
-the change. Until it is implemented, `threat-model.md` describes the one agent.
+`v0.4.0`.** `v0.4.0` ships the one agent; the split is `v0.5.0` work (#236, under #66). This
+differs from the recommendation below, which was to keep one agent: the maintainer counts the
+containment of a memory disclosure (section 3) as worth the change. Until it is
+implemented, `threat-model.md` describes the one agent.
 
 ## 1. Recommendation of the spike
 

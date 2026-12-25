@@ -7,7 +7,7 @@ user can do when it ships, not a date: the roadmap is ordered, not scheduled, an
 a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
 `bitwarden/sdk-internal`.
 
-Status: current through `v0.3.0`; `v0.4.0` is refined and planned (section 6). The milestones are
+Status: current through `v0.4.0` (section 6). The milestones are
 declared in `tools.toml` (`[github.milestones]`) and applied with `tools repo sync`. Each later
 milestone is refined when it starts; until then its epic holds only scope and non-goals.
 
@@ -18,10 +18,10 @@ milestone is refined when it starts; until then its epic holds only scope and no
 | `v0.1.0` | Log in, unlock, sync, and read logins on Vaultwarden | #4 | Acceptance scenario green for PBKDF2 and Argon2id; release tagged with binaries, checksums, and attestations |
 | `v0.2.0` | Pinentry, URL matching, config and colour on Vaultwarden | #42 | Ships #46, #47, #48, #75 and #103; bitwarden.com support moved to `Backlog` (section 4) |
 | `v0.3.0` | Write and edit vault items | #43 | Login items and folders can be created, edited, and deleted |
-| `v0.4.0` | Background sync and notifications | #44 | The agent owns the state, sync, reads and writes, and re-syncs on a timer and on server notifications |
+| `v0.4.0` | Background sync and notifications | #44 | The agent owns the state, sync, reads and writes, re-syncs on a timer and on server notifications, and holds several accounts as profiles |
 | `v0.5.0` | One process per account, and easier daily use | #236 | Each account runs in its own process behind one start, one socket and the same commands |
 | `v0.6.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
-| `v0.7.0` | More vault content | none yet | Other item types, custom fields and attachments can be read, written and deleted |
+| `v0.7.0` | More vault content | #246 | Other item types, custom fields and attachments can be read, written and deleted |
 | `Backlog` | Unscheduled | none | Not applicable |
 
 Each epic is a sub-issue of #1 and depends on the previous milestone's epic (`v0.2.0` on #4).
@@ -219,7 +219,19 @@ The story #138 also carries the agent side of the password comparison (`same_as`
 
 Epic: #44, refined on 2026-12-22 (decisions D1 to D13 are in its body). Scope: the committed shift
 of `ipc-contract.md` section 2, taken to its end; a periodic sync; the server's notification
-channel.
+channel; and, scheduled in on 2026-12-23, several accounts in one agent (#66).
+
+Everything in that scope shipped. The stop rule of the notification channel (D11) did not fire. One
+thing moved out: splitting the one agent into one process per account, decided on 2026-12-25
+([agent-per-account.md](agent-per-account.md), #233), is `v0.5.0` work, and #66 moved to its epic
+(#236). The known problems #230 and #231 are planned there too.
+
+What shipped:
+
+- Profiles (#208): `--profile`, `TYR_PROFILE`, `auth list`, `--all` on `lock` and `auth logout`,
+  the `[profile.<name>.*]` tables, and prompts that name the profile (#232 names it in the hints of
+  warnings, #243 in `vault status`, and shows in `auth list` what is failing). One agent holds up
+  to 8.
 
 What the move means:
 
@@ -242,11 +254,11 @@ Non-goals: desktop notifications (#67) and SSH; events pushed from the agent to 
 fetching or patching one object on a notification; a reload of the configuration without a
 restart; the CLI starting the agent (#59); offline or queued writes.
 
-First step: the pin bump (#189), then the notification contracts (#190) beside the amendment of the
-threat model (`TM-DISK-9`), the crate layout and the contexts (#191); then the design of protocol 2
-and the CLI surface (#192) and of the state ownership (#193, after the store spike #150). Recorded
-constraints: `TM-DISK-1` to `TM-DISK-7`, `TM-LEAK-*` and `TM-NET-*` bind the agent once the work
-moves into it.
+The work started with the pin bump (#189), then the notification contracts (#190) beside the
+amendment of the threat model (`TM-DISK-9`), the crate layout and the contexts (#191); then the
+design of protocol 2 and the CLI surface (#192) and of the state ownership (#193, after the store
+spike #150, which kept JSON: [state-store.md](state-store.md)). Recorded constraints: `TM-DISK-1`
+to `TM-DISK-7`, `TM-LEAK-*` and `TM-NET-*` bind the agent, where the work now is.
 
 ### Issues
 
@@ -265,7 +277,11 @@ moves into it.
 | #198 | story | Sync on a server notification | #190, #197 |
 | #199 | task | Background-sync acceptance scenario | #196, #198 |
 | #208 | story | Several profiles in one agent (design: #66) | #66, #198 |
-| #200 | task | Close out the milestone | #199, #150, #208 |
+| #232 | story | Name the selected profile in the hints of warnings | #208 |
+| #233 | spike | One agent per account instead of one agent for all | #208 |
+| #243 | story | Show which account is failing in `vault status` and `auth list` | #208 |
+| #244 | task | Plan the releases after `v0.4.0` | none |
+| #200 | task | Close out the milestone | #199, #150, #208, #232, #233, #243, #244 |
 
 ### Dependency graph
 
@@ -278,21 +294,16 @@ moves into it.
 #190, #197 -> #198 notification sync
 #196, #198 -> #199 acceptance
 #66 design, #198 -> #208 several profiles
-#199, #150, #208 -> #200 close-out
+#208 -> #232, #233, #243
+#199, #150, #208, #232, #233, #243, #244 -> #200 close-out
 ```
 
-`main` builds and passes acceptance after every story: each story removes the old requests and the
-CLI-side crates it orphans, and #196 removes the last ones. #195 and #197 run beside each other and
-share crates (`tyr-agent-server`, `tyr-vault`, `tyr-cli`).
+`main` built and passed acceptance after every story: each story removed the old requests and the
+CLI-side crates it orphaned, and #196 removed the last ones.
 
-The agent move and the periodic sync never wait for the notification spike. If #190 fails one of
-its stated tests (the channel works on the pinned Vaultwarden with `rustls` and `aws-lc-rs` only,
-every new crate passes `just deny`, a change notification is identified by structure), #198 moves
-to `Backlog`, #199 drops its notification pass, and `v0.4.0` ships with the timer.
-
-Only #193 waits for the store spike (#150). #194 moves the present store behind the agent through
-its existing ports; if #150 recommends a new store, its story is filed from the spike's report,
-blocked by #194, and #200 waits for it.
+The stop rule was: the agent move and the periodic sync never wait for the notification spike, and
+a failed test of #190 would have moved #198 to `Backlog`. All passed
+(`bitwarden-contracts.md` section 23.10). The store spike found that no new store was needed.
 
 ## 7. `v0.5.0`: one process per account, and easier daily use
 
@@ -327,7 +338,7 @@ and `TM-CRYPTO-4` (`threat-model.md` section 11).
 
 ## 9. `v0.7.0`: more vault content
 
-Epic: none yet. Scope, in this order:
+Epic: #246. Scope, in this order:
 
 - Secure notes, cards, identities and custom fields (#51): read, create, edit and delete.
 - Attachments (#53): list, download, upload and delete.
@@ -380,11 +391,12 @@ An item gets a parent epic and a real milestone when it is scheduled.
   scheduled live test (#20) are the alarms.
 - **bitwarden.com is not supported.** Throwaway accounts exist (`docs/live-accounts.md`), but the
   version floor and the V2 account encryption block it (section 4, #121).
-- **The agent shift in `v0.4.0` reopens the disk and socket rules.** It is gated by `TM-DISK-9`
-  (#191): the process that holds the user key then talks to the network, parses server answers and
-  reads a user-edited file.
-- **The notification channel is unobserved.** Its contracts and dependencies are not known before
-  #190; the stop rule of section 6 keeps the rest of `v0.4.0` shippable without it.
+- **The agent is one process for everything.** Since `v0.4.0` the process that holds the user key
+  talks to the network, parses server answers and reads a user-edited file (`TM-DISK-9`,
+  `threat-model.md` section 3, accepted risks).
+- **The notification channel was tried narrowly.** Over TLS only against a Vaultwarden serving TLS
+  itself with a private CA, not behind a reverse proxy or with a public CA; the periodic sync does
+  not depend on it.
 
 ## 13. References
 

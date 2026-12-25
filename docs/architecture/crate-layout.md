@@ -9,7 +9,7 @@ set that checks them. It was first written before any crate existed; the rule se
 into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`,
 or `vaultwarden`.
 
-Status: current through `v0.3.0`. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
+Status: current through `v0.4.0`. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
 (`tyr-blob`) and one edge (`tyr-keyring` to it); the sections below carry the result. The contexts
@@ -17,10 +17,9 @@ and the glossary are in [bounded-contexts.md](bounded-contexts.md).
 
 `v0.4.0` (#44, designed in #191) moves Identity, Vault and their adapters to the agent side, takes
 both contexts out of the CLI, and adds two crates (`tyr-config-file`, `tyr-key-bridge`). Sections 3
-to 7 describe the layout once the three stories of the move have landed (#194, #195, #196);
-section 4 says what holds after each. #191 carries no code: `arch-lint.toml` and the gates of
-`just lint` are changed by the stories, each in the PR that changes the edges, so until #196 they
-are behind this document on purpose.
+to 7 describe the layout after the three stories of the move (#194, #195, #196); section 4
+records what held after each. #191 carried no code: each story changed `arch-lint.toml` and the
+gates of `just lint` in the PR that changed the edges.
 
 The layout was first validated on a stub workspace (section 8). The first real compile was the
 walking skeleton (section 10), and the first real `arch-lint` run on real code was #12.
@@ -103,7 +102,7 @@ the domain and the application crate of that context.
 ### Allowed edges
 
 The table is the layout after #196, the last story of the move. "The move, story by story" below
-says which rows are already final after #194 and what the others still hold until then.
+records which rows were already final after #194 and what the others held until then.
 
 | Crate | May depend on |
 | :-- | :-- |
@@ -148,9 +147,10 @@ section; the stub workspace of section 8 had exactly the edges of the first tabl
 
 ### The move, story by story
 
-`main` builds and passes acceptance after every story (D10 of #44), and no release is cut in
-between. Each story removes the requests and the CLI-side edges it orphans, and changes
-`arch-lint.toml` and the gates of `just lint` in the same PR.
+This is the record of the delivery; the interim rows and gates below hold in no release. `main`
+built and passed acceptance after every story (D10 of #44), and no release was cut in between.
+Each story removed the requests and the CLI-side edges it orphaned, and changed `arch-lint.toml`
+and the gates of `just lint` in the same PR.
 
 | Story | Crates it creates | Agent-side rows | CLI-side rows (`tyr-cli`, `tyr-agent-client`, `tyr-prompt`) |
 | :-- | :-- | :-- | :-- |
@@ -224,7 +224,7 @@ After #196:
 
 ### The item-secret prompts and the `--stdin-json` parser (#132)
 
-This is the layout of `v0.3.0`; it holds until #196.
+This is the layout of `v0.3.0`; it held until #196.
 
 - **The port.** `tyr-vault` declares an item-secret input port: it asks for the password, the TOTP
   secret or the notes of an item and answers with a zeroizing value, cancelled, not possible, or
@@ -510,9 +510,9 @@ How #12 uses it:
   allow-lists of `tyr-config`, `tyr-prompt`, `tyr-agent-client`, `tyr-agent-server`, `tyr-cli` and
   `tyr-agent`, adds the two new crates to the file lists of `http-in-api-only`, `no-child-process`
   and `os-memory-in-hardening-only`, and adds three `[[restrict-use]]` rules:
-  `no-runtime-under-use-cases`, `no-json-beside-the-key` and `agent-table-only`. #194 applies all
+  `no-runtime-under-use-cases`, `no-json-beside-the-key` and `agent-table-only`. #194 applied all
   of it except the three CLI-side allow-lists (`tyr-prompt`, `tyr-agent-client`, `tyr-cli`), which
-  keep their `v0.3.0` entries (section 4) until the story that orphans each; #196 leaves them as
+  kept their `v0.3.0` entries (section 4) until the story that orphaned each; #196 left them as
   written here. The block was not run on the stub of section 8; the stories run it on the
   repository.
 - `agent-table-only` fixes the shape of `tyr-config-file`: two public modules and nothing public
@@ -1057,7 +1057,7 @@ here. They are added by the issues that need them, each amending this document a
 together.
 
 The `v0.4.0` shift, which this section called the only planned change to the `v0.1.0` rules, is
-designed: sections 3 to 7 carry it (#191), and the stories #194, #195 and #196 apply it. The
+delivered: sections 3 to 7 carry it (#191), and the stories #194, #195 and #196 applied it. The
 notification client is in `tyr-api` (section 6, #198).
 
 ## 12. References

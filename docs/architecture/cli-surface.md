@@ -9,7 +9,7 @@ prompted for, and the scripted acceptance scenario. It contains no code; example
 values only (`TM-LEAK-7`), and nothing is copied from `bitwarden/clients`, `vaultwarden`,
 `bitwarden/sdk-internal`, or `rbw`.
 
-Status: current through `v0.3.0`, and designed for `v0.4.0` (#44, #192, #66) before the code: the
+Status: current through `v0.4.0` (#44, designed in #192 and #66): the
 agent runs the use cases and the CLI prompts and prints. What a person or a script notices of that
 is [section 15](#15-what-changes-in-v040-for-a-person-or-a-script). The JSON output is a
 compatibility contract since `v0.1.0` ([section 7](#7-output)).
@@ -1500,17 +1500,10 @@ Schema and examples:
 - The schema was written before any code emitted JSON. If a feature issue finds a field it cannot
   produce, changing the field is a contract change and is made here first.
 
-- **Documents designed ahead of the code** (`v0.4.0`, #192). Some examples are pinned by a test
-  to what `tyr` prints today, so the document of `v0.4.0` is a second file beside each, named
-  `v0.4.0-<name>.json`, and the story that changes the code moves it over the old file:
-
-  | Today's file, pinned | The `v0.4.0` document | Moved by |
-  | :-- | :-- | :-- |
-  | `vault-status.json` | `v0.4.0-vault-status.json` | #194, which also removes the branch `vault_status_v0_3` from the schema (until then `vault_status` accepts both shapes) |
-  | `error-exit-18-state_busy.json` | `v0.4.0-error-exit-18-state_busy.json` (the new message) | #194 |
-
-  `auth-list.json` is new with #66 and has no older file. No error `code` is added or removed in
-  `v0.4.0`, so no other error example changes.
+- **Documents designed ahead of the code** (`v0.4.0`, #192). While the code lagged, the new shape
+  of an example pinned by a test was a second file, `v0.4.0-<name>.json`; #194 moved each over the
+  old one and removed the old branch of the schema. No error `code` was added or removed in
+  `v0.4.0`.
 
 ## 8. Errors
 
@@ -1741,7 +1734,7 @@ Rewritten for `v0.4.0` (#44, #192).
 ### 9.3 The periodic sync
 
 D5 and D6 of #44; the timing policy is pure code of `tyr-vault` (`crate-layout.md` section 4),
-and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.2](#132-keys)):
+and #197 implemented it. Per profile, with the keys of `agent.sync` ([section 13.2](#132-keys)):
 
 - **One sync, three triggers.** The timer, a notification and `tyr vault sync` run the same sync
   with the same cache rule. There is no fetch or patch of one object.
@@ -1785,7 +1778,7 @@ and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.
 ### 9.4 The sync on a notification
 
 D6 and D11 of #44, `TM-NET-8`; the wire contract of the channel is `bitwarden-contracts.md`'s
-(#190) and #198 implements this. Per profile, with the keys of `agent.notifications`.
+(#190) and #198 implemented this. Per profile, with the keys of `agent.notifications`.
 
 - **The connection** is opened when the agent starts with a session and after a login, and is
   held while the vault is locked.
@@ -1978,7 +1971,7 @@ Not in `v0.1.0`. Each was a follow-up for #16; what has shipped since says so:
   9); offline or queued writes; fetching one object on a notification; desktop notifications; a
   command that removes a profile.
 - Shell completions, man pages, clipboard support, command aliases, a pager.
-- Custom fields on items, Windows. Several accounts: designed in `v0.4.0` as profiles (#66,
+- Custom fields on items, Windows. Several accounts: delivered in `v0.4.0` as profiles (#66, #208,
   [section 14](#14-profiles)).
 - Done in `v0.3.0`: the write commands (#132, sections 3.18 to 3.26). Not in `v0.3.0` and left as
   follow-ups: a guided field-by-field dialogue (a wizard) for `item create` and `item edit`
@@ -2242,7 +2235,7 @@ account settings out of `account.json`; a `version` field. Until `v0.3.0` this l
 
 ### 13.8 The agent and the file
 
-D7 of #44, R2 and R3 of #191, `TM-DISK-10`. #197 implements it (or #194, which may take the read).
+D7 of #44, R2 and R3 of #191, `TM-DISK-10`. Delivered by #194 and #197.
 
 - **Once, at start.** `tyr-agent` reads the file after it hardened itself and before it touches
   the state or the socket. A changed value takes effect at the next start; there is no reload and
@@ -2250,8 +2243,8 @@ D7 of #44, R2 and R3 of #191, `TM-DISK-10`. #197 implements it (or #194, which m
 - **By the read rule of 13.3**, the same code as the CLI's (`tyr-config-file`): the same path
   rule, the same checks of the directory, the file and a followed link, the same 64 KiB.
 - **It uses** the `agent` table and, from #208, the `agent` table of each profile (13.9), and
-  nothing else. Until #208 `profile` is an unknown table for both readers, and what the next
-  bullets say of the tables of a profile applies from #208.
+  nothing else. Before #208 `profile` was an unknown table for both readers; what the next
+  bullets say of the tables of a profile came with #208.
   It never uses, type-checks or keeps the `cli` and `pinentry` tables or the `cli` table of a
   profile: the key that names a program does not reach the process that holds the user key.
 - **What stops it** ([section 4](#4-starting-the-agent), exit 16): a file that is unsafe;
