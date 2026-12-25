@@ -155,7 +155,9 @@ allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child pro
   connections live in the one process, so one compromise of the agent reaches every signed-in
   account, not one. The profiles share no state and no key; the process is the boundary, as it is
   for one account. A screen-lock hook that runs plain `tyr vault lock` locks `default` only: the
-  hook must say `--all`.
+  hook must say `--all`. A split into a supervisor with one process
+  per account is decided for after `v0.4.0`
+  ([`agent-per-account.md`](agent-per-account.md), #233).
 - **A locked agent is on the network.** A person who locks the vault has not stopped the traffic,
   and the server keeps seeing the device. Stopping it takes `tyr auth logout`, the switches of
   the `agent` table (`cli-surface.md` section 13, #192), or stopping the agent.
