@@ -24,7 +24,7 @@ pub fn vault_status(
         tracing::debug!(%error, "request error");
         from_request_error(&error)
     })?;
-    VaultStatus::new(status)
+    VaultStatus::new(globals.profile_name(), status)
         .write(globals.json, globals.colors.out, stdout)
         .map_err(|error| {
             tracing::debug!(kind = ?error.kind(), "cannot write stdout");

@@ -6,7 +6,7 @@ use std::io::Write;
 use serde::Serialize;
 use tyr_ipc::{
     BackgroundState, BackgroundSync, ErrorCode as AgentCode, LockState, NotificationState,
-    ProfileRow, StatusOk,
+    ProfileRow, StatusOk, SyncFailure,
 };
 use zeroize::Zeroizing;
 
@@ -16,12 +16,19 @@ use crate::style::{ATTENTION, DIM, ERROR, GOOD, LABEL, WARNING, paint};
 /// The `vault_status` document: what the agent answered, without the account and the stamp.
 #[derive(Debug, Serialize)]
 pub struct VaultStatus {
+    profile: &'static str,
     state: LockState,
     idle_timeout_secs: u64,
     /// The cache's `synced_at`, RFC 3339 UTC; null when there is no cache.
     last_sync: Option<String>,
     background_sync: BackgroundSync,
     notifications: NotificationState,
+}
+
+/// A code of the protocol, written as on the wire.
+fn wire_word(code: AgentCode) -> std::io::Result<String> {
+    let text = serde_json::to_string(&code).map_err(std::io::Error::from)?;
+    Ok(text.trim_matches('"').to_owned())
 }
 
 /// A timeout as a duration: `15m`, `1h`, `90s`.
@@ -37,8 +44,9 @@ fn duration(secs: u64) -> String {
 impl VaultStatus {
     /// The document of the agent's answer.
     #[must_use]
-    pub fn new(status: StatusOk) -> Self {
+    pub fn new(profile: &'static str, status: StatusOk) -> Self {
         Self {
+            profile,
             state: status.state,
             idle_timeout_secs: status.idle_timeout_secs,
             last_sync: status.last_sync,
@@ -61,6 +69,7 @@ impl VaultStatus {
             LockState::Locked => ("locked", ATTENTION),
             LockState::Unlocked => ("unlocked", GOOD),
         };
+        writeln!(out, "{} {}", label("profile:"), self.profile)?;
         writeln!(out, "{} {}", label("state:"), paint(color, style, state))?;
         writeln!(
             out,
@@ -77,13 +86,11 @@ impl VaultStatus {
         };
         write!(out, "{} {sync}", label("background sync:"))?;
         if let Some(failure) = &self.background_sync.last_failure {
-            // The kind is a code of the protocol, written as on the wire.
-            let kind = serde_json::to_string(&failure.kind).map_err(std::io::Error::from)?;
             write!(
                 out,
                 ", last failure {} ({})",
                 failure.at,
-                kind.trim_matches('"')
+                wire_word(failure.kind)?
             )?;
         }
         writeln!(out)?;
@@ -258,6 +265,9 @@ struct AuthListRow<'a> {
     server: Option<&'a str>,
     email: Option<&'a str>,
     state: Option<&'static str>,
+    sync_failure: Option<&'a SyncFailure>,
+    sync_stopped: Option<bool>,
+    notifications: Option<NotificationState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'static str>,
 }
@@ -271,7 +281,8 @@ const fn state_word(state: LockState) -> &'static str {
 
 /// Write the `auth_list` document, or one line per profile.
 ///
-/// A line holds the name, whether it is logged in, whether it is locked, the email and the server.
+/// A line holds the name, whether it is logged in, whether it is locked, the email and the server,
+/// then a note for what is wrong with its sync or its notification channel.
 /// A profile whose state cannot be read is its name and the error.
 ///
 /// # Errors
@@ -290,6 +301,9 @@ pub fn write_auth_list(
             server: row.server.as_deref(),
             email: row.email.as_deref(),
             state: row.state.map(state_word),
+            sync_failure: row.sync_failure.as_ref(),
+            sync_stopped: row.sync_stopped,
+            notifications: row.notifications,
             error: row.error.map(|code| {
                 if code == AgentCode::StateUnsafe {
                     "state_unsafe"
@@ -320,7 +334,19 @@ pub fn write_auth_list(
         let email = printable(row.email.unwrap_or_default());
         // arch-lint: allow(no-silent-result-drop)
         let server = printable(row.server.unwrap_or_default());
-        writeln!(out, "{name}  {logged}  {state}  {email}  {server}")?;
+        write!(out, "{name}  {logged}  {state}  {email}  {server}")?;
+        // A stopped profile syncs nothing and has no channel, so it has one note.
+        if row.sync_stopped == Some(true) {
+            write!(out, "  sync stopped (session_expired)")?;
+        } else {
+            if let Some(failure) = row.sync_failure {
+                write!(out, "  sync failed ({})", wire_word(failure.kind)?)?;
+            }
+            if row.notifications == Some(NotificationState::Unavailable) {
+                write!(out, "  notifications down")?;
+            }
+        }
+        writeln!(out)?;
     }
     Ok(())
 }
@@ -1082,22 +1108,25 @@ mod tests {
 
     #[test]
     fn json_and_unpainted_human_have_no_escape_and_painted_state_words_keep_their_text() {
-        let status = VaultStatus::new(StatusOk {
-            logged_in: true,
-            stamp: None,
-            state: LockState::Unlocked,
-            idle_timeout_secs: 900,
-            last_sync: None,
-            background_sync: BackgroundSync {
-                state: BackgroundState::On,
-                last_success: None,
-                last_failure: Some(SyncFailure {
-                    at: "2026-01-15T09:30:04Z".to_owned(),
-                    kind: tyr_ipc::ErrorCode::ServerUnreachable,
-                }),
+        let status = VaultStatus::new(
+            "work",
+            StatusOk {
+                logged_in: true,
+                stamp: None,
+                state: LockState::Unlocked,
+                idle_timeout_secs: 900,
+                last_sync: None,
+                background_sync: BackgroundSync {
+                    state: BackgroundState::On,
+                    last_success: None,
+                    last_failure: Some(SyncFailure {
+                        at: "2026-01-15T09:30:04Z".to_owned(),
+                        kind: tyr_ipc::ErrorCode::ServerUnreachable,
+                    }),
+                },
+                notifications: NotificationState::Connected,
             },
-            notifications: NotificationState::Connected,
-        });
+        );
         let mut painted = Vec::new();
         status.write(false, true, &mut painted).unwrap();
         let painted = String::from_utf8(painted).unwrap();
@@ -1112,11 +1141,50 @@ mod tests {
         assert_eq!(
             String::from_utf8(plain).unwrap(),
             concat!(
-                "state: unlocked\nidle timeout: 15m\nlast sync: never\n",
+                "profile: work\nstate: unlocked\nidle timeout: 15m\nlast sync: never\n",
                 "background sync: on, last failure 2026-01-15T09:30:04Z (server_unreachable)\n",
                 "notifications: connected\n"
             )
         );
+    }
+
+    #[test]
+    fn a_line_of_auth_list_notes_only_what_is_wrong() {
+        let row = |failure: Option<tyr_ipc::ErrorCode>, stopped, notifications| ProfileRow {
+            profile: "work".to_owned(),
+            logged_in: Some(true),
+            server: Some("s".to_owned()),
+            email: Some("e".to_owned()),
+            state: Some(LockState::Locked),
+            sync_failure: failure.map(|kind| SyncFailure {
+                at: "2026-01-15T09:30:04Z".to_owned(),
+                kind,
+            }),
+            sync_stopped: Some(stopped),
+            notifications: Some(notifications),
+            error: None,
+        };
+        let unreachable = Some(tyr_ipc::ErrorCode::ServerUnreachable);
+        let expired = Some(tyr_ipc::ErrorCode::SessionExpired);
+        let rows = [
+            row(None, false, NotificationState::Connecting),
+            row(unreachable, false, NotificationState::Connected),
+            row(None, false, NotificationState::Unavailable),
+            row(unreachable, false, NotificationState::Unavailable),
+            row(expired, true, NotificationState::Off),
+        ];
+        let mut out = Vec::new();
+        write_auth_list(&rows, false, &mut out).unwrap();
+        let base = "work  logged in  locked  e  s";
+        let notes = [
+            "",
+            "  sync failed (server_unreachable)",
+            "  notifications down",
+            "  sync failed (server_unreachable)  notifications down",
+            "  sync stopped (session_expired)",
+        ];
+        let expected: String = notes.map(|note| format!("{base}{note}\n")).concat();
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
     }
 
     #[test]

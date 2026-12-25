@@ -856,6 +856,9 @@ fn row<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Option<ProfileRow>, ErrorBod
         server: None,
         email: None,
         state: None,
+        sync_failure: None,
+        sync_stopped: None,
+        notifications: None,
         error: None,
     };
     let status =
@@ -872,6 +875,12 @@ fn row<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Option<ProfileRow>, ErrorBod
                 DomainLockState::Locked => LockState::Locked,
                 DomainLockState::Unlocked => LockState::Unlocked,
             });
+            if status.logged_in {
+                let (failure, stopped) = entry.background.health();
+                row.sync_failure = failure;
+                row.sync_stopped = Some(stopped);
+                row.notifications = Some(entry.channel.state(true));
+            }
         }
         Err(body)
             if matches!(

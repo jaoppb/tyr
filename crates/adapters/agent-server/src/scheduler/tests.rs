@@ -517,11 +517,13 @@ fn with_the_timer_off_a_failed_notification_sync_is_retried_until_one_succeeds()
     sim.end(run, Trigger::Timer, UNREACHABLE);
     assert_eq!(sim.report().state, BackgroundState::Off);
     assert!(sim.report().last_failure.is_some(), "reported although off");
+    assert!(failing(&sim).is_some(), "the switch hides no failed run");
     let run = sim.due_after(MINUTE);
     sim.end(run, Trigger::Timer, UNREACHABLE);
     let run = sim.due_after(MINUTE * 2);
     sim.end(run, Trigger::Timer, Ok(()));
     assert!(sim.report().last_success.is_some());
+    assert_eq!(failing(&sim), None);
     sim.nothing_for(HOUR * 30);
 }
 
@@ -578,4 +580,72 @@ fn a_sign_out_forgets_a_waiting_notification_and_a_first_sync_keeps_a_later_one(
     sim.notify();
     sim.end(run, Trigger::Login, Ok(()));
     sim.hinted_after(HINTS.debounce);
+}
+
+fn failing(sim: &Sim) -> Option<ErrorCode> {
+    sim.scheduler.health().0.map(|failure| failure.kind)
+}
+
+#[test]
+fn a_failed_run_is_the_health_until_a_sync_of_any_trigger_succeeds() {
+    for trigger in [Trigger::Timer, Trigger::Command] {
+        let (mut sim, run) = Sim::started();
+        sim.end(run, Trigger::Timer, UNREACHABLE);
+        assert_eq!(failing(&sim), Some(ErrorCode::ServerUnreachable));
+        let run = sim.command();
+        sim.end(run, trigger, Ok(()));
+        assert_eq!(failing(&sim), None, "{trigger:?}");
+    }
+
+    // A sync inside a write has no run of its own, and clears it too.
+    let (mut sim, run) = Sim::started();
+    sim.end(run, Trigger::Timer, UNREACHABLE);
+    sim.send(Event::Finished {
+        run: None,
+        trigger: Trigger::Command,
+        outcome: Some(Ok(())),
+        draw: 0,
+    });
+    assert_eq!(failing(&sim), None);
+    // `status` keeps what it reports.
+    assert!(sim.report().last_failure.is_some());
+}
+
+#[test]
+fn a_failed_command_sets_no_health() {
+    let mut sim = Sim::synced();
+    let run = sim.command();
+    sim.end(run, Trigger::Command, UNREACHABLE);
+    assert_eq!(sim.scheduler.health(), (None, false));
+}
+
+#[test]
+fn a_failed_first_sync_is_the_health_and_a_sign_out_forgets_it() {
+    let mut sim = Sim::new(Some(TIMING));
+    let Some(Effect::Start { run, .. }) = sim.send(Event::LoginStarted) else {
+        panic!("no run");
+    };
+    sim.end(run, Trigger::Login, UNREACHABLE);
+    assert_eq!(failing(&sim), Some(ErrorCode::ServerUnreachable));
+    sim.send(Event::SignedOut);
+    assert_eq!(sim.scheduler.health(), (None, false));
+}
+
+#[test]
+fn a_rejected_session_is_stopped_and_stays_until_the_next_sign_in() {
+    let mut command = Sim::synced();
+    let run = command.command();
+    command.end(run, Trigger::Command, EXPIRED);
+    let mut elsewhere = Sim::synced();
+    elsewhere.send(Event::SessionRejected);
+    let mut off = Sim::new(None);
+    off.send(Event::SessionRejected);
+    for sim in [&mut command, &mut elsewhere, &mut off] {
+        assert_eq!(failing(sim), Some(ErrorCode::SessionExpired));
+        assert!(sim.scheduler.health().1);
+        let run = sim.command();
+        sim.end(run, Trigger::Command, Ok(()));
+        assert!(sim.scheduler.health().1);
+        assert_eq!(failing(sim), Some(ErrorCode::SessionExpired));
+    }
 }
