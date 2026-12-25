@@ -136,6 +136,10 @@ impl Backend for Wiring {
         self.dir()?.profile_names()
     }
 
+    fn create_profile(&self, profile: &str) -> Result<(), StateError> {
+        self.of(profile)?.create()
+    }
+
     fn state(&self, profile: &str) -> Result<StateDir, StateError> {
         self.of(profile)
     }

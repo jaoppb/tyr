@@ -632,6 +632,10 @@ impl<'a, B: Backend> StateLock for Admitting<'a, B> {
             self.refused.set(true);
             return Err(LockError::Busy);
         }
+        // A new profile has its directories from its admission on (6.5, step 3).
+        if !self.entry.is_known() {
+            self.entry.backend().create_profile(self.entry.name())?;
+        }
         Ok(guard)
     }
 }

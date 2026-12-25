@@ -442,6 +442,9 @@ impl Backend for Scripted {
             .map(|(name, _)| name.clone())
             .collect())
     }
+    fn create_profile(&self, _: &str) -> Result<(), StateError> {
+        Ok(())
+    }
     fn state(&self, profile: &str) -> Result<State, StateError> {
         let world = self.world(profile);
         world.check()?;

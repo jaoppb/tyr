@@ -1029,6 +1029,17 @@ fn a_profiles_or_profile_directory_that_is_not_safe_is_refused() {
 }
 
 #[test]
+fn creating_a_profile_makes_its_directories_and_refuses_a_link() {
+    let (parent, state, path) = fresh();
+    state.profile("work").create().unwrap();
+    assert_eq!(mode(&path.join("profiles/work")), 0o700);
+    assert_eq!(names(&path.join("profiles/work")), Vec::<String>::new());
+    symlink(&parent, path.join("profiles/link")).unwrap();
+    assert_eq!(state.profile("link").create(), Err(StateError::Unsafe));
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
 fn the_sweep_stays_in_its_profile() {
     let (parent, state, path) = fresh();
     state.profile("work").save_account(&account(None)).unwrap();

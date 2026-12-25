@@ -52,6 +52,13 @@ pub trait Backend: Send + Sync + 'static {
     /// [`StateError`] when they cannot be listed.
     fn profile_names(&self) -> Result<Vec<String>, StateError>;
 
+    /// Create the directory of a profile that a sign-in was admitted to create.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when it cannot be created.
+    fn create_profile(&self, profile: &str) -> Result<(), StateError>;
+
     /// The state of a profile.
     ///
     /// # Errors

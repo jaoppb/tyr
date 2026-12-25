@@ -106,6 +106,16 @@ impl StateDir {
         }
     }
 
+    /// Create the directory of the profile, and those above it, each `0700`, when they are absent
+    /// (`local-state.md` section 6.5, step 3).
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] when a level is unsafe or cannot be created.
+    pub fn create(&self) -> Result<(), StateError> {
+        self.open_or_create_dir().map(drop)
+    }
+
     /// The names of the directories in `profiles`, sorted. Whether a name is a profile's is for the
     /// caller to say; an entry that is not a directory is left out, and nothing is ever removed.
     ///
