@@ -541,7 +541,8 @@ informational notices are named separately.
 | `cbc` | CBC mode | 0.2 | MIT OR Apache-2.0 | None found ([repository][rc-bm]) | None |
 | `hmac` | HMAC | 0.13 | MIT OR Apache-2.0 | None found ([repository][rc-macs]) | None |
 | `sha2` | SHA-256 and SHA-512 | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. [RUSTSEC-2021-0100][ra-sha2] is patched in 0.9.8 |
-| `sha1` | HMAC-SHA1 for TOTP only ([RFC 6238][rfc6238]) | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. Not for any other use. Pin `0.11` confirmed for #92 (2026-12-16); called from `tyr-crypto` only |
+| `sha1` | HMAC-SHA1 for TOTP ([RFC 6238][rfc6238]), called from `tyr-crypto`; and, inside `tungstenite` only, the `Sec-WebSocket-Accept` check of the notification channel (RFC 6455 section 4), over public values | 0.11 | MIT OR Apache-2.0 | None found ([repository][rc-hashes]) | None. Not for any other use. Pin `0.11` confirmed for #92 (2026-12-16); no `tyr` crate but `tyr-crypto` calls it |
+| `rand`, `rand_core`, `chacha20` (transitive, through `tungstenite`) | Frame masking keys (RFC 6455 section 5.3), which are not secrets. No `tyr` crate depends on them directly, and nothing uses them for a key, an IV or an identifier | 0.10, 0.10, 0.10 | MIT OR Apache-2.0 | None found | None (`cargo deny`, 2026-12-25) |
 | `subtle` | Constant-time comparison | 2 (2.6) | BSD-3-Clause | None found ([repository][subtle]) | None |
 | `base64ct` | Base64 of cipherstring parts, the master password hash and IPC payloads | 1 (1.8) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
 | `zeroize` | Zeroization on drop | 1 (1.9) | Apache-2.0 OR MIT | None found ([repository][rc-utils]) | None |
@@ -592,10 +593,13 @@ From `v0.4.0` every answer of the server is parsed in the process that holds the
 - **Before decryption.** A field is decrypted only after its MAC verified
   (`bitwarden-contracts.md`), so a forged ciphertext reaches the primitives of `tyr-crypto` and
   nothing after them.
-- **The notification channel.** Its frames are parsed in `tyr-api` unless #198 moves the client
-  (`crate-layout.md` section 6), under the limits `bitwarden-contracts.md` gives it (#190), and
-  nothing of a payload is used (`TM-NET-8`). The crates a client needs are not on the allowlist
-  today: the amendment for them is written by #190 and made by #198, not here.
+- **The notification channel.** Its frames are parsed in `tyr-api`, under the limits of
+  `bitwarden-contracts.md` section 23.9: a frame and a message of at most 64 KiB, a MessagePack
+  reader of the project's own with a bounded depth that allocates nothing from a declared length
+  and has no panicking path (property tests), and absolute deadlines. Only the type of a
+  notification and, to tell an own write, its `ContextId` are read; nothing of a payload is used
+  (`TM-NET-8`). `tungstenite` logs the upgrade request, token included, to the `log` crate at
+  `trace`: `tyr-agent` installs no `log` logger, and the tree gate keeps `tracing-log` out of it.
 - **The configuration file** is the other parsed input: at most 64 KiB of TOML that only the user
   or root could write (`TM-DISK-10`), read once.
 

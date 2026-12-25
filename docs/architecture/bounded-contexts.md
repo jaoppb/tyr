@@ -83,7 +83,7 @@ who did it until `v0.3.0`.
 | State lock (Identity)              | `tyr-store`          | What serialises the changes of the account's state; #193 restates it for the agent | the same, in the CLI |
 | Snapshot store (Vault)             | `tyr-store`          | `vault.json`, the cache of raw ciphers, held in memory and written through (`local-state.md` section 3, `state-store.md`) | the same, in the CLI, read from the file on each command |
 | Raw cipher reading and editing (Vault) | `tyr-cipher-json` | The read view derived from the raw ciphers; the field changes of a write | the same, in the CLI |
-| Change signal (Vault)              | `tyr-api` (reserved, #198) | The notification channel says "the vault changed" and nothing more (`TM-NET-8`) | did not exist |
+| Change signal (Vault)              | `tyr-api` (#198)           | The notification channel says "the vault changed" and nothing more (`TM-NET-8`) | did not exist |
 | Random source (Keyring)            | `tyr-random`         | Wired by `tyr-agent`: the IVs and item keys of an encryption | the same |
 | Access-token source (Vault)        | `tyr-agent`          | Hands Vault the token Identity holds, refreshing it through Identity's use case | `tyr-cli` |
 | Account-key check (Vault)          | `tyr-agent`          | Compares `profile.key` with the session's protected key | `tyr-cli` |
@@ -167,7 +167,8 @@ Responsibility: the user's encrypted data and how it is listed and read.
   and the writes (D2 and D3 of #44). It owns the **background sync**: one sync path for the
   timer, a notification and `tyr vault sync`, and the pure policy that says when the next one
   runs (the interval, the debounce and the minimum gap, the backoff) on its clock port. It
-  declares one new port, the change signal, for the notification channel (#198). It keeps
+  declares one new port, the change signal, for the notification channel (#198, implemented by
+  `tyr-api`). It keeps
   nothing decrypted between two requests (`TM-MEM-15`). The key ports (decrypt, encrypt, URI
   match, the TOTP code) are implemented in process by `tyr-key-bridge`.
 

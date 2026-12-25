@@ -321,7 +321,8 @@ needs no key and works locked and with no session.
   `kind` is the error code the same sync would have answered a command with: `server_unreachable`,
   `rate_limited`, `sync_failed`, `session_expired`, `state_unsafe`, `state_unreadable` or
   `internal`.
-- `notifications`: `off` (switched off, or no session), `connecting`, `connected`, or
+- `notifications`: `off` (switched off, no session, or a rejected session), `connecting` (until
+  the first attempt of a session ends), `connected`, or
   `unavailable` (the last attempt failed; the agent retries with its backoff).
 - The check of the idle deadline runs first, as before every request that reads the lock state.
   `status` does not restart the idle timer.

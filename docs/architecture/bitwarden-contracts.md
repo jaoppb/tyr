@@ -2638,9 +2638,10 @@ logout by password change (observed). A client can therefore tell its own write 
 a logout with a nil `ContextId`: `ContextId` is nil there (observed).
 
 So the agent can recognise its own write of one item or folder, and not a bulk one.
-[cli-surface.md](cli-surface.md) section 9.4 treats an own write like any other notification and
-leaves it to #198 to skip one that can be told apart by structure. Skipping only ever drops a sync,
-which the server could also do by sending nothing (`TM-NET-8`).
+The story #198 decided to skip it: a sync type whose `ContextId` is the account's device identifier
+schedules nothing, and a write whose result the cache may not show asks for a sync itself
+([cli-surface.md](cli-surface.md) section 9.4). Type 11 is never skipped. Skipping only ever drops
+a sync, which the server could also do by sending nothing (`TM-NET-8`).
 
 ### 23.5 Token expiry while connected
 
@@ -2780,10 +2781,10 @@ Sources: `VW:src/api/core/accounts.rs` (`revision_date`),
 
 ### 23.12 What the later issues need
 
-- **#198, the timings**: nothing observed contradicts the provisional values of
-  [cli-surface.md](cli-surface.md) section 9.4. The default debounce of 2 seconds is far above the
-  170 milliseconds that 50 sequential creates took (23.6), and the server sends at least every 15
-  seconds, so a connection that lasts shows it quickly.
+- **#198, the timings**: nothing observed contradicts the values of
+  [cli-surface.md](cli-surface.md) section 9.4, which #198 confirmed with their bounds. The default
+  debounce of 2 seconds is far above the 170 milliseconds that 50 sequential creates took (23.6),
+  and the server sends at least every 15 seconds, so a connection that lasts shows it quickly.
 - **#198**: 23.1, 23.2, 23.8 and 23.9 are the contract; every row of 23.8 gets a test against a
   scripted server. Use the header, not the query. Sync after every connection. Keep the periodic
   sync whatever the channel does (23.3).
