@@ -6,13 +6,16 @@
 
 mod backend;
 mod background;
+mod channel;
 mod connection;
 mod current;
+mod link;
 mod memory;
 mod profile;
 mod reads;
 mod scheduler;
 mod state;
+mod token;
 mod usecases;
 mod writes;
 
@@ -31,9 +34,10 @@ use tyr_identity::LockError;
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
 use tyr_key_bridge::KeySlot;
 use tyr_keyring::Keyring;
-use tyr_vault::SyncTiming;
+use tyr_vault::{NotificationTiming, SyncTiming};
 
 use crate::background::spawn_scheduler;
+use crate::link::spawn_channel;
 use crate::state::{Shared, spawn_watcher};
 
 pub use backend::{Backend, StampFailure};
@@ -64,6 +68,34 @@ pub enum StartError {
         /// The underlying error.
         source: io::Error,
     },
+}
+
+/// When the agent syncs by itself and holds the notification channel.
+#[derive(Debug, Clone, Copy)]
+pub struct Timings {
+    /// The interval and the retry of the sync. The retry applies to a sync a notification asked
+    /// for even with `periodic` off.
+    pub sync: SyncTiming,
+    /// `agent.sync.enabled`.
+    pub periodic: bool,
+    /// The notification channel, `None` when `agent.notifications.enabled` is `false`.
+    pub notifications: Option<NotificationTiming>,
+}
+
+impl Timings {
+    /// No periodic sync and no channel: the agent sends only what a request asks for.
+    #[must_use]
+    pub const fn off() -> Self {
+        Self {
+            sync: SyncTiming {
+                interval: Duration::from_hours(1),
+                retry_min: Duration::from_mins(1),
+                retry_max: Duration::from_hours(1),
+            },
+            periodic: false,
+            notifications: None,
+        }
+    }
 }
 
 /// A bound agent socket, ready to serve.
@@ -107,12 +139,12 @@ impl StateProbe {
 /// Returns [`StartError`] when the location is unsafe, a live agent owns the socket or setting
 /// up the directory or socket fails.
 ///
-/// `sync` is the timing of the periodic sync, `None` when it is switched off.
+/// `timings` says when the agent syncs by itself and holds the notification channel.
 pub async fn bind<B: Backend>(
     path: &Path,
     keyring: Keyring,
     backend: B,
-    sync: Option<SyncTiming>,
+    timings: Timings,
 ) -> Result<Server<B>, StartError> {
     let io_error = |source| StartError::Io {
         path: path.to_owned(),
@@ -146,7 +178,7 @@ pub async fn bind<B: Backend>(
 
     // The state is taken and read before anything is served (`local-state.md` section 8.1). A
     // state error does not stop the start: the requests report it.
-    let shared = Shared::new(keyring, backend, sync);
+    let shared = Shared::new(keyring, backend, timings);
     let loading = Arc::clone(&shared);
     let held = spawn_blocking(move || {
         if matches!(loading.hold_directory(), Err(LockError::Busy)) {
@@ -201,6 +233,7 @@ impl<B: Backend> Server<B> {
         let own_uid = current_uid();
         let watcher = spawn_watcher(Arc::clone(&self.shared));
         let scheduler = spawn_scheduler(Arc::clone(&self.shared));
+        let channel = spawn_channel(Arc::clone(&self.shared));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -221,6 +254,8 @@ impl<B: Backend> Server<B> {
         watcher.abort();
         // A sync in flight runs on its own thread and is not waited for (`TM-MEM-14`).
         scheduler.abort();
+        channel.abort();
+        self.shared.channel.stop();
         // Best-effort cleanup at shutdown; there is no caller left to report to.
         // arch-lint: allow(no-error-swallowing)
         if let Err(error) = fs::remove_file(&self.path) {

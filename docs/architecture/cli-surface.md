@@ -352,7 +352,8 @@ Synopsis: `tyr vault lock [--all]`.
     `sync_failed`, `session_expired`, `state_unsafe`, `state_unreadable` or `internal`.
   - Both times are kept in the agent's memory: `null` after the agent restarts and after a login.
     A failure stays reported after a later success; compare the two times.
-- `notifications` is `off` (`agent.notifications.enabled` is `false`, or nobody is logged in),
+- `notifications` is `off` (`agent.notifications.enabled` is `false`, nobody is logged in, or
+  the server rejected the session),
   `connecting`, `connected` or `unavailable` (the last attempt failed and the agent is retrying;
   the periodic sync keeps the vault fresh meanwhile).
 - This is the only place a background failure shows: the read commands stay silent and serve the
@@ -1732,8 +1733,11 @@ and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.
   sync. A tick that cannot start within 45 seconds behind a write is skipped and the timer goes
   on; it is not a failure.
 - **It runs locked.** A sync needs the session, not the key, and never restarts the idle timer.
-- `agent.sync.enabled = false` turns the timer off, the sync at start included. `tyr vault sync`
-  and the syncs of the write commands still run, and so does the notification channel.
+- `agent.sync.enabled = false` turns the timer off: the interval and the sync at start, and
+  nothing else. `tyr vault sync` and the syncs of the write commands still run, and so does the
+  notification channel; a failed sync that a notification asked for is still retried with
+  `agent.sync.retry.*` until one succeeds. `last_success` and `last_failure` are kept and shown
+  although the state is `off`.
 - **A failure is logged and kept** (D8): the agent logs the kind, at `warn`, with no SECRET or
   PRIVATE value, and keeps the time and the kind of the last one for `tyr vault status`. No
   command fails or warns because a background sync failed.
@@ -1743,10 +1747,6 @@ and #197 implements it. Per profile, with the keys of `agent.sync` ([section 13.
 D6 and D11 of #44, `TM-NET-8`; the wire contract of the channel is `bitwarden-contracts.md`'s
 (#190) and #198 implements this. Per profile, with the keys of `agent.notifications`.
 
-**Provisional.** The four timing values below were fixed before the spike #190 merged. They are
-marked provisional in [section 13.2](#132-keys) and #198 confirms or changes them from the
-measurements of #190; the rules are not provisional.
-
 - **The connection** is opened when the agent starts with a session and after a login, and is
   held while the vault is locked.
 - **A notification that says the vault changed schedules one ordinary sync.** Nothing of its
@@ -1755,21 +1755,27 @@ measurements of #190; the rules are not provisional.
 - **Debounce.** The sync starts `agent.notifications.debounce` (default `2s`) after the first
   notification of a burst; those that arrive before it starts are absorbed into it.
 - **The minimum gap.** Two syncs started by notifications are at least
-  `agent.notifications.min_gap` (default `30s`) apart, start to start. Notifications that arrive
-  while a sync runs, or inside the gap, schedule exactly one more sync, at the end of the gap.
-  The server therefore cannot make the agent sync more often than once per gap.
+  `agent.notifications.min_gap` (default `30s`) apart, start to start: the sync is due at the
+  later of the debounce and the end of the gap. A notification that arrives while a sync runs
+  gives exactly one more, after both the end of that sync and the gap. A sync that starts after a
+  notification, whoever asked for it, stands for it; if it fails, the failure counts as one of the
+  background and is retried. Neither wait has jitter. The server therefore cannot make the agent
+  sync more often than once per gap.
 - **A logout pushed by the server** only schedules a sync (P15 of #192). The session ends when the
   token refresh of that sync is rejected (9.5), never on the word of a notification.
-- **`tyr`'s own writes.** A notification caused by a write of this agent is treated like any
-  other: one debounced sync. If #190 shows a way to tell it apart by structure, #198 may drop it;
-  that is the only behaviour this section leaves to #198.
+- **`tyr`'s own writes** are skipped: a notification of a sync type whose `ContextId` is the
+  device identifier of the account schedules nothing (`bitwarden-contracts.md` section 23.4). A
+  logout is never skipped. In its place, a write whose outcome is unknown, or that the server
+  accepted while the cache could not be updated, asks for one debounced sync itself, unless the
+  channel is switched off.
 - **The channel is optional** (D11). When it cannot connect (disabled on the server, a proxy that
   refuses the upgrade) or drops, the periodic sync goes on, no command fails, and the agent tries
   again after `agent.notifications.retry.min` (default `5s`), doubling up to
-  `agent.notifications.retry.max` (default `5m`), with the jitter of 9.3. A connection that held
-  resets the backoff. `tyr vault status` shows `unavailable` meanwhile.
-- **Nothing missed is replayed** after a reconnect (#190): the agent runs one sync when the
-  channel connects again after a drop, within the minimum gap.
+  `agent.notifications.retry.max` (default `5m`), with the jitter of 9.3. A connection held when
+  it stayed open for 45 seconds after the handshake, and only that resets the backoff.
+  `tyr vault status` shows `unavailable` meanwhile.
+- **Nothing missed is replayed** (#190): every successful connection, the first included, counts
+  as one notification.
 - `agent.notifications.enabled = false` turns the channel off; the timer is not affected. With
   both switches off the agent uses the network for commands only.
 
@@ -2013,11 +2019,11 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | Key | Type | Values | Default | Environment |
 | :-- | :-- | :-- | :-- | :-- |
 | `agent.idle_timeout` | duration | at least `1s` | `15m` | none |
-| `agent.notifications.debounce` | duration | `1s` to `1m` | `2s` (provisional) | none |
+| `agent.notifications.debounce` | duration | `1s` to `1m` | `2s` | none |
 | `agent.notifications.enabled` | boolean | `true`, `false` | `true` | none |
-| `agent.notifications.min_gap` | duration | `10s` to `1h` | `30s` (provisional) | none |
-| `agent.notifications.retry.max` | duration | at most `1h`, and not below `retry.min` | `5m` (provisional) | none |
-| `agent.notifications.retry.min` | duration | at least `1s` | `5s` (provisional) | none |
+| `agent.notifications.min_gap` | duration | `10s` to `1h` | `30s` | none |
+| `agent.notifications.retry.max` | duration | at most `1h`, and not below `retry.min` | `5m` | none |
+| `agent.notifications.retry.min` | duration | at least `1s` | `5s` | none |
 | `agent.sync.enabled` | boolean | `true`, `false` | `true` | none |
 | `agent.sync.interval` | duration | `5m` to `24h` | `1h` | none |
 | `agent.sync.retry.max` | duration | at most `24h`, and not below `retry.min` | `1h` | none |
@@ -2071,8 +2077,6 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   **`agent.notifications.*`** the channel of [section 9.4](#94-the-sync-on-a-notification). The
   bounds are floors of `TM-NET-8`: the file cannot make the agent sync more often than every
   `5m` on its timer or every `10s` on notifications. `retry.min` above `retry.max` is refused.
-  The four timings of `agent.notifications` are **provisional** until #190 merges; #198 confirms
-  their defaults and bounds.
 
 - **A retry pair** is checked on the values in effect: `tyr config set` and `unset` that would
   leave a `retry.max` below its `retry.min` are exit 2 and write nothing.

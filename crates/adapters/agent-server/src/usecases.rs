@@ -12,12 +12,10 @@ use tyr_identity::{
     CustodyError, LocalState, ServerError, SignInError, SignInOutcome, SignInRequest, SignOutError,
     StateError, UnlockError, account_status, check_sign_in, sign_in, sign_out,
 };
-use tyr_identity_domain::{
-    AccessToken, CaFile, Email, MasterPassword, ServerUrl, TotpCode as IdentityCode,
-};
+use tyr_identity_domain::{CaFile, Email, MasterPassword, ServerUrl, TotpCode as IdentityCode};
 use tyr_ipc::{
-    AccountOk, ErrorBody, ErrorCode, LockState, NotificationState, Payload, SecretBytes, SignIn,
-    SignInOk, StatusOk, SyncOk, Unlock,
+    AccountOk, ErrorBody, ErrorCode, LockState, Payload, SecretBytes, SignIn, SignInOk, StatusOk,
+    SyncOk, Unlock,
 };
 use tyr_key_bridge::SlotKeys;
 use tyr_keyring_domain::LockState as DomainLockState;
@@ -26,12 +24,14 @@ use tyr_vault_domain::SyncTime;
 
 use crate::backend::Backend;
 use crate::background::{Ended, Requested, draw, now};
+use crate::channel::Event as ChannelEvent;
 use crate::connection::Peer;
 use crate::current::Current;
 use crate::memory::{Commit, Forget, View};
 use crate::profile::{SyncAnswer, SyncReceiver, SyncSender};
 use crate::scheduler::{RunId, Trigger};
 use crate::state::Shared;
+use crate::token::SharedToken;
 
 /// What a use-case request answers.
 pub type Reply = Result<Payload, ErrorBody>;
@@ -206,8 +206,7 @@ pub async fn status<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
             idle_timeout_secs: key.idle_timeout.as_secs(),
             last_sync,
             background_sync: shared.background.report(status.logged_in),
-            // The live value comes with the channel (#198).
-            notifications: NotificationState::Off,
+            notifications: shared.channel.state(status.logged_in),
         }))
     })
     .await
@@ -305,7 +304,7 @@ pub async fn sync<B: Backend>(shared: Arc<Shared<B>>, peer: &Peer) -> Reply {
             sender,
             receiver,
         } => {
-            start_run(&shared, Trigger::Command, None, run, sender);
+            start_run(&shared, Trigger::Command, run, sender);
             receiver
         }
     };
@@ -336,7 +335,6 @@ impl<B: Backend> Drop for Registered<B> {
 pub fn start_run<B: Backend>(
     shared: &Arc<Shared<B>>,
     trigger: Trigger,
-    held: Option<AccessToken>,
     run: RunId,
     sender: SyncSender,
 ) {
@@ -345,7 +343,7 @@ pub fn start_run<B: Backend>(
         run,
         ended: false,
     };
-    drop(tokio::spawn(queued_run(registered, trigger, held, sender)));
+    drop(tokio::spawn(queued_run(registered, trigger, sender)));
 }
 
 /// One run: its turn in the queue, within the bound, then the sync on a blocking thread.
@@ -356,7 +354,6 @@ pub fn start_run<B: Backend>(
 async fn queued_run<B: Backend>(
     mut registered: Registered<B>,
     trigger: Trigger,
-    held: Option<AccessToken>,
     sender: SyncSender,
 ) {
     let shared = Arc::clone(&registered.shared);
@@ -385,7 +382,7 @@ async fn queued_run<B: Backend>(
                 let _turn = turn;
                 // A run that panics is a failed run: the timer must not be left with nothing
                 // due. The panic hook has printed it; its payload is not read.
-                match catch_unwind(AssertUnwindSafe(|| run_sync(&worker, epoch, held))) {
+                match catch_unwind(AssertUnwindSafe(|| run_sync(&worker, epoch))) {
                     Ok(answer) => answer,
                     Err(_payload) => Err(internal()),
                 }
@@ -433,17 +430,18 @@ pub fn report<B: Backend>(
         trigger,
         answer: (shared.profile.stamp().epoch() == epoch).then_some(answer),
     };
+    let current = ended.answer.is_some();
     shared.background.ended(&ended, at, jitter, respond);
+    // A rejected sync closes the channel.
+    if current && shared.background.stopped() {
+        shared.channel.send(ChannelEvent::SessionRejected, at);
+    }
     drop(commit);
 }
 
 /// One sync of the account of `epoch`, in the turn the caller has. An account that is gone, at
 /// any point of it, is `not_logged_in`: nothing more was sent and nothing was stored.
-pub fn run_sync<B: Backend>(
-    shared: &Arc<Shared<B>>,
-    epoch: u64,
-    held: Option<AccessToken>,
-) -> SyncAnswer {
+pub fn run_sync<B: Backend>(shared: &Arc<Shared<B>>, epoch: u64) -> SyncAnswer {
     loaded(shared)?;
     let mut view = View::since(shared, epoch);
     let (Some(account), Some(session)) = (
@@ -454,7 +452,8 @@ pub fn run_sync<B: Backend>(
     };
     let backend = &shared.backend;
     let current = Current::new(shared, epoch);
-    let mut tokens = current.guard(backend.tokens(View::since(shared, epoch), held));
+    let refresher = backend.tokens(View::since(shared, epoch));
+    let mut tokens = current.guard(SharedToken::new(shared, epoch, refresher));
     let mut server = current.guard(backend.vault_server(&account));
     let result = tyr_vault::sync(
         &mut tokens,
@@ -478,12 +477,9 @@ pub async fn sign_in_request<B: Backend>(shared: Arc<Shared<B>>, request: Box<Si
     let worker = Arc::clone(&shared);
     let signed_in = blocking(move || run_sign_in(&worker, &request)).await;
     shared.rearm();
-    let (stamp, access_token) = match signed_in? {
+    let stamp = match signed_in? {
         Committed::Answer(payload) => return Ok(payload),
-        Committed::SignedIn {
-            stamp,
-            access_token,
-        } => (stamp, access_token),
+        Committed::SignedIn { stamp } => stamp,
     };
     // A run that started before this commit is another session's: this one takes its place, and
     // asks for a turn like any sync.
@@ -495,7 +491,11 @@ pub async fn sign_in_request<B: Backend>(shared: Arc<Shared<B>>, request: Box<Si
     else {
         return Err(internal());
     };
-    start_run(&shared, Trigger::Login, Some(access_token), run, sender);
+    start_run(&shared, Trigger::Login, run, sender);
+    // After the first sync was asked for, so that it is not taken for the channel's.
+    shared
+        .channel
+        .send(ChannelEvent::SessionReady, now(&shared.backend));
     let (sync, sync_error) = match joined(receiver).await {
         Ok(Payload::Sync(sync)) => (Some(sync), None),
         Ok(_) => return Err(internal()),
@@ -514,7 +514,6 @@ enum Committed {
     Answer(Payload),
     SignedIn {
         stamp: String,
-        access_token: AccessToken,
     },
 }
 
@@ -552,6 +551,9 @@ fn run_sign_in<B: Backend>(
         tracing::debug!(%error, "sign-in failed");
         if matches!(error, SignInError::State(_)) {
             shared.profile.stamp().end();
+            shared
+                .channel
+                .send(ChannelEvent::SessionEnded, now(&shared.backend));
         }
         sign_in_error(error)
     })?;
@@ -568,13 +570,13 @@ fn run_sign_in<B: Backend>(
         ..
     } = signed_in;
     let bytes = backend.random_bytes().map_err(|_| internal())?;
-    let stamp = shared.profile.stamp().draw(bytes);
-    shared.background.signed_out(now(&shared.backend));
+    shared.session_ended();
+    let mut held = shared.profile.stamp();
+    let stamp = held.draw(bytes);
+    held.hold(&access_token);
+    drop(held);
     drop(guard);
-    Ok(Committed::SignedIn {
-        stamp,
-        access_token,
-    })
+    Ok(Committed::SignedIn { stamp })
 }
 
 fn unlock_error(error: UnlockError) -> ErrorBody {
@@ -659,7 +661,7 @@ pub async fn sign_out_request<B: Backend>(shared: Arc<Shared<B>>) -> Reply {
             &Commit(&shared),
             || {
                 shared.profile.stamp().end();
-                shared.background.signed_out(now(&shared.backend));
+                shared.session_ended();
                 ended = true;
             },
         );

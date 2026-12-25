@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use tokio::sync::watch;
+use tyr_identity_domain::AccessToken;
 use tyr_ipc::{ErrorBody, SyncOk};
 use tyr_key_bridge::KeySlot;
 
 use crate::memory::Memory;
+use crate::token::Refresh;
 
 /// What a run of a sync answers.
 pub type SyncAnswer = Result<SyncOk, ErrorBody>;
@@ -27,6 +29,10 @@ pub struct Stamp {
     epoch: u64,
     /// The last move was into the error mode, not a sign-out or a sign-in.
     failed: bool,
+    /// The access token of the epoch (`local-state.md` section 6.6), wiped when the epoch ends.
+    token: Option<AccessToken>,
+    /// Counts the tokens held, so that they are told apart without comparing a secret.
+    generation: u64,
 }
 
 impl Stamp {
@@ -42,7 +48,25 @@ impl Stamp {
 
     fn moved(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.token = None;
         tracing::debug!(epoch = self.epoch, "account stamp moved");
+    }
+
+    /// The access token in hand and its number.
+    pub fn token(&self) -> Option<(AccessToken, u64)> {
+        self.token.as_ref().map(|token| {
+            (
+                AccessToken::new(token.expose_str().to_owned()),
+                self.generation,
+            )
+        })
+    }
+
+    /// Hold `token` for the present epoch; its number.
+    pub fn hold(&mut self, token: &AccessToken) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.token = Some(AccessToken::new(token.expose_str().to_owned()));
+        self.generation
     }
 
     /// A stamp made of `bytes`: URL-safe base64 with no padding.
@@ -89,6 +113,8 @@ pub struct Profile {
     stamp: Mutex<Stamp>,
     /// The copy of the state and the commit lock.
     pub memory: Memory,
+    /// The one token refresh in flight.
+    pub refresh: Refresh,
     /// The syncs and writes, one at a time, first come first served (6.4).
     pub queue: Arc<tokio::sync::Mutex<()>>,
 }
@@ -107,6 +133,7 @@ impl Profile {
             slot,
             stamp: Mutex::default(),
             memory: Memory::default(),
+            refresh: Refresh::default(),
             queue: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -157,5 +184,11 @@ mod tests {
         assert_eq!(profile.stamp().epoch, 3);
         profile.stamp().clear();
         assert_eq!(profile.stamp().epoch, 3, "nothing moved");
+        profile
+            .stamp()
+            .hold(&AccessToken::new("SYNTHETIC".to_owned()));
+        assert!(profile.stamp().token().is_some());
+        profile.stamp().end();
+        assert!(profile.stamp().token().is_none(), "wiped with its epoch");
     }
 }

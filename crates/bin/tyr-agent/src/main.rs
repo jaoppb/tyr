@@ -11,12 +11,12 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
-use tyr_agent_server::{SystemWallClock, TokioClock};
+use tyr_agent_server::{SystemWallClock, Timings, TokioClock};
 use tyr_config_file::agent::{self, AgentSettings, LoadError};
 use tyr_keyring::{Keyring, RandomFailure, RandomSource};
 use tyr_keyring_domain::IdleTimeout;
 use tyr_store::{LOCK_WAIT, StateDir};
-use tyr_vault::SyncTiming;
+use tyr_vault::{NotificationTiming, SyncTiming};
 
 use crate::wiring::Wiring;
 
@@ -137,11 +137,20 @@ async fn run(settings: AgentSettings) -> ExitCode {
     let Ok(idle_timeout) = IdleTimeout::new(settings.idle_timeout) else {
         return fail("the idle timeout is out of range");
     };
-    let sync = settings.sync.map(|sync| SyncTiming {
-        interval: sync.interval,
-        retry_min: sync.retry_min,
-        retry_max: sync.retry_max,
-    });
+    let timings = Timings {
+        sync: SyncTiming {
+            interval: settings.sync.interval,
+            retry_min: settings.sync.retry_min,
+            retry_max: settings.sync.retry_max,
+        },
+        periodic: settings.periodic_sync,
+        notifications: settings.notifications.map(|channel| NotificationTiming {
+            debounce: channel.debounce,
+            min_gap: channel.min_gap,
+            retry_min: channel.retry_min,
+            retry_max: channel.retry_max,
+        }),
+    };
     let (Ok(mut sigterm), Ok(mut sigint)) = (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
@@ -161,7 +170,7 @@ async fn run(settings: AgentSettings) -> ExitCode {
             .with_wall_clock(Arc::new(SystemWallClock))
             .with_random_source(Arc::new(OsRandom)),
         wiring,
-        sync,
+        timings,
     )
     .await
     {

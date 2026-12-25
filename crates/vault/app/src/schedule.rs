@@ -19,11 +19,70 @@ pub struct SyncTiming {
     pub retry_max: Duration,
 }
 
+/// The timings of the sync on a notification and of the channel's reconnect
+/// (`agent.notifications.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationTiming {
+    /// How long a burst of notifications is gathered before its sync.
+    pub debounce: Duration,
+    /// The least time between two syncs started by notifications, start to start.
+    pub min_gap: Duration,
+    /// The first wait after the channel failed.
+    pub retry_min: Duration,
+    /// The longest wait after failures.
+    pub retry_max: Duration,
+}
+
+/// A doubling wait after failures, shared by the sync and the notification channel.
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    min: Duration,
+    max: Duration,
+    failures: u32,
+}
+
+impl Backoff {
+    /// A backoff from `min` to `max`, with no failure.
+    #[must_use]
+    pub const fn new(min: Duration, max: Duration) -> Self {
+        Self {
+            min,
+            max,
+            failures: 0,
+        }
+    }
+
+    /// The backoff ends.
+    pub const fn reset(&mut self) {
+        self.failures = 0;
+    }
+
+    /// One more failure: the next wait.
+    pub fn failed(&mut self) -> Duration {
+        self.failures = self.failures.saturating_add(1);
+        self.current()
+    }
+
+    /// The wait in force, or `idle` with no failure.
+    fn wait_or(&self, idle: Duration) -> Duration {
+        if self.failures == 0 {
+            idle
+        } else {
+            self.current()
+        }
+    }
+
+    fn current(&self) -> Duration {
+        let factor = 2_u32.saturating_pow(self.failures.saturating_sub(1));
+        self.min.saturating_mul(factor).min(self.max)
+    }
+}
+
 /// The waits of one profile: how many runs have failed since the last success.
 #[derive(Debug, Clone, Copy)]
 pub struct SyncSchedule {
-    timing: SyncTiming,
-    failures: u32,
+    interval: Duration,
+    backoff: Backoff,
 }
 
 impl SyncSchedule {
@@ -31,35 +90,27 @@ impl SyncSchedule {
     #[must_use]
     pub const fn new(timing: SyncTiming) -> Self {
         Self {
-            timing,
-            failures: 0,
+            interval: timing.interval,
+            backoff: Backoff::new(timing.retry_min, timing.retry_max),
         }
     }
 
     /// A sync succeeded: the backoff ends, and the next one is an interval away.
     pub const fn succeeded(&mut self) -> Duration {
-        self.failures = 0;
-        self.timing.interval
+        self.backoff.reset();
+        self.interval
     }
 
     /// A sync failed: the next wait is the next step of the backoff.
     pub fn failed(&mut self) -> Duration {
-        self.failures = self.failures.saturating_add(1);
-        self.current()
+        self.backoff.failed()
     }
 
     /// The wait in force, for a run that did not happen: the backoff when one is running, else
     /// the interval.
     #[must_use]
     pub fn current(&self) -> Duration {
-        if self.failures == 0 {
-            return self.timing.interval;
-        }
-        let factor = 2_u32.saturating_pow(self.failures - 1);
-        self.timing
-            .retry_min
-            .saturating_mul(factor)
-            .min(self.timing.retry_max)
+        self.backoff.wait_or(self.interval)
     }
 }
 

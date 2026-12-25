@@ -35,12 +35,14 @@ use tyr_vault::{
 use tyr_vault_domain::{ItemId, Plaintext, Snapshot, VaultView};
 
 use crate::backend::Backend;
+use crate::background::now;
 use crate::connection::Peer;
 use crate::current::Current;
 use crate::memory::View;
 use crate::reads::{default_match, item_undecryptable, locked, select_error, skipped};
 use crate::scheduler::Trigger;
 use crate::state::Shared;
+use crate::token::SharedToken;
 use crate::usecases::{
     account_and_stamp, account_changed, blocking, busy, detailed, failed, internal, loaded,
     not_logged_in, rate_limited, report, run_sync, store_error, unreachable, usage,
@@ -586,6 +588,23 @@ fn apply<B: Backend>(
         shared, &current, &mut store, body, secrets, &resolved, &mut keys, &stamp,
     );
     let moved = current.signed_out();
+    // The notification of its own write is skipped, so a write whose result the cache may not
+    // show asks for the sync itself.
+    let unseen = match &outcome {
+        Ok(done) => {
+            done.stale
+                || done.repair.as_ref().is_some_and(|repair| {
+                    repair
+                        .items
+                        .iter()
+                        .any(|row| row.result == RepairResult::Unknown)
+                })
+        }
+        Err(body) => body.code == ErrorCode::OutcomeUnknown,
+    };
+    if unseen && !moved && current.sent() {
+        shared.background.notified(now(&shared.backend));
+    }
     match outcome {
         Ok(done) if current.sent() && (store.was_refused() || (moved && done.stale)) => {
             tracing::debug!(id = ?done.id, "the write was accepted after a sign-out");
@@ -647,14 +666,16 @@ fn send<B: Backend>(
     // The epoch the write started under, never the present one: a sign-out since then makes
     // every one of these ports stale.
     let epoch = current.epoch();
-    let mut tokens = current.guard(backend.tokens(View::since(shared, epoch), None));
+    let refresher = backend.tokens(View::since(shared, epoch));
+    let mut tokens = current.guard(SharedToken::new(shared, epoch, refresher));
     let mut server = current.guard(backend.writer(&account));
     let reader = backend.reader();
     let folders = backend.folders();
     // The one ordinary sync some writes need, inside the write's turn: it moves the background
     // schedule as `tyr vault sync` does.
     let resync = || {
-        let answer = run_sync(shared, epoch, None);
+        shared.background.inline_started(now(&shared.backend));
+        let answer = run_sync(shared, epoch);
         report(shared, epoch, Trigger::Command, None, &answer, || {});
         answer.is_ok()
     };

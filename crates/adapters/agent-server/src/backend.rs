@@ -7,7 +7,8 @@ use tyr_identity::{DeviceIds, LocalState, ServerAccess, StateError, StateLock};
 use tyr_identity_domain::{AccessToken, Account, Session};
 use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, CipherAnswers, CipherEditor, CipherIds, CipherReader,
-    CipherTargets, Clock, FolderReader, SnapshotStore, VaultServer, WriteServer,
+    CipherTargets, Clock, FolderReader, NotificationSource, SnapshotStore, VaultServer,
+    WriteServer,
 };
 
 /// The random source could not supply bytes.
@@ -25,12 +26,14 @@ pub trait Backend: Send + Sync + 'static {
     type Server: ServerAccess;
     /// New device identifiers.
     type Devices: DeviceIds;
-    /// The access token of one sync or write, refreshed through `S`.
+    /// The refresh of the access token through `S`: every call of it asks the server.
     type Tokens<S: LocalState>: AccessTokenSource<Token = AccessToken>;
     /// The server, for the vault of one account.
     type Vault: VaultServer<AccessToken>;
     /// The server, for the writes of one account.
     type Writer: WriteServer<AccessToken>;
+    /// The server's notification channel, for one account.
+    type Notifications: NotificationSource<AccessToken>;
     /// Whether the server's account key is the session's.
     type KeyCheck: AccountKeyCheck;
     /// Reads and edits a stored cipher object, and a server's answer to a write.
@@ -72,8 +75,11 @@ pub trait Backend: Send + Sync + 'static {
     /// The device identifiers.
     fn devices(&self) -> Self::Devices;
 
-    /// A token source over `state` that holds `held`, or none.
-    fn tokens<S: LocalState>(&self, state: S, held: Option<AccessToken>) -> Self::Tokens<S>;
+    /// The token refresh over `state`.
+    fn tokens<S: LocalState>(&self, state: S) -> Self::Tokens<S>;
+
+    /// The notification channel of `account`.
+    fn notifications(&self, account: &Account) -> Self::Notifications;
 
     /// The vault of `account`.
     fn vault_server(&self, account: &Account) -> Self::Vault;

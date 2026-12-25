@@ -16,6 +16,7 @@ mod item_delete;
 mod item_edit;
 mod item_repair;
 mod list;
+mod notify;
 mod resolve;
 mod schedule;
 mod select;
@@ -48,10 +49,13 @@ pub use list::{
     FolderList, FolderSummary, ItemFilter, ItemList, ItemSummary, ListError, LoadError,
     list_folders, list_items, load_view,
 };
+pub use notify::{Closer, ConnectError, NotificationConnection, NotificationSource, Signal};
 pub use resolve::{
     Target, TargetError, delete_needs_key, delete_target, edit_target, restore_target,
 };
-pub use schedule::{SyncSchedule, SyncTiming, WALL_CHECK, is_due, jittered};
+pub use schedule::{
+    Backoff, NotificationTiming, SyncSchedule, SyncTiming, WALL_CHECK, is_due, jittered,
+};
 pub use select::{
     Candidates, Matched, SelectError, Selection, Selector, find_candidates, select_all, select_id,
     select_item,

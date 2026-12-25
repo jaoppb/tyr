@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::advance;
-use tyr_agent_server::{Backend, StampFailure, bind};
+use tyr_agent_server::{Backend, StampFailure, Timings, bind};
 use tyr_cipherstring::CipherString;
 use tyr_identity::{
     DeviceIds, Endpoint, GrantOutcome, LocalState, LockError, ServerAccess, ServerError,
@@ -33,8 +34,9 @@ use tyr_vault::{
     ServerFailure, SnapshotStore, StoreError, SyncTiming, TokenError, VaultServer,
 };
 use tyr_vault::{
-    Applied, CipherAnswers, CipherEditor, CipherIds, CipherTargets, CipherUpdate, FolderReader,
-    StoredUri, TargetFacts, WriteFailure, WriteRequest, WriteServer,
+    Applied, CipherAnswers, CipherEditor, CipherIds, CipherTargets, CipherUpdate, Closer,
+    ConnectError, FolderReader, NotificationConnection, NotificationSource, NotificationTiming,
+    Signal, StoredUri, TargetFacts, WriteFailure, WriteRequest, WriteServer,
 };
 use tyr_vault_domain::{Folder, ItemId, RawCipher, Snapshot, SyncTime};
 
@@ -67,10 +69,19 @@ struct World {
     plan: Mutex<VecDeque<Fetch>>,
     /// Every refresh is rejected.
     rejected: AtomicBool,
+    refreshes: AtomicUsize,
+    /// The next refresh waits for this.
+    gate: Mutex<Option<Receiver<()>>>,
     fetches: AtomicUsize,
     saves: AtomicUsize,
     snapshot: Mutex<Option<SyncTime>>,
     unsafe_state: AtomicBool,
+    /// What the next connections answer; an empty plan connects.
+    refusals: Mutex<VecDeque<ConnectError>>,
+    connects: AtomicUsize,
+    closed: AtomicUsize,
+    /// Says something over the open connection.
+    speaking: Mutex<Option<Sender<Signal>>>,
 }
 
 impl World {
@@ -84,6 +95,15 @@ impl World {
 
     fn fetches(&self) -> usize {
         self.fetches.load(Ordering::SeqCst)
+    }
+
+    fn connects(&self) -> usize {
+        self.connects.load(Ordering::SeqCst)
+    }
+
+    fn say(&self, signal: Signal) {
+        let speaking = self.speaking.lock().unwrap();
+        speaking.as_ref().expect("connected").send(signal).unwrap();
     }
 
     fn plan(&self, fetches: &[Fetch]) {
@@ -197,6 +217,12 @@ struct Tokens(Arc<World>);
 impl AccessTokenSource for Tokens {
     type Token = AccessToken;
     fn current(&mut self) -> Result<AccessToken, TokenError> {
+        self.0.refreshes.fetch_add(1, Ordering::SeqCst);
+        let gate = self.0.gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            // The test releases it, or is gone.
+            gate.recv().ok();
+        }
         if self.0.rejected.load(Ordering::SeqCst) {
             return Err(TokenError::SessionExpired);
         }
@@ -317,6 +343,43 @@ impl Clock for Wall {
     }
 }
 
+struct Source(Arc<World>);
+
+impl NotificationSource<AccessToken> for Source {
+    type Connection = Open;
+    fn connect(&self, _: &AccessToken) -> Result<Open, ConnectError> {
+        self.0.connects.fetch_add(1, Ordering::SeqCst);
+        let refusal = self.0.refusals.lock().unwrap().pop_front();
+        if let Some(refusal) = refusal {
+            return Err(refusal);
+        }
+        let (say, heard) = channel();
+        *self.0.speaking.lock().unwrap() = Some(say);
+        Ok(Open {
+            world: Arc::clone(&self.0),
+            heard,
+        })
+    }
+}
+
+struct Open {
+    world: Arc<World>,
+    heard: Receiver<Signal>,
+}
+
+impl NotificationConnection for Open {
+    fn next(&mut self) -> Signal {
+        self.heard.recv().unwrap_or(Signal::Dropped)
+    }
+    fn closer(&self) -> Closer {
+        let world = Arc::clone(&self.world);
+        Box::new(move || {
+            world.closed.fetch_add(1, Ordering::SeqCst);
+            world.speaking.lock().unwrap().take();
+        })
+    }
+}
+
 struct Scripted(Arc<World>);
 
 impl Backend for Scripted {
@@ -327,6 +390,7 @@ impl Backend for Scripted {
     type Tokens<S: LocalState> = Tokens;
     type Vault = Vault;
     type Writer = Vault;
+    type Notifications = Source;
     type KeyCheck = KeyCheck;
     type Reader = Reader;
     type Folders = Reader;
@@ -352,8 +416,11 @@ impl Backend for Scripted {
     fn devices(&self) -> Devices {
         Devices
     }
-    fn tokens<S: LocalState>(&self, _: S, _: Option<AccessToken>) -> Tokens {
+    fn tokens<S: LocalState>(&self, _: S) -> Tokens {
         Tokens(Arc::clone(&self.0))
+    }
+    fn notifications(&self, _: &Account) -> Source {
+        Source(Arc::clone(&self.0))
     }
     fn vault_server(&self, _: &Account) -> Vault {
         Vault(Arc::clone(&self.0))
@@ -413,6 +480,7 @@ async fn bounded<T>(future: impl Future<Output = T>) -> T {
 
 struct Agent {
     world: Arc<World>,
+    sock: std::path::PathBuf,
     client: Client,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -420,10 +488,25 @@ struct Agent {
 
 impl Agent {
     async fn start(world: Arc<World>, timing: Option<SyncTiming>) -> Self {
+        let off = Timings::off();
+        let timings = timing.map_or(off, |sync| Timings {
+            sync,
+            periodic: true,
+            ..off
+        });
+        Self::start_with(world, timings).await
+    }
+
+    async fn start_with(world: Arc<World>, timings: Timings) -> Self {
         let sock = scratch().join("agent.sock");
-        let server = bounded(bind(&sock, keyring(), Scripted(Arc::clone(&world)), timing))
-            .await
-            .unwrap();
+        let server = bounded(bind(
+            &sock,
+            keyring(),
+            Scripted(Arc::clone(&world)),
+            timings,
+        ))
+        .await
+        .unwrap();
         let (stop, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(server.serve(async {
             let _ = rx.await;
@@ -431,6 +514,7 @@ impl Agent {
         let client = bounded(Client::greeted(&sock)).await;
         Self {
             world,
+            sock,
             client,
             stop,
             task,
@@ -653,6 +737,223 @@ fn an_unsafe_state_syncs_nothing_until_a_request_finds_it_repaired() {
         assert_eq!(agent.status().await["logged_in"], true);
         agent.synced_at(2 * 3600).await;
         assert_eq!(agent.world.fetches(), 1, "the background work started");
+        agent.finish().await;
+    });
+}
+
+const HINTS: NotificationTiming = NotificationTiming {
+    debounce: Duration::from_secs(2),
+    min_gap: Duration::from_secs(30),
+    retry_min: Duration::from_secs(5),
+    retry_max: Duration::from_mins(5),
+};
+
+/// The channel on, the periodic sync off, so that only a notification syncs.
+const fn channel_only() -> Timings {
+    Timings {
+        notifications: Some(HINTS),
+        ..Timings::off()
+    }
+}
+
+impl Agent {
+    async fn channel_is(&mut self, state: &str) {
+        self.status_when(|status| status["notifications"] == state)
+            .await;
+    }
+
+    /// Let time pass until the server saw `count` fetches.
+    async fn fetched(&self, count: usize) {
+        let started = Instant::now();
+        while self.world.fetches() < count {
+            assert!(
+                started.elapsed() < LIMIT,
+                "{} fetches",
+                self.world.fetches()
+            );
+            self.pass(Duration::from_secs(1)).await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+#[test]
+fn a_session_holds_the_channel_and_each_connection_and_change_syncs() {
+    paused(async {
+        let mut agent = Agent::start_with(World::new(true), channel_only()).await;
+        agent.channel_is("connected").await;
+        agent.fetched(1).await;
+        agent.world.say(Signal::Changed);
+        agent.fetched(2).await;
+        agent.world.say(Signal::OwnChange);
+        agent.pass(Duration::from_mins(2)).await;
+        assert_eq!(agent.status().await["notifications"], "connected");
+        assert_eq!(agent.world.fetches(), 2, "an own write syncs nothing");
+        agent.world.say(Signal::Dropped);
+        agent.fetched(3).await;
+        assert_eq!(agent.world.connects(), 2);
+        agent.finish().await;
+    });
+}
+
+#[test]
+fn an_unavailable_channel_is_retried_and_no_command_fails() {
+    paused(async {
+        let world = World::new(true);
+        world
+            .refusals
+            .lock()
+            .unwrap()
+            .extend([ConnectError::Unavailable; 3]);
+        let mut agent = Agent::start_with(world, channel_only()).await;
+        agent.channel_is("unavailable").await;
+        assert!(agent.sync_answer().await["ok"].is_object());
+        let started = Instant::now();
+        while agent.world.connects() < 4 {
+            assert!(started.elapsed() < LIMIT);
+            agent.pass(Duration::from_secs(5)).await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        agent.channel_is("connected").await;
+        agent.finish().await;
+    });
+}
+
+#[test]
+fn a_sign_in_opens_it_and_a_sign_out_closes_it() {
+    paused(async {
+        let mut agent = Agent::start_with(World::new(false), channel_only()).await;
+        assert_eq!(agent.status().await["notifications"], "off");
+        let account = vectors::pbkdf2();
+        let sign_in = json!({"id": 3, "type": "sign-in", "server": "https://vault.example.test",
+            "email": account.email, "password": Base64::encode_string(account.password.as_bytes())});
+        assert!(agent.ask(&sign_in.to_string()).await["ok"].is_object());
+        agent.channel_is("connected").await;
+        agent.ask(r#"{"id":4,"type":"lock"}"#).await;
+        assert_eq!(agent.status().await["notifications"], "connected");
+        assert!(agent.ask(r#"{"id":5,"type":"sign-out"}"#).await["ok"].is_object());
+        assert_eq!(agent.status().await["notifications"], "off");
+        assert_eq!(agent.world.closed.load(Ordering::SeqCst), 1);
+        agent.finish().await;
+    });
+}
+
+#[test]
+fn a_refused_token_is_renewed_once_and_a_refused_refresh_closes_it_and_stops() {
+    paused(async {
+        let world = World::new(true);
+        world
+            .refusals
+            .lock()
+            .unwrap()
+            .push_back(ConnectError::Unauthorized);
+        let mut agent = Agent::start_with(world, channel_only()).await;
+        agent.channel_is("connected").await;
+        assert_eq!(agent.world.connects(), 2, "once more");
+        agent.finish().await;
+
+        let world = World::new(true);
+        world.rejected.store(true, Ordering::SeqCst);
+        let mut agent = Agent::start_with(world, channel_only()).await;
+        let status = agent
+            .status_when(|status| {
+                !status["background_sync"]["last_failure"].is_null()
+                    && status["notifications"] == "off"
+            })
+            .await;
+        assert_eq!(
+            status["background_sync"]["last_failure"]["kind"],
+            "session_expired"
+        );
+        assert_eq!(agent.world.connects(), 0);
+        agent.finish().await;
+    });
+}
+
+#[test]
+fn a_rejected_sync_closes_the_channel() {
+    paused(async {
+        let world = World::new(true);
+        world.plan(&[Fetch::KeyChanged, Fetch::KeyChanged]);
+        let mut agent = Agent::start_with(world, channel_only()).await;
+        agent.channel_is("connected").await;
+        // The sync of the new connection: the server's account key is not the session's.
+        agent.fetched(1).await;
+        agent.channel_is("off").await;
+        agent.finish().await;
+    });
+}
+
+/// The sync and the channel ask for the token at once: the server sees one refresh, and both get
+/// its token, or both its failure.
+#[test]
+fn a_sync_and_the_channel_share_one_refresh() {
+    for rejected in [false, true] {
+        paused(async move {
+            let world = World::new(true);
+            world.rejected.store(rejected, Ordering::SeqCst);
+            let (release, gate) = channel();
+            *world.gate.lock().unwrap() = Some(gate);
+            let mut agent = Agent::start_with(world, channel_only()).await;
+            let started = Instant::now();
+            while agent.world.refreshes.load(Ordering::SeqCst) == 0 {
+                assert!(started.elapsed() < LIMIT);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut other = bounded(Client::greeted(&agent.sock)).await;
+            let sync = tokio::spawn(async move { other.ask(r#"{"id":2,"type":"sync"}"#).await });
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            release.send(()).unwrap();
+            let answer = bounded(sync).await.unwrap();
+            if rejected {
+                assert_eq!(answer["error"]["code"], "session_expired", "{answer}");
+                assert_eq!(agent.world.connects(), 0);
+            } else {
+                assert!(answer["ok"].is_object(), "{answer}");
+                agent.channel_is("connected").await;
+            }
+            assert_eq!(agent.world.refreshes.load(Ordering::SeqCst), 1);
+            agent.finish().await;
+        });
+    }
+}
+
+#[test]
+fn a_sign_out_during_a_refresh_leaves_no_channel() {
+    paused(async {
+        let world = World::new(true);
+        let (release, gate) = channel();
+        *world.gate.lock().unwrap() = Some(gate);
+        let mut agent = Agent::start_with(world, channel_only()).await;
+        let started = Instant::now();
+        while agent.world.refreshes.load(Ordering::SeqCst) == 0 {
+            assert!(started.elapsed() < LIMIT);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(agent.ask(r#"{"id":4,"type":"sign-out"}"#).await["ok"].is_object());
+        release.send(()).unwrap();
+        assert_eq!(agent.status().await["notifications"], "off");
+        assert_eq!(agent.world.connects(), 0);
+        agent.finish().await;
+    });
+}
+
+#[test]
+fn a_token_refused_twice_is_an_unavailable_channel_and_not_a_rejected_session() {
+    paused(async {
+        let world = World::new(true);
+        world
+            .refusals
+            .lock()
+            .unwrap()
+            .extend([ConnectError::Unauthorized; 2]);
+        let mut agent = Agent::start_with(world, channel_only()).await;
+        agent.channel_is("unavailable").await;
+        assert_eq!(agent.world.connects(), 2, "no third try");
+        assert_eq!(agent.world.refreshes.load(Ordering::SeqCst), 2);
         agent.finish().await;
     });
 }

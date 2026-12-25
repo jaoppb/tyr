@@ -392,8 +392,43 @@ impl RealAgent {
         Self::launch(home, tyr_store::LOCK_WAIT, Some(timing))
     }
 
+    /// [`Self::start`] with the notification channel on and its shortest waits.
+    pub fn start_listening(home: &StateHome) -> Self {
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        let channel = tyr_vault::NotificationTiming {
+            debounce: Duration::from_millis(100),
+            min_gap: Duration::from_millis(200),
+            retry_min: Duration::from_mins(1),
+            retry_max: Duration::from_mins(5),
+        };
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        let off = tyr_agent_server::Timings::off();
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        let timings = tyr_agent_server::Timings {
+            notifications: Some(channel),
+            ..off
+        };
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        Self::launch_with(home, tyr_store::LOCK_WAIT, timings)
+    }
+
     // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
     fn launch(home: &StateHome, wait: Duration, sync: Option<tyr_vault::SyncTiming>) -> Self {
+        // The channel stays off: the mock servers count their requests.
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        let off = tyr_agent_server::Timings::off();
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        let timings = sync.map_or(off, |sync| tyr_agent_server::Timings {
+            sync,
+            periodic: true,
+            ..off
+        });
+        // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+        Self::launch_with(home, wait, timings)
+    }
+
+    // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+    fn launch_with(home: &StateHome, wait: Duration, timings: tyr_agent_server::Timings) -> Self {
         let state = home.state_dir();
         let dir = scratch();
         let sock = dir.join("agent.sock");
@@ -412,7 +447,7 @@ impl RealAgent {
                 .with_wall_clock(Arc::new(FixedWall))
                 .with_random_source(Arc::new(UrandomSource));
                 let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), wait);
-                let server = bind(&sock, keyring, wiring, sync).await.unwrap();
+                let server = bind(&sock, keyring, wiring, timings).await.unwrap();
                 ready_tx.send(server.probe()).unwrap();
                 server
                     .serve(async {

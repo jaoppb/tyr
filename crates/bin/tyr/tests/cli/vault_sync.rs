@@ -253,13 +253,14 @@ fn the_server_sees_the_refresh_then_the_sync_with_the_new_token_and_the_session_
         Some(format!("Bearer {ACCESS}-1").as_str())
     );
     assert_eq!(home.stored_refresh_token(), format!("{REFRESH}-1"));
-    // Every run begins with one refresh, with the token the last one stored.
+    // The access token is kept between runs: the next one refreshes nothing.
     assert_eq!(sync(&home, &[]).status.code(), Some(0));
     let requests = mock.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].path, "/api/sync?excludeDomains=true");
     assert_eq!(
-        requests[2].form_value("refresh_token"),
-        Some(format!("{REFRESH}-1"))
+        requests[2].header("authorization"),
+        Some(format!("Bearer {ACCESS}-1").as_str())
     );
 }
 

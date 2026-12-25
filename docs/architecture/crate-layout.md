@@ -74,7 +74,7 @@ stories of the move have landed (#194, #195, #196); section 4 says what each sto
 | `crates/vault/app` | `tyr-vault` | application | CLI | agent | Vault use cases and ports; from `v0.4.0` also the timing policy of the background sync (when the next sync is due, the debounce, the backoff), pure, on its clock port |
 | `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | agent | Keyring model |
 | `crates/keyring/app` | `tyr-keyring` | application | agent | agent | Keyring use cases and ports, among them the random-source port that serves encryption |
-| `crates/adapters/api` | `tyr-api` | adapter | CLI | agent | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`, the writes); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one. The only crate that opens a connection to the server; the place reserved for the notification client (section 6) |
+| `crates/adapters/api` | `tyr-api` | adapter | CLI | agent | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`, the writes); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one. The only crate that opens a connection to the server; holds the notification client: WebSocket, SignalR framing and a MessagePack reader (section 6) |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | agent | local disk state (`local-state.md`) and the state lock (`local-state.md` section 6); also Identity's device-identifier port and Vault's snapshot store. It writes and reads the raw ciphers of `vault.json` as opaque text and reads no field of one (`serde_json` with its `raw_value` feature). From `v0.4.0` it holds the cache in memory behind the snapshot-store port and writes it through (`state-store.md`, #193) |
 | `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | agent | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3); replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
 | `crates/adapters/random` | `tyr-random` | adapter | both | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
@@ -186,7 +186,7 @@ After #194, and unchanged by #195:
 ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge) '
 ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^ring '
 ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
-! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|ring) '
+! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
 ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '
 ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
 ! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
@@ -196,9 +196,9 @@ After #196:
 
 ```text
 ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|store|cipher-json) '
-! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|aws-lc-rs|aws-lc-sys) '
+! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys) '
 ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
-! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|ring) '
+! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
 ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '
 ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
 ! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
@@ -436,20 +436,17 @@ the crate in section 7.
 - **TLS.** `rustls` with `aws-lc-rs` and `webpki-roots`, in `tyr-api` only (`http-in-api-only`),
   as before; what changes is the side: the agent links them and the CLI no longer does
   (section 5).
-- **The notification client (`v0.4.0`, reserved).** Its place is **inside `tyr-api`**, to be
-  confirmed by #198 from the report of #190, which is not written yet. `tyr-api` then stays the
-  only crate that opens a connection to the server: one TLS configuration, one extra CA file, one
-  origin and redirect rule (`TM-NET-1` to `TM-NET-6`), and `http-in-api-only` confines whatever
-  crate the client needs without a change. It implements one new port of Vault, a source of "the
-  vault changed" signals that carries no payload (`TM-NET-8`), and `tyr-agent-server` owns the
-  task that holds the connection, on a blocking thread or on the runtime as the client requires.
-  #198 may move it to a new adapter crate by amending this document; whichever crate holds it, it
-  MUST use the same TLS configuration and the account's extra CA file as `tyr-api`, `rustls` with
-  `aws-lc-rs` only (`TM-CRYPTO-6`), MUST NOT be linked by the CLI, and MUST NOT be reachable from
-  `tyr-key-bridge` or Keyring. If its crates need an async runtime, that alone is a reason for a
-  new adapter, so that `tyr-api` keeps to `no-runtime-under-use-cases`. The crates of a client
-  are not on the allowlist today (`TM-CRYPTO-1`); their amendment is #190's text and #198's
-  change, not this document's.
+- **The notification client (`v0.4.0`, #198).** It is **inside `tyr-api`**, which stays the
+  only crate that opens a connection to the server: one set of roots, one extra CA file, one
+  origin and redirect rule (`TM-NET-1` to `TM-NET-6`). It is `tungstenite` (blocking, the
+  `handshake` feature only, no TLS feature) over our own `rustls` stream with `aws-lc-rs`, and a
+  MessagePack reader of our own; `http-in-api-only` denies `tungstenite` elsewhere and the tree
+  gate of `tyr-cli` keeps it out of the CLI. It implements Vault's port for the change signal,
+  which carries no payload (`TM-NET-8`). `tyr-agent-server` owns the two state machines and, per
+  profile, **one long-lived OS thread** (`std::thread`, not `spawn_blocking`) that holds the
+  connection: a blocking task that never ends would stop the auto-advance of the paused clock in
+  the tests, and the blocking pool is for bounded work. A close from another thread shuts the
+  socket down and waits for nothing.
 - **Crypto primitives.** Crates that implement cryptographic primitives may be imported only under
   `crates/kernel/` (`TM-CRYPTO-3` in [threat-model.md](threat-model.md): block-cipher modes, MACs,
   and KDFs are called from one crypto crate, and that crate is `tyr-crypto`). The list of primitive
@@ -800,7 +797,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 [[restrict-use]]
 name = "http-in-api-only"
 files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/config-file/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
-deny = ["ureq::**", "rustls::**", "webpki_roots::**"]
+deny = ["ureq::**", "rustls::**", "webpki_roots::**", "tungstenite::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
 # The only child process `tyr` starts is the configured pinentry, in one module of `tyr-prompt`
@@ -1058,9 +1055,8 @@ here. They are added by the issues that need them, each amending this document a
 together.
 
 The `v0.4.0` shift, which this section called the only planned change to the `v0.1.0` rules, is
-designed: sections 3 to 7 carry it (#191), and the stories #194, #195 and #196 apply it. What is
-still open in `v0.4.0` is the crate that holds the notification client, reserved in section 6 and
-confirmed by #198.
+designed: sections 3 to 7 carry it (#191), and the stories #194, #195 and #196 apply it. The
+notification client is in `tyr-api` (section 6, #198).
 
 ## 12. References
 

@@ -63,15 +63,15 @@ rust-fmt:
     cargo fmt --all --check
 
 # Clippy (levels from [workspace.lints]), the architecture boundaries (arch-lint.toml) and the
-# dependency tree of the CLI: `tyr-cli` must never pull in the crypto, the OTP, blob and URI-match crates, `psl`, `regex`, `url`, the keyring or the
-# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13), `tyr-prompt` (the only child process is the pinentry, TM-LEAK-5), `tyr-agent-client`, `tyr-generator` nor `ring`; `tyr-agent-server` and `tyr-key-bridge` must never pull in an adapter that does I/O; `tyr-keyring`, and so the pure crates below it (`tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-blob`, `tyr-uri-match`), must never pull in `getrandom` nor `tyr-random` (random bytes reach `encrypt` through a port the agent wires)
+# dependency tree of the CLI: `tyr-cli` must never pull in `tungstenite`, the crypto, the OTP, blob and URI-match crates, `psl`, `regex`, `url`, the keyring or the
+# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13), `tyr-prompt` (the only child process is the pinentry, TM-LEAK-5), `tyr-agent-client`, `tyr-generator`, `ring` nor `tracing-log` (the WebSocket crate logs the upgrade request, token included, to the `log` crate, which nothing installs); `tyr-agent-server` and `tyr-key-bridge` must never pull in an adapter that does I/O; `tyr-keyring`, and so the pure crates below it (`tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-blob`, `tyr-uri-match`), must never pull in `getrandom` nor `tyr-random` (random bytes reach `encrypt` through a port the agent wires)
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|store|cipher-json) '
-    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|aws-lc-rs|aws-lc-sys) '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
-    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|ring) '
+    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
     ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '
     ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
     ! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '

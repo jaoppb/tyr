@@ -68,6 +68,18 @@ impl World {
         unlocked: bool,
         cached: bool,
     ) -> Self {
+        Self::build_on(account, posts, sync, unlocked, cached, RealAgent::start)
+    }
+
+    /// [`Self::build`] with the agent that `start` starts.
+    fn build_on(
+        account: Account,
+        posts: Vec<Post>,
+        sync: Option<Reply>,
+        unlocked: bool,
+        cached: bool,
+        start: fn(&StateHome) -> RealAgent,
+    ) -> Self {
         let sync = sync.unwrap_or_else(|| {
             Reply::json(
                 200,
@@ -127,7 +139,7 @@ impl World {
             home.seed_snapshot(&vector_snapshot(&account));
         }
         let world = Self {
-            agent: RealAgent::start(&home),
+            agent: start(&home),
             home,
             mock,
             account,
@@ -512,6 +524,34 @@ fn an_unparseable_2xx_is_a_success_with_a_null_id_that_runs_the_follow_up_sync()
         warning["warning"]["message"],
         "the change was saved, but the local cache could not be updated. Run: tyr vault sync"
     );
+}
+
+/// The agent skips the notification of its own write, so a write whose result the cache may not
+/// show asks for one sync itself: an unknown outcome, and an accepted one whose sync failed. The
+/// channel is never had here: the mock answers its upgrade with `404`.
+#[test]
+fn a_write_the_cache_may_not_show_is_followed_by_one_sync_when_the_channel_is_on() {
+    for (reply, syncs) in [
+        (Reply::json(500, "{}"), 1),
+        // The follow-up sync of the write fails, and then the one of the hint.
+        (Reply::json(200, "not json"), 2),
+    ] {
+        let sync = (syncs == 2).then(|| Reply::json(500, "{}"));
+        let world = World::build_on(
+            vectors::pbkdf2(),
+            fixed(reply),
+            sync,
+            true,
+            true,
+            RealAgent::start_listening,
+        );
+        world.create(TYPED);
+        let started = std::time::Instant::now();
+        while world.requests("/api/sync").len() < syncs {
+            assert!(started.elapsed().as_secs() < 10, "no sync after the write");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 }
 
 #[test]

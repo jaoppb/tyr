@@ -206,7 +206,7 @@ jq -e --arg s "$TYR_ACC_SERVER" --arg e "$TYR_ACC_EMAIL" \
   '.logged_in == true and .server == $s and .email == $e' "$TMP/out" > /dev/null || fail "auth status"
 valid auth_status "$TMP/out"
 expect 0 "$TYR" vault status --json
-jq -e '.state == "unlocked" and .background_sync.state == "on" and .notifications == "off" and (has("agent") | not)' \
+jq -e '.state == "unlocked" and .background_sync.state == "on" and (.notifications == "connecting" or .notifications == "connected") and (has("agent") | not)' \
   "$TMP/out" > /dev/null || fail "vault status"
 valid vault_status "$TMP/out"
 

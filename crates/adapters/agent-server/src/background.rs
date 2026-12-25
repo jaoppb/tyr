@@ -10,7 +10,9 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tyr_ipc::{BackgroundSync, ErrorCode};
-use tyr_vault::{Clock as _, SyncTiming};
+use tyr_vault::Clock as _;
+
+use crate::Timings;
 
 use crate::backend::Backend;
 use crate::memory::Files;
@@ -73,10 +75,10 @@ const fn kind_name(code: ErrorCode) -> &'static str {
 }
 
 impl Background {
-    pub fn new(timing: Option<SyncTiming>) -> Self {
+    pub fn new(timings: Timings) -> Self {
         Self {
             driver: Mutex::new(Driver {
-                scheduler: Scheduler::new(timing),
+                scheduler: Scheduler::new(timings),
                 receiver: None,
             }),
             changed: Notify::new(),
@@ -105,6 +107,26 @@ impl Background {
     /// Forget the session (sign-out).
     pub fn signed_out(&self, now: Moment) {
         self.send(Event::SignedOut, now);
+    }
+
+    /// The server says the vault changed.
+    pub fn notified(&self, now: Moment) {
+        self.send(Event::Notified, now);
+    }
+
+    /// The sync inside a write begins.
+    pub fn inline_started(&self, now: Moment) {
+        self.send(Event::InlineStarted, now);
+    }
+
+    /// The server refused the refresh token.
+    pub fn session_rejected(&self, now: Moment) {
+        self.send(Event::SessionRejected, now);
+    }
+
+    /// Whether the session was rejected.
+    pub fn stopped(&self) -> bool {
+        self.driver().scheduler.stopped()
     }
 
     /// Ask for a run with `event`, and keep the channel of a new one in the same step, so that two
@@ -248,7 +270,7 @@ async fn tick<B: Backend>(shared: &Arc<Shared<B>>) {
         .background
         .tick_with_session(now(&shared.backend), draw);
     if let Some((run, sender)) = started {
-        start_run(shared, Trigger::Timer, None, run, sender);
+        start_run(shared, Trigger::Timer, run, sender);
     }
 }
 

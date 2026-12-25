@@ -23,6 +23,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tyr_agent_server::Timings;
 use tyr_agent_server::{StateProbe, TokioClock, bind};
 use tyr_identity_domain::{
     Account as Stored, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl,
@@ -102,7 +103,7 @@ pub async fn start_with(keyring: Keyring) -> Running {
     let store = backend::Store::default();
     let vault = backend::Vault::default();
     let backend = backend::Nothing(Arc::clone(&store), Arc::clone(&vault));
-    let server = bind(&sock, keyring, backend, None).await.unwrap();
+    let server = bind(&sock, keyring, backend, Timings::off()).await.unwrap();
     let probe = server.probe();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {

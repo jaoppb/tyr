@@ -631,12 +631,14 @@ then memory.
   moves `synced_at` like any sync. The read view is derived from the new bytes by the next read.
 - **A rejected write** (`write_rejected`, exit 20) applied nothing: the cache is left as it was,
   then the one ordinary sync of the command replaces it, inside the same turn.
-- **An unknown outcome** (`outcome_unknown`, exit 21) changes nothing and syncs nothing: the
-  turn ends and the next sync, which the background work runs on its own, shows what the server
-  did.
+- **An unknown outcome** (`outcome_unknown`, exit 21) changes nothing and syncs nothing within
+  the turn. The agent skips the notification of its own writes, so it asks for one debounced sync
+  in its place (`cli-surface.md` section 9.4); with the channel switched off the next background
+  sync shows what the server did.
 - **A write the server accepted** whose cache update or follow-up sync failed is a success: the
   answer says the cache is `stale` and the CLI prints the warning of `cli-surface.md` section 8.
-  The cache may then lag the server until the next sync, as it can at any time.
+  The cache may then lag the server until the next sync, as it can at any time; with the channel
+  on, one debounced sync is asked for, as for an unknown outcome.
 - **After a sign-out** nothing is written. A write that arrives after it carries a stale stamp
   and sends nothing; one that was already sent has a stale epoch at its commit and stores nothing
   (section 6.7).

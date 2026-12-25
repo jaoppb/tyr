@@ -49,6 +49,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The agent keeps the server's notification channel open whenever you are signed in, locked or
+  not, and syncs soon after the vault changes elsewhere. `tyr vault status` shows the channel as
+  `connecting`, `connected` or `unavailable`; the periodic sync goes on when it cannot be had.
+  Settings: `agent.notifications.*`. The agent also keeps the access token in memory between
+  syncs and refreshes it only when the server refuses it.
 - Background sync: while you are logged in the agent syncs at start and then every hour (locked
   or not), with a doubling retry after a failure. `tyr vault status` reports whether it runs
   (`on`, `off`, `stopped`), the last success and the last failure. A rejected session stops it

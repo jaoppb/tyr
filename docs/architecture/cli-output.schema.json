@@ -109,7 +109,7 @@
       "enum": ["server_unreachable", "rate_limited", "sync_failed", "session_expired", "state_unsafe", "state_unreadable", "internal"]
     },
     "vault_status": {
-      "description": "tyr vault status from v0.4.0, for the selected profile. last_sync is null when the cache was never synced. background_sync.state is on, off (the timer is switched off, or nobody is logged in) or stopped (the session was rejected, until the next login); last_success and last_failure are null when there was none since the agent started or since the last login. notifications is off (switched off, or nobody is logged in), connecting, connected or unavailable.",
+      "description": "tyr vault status from v0.4.0, for the selected profile. last_sync is null when the cache was never synced. background_sync.state is on, off (the timer is switched off, or nobody is logged in) or stopped (the session was rejected, until the next login); last_success and last_failure are null when there was none since the agent started or since the last login. notifications is off (switched off, nobody is logged in, or the session was rejected), connecting, connected or unavailable.",
       "type": "object",
       "required": ["state", "idle_timeout_secs", "last_sync", "background_sync", "notifications"],
       "properties": {
