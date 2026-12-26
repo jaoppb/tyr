@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod cli;
+pub mod completion;
 pub mod config;
 pub mod error;
 pub mod folder;
@@ -18,6 +19,7 @@ pub mod item_repair;
 pub mod list;
 pub mod lock;
 pub mod logging;
+pub mod man;
 pub mod model;
 pub mod output;
 pub mod panic;

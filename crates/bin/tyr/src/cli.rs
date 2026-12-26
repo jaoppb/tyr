@@ -11,6 +11,7 @@ use crate::model::DefaultMatch;
 use crate::writes;
 
 use crate::auth::{LoginOptions, auth_list, auth_login, auth_logout, auth_status};
+use crate::completion::{Shell, completion_generate};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
 use crate::error::{CliError, report_color};
 use crate::folder::{folder_create, folder_delete, folder_rename};
@@ -25,6 +26,7 @@ use crate::item_input::{
 use crate::item_repair::{RepairTarget, item_repair};
 use crate::list::{ItemListOptions, folder_list, item_list};
 use crate::lock::{other_logins, vault_lock, vault_unlock};
+use crate::man::man_generate;
 use crate::output::NewlineFlag;
 use crate::password::{Mode, password_generate};
 use crate::status::vault_status;
@@ -63,6 +65,61 @@ enum Command {
     Config(ConfigArgs),
     /// Generate a password or a passphrase.
     Password(PasswordArgs),
+    /// The completion script of a shell.
+    Completion(CompletionArgs),
+    /// The man pages.
+    Man(ManArgs),
+}
+
+/// The command tree of `tyr`, the source of the completion scripts and the man pages.
+#[must_use]
+pub fn command() -> clap::Command {
+    Cli::command()
+}
+
+#[derive(Debug, Args)]
+struct CompletionArgs {
+    #[command(subcommand)]
+    command: CompletionCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum CompletionCommand {
+    /// Print the completion script of one shell.
+    Generate(CompletionGenerateArgs),
+}
+
+#[derive(Debug, Args)]
+struct CompletionGenerateArgs {
+    /// The shell the script is for.
+    #[arg(value_enum, value_name = "SHELL")]
+    shell: Shell,
+}
+
+#[derive(Debug, Args)]
+struct ManArgs {
+    #[command(subcommand)]
+    command: ManCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ManCommand {
+    /// Write one man page per command into a directory.
+    Generate(ManGenerateArgs),
+}
+
+#[derive(Args)]
+struct ManGenerateArgs {
+    /// The directory, created when missing.
+    #[arg(value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+    directory: PathBuf,
+}
+
+// A path is PRIVATE (`TM-LEAK-2`): `Debug` prints none.
+impl std::fmt::Debug for ManGenerateArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ManGenerateArgs(..)")
+    }
 }
 
 #[derive(Debug, Args)]
@@ -637,7 +694,7 @@ struct LoginArgs {
     #[arg(long, value_name = "ADDR")]
     email: Option<String>,
     /// A PEM file of extra certificates to trust, for a server behind a private CA.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
     ca_file: Option<PathBuf>,
     /// Read the master password from line 1 of stdin and the two-factor code from line 2.
     #[arg(long)]
@@ -782,7 +839,7 @@ fn run_item_totp(
 }
 
 /// Load the configuration file for `command`, and keep the pinentry it names in `globals`.
-/// `vault lock` and every `config` verb do their own load, or none.
+/// `vault lock` and every `config` verb do their own load, or none; the generators read nothing.
 fn load_configuration(
     command: &Command,
     globals: &mut Globals,
@@ -794,6 +851,8 @@ fn load_configuration(
             command: VaultCommand::Lock(_)
         }) | Command::Config(_)
             | Command::Password(_)
+            | Command::Completion(_)
+            | Command::Man(_)
     );
     if loads_configuration {
         let loaded = crate::config::load(globals.json, globals.colors.err, stderr)?;
@@ -838,6 +897,8 @@ const fn uses_selection(cli: &Cli) -> bool {
         && !matches!(
             &cli.command,
             Command::Password(_)
+                | Command::Completion(_)
+                | Command::Man(_)
                 | Command::Auth(AuthArgs {
                     command: AuthCommand::List,
                 })
@@ -1075,6 +1136,12 @@ pub fn run_with(
         Command::Password(PasswordArgs {
             command: PasswordCommand::Generate(args),
         }) => run_password_generate(args, globals, stdout_is_terminal, stdout),
+        Command::Completion(CompletionArgs {
+            command: CompletionCommand::Generate(args),
+        }) => completion_generate(globals, args.shell, stdout),
+        Command::Man(ManArgs {
+            command: ManCommand::Generate(args),
+        }) => man_generate(globals, &args.directory, stdout),
         Command::Auth(AuthArgs {
             command: AuthCommand::Login(args),
         }) => auth_login(
