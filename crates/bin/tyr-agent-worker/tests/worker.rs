@@ -469,6 +469,18 @@ fn a_descriptor_that_was_not_inherited_stops_the_start() {
     );
 }
 
+#[test]
+fn a_worker_of_a_parent_that_is_gone_does_not_start() {
+    let home = Home::new();
+    let sock = home.dir.join("work.sock");
+    let (mut command, _lifeline) = command(&home, "work", &sock);
+    let output = command.arg("--supervisor-pid=1").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("the parent process is gone"), "{text}");
+    every_line_names(&text, "work");
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::os::unix::fs::MetadataExt;
@@ -558,17 +570,5 @@ mod linux {
             assert!(start.elapsed() < Duration::from_secs(30), "still running");
             std::thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    #[test]
-    fn a_worker_of_a_parent_that_is_gone_does_not_start() {
-        let home = Home::new();
-        let sock = home.dir.join("work.sock");
-        let (mut command, _lifeline) = command(&home, "work", &sock);
-        let output = command.arg("--supervisor-pid=1").output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        let text = String::from_utf8_lossy(&output.stderr);
-        assert!(text.contains("the parent process is gone"), "{text}");
-        every_line_names(&text, "work");
     }
 }

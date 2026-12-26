@@ -506,8 +506,9 @@ the crate in section 7.
   The rule `os-memory-in-hardening-only` denies `rustix::mm::**` and `libc::**` everywhere else
   (`TM-MEM-9`, `TM-MEM-10`). `libc` is a dependency of `tyr-hardening` on macOS only, pinned to the
   version of `Cargo.lock`.
-  Since #238 `tyr-hardening` also holds the parent-death signal of Linux (`PR_SET_PDEATHSIG`,
-  then a check of the parent, with no `unsafe`) and both ends of the passing of descriptors. The
+  Since #238 `tyr-hardening` also holds the parent-death signal of Linux (`PR_SET_PDEATHSIG`),
+  the check of the parent on Linux and macOS (neither with `unsafe`) and both ends of the passing
+  of descriptors. The
   module that passes them prepares a `std::process::Command` that its caller starts; it starts
   none itself, so `no-child-process` lists the other files of the crate and not that one. A call
   site that needs `unsafe` lives in this crate, and the count above changes in the PR that adds it.

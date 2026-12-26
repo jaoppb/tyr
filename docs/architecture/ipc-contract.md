@@ -1418,6 +1418,8 @@ dies; without this they would be adopted by `init`.
   the pipe. The call lives in `tyr-hardening`. The signal follows the **thread** that started the
   child ([`prctl(2)`](https://man7.org/linux/man-pages/man2/prctl.2.html)), so the supervisor
   starts workers from a thread that lives as long as it does.
+- macOS has no such signal. The worker makes the same check of its parent when it starts, and
+  does not start when the parent is not the supervisor.
 - **Recorded limit**: on macOS a hung worker can outlive a supervisor that was killed.
 - On `SIGTERM` or `SIGINT` the supervisor sends `SIGTERM` to every worker and exits without
   waiting for them (`TM-MEM-14`).
