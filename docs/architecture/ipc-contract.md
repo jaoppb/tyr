@@ -983,6 +983,11 @@ the CLI's error document, so the mapping is the identity except for the rows mar
   `cli-surface.md` sections 4 and 13), takes the state directory (`local-state.md` section 6) and
   loads every profile it finds. Every profile starts locked; one with a session starts its
   background work at once (D5 of #44).
+- **The socket file.** It appears at the path only once the agent listens on it: the agent binds
+  and listens under a temporary name in the same directory, then renames it, replacing nothing.
+  A filesystem that cannot do that rename stops the start. A file left by a killed agent is
+  there and refuses connections (**Stale socket**), so the file alone does not say that an agent
+  runs.
 - **Discovery.** The CLI computes the socket path with the rule in section 3 and connects. There
   is no registry and no discovery beyond the path.
 - **Absent agent.** If no agent answers (connection refused, no such file, a failed safety check,

@@ -1204,6 +1204,19 @@ tyr: the agent speaks another protocol version. Stop it and start it again: tyr-
 tyr: the agent is not running. Start it with: tyr-agent
 ```
 
+**Waiting for the agent.** A script that starts `tyr-agent` and goes on at once must wait until a
+command no longer exits 11, not until the socket file exists: a killed agent leaves its file
+behind. Give up after a while, since an agent that could not start never answers:
+
+```sh
+tyr-agent &
+for _ in $(seq 100); do
+  tyr vault status > /dev/null 2>&1
+  [ $? -ne 11 ] && break
+  sleep 0.1
+done
+```
+
 The units below are documentation examples, not shipped files. A systemd user unit, for
 `systemd.service(5)`, saved as `~/.config/systemd/user/tyr-agent.service`:
 

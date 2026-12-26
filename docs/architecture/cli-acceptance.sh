@@ -186,9 +186,9 @@ wait_for() {
   done
 }
 
-# start_agent [VAR=VALUE...]: start the agent with these variables and wait until it answers: the
-# socket file exists a moment before the agent listens. Its log is appended to, so that the last
-# step checks every agent of the run.
+# start_agent [VAR=VALUE...]: start the agent with these variables and wait until it answers
+# (cli-surface.md section 4). Its log is appended to, so that the last step checks every agent of
+# the run.
 answers() { "$TYR" vault status > /dev/null 2> "$TMP/err"; }
 start_agent() {
   env "$@" "$AGENT" >> "$TMP/agent.log" 2>&1 &

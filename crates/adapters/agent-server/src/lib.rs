@@ -10,6 +10,7 @@ mod channel;
 mod connection;
 mod current;
 mod link;
+mod listener;
 mod memory;
 mod profile;
 mod reads;
@@ -39,6 +40,7 @@ use tyr_keyring::Keyring;
 use tyr_keyring_domain::IdleTimeout;
 use tyr_vault::{NotificationTiming, SyncTiming};
 
+use crate::listener::PendingSocket;
 use crate::state::Agent;
 use crate::table::Table;
 
@@ -181,7 +183,8 @@ impl StateProbe {
 ///
 /// Creates the socket's directory (mode `0700`, last level only) when it is missing, refuses an
 /// unsafe directory, replaces a dead socket file and refuses a live one. The socket file is
-/// created under a restrictive umask (`0177`, which yields mode `0600`).
+/// created under a restrictive umask (`0177`, which yields mode `0600`) and appears at `path`
+/// only once it accepts connections.
 ///
 /// # Errors
 ///
@@ -242,12 +245,10 @@ pub async fn bind<B: Backend>(
         return Err(StartError::StateHeld);
     }
 
-    // A socket file is created with mode 0777 minus the umask, so umask 0177 makes it 0600 from
-    // the moment it exists (TM-SOCK-2). Set after the directory step, which needs the owner bits.
-    let previous = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o177));
-    let bound = UnixListener::bind(path);
-    rustix::process::umask(previous);
-    let listener = bound.map_err(io_error)?;
+    // After the directory step, which needs the owner bits the socket's umask removes.
+    let listener = PendingSocket::listen(path)
+        .and_then(PendingSocket::publish)
+        .map_err(io_error)?;
     Ok(Server {
         listener,
         path: path.to_owned(),
