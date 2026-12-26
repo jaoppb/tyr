@@ -11,6 +11,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A command run right after `tyr-agent` started could answer exit 11 (no agent): the socket file
   appeared a moment before the agent accepted connections. It now appears only once the agent
   listens (#231).
+- An account with a CA file made one TLS handshake that `tyr` itself refused before every request
+  and notification connection to a server with a private CA. The CA file is now tried first and
+  the bundled roots only when its certificates are not accepted; the accepted certificates are the
+  same. An account with a CA file whose server has a publicly trusted certificate now has that
+  refused handshake instead (#230).
+- With an unusable CA file, the notification channel is now not available, as requests already
+  fail; it no longer connects through the bundled roots (#230).
 
 ## [0.4.0] - 2026-12-25
 

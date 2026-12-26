@@ -190,7 +190,7 @@ impl std::fmt::Debug for Channel {
 
 /// Why one attempt failed.
 enum Attempt {
-    /// The certificate was not accepted: the next roots may accept it.
+    /// The certificate was not accepted: the other roots may accept it.
     Certificate,
     Failed(ConnectError),
 }
@@ -384,23 +384,25 @@ impl HttpNotifications {
 impl NotificationSource<AccessToken> for HttpNotifications {
     type Connection = Channel;
 
-    /// The bundled roots first; the CA file of the account only after a certificate failure.
+    /// The CA file of the account first, the bundled roots only after a certificate failure; an
+    /// unusable CA file is not skipped (`bitwarden-contracts.md` section 8.1).
     fn connect(&self, token: &AccessToken) -> Result<Channel, ConnectError> {
         let failed = |attempt| match attempt {
             Attempt::Certificate => ConnectError::Unavailable,
             Attempt::Failed(error) => error,
         };
-        match (self.attempt(token, None), &self.ca_file) {
-            (Err(Attempt::Certificate), Some(file)) => {
-                let certificates: Vec<_> = read_ca_file(file.as_path())
-                    .map_err(|_| ConnectError::Unavailable)?
-                    .iter()
-                    .map(|certificate| CertificateDer::from(certificate.der().to_vec()))
-                    .collect();
-                self.attempt(token, Some(&certificates)).map_err(failed)
+        if let Some(file) = &self.ca_file {
+            let certificates: Vec<_> = read_ca_file(file.as_path())
+                .map_err(|_| ConnectError::Unavailable)?
+                .iter()
+                .map(|certificate| CertificateDer::from(certificate.der().to_vec()))
+                .collect();
+            match self.attempt(token, Some(&certificates)) {
+                Err(Attempt::Certificate) => {}
+                first => return first.map_err(failed),
             }
-            (first, _) => first.map_err(failed),
         }
+        self.attempt(token, None).map_err(failed)
     }
 }
 

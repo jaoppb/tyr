@@ -271,10 +271,12 @@ fn a_certificate_from_an_unknown_ca_is_a_certificate_failure_and_the_ca_file_fix
     let path = std::env::temp_dir().join(format!("tyr-api-sync-tls-{}.pem", std::process::id()));
     std::fs::write(&path, ca.pem()).unwrap();
     let file = CaFile::new(path.clone()).unwrap();
+    let before = mock.connections();
     let result = HttpVault::new(https, Some(file)).fetch(&token());
     std::fs::remove_file(&path).ok();
     assert_eq!(result.unwrap().ciphers.len(), fixture::CIPHERS);
     assert_eq!(mock.requests().len(), 1);
+    assert_eq!(mock.connections() - before, 1, "no refused handshake");
 }
 
 #[test]

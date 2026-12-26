@@ -93,6 +93,11 @@ fn another_cas_file_does_not_help() {
         prelogin(&https_url(&mock), Some(&file)).unwrap_err(),
         ServerError::Certificate
     );
+    assert_eq!(
+        mock.connections(),
+        2,
+        "the CA file, then the bundled roots"
+    );
 }
 
 #[test]
@@ -120,6 +125,7 @@ fn the_ca_file_makes_a_private_ca_succeed() {
         })
     );
     assert_eq!(mock.requests().len(), 1);
+    assert_eq!(mock.connections(), 1, "no refused handshake");
 }
 
 #[test]
