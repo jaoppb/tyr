@@ -58,7 +58,7 @@ fn prepare<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Prepared, ErrorBody> {
             LoadError::NotSynced => failed(ErrorCode::NotSynced, "there is no cache"),
             LoadError::Store(error) => store_error(error),
         })?;
-    if entry.slot().status().state == LockState::Locked {
+    if entry.key_status().state == LockState::Locked {
         return Err(locked(stamp.as_deref()));
     }
     Ok(Prepared {

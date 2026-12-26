@@ -71,7 +71,7 @@ impl PasswordHasher for SlotKeys {
         params
             .validate()
             .map_err(|error| kdf_failure(error.into()))?;
-        let _turn = self.turn.take();
+        let _turn = self.turn.take().map_err(|_| CustodyError::Failed)?;
         let hash =
             password_hash(password.expose_bytes(), email.as_str(), params).map_err(kdf_failure)?;
         Ok(MasterPasswordHash::new(hash.expose_str().to_owned()))
@@ -90,7 +90,7 @@ impl KeyCustody for SlotKeys {
     ) -> Result<VerifiedUserKey, CustodyError> {
         let plan =
             UnlockPlan::new(params(*kdf), &protected_key.to_wire()).map_err(unlock_failure)?;
-        let _turn = self.turn.take();
+        let _turn = self.turn.take().map_err(|_| CustodyError::Failed)?;
         plan.derive(password.expose_bytes(), email.as_str())
             .map_err(unlock_failure)
     }

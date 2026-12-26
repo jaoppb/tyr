@@ -22,7 +22,7 @@ mod usecases;
 mod writes;
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -36,6 +36,7 @@ use tokio::runtime::Handle;
 use tokio::task::spawn_blocking;
 use tyr_identity::LockError;
 use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
+use tyr_key_bridge::KdfTurn;
 use tyr_keyring::Keyring;
 use tyr_keyring_domain::IdleTimeout;
 use tyr_vault::{NotificationTiming, SyncTiming};
@@ -74,6 +75,9 @@ pub enum StartError {
         /// The underlying error.
         source: io::Error,
     },
+    /// The inherited listener cannot be served.
+    #[error("cannot serve the inherited socket: {0}")]
+    Listener(io::Error),
 }
 
 /// When the agent syncs by itself and holds the notification channel.
@@ -145,7 +149,9 @@ impl From<Timings> for Settings {
 /// A bound agent socket, ready to serve.
 pub struct Server<B: Backend> {
     listener: UnixListener,
-    path: PathBuf,
+    /// The socket file to remove on exit; `None` for an inherited listener, whose file is its
+    /// maker's.
+    path: Option<PathBuf>,
     table: Arc<Table<B>>,
 }
 
@@ -251,7 +257,44 @@ pub async fn bind<B: Backend>(
         .map_err(io_error)?;
     Ok(Server {
         listener,
-        path: path.to_owned(),
+        path: Some(path.to_owned()),
+        table,
+    })
+}
+
+/// Serve one profile on a listener that another process bound (`ipc-contract.md` section 11).
+///
+/// Nothing is bound, no directory or socket file is created or removed, and no `flock` on the
+/// state directory is taken. `backend` must reach the directory of `profile` only. `kdf` is this
+/// process's own open description of the file whose `flock` is the turn at the KDF, shared by
+/// every worker.
+///
+/// # Errors
+///
+/// Returns [`StartError::Listener`] when `listener` cannot be served or the state cannot be read.
+pub async fn inherited<B: Backend>(
+    listener: std::os::unix::net::UnixListener,
+    profile: &str,
+    keyring: Keyring,
+    backend: B,
+    timings: Timings,
+    kdf: File,
+) -> Result<Server<B>, StartError> {
+    listener
+        .set_nonblocking(true)
+        .map_err(StartError::Listener)?;
+    // Fails for a descriptor that is not a Unix socket, which would fail every accept.
+    listener.local_addr().map_err(StartError::Listener)?;
+    let listener = UnixListener::from_std(listener).map_err(StartError::Listener)?;
+    let agent = Agent::worker(backend, keyring, profile, KdfTurn::shared(kdf));
+    let table = Table::new(agent, timings.into());
+    let loading = Arc::clone(&table);
+    spawn_blocking(move || loading.start())
+        .await
+        .map_err(|error| StartError::Listener(io::Error::other(error)))?;
+    Ok(Server {
+        listener,
+        path: None,
         table,
     })
 }
@@ -300,10 +343,12 @@ impl<B: Backend> Server<B> {
             }
         }
         self.table.shutdown();
-        // Best-effort cleanup at shutdown; there is no caller left to report to.
-        // arch-lint: allow(no-error-swallowing)
-        if let Err(error) = fs::remove_file(&self.path) {
-            tracing::warn!(%error, "cannot remove the socket file");
+        if let Some(path) = &self.path {
+            // Best-effort cleanup at shutdown; there is no caller left to report to.
+            // arch-lint: allow(no-error-swallowing)
+            if let Err(error) = fs::remove_file(path) {
+                tracing::warn!(%error, "cannot remove the socket file");
+            }
         }
     }
 }

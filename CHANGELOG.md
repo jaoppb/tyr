@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `tyr-agent` logged no `idle timeout: locked` line when a request such as `status` was the first
+  to find the timeout passed (#238).
 - A command run right after `tyr-agent` started could answer exit 11 (no agent): the socket file
   appeared a moment before the agent accepted connections. It now appears only once the agent
   listens (#231).

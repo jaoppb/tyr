@@ -11,7 +11,7 @@ mod vectors;
 /// The wiring of `tyr-agent`, so that the agent in process is the one the binary builds
 /// (`crate-layout.md` section 4).
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-#[path = "../../../bin/tyr-agent/src/wiring.rs"]
+#[path = "../../../bin/tyr-agent-worker/src/wiring.rs"]
 mod wiring;
 
 use std::fs;

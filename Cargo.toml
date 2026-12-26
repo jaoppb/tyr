@@ -27,6 +27,7 @@ members = [
     "crates/keyring/domain",
     "crates/keyring/app",
     "crates/bin/tyr-agent",
+    "crates/bin/tyr-agent-worker",
     "crates/bin/tyr",
 ]
 

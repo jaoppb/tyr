@@ -101,7 +101,7 @@ Designed in #237 (`ipc-contract.md` section 11). The count and the table above a
 
 | Package or binary | Kind | Purpose | Story |
 | :-- | :-- | :-- | :-- |
-| binary `tyr-agent-worker` | binary | composition root of the agent of one profile: today's agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file | #238 |
+| binary `tyr-agent-worker` | binary | composition root of the agent of one profile: today's agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file. In the workspace since #238, in no release archive until #240 | #238 |
 | the supervisor crate (named by #239) with the binary `tyr-agent-supervisor` | binary | the public socket, the `lock`, the profile table, the workers, the relay, the migration of `default`. A temporary name that no release archive ships | #239 |
 | binary `tyr-agent` | binary | the supervisor under its final name; the one-agent `main`, the profile table inside an agent and the block of 8 key slots are removed. `tyr-agent-worker` ships beside it, so the release archives, `release-verify` and packages carry a third binary | #240 |
 
@@ -307,8 +307,10 @@ The rows above are the layout until the stories of the split change them, each i
 changes the edges, with `arch-lint.toml` and the gates of `just lint`.
 
 - **The worker** (`tyr-agent-worker`, #238) wires what `tyr-agent` wires today, for one profile.
-  Its allowed edges are a subset of the row of `tyr-agent`; it reaches no `tyr-config` and starts
-  no child process.
+  Its allowed edges are those of `tyr-agent` less `tyr-config-file`, `tyr-key-bridge` and
+  `tyr-crypto`; it reaches no `tyr-config` and starts no child process, which a tree gate of
+  `just lint` and its allow-list check. Its package owns the adapters both binaries share,
+  `wiring.rs` and `process.rs`, which `tyr-agent` includes with `#[path]` until #240.
 - **The supervisor** (#239) holds no key and parses no secret field. It uses `tyr-ipc`, the
   `agent` module of `tyr-config-file` and `tyr-hardening`, and whatever crate #239 puts the lock
   file, the directory checks and the migration in. **Its binary links no network, TLS or HTTP
@@ -336,8 +338,9 @@ agent-side crates it wires: `tyr-agent-server`, `tyr-key-bridge`, Identity, Vaul
 `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random` and `tyr-cipherstring`, all under
 `[dev-dependencies]` only. A dev-dependency on the `tyr-agent` package is not allowed: nothing
 depends on a binary. The harness therefore includes the wiring file of the binary,
-`crates/bin/tyr-agent/src/wiring.rs`, with `#[path]`, so its agent runs the four glue ports the
-binary runs; what `main.rs` composes around it is covered by `tests/e2e/` and `just acceptance`.
+`crates/bin/tyr-agent-worker/src/wiring.rs` (the package of the worker owns it since #238),
+with `#[path]`, so its agent runs the four glue ports the binary runs; what `main.rs` composes
+around it is covered by `tests/e2e/` and `just acceptance`.
 The gates read `-e normal`, so none of these edges reaches them.
 
 `arch-lint` cannot guard these edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
@@ -495,16 +498,19 @@ the crate in section 7.
   a URI, which takes no key.
 - **`unsafe`.** `[workspace.lints.rust] unsafe_code = "forbid"` stays for every crate but one.
   `tyr-hardening` does not inherit the workspace lints: its own `[lints]` tables repeat them with
-  `unsafe_code = "deny"` and add `clippy::undocumented_unsafe_blocks = "deny"`. Exactly three call
-  sites carry `#[allow(unsafe_code)]` and a `// SAFETY:` comment: `rustix::mm::mlock`,
-  `rustix::mm::madvise` (`Advice::LinuxDontDump`) and, on macOS, `libc::ptrace(PT_DENY_ATTACH)`.
+  `unsafe_code = "deny"` and add `clippy::undocumented_unsafe_blocks = "deny"`. Exactly six call
+  sites carry `#[allow(unsafe_code)]` (one attribute per function) and a `// SAFETY:` comment:
+  `rustix::mm::mlock`, `rustix::mm::madvise` (`Advice::LinuxDontDump`), on macOS
+  `libc::ptrace(PT_DENY_ATTACH)`, and for the descriptors a worker inherits
+  `BorrowedFd::borrow_raw`, `OwnedFd::from_raw_fd` and `CommandExt::pre_exec`.
   The rule `os-memory-in-hardening-only` denies `rustix::mm::**` and `libc::**` everywhere else
   (`TM-MEM-9`, `TM-MEM-10`). `libc` is a dependency of `tyr-hardening` on macOS only, pinned to the
   version of `Cargo.lock`.
-  The split (#238, #239) adds calls to `tyr-hardening`: the parent-death signal of Linux
-  (`PR_SET_PDEATHSIG`, then a check of the parent) and whatever passing the inherited descriptors
-  needs. A call site that needs `unsafe` lives there, and the count of three above changes in the
-  PR that adds it.
+  Since #238 `tyr-hardening` also holds the parent-death signal of Linux (`PR_SET_PDEATHSIG`,
+  then a check of the parent, with no `unsafe`) and both ends of the passing of descriptors. The
+  module that passes them prepares a `std::process::Command` that its caller starts; it starts
+  none itself, so `no-child-process` lists the other files of the crate and not that one. A call
+  site that needs `unsafe` lives in this crate, and the count above changes in the PR that adds it.
 - `subtle`, `zeroize`, `base64ct`, `getrandom`, and the TLS crates are on the allowlist but are
   not primitives in this rule's sense; they are not in the deny list.
 - Enforcing the allowlist as a whole (which crates may be used at all) is `cargo-deny`, owned by
@@ -558,12 +564,12 @@ How #12 uses it:
   the file for the agent (path, `TM-DISK-10` check, parse, the typed settings or the error);
   `tyr_config_file::file` is the path rule, the checked read and the parsed document, for
   `tyr-config`. The agent-side sources may use the first only.
-- **The split (`v0.5.0`)** changes the block below in the stories, not here. #238 and #239 add the
-  scopes and allow-lists of the worker and supervisor crates and add them to the file lists of
-  `http-in-api-only`, `no-child-process`, `os-memory-in-hardening-only` and, for the worker,
-  `agent-table-only` and `no-json-beside-the-key`. `no-child-process` today excepts the pinentry
-  module of `tyr-prompt` only; it gains a second exception, the one module of the supervisor that
-  starts the worker (`TM-LEAK-5`).
+- **The split (`v0.5.0`)** changes the block below in the stories. #238 added the worker's and the
+  descriptor module's exception above; #239 adds the scope and allow-list of the supervisor crate
+  and adds it to the file lists of `http-in-api-only`, `no-child-process` and
+  `os-memory-in-hardening-only`. `no-child-process` today excepts the pinentry module of
+  `tyr-prompt` only; it gains a second exception, the one module of the supervisor that starts the
+  worker (`TM-LEAK-5`).
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
@@ -681,6 +687,10 @@ paths = ["crates/bin/tyr/**"]
 [[scopes]]
 name = "tyr-agent"
 paths = ["crates/bin/tyr-agent/**"]
+
+[[scopes]]
+name = "tyr-agent-worker"
+paths = ["crates/bin/tyr-agent-worker/**"]
 
 # One allow-list per crate: `to` is the complete list of crates it may depend on.
 
@@ -819,6 +829,11 @@ from = "tyr-agent"
 to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-key-bridge", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-config-file", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
 name = "allow-dep:tyr-agent"
 
+[[allow-dep]]
+from = "tyr-agent-worker"
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-ipc", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
+name = "allow-dep:tyr-agent-worker"
+
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.
 [[acyclic]]
 severity = "error"
@@ -851,7 +866,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # `crates/adapters/prompt/src/pinentry/`: a new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/config/src/**", "crates/adapters/config-file/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/config/src/**", "crates/adapters/config-file/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/cipher-json/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 
@@ -878,7 +893,7 @@ message = "The adapters under the use cases are synchronous; tyr-agent-server ru
 # tyr-cipher-json" (D2 of #44).
 [[restrict-use]]
 name = "no-json-beside-the-key"
-files = ["crates/adapters/key-bridge/src/**", "crates/adapters/agent-server/src/**", "crates/bin/tyr-agent/src/**"]
+files = ["crates/adapters/key-bridge/src/**", "crates/adapters/agent-server/src/**", "crates/bin/tyr-agent/src/**", "crates/bin/tyr-agent-worker/src/**"]
 deny = ["serde_json::**"]
 message = "No JSON is parsed beside the user key: server documents belong in tyr-api, tyr-store and tyr-cipher-json (threat-model.md section 8)."
 
@@ -887,7 +902,7 @@ message = "No JSON is parsed beside the user key: server documents belong in tyr
 # `cli` and `pinentry` keys, is not linked into it at all (the tree gate of `just lint`).
 [[restrict-use]]
 name = "agent-table-only"
-files = ["crates/bin/tyr-agent/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
+files = ["crates/bin/tyr-agent/**", "crates/bin/tyr-agent-worker/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
 deny = ["tyr_config_file::file::**", "tyr_config::**"]
 message = "The agent reads the agent table only, through tyr_config_file::agent (TM-DISK-10); the pinentry settings never reach it."
 ```

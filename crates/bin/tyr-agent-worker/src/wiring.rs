@@ -23,6 +23,8 @@ use tyr_vault_domain::SyncTime;
 pub struct Wiring {
     state_dir: Result<StateDir, StateError>,
     lock_wait: Duration,
+    /// The one profile this wiring reaches; `None` in the one agent, which reaches every profile.
+    own: Option<String>,
 }
 
 impl Wiring {
@@ -32,6 +34,22 @@ impl Wiring {
         Self {
             state_dir,
             lock_wait,
+            own: None,
+        }
+    }
+
+    /// The wiring of a worker: `profiles/<profile>/` only, `default` included. It lists no
+    /// profile, opens no other name and gives no `lock` (`ipc-contract.md` section 11).
+    #[allow(dead_code, reason = "only the worker is confined to one profile")]
+    #[must_use]
+    pub fn confined(
+        state_dir: Result<StateDir, StateError>,
+        lock_wait: Duration,
+        profile: &str,
+    ) -> Self {
+        Self {
+            own: Some(profile.to_owned()),
+            ..Self::new(state_dir, lock_wait)
         }
     }
 
@@ -40,7 +58,11 @@ impl Wiring {
     }
 
     fn of(&self, profile: &str) -> Result<StateDir, StateError> {
-        Ok(self.dir()?.profile(profile))
+        match &self.own {
+            None => Ok(self.dir()?.profile(profile)),
+            Some(own) if own == profile => Ok(self.dir()?.in_profiles(own)),
+            Some(_) => Err(StateError::Unreadable),
+        }
     }
 }
 
@@ -133,6 +155,9 @@ impl Backend for Wiring {
     type Clock = SystemClock;
 
     fn profile_names(&self) -> Result<Vec<String>, StateError> {
+        if self.own.is_some() {
+            return Ok(Vec::new());
+        }
         self.dir()?.profile_names()
     }
 
@@ -145,6 +170,10 @@ impl Backend for Wiring {
     }
 
     fn lock(&self) -> Result<StateLocker, StateError> {
+        // The supervisor of a worker holds it.
+        if self.own.is_some() {
+            return Err(StateError::Unreadable);
+        }
         // One try, held until the agent exits.
         Ok(StateLocker::new(self.dir()?, Duration::ZERO))
     }

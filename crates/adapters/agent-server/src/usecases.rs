@@ -203,7 +203,7 @@ pub fn account_and_stamp<B: Backend>(
 /// `status`: the idle deadline first, which the slot applies with its own mutex and no blocking
 /// thread (`TM-MEM-14`); then the state. It does not restart the idle timer.
 pub async fn status<B: Backend>(entry: Arc<Entry<B>>) -> Reply {
-    let key = entry.slot().status();
+    let key = entry.key_status();
     blocking(move || {
         let (status, stamp) = account_and_stamp(&entry)?;
         let last_sync = tyr_vault::last_sync(&View::held(&entry))
@@ -904,7 +904,7 @@ fn row<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Option<ProfileRow>, ErrorBod
             row.logged_in = Some(status.logged_in);
             row.server = Some(account.server.as_str().to_owned());
             row.email = Some(account.email.as_str().to_owned());
-            row.state = Some(match entry.slot().status().state {
+            row.state = Some(match entry.key_status().state {
                 DomainLockState::Locked => LockState::Locked,
                 DomainLockState::Unlocked => LockState::Unlocked,
             });

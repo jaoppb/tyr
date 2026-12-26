@@ -1,38 +1,28 @@
 //! `tyr-agent`: the agent composition root. Runs in the foreground, starts locked and serves the
 //! agent socket until `SIGTERM` or `SIGINT`.
 
+#[path = "../../tyr-agent-worker/src/process.rs"]
+mod process;
+/// The adapters, which the package of the worker owns until #240 removes this binary.
+#[path = "../../tyr-agent-worker/src/wiring.rs"]
 mod wiring;
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tyr_agent_server::{ProfileSettings, Settings, SystemWallClock, Timings, TokioClock};
 use tyr_config_file::agent::{self, AgentSettings, LoadError};
-use tyr_keyring::{Keyring, RandomFailure, RandomSource};
+use tyr_keyring::Keyring;
 use tyr_keyring_domain::IdleTimeout;
-use tyr_store::{LOCK_WAIT, StateDir};
+use tyr_store::StateDir;
 use tyr_vault::{NotificationTiming, SyncTiming};
 
+use crate::process::{OsRandom, WAIT_VARIABLE, wait_from};
 use crate::wiring::Wiring;
-
-/// The variable that shortens the wait for the state lock, in milliseconds, as for `tyr`. For
-/// tests.
-const WAIT_VARIABLE: &str = "TYR_STATE_LOCK_WAIT_MS";
-
-/// The OS random source behind the port of `tyr-keyring`: IVs and new item keys of `encrypt`.
-struct OsRandom;
-
-impl RandomSource for OsRandom {
-    fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomFailure> {
-        tyr_random::fill(buffer).map_err(|_| RandomFailure)
-    }
-}
 
 /// The agent that holds the vault keys for `tyr`. Its settings are the `agent` table of
 /// `config.toml`, read once at start.
@@ -66,17 +56,6 @@ fn settings() -> Result<AgentSettings, LoadError> {
         tracing::warn!(%key, "unknown configuration key");
     }
     Ok(settings)
-}
-
-/// The wait the variable asks for, or the bound when it is absent, not a number or over it.
-fn wait_from(value: Option<&OsStr>) -> Duration {
-    let Some(text) = value.and_then(OsStr::to_str) else {
-        return LOCK_WAIT;
-    };
-    match text.parse::<u64>() {
-        Ok(millis) if Duration::from_millis(millis) <= LOCK_WAIT => Duration::from_millis(millis),
-        Ok(_) | Err(_) => LOCK_WAIT,
-    }
 }
 
 /// Level from `TYR_LOG`; an invalid value gives the default and one warning.
@@ -280,17 +259,6 @@ mod tests {
             HardenFailure::Inspection.message(),
             "cannot deny debugger attach"
         );
-    }
-
-    #[test]
-    fn the_lock_wait_is_45_seconds_unless_the_variable_shortens_it() {
-        assert_eq!(wait_from(None), LOCK_WAIT);
-        assert_eq!(
-            wait_from(Some(OsStr::new("300"))),
-            Duration::from_millis(300)
-        );
-        assert_eq!(wait_from(Some(OsStr::new("45001"))), LOCK_WAIT);
-        assert_eq!(wait_from(Some(OsStr::new("soon"))), LOCK_WAIT);
     }
 
     #[test]

@@ -61,16 +61,20 @@ impl<B: Backend> Drop for Ticket<B> {
 
 impl<B: Backend> Table<B> {
     pub fn new(agent: Arc<Agent<B>>, settings: Settings) -> Arc<Self> {
-        let default = Entry::new(&agent, DEFAULT, &settings);
+        // The member that always stays: the profile of a worker, else `default`.
+        // The one agent has no profile of its own.
+        // arch-lint: allow(no-silent-result-drop)
+        let name = agent.only.clone().unwrap_or_else(|| DEFAULT.into());
+        let first = Entry::new(&agent, &name, &settings);
         let member = Member {
-            entry: default,
+            entry: first,
             signing_in: 0,
             tasks: Vec::new(),
         };
         Arc::new(Self {
             agent,
             settings,
-            members: Mutex::new(BTreeMap::from([(DEFAULT.to_owned(), member)])),
+            members: Mutex::new(BTreeMap::from([(String::from(name), member)])),
             above: Mutex::new(None),
             discovering: Mutex::new(()),
             runtime: OnceLock::new(),
@@ -80,13 +84,24 @@ impl<B: Backend> Table<B> {
     /// Read the state of every profile there is, `default` first and then by name (8.1). A state
     /// error does not stop the start: the requests report it.
     pub fn start(&self) {
-        if let Some(default) = self.held(DEFAULT) {
+        // The one agent has no profile of its own.
+        // arch-lint: allow(no-silent-result-drop)
+        let name = self.agent.only.as_deref().unwrap_or(DEFAULT);
+        let first = guard(&self.members)
+            .get(name)
+            .map(|member| Arc::clone(&member.entry));
+        if let Some(entry) = first {
             // arch-lint: allow(no-error-swallowing)
-            if let Err(error) = default.load_logged() {
-                tracing::debug!(%error, "the state cannot be used");
+            if let Err(error) = entry.load_logged() {
+                entry
+                    .span()
+                    .in_scope(|| tracing::debug!(%error, "the state cannot be used"));
             }
         }
-        self.discover();
+        // A worker looks for no other profile.
+        if self.agent.only.is_none() {
+            self.discover();
+        }
     }
 
     /// Find the named profiles and read them.
@@ -284,6 +299,7 @@ impl<B: Backend> Table<B> {
         entry.set_admitted(false);
         entry.release_slot();
         if entry.name() != DEFAULT
+            && self.agent.only.is_none()
             && let Some(member) = members.remove(entry.name())
         {
             stop(&member);

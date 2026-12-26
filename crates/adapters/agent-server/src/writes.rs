@@ -194,7 +194,7 @@ fn needs_key<B: Backend>(
 }
 
 fn require_unlocked<B: Backend>(entry: &Entry<B>, stamp: &str) -> Result<(), ErrorBody> {
-    if entry.slot().status().state == LockState::Locked {
+    if entry.key_status().state == LockState::Locked {
         return Err(locked(Some(stamp)));
     }
     Ok(())
