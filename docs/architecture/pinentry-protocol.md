@@ -56,6 +56,9 @@ Before each start `tyr` checks the program, and starts nothing when the check fa
    Nix store sits in a `0555` directory and passes.
 5. The canonical path is the one executed.
 
+The check is `tyr_hardening::check_program` (#267), which the supervisor also applies to the
+worker program; `tyr-prompt` maps its two outcomes to the two errors above.
+
 The rule is a pure function of (kind, owner, mode, current user), so the root-owned case is tested
 without root. The check and the start are two steps, and a same-user process can swap the program
 in between; that actor is out of scope (`TM-ACTOR-5`). Another user cannot, because of the

@@ -2116,6 +2116,7 @@ dependencies = [
  "rustix",
  "thiserror",
  "tracing",
+ "tyr-hardening",
  "zeroize",
 ]
 

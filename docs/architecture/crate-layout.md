@@ -80,9 +80,9 @@ stories of the move have landed (#194, #195, #196); section 4 says what each sto
 | `crates/adapters/random` | `tyr-random` | adapter | both | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
 | `crates/adapters/config-file` | `tyr-config-file` | adapter | (new) | both | the configuration file as both binaries need it (`v0.4.0`, #191): the path rule, the `TM-DISK-10` read, the size bound, the TOML parse, and the `agent` table with its `profile.<name>.agent` overrides (their keys, types, defaults and bounds, `cli-surface.md` sections 13 and 14, #66). It knows no key of the `cli` or `pinentry` tables or of a `profile.<name>.cli` table. Context-free, no `tyr-*` dependency |
 | `crates/adapters/config` | `tyr-config` | adapter | CLI | CLI | the rest of the configuration file (`cli-surface.md` section 13): the `cli` and `pinentry` keys and the `profile.<name>.cli` overrides (#66), the view of every key for the `config` noun, format-preserving writes. From `v0.4.0` it reads through `tyr-config-file` |
-| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | CLI | asks the person: the master password, the TOTP code, and the password, the TOTP secret and the notes of a write (`cli-surface.md` section 5), on the terminal, on stdin, not at all, or through the configured pinentry (`pinentry-protocol.md`); the only crate that starts a child process, in its `pinentry` module; also the item picker on the controlling terminal (`cli-surface.md` section 6.1). Until `v0.3.0` it implemented a port of Identity and one of Vault; from `v0.4.0` it is context-free and `tyr-cli` calls it |
+| `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | CLI | asks the person: the master password, the TOTP code, and the password, the TOTP secret and the notes of a write (`cli-surface.md` section 5), on the terminal, on stdin, not at all, or through the configured pinentry (`pinentry-protocol.md`); the only crate that starts a child process, in its `pinentry` module; also the item picker on the controlling terminal (`cli-surface.md` section 6.1). Until `v0.3.0` it implemented a port of Identity and one of Vault; from `v0.4.0` it is context-free and `tyr-cli` calls it. From `v0.5.0` (#267) it takes the check of the program from `tyr-hardening` |
 | `crates/adapters/ipc` | `tyr-ipc` | adapter | both | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule, the socket safety check and, from `v0.5.0` (#267), the listening socket that the one agent and the supervisor publish (`ipc-contract.md` section 8.1); context-free. From `v0.4.0` its request and answer types are the CLI's whole model of an account, an item or a folder |
-| `crates/adapters/hardening` | `tyr-hardening` | adapter | both | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); the only crate with `unsafe`; context-free |
+| `crates/adapters/hardening` | `tyr-hardening` | adapter | both | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); from `v0.5.0` (#267) also the check of a program before it is started (`TM-ACTOR-8`), which `tyr-prompt` uses for the pinentry and the supervisor for the worker; the only crate with `unsafe`; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | CLI | until `v0.3.0`: implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC. From `v0.4.0`: a typed client, one call per use-case request, over `tyr-ipc` only; it implements no port |
 | `crates/adapters/key-bridge` | `tyr-key-bridge` | adapter | (new) | agent | joins Vault and Identity to Keyring inside the agent (`v0.4.0`, #191): it holds the resident slots (one block of 8 `Keyring` values with the user keys, one per profile) and their idle deadlines, and implements on them the ports `tyr-agent-client` served over IPC: Vault's decrypt (blobs included), encrypt, URI match and TOTP code, Identity's password hash and key handover. Every use of the user key goes through it. No I/O, no runtime, no JSON |
 | `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | agent | serves the socket and drives the use cases: until `v0.3.0` Keyring's; from `v0.4.0` those of all three contexts, each request on a blocking thread, and the tasks of the background sync. Generic over the ports: it never depends on an adapter that does I/O |
@@ -138,7 +138,7 @@ records which rows were already final after #194 and what the others held until 
 | `tyr-store` | Identity, Vault, `tyr-cipherstring`, `tyr-state-dir` |
 | `tyr-config-file` | nothing |
 | `tyr-config` | `tyr-config-file` |
-| `tyr-prompt` | nothing |
+| `tyr-prompt` | `tyr-hardening` |
 | `tyr-ipc` | nothing |
 | `tyr-hardening` | nothing |
 | `tyr-agent-client` | `tyr-ipc` |
@@ -805,7 +805,7 @@ name = "allow-dep:tyr-config"
 
 [[allow-dep]]
 from = "tyr-prompt"
-to = []
+to = ["tyr-hardening"]
 name = "allow-dep:tyr-prompt"
 
 [[allow-dep]]
@@ -880,7 +880,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # `crates/adapters/prompt/src/pinentry/`: a new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 

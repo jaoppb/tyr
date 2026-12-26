@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 thiserror.workspace = true
+tyr-hardening.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
 
