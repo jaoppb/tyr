@@ -3,7 +3,7 @@
 //! sections 8.1, 21.8 and 21.9; `cli-surface.md` section 8).
 //!
 //! It is what every write of `v0.3.0` sends through: the client configuration of section 8.1
-//! (the bundled roots, then the account's CA file after a certificate refusal; no redirect; no
+//! (the account's CA file, then the bundled roots after a certificate refusal; no redirect; no
 //! proxy; the `User-Agent` and `Accept` of [`crate::client`]; one 30-second timeout), the
 //! `Authorization` header built in a zeroizing buffer, and the answer read up to 1 MiB.
 //! The leaf writes only choose a method, a path and a body.
@@ -14,10 +14,9 @@ use std::io::Read;
 use tyr_identity_domain::{AccessToken, CaFile, ServerUrl};
 use tyr_vault::{Applied, Method, WriteFailure, WriteRequest, WriteServer};
 use tyr_vault_domain::Folder;
-use ureq::tls::Certificate;
 use zeroize::Zeroizing;
 
-use crate::client::{MAX_ANSWER, Roots, agent, read_ca_file};
+use crate::client::{MAX_ANSWER, Roots, agent, read_ca_file, with_roots};
 use crate::sync_wire;
 
 /// The HTTP client of Vault's write port.
@@ -140,27 +139,6 @@ fn attempt(
     Ok(Reply { status, json, body })
 }
 
-/// A certificate refusal sends nothing, so the same request can go once more with the CA file.
-fn send(
-    url: &str,
-    method: Method,
-    authorization: &str,
-    body: Option<&str>,
-    ca: Option<Vec<Certificate<'static>>>,
-) -> Result<Reply, WriteFailure> {
-    let first = attempt(Roots::Bundled, url, method, authorization, body);
-    match (first, ca) {
-        (Err(WriteFailure::Certificate), Some(certificates)) => attempt(
-            Roots::CaFile(certificates),
-            url,
-            method,
-            authorization,
-            body,
-        ),
-        (first, _) => first,
-    }
-}
-
 /// The classification of an answer by status and structure (`bitwarden-contracts.md` 21.8).
 fn classified(reply: &Reply) -> Result<Applied, WriteFailure> {
     match reply.status {
@@ -195,13 +173,16 @@ impl WriteServer<AccessToken> for HttpWriter {
         ));
         authorization.push_str("Bearer ");
         authorization.push_str(token.expose_str());
-        let reply = send(
-            &url,
-            request.method,
-            &authorization,
-            request.body.as_deref(),
-            ca,
-        )?;
+        // A certificate refusal sends nothing, so the same request can go once more.
+        let reply = with_roots(ca, &WriteFailure::Certificate, |roots| {
+            attempt(
+                roots,
+                &url,
+                request.method,
+                &authorization,
+                request.body.as_deref(),
+            )
+        })?;
         tracing::debug!(host = %self.server.as_str(), status = reply.status, "server answered a write");
         classified(&reply)
     }

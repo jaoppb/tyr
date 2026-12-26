@@ -253,10 +253,12 @@ fn a_certificate_refusal_sends_nothing_and_the_ca_file_makes_a_private_ca_work()
     let path = std::env::temp_dir().join(format!("tyr-api-write-ca-{}.pem", std::process::id()));
     std::fs::write(&path, ca.pem()).unwrap();
     let file = CaFile::new(path.clone()).unwrap();
+    let before = mock.connections();
     let accepted = HttpWriter::new(ServerUrl::parse(&url).unwrap(), Some(file))
         .send(&token(), &create())
         .unwrap();
     assert_eq!(accepted.body, b"{}");
     assert_eq!(mock.requests().len(), 1);
+    assert_eq!(mock.connections() - before, 1, "no refused handshake");
     std::fs::remove_file(path).unwrap();
 }

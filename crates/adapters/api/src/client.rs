@@ -49,9 +49,7 @@ pub fn read_ca_file(path: &Path) -> Result<Vec<Certificate<'static>>, CaFileErro
     Ok(certificates)
 }
 
-/// The trust roots of one attempt. The bundled roots and the extra CA file are tried one after
-/// the other: a handshake that fails verification sends nothing, so trying the second set after
-/// the first is the union of both.
+/// The trust roots of one attempt.
 #[derive(Clone)]
 pub enum Roots {
     /// The bundled `webpki-roots` (`TM-NET-6`).
@@ -181,25 +179,36 @@ fn attempt(
     })
 }
 
-/// Send with the bundled roots and, when the account has a CA file and the certificate was not
-/// accepted, once more with that file's certificates.
+/// Run `attempt` with the certificates of the account's CA file, when it has one, and with the
+/// bundled roots when those were refused; without a CA file, with the bundled roots only. A
+/// handshake that fails verification sends nothing, so the two attempts accept the union of both
+/// sets. The CA file goes first, so that a private CA sees no refused handshake.
+pub fn with_roots<T, E: PartialEq>(
+    ca: Option<Vec<Certificate<'static>>>,
+    refused: &E,
+    attempt: impl Fn(Roots) -> Result<T, E>,
+) -> Result<T, E> {
+    if let Some(certificates) = ca {
+        match attempt(Roots::CaFile(certificates)) {
+            Err(error) if error == *refused => {}
+            first => return first,
+        }
+    }
+    attempt(Roots::Bundled)
+}
+
 fn send(
     url: &str,
     request: Request<'_>,
     max_answer: usize,
     ca: Option<Vec<Certificate<'static>>>,
 ) -> Result<Answer, ServerError> {
-    let first = attempt(Roots::Bundled, url, request, max_answer);
-    match (first, ca) {
-        (Err(ServerError::Certificate), Some(certificates)) => {
-            attempt(Roots::CaFile(certificates), url, request, max_answer)
-        }
-        (first, _) => first,
-    }
+    with_roots(ca, &ServerError::Certificate, |roots| {
+        attempt(roots, url, request, max_answer)
+    })
 }
 
-/// `POST url` with `body`: with the bundled roots, and, when the account has a CA file and
-/// the certificate was not accepted, once more with that file's certificates.
+/// `POST url` with `body`, with the roots of [`with_roots`].
 pub fn post(
     url: &str,
     content_type: &str,

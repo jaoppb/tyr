@@ -6,6 +6,8 @@ mod support;
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -461,19 +463,17 @@ fn a_close_from_another_thread_wakes_the_blocked_read() {
     assert_eq!(reader.join().unwrap(), Signal::Dropped);
 }
 
-fn ca_file(name: &str, pem: &str) -> (PathBuf, CaFile) {
-    let dir = std::env::temp_dir().join(format!("tyr-channel-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("ca.pem");
-    std::fs::write(&path, pem).unwrap();
-    (dir, CaFile::new(path).unwrap())
-}
-
-#[test]
-fn wss_needs_the_accounts_ca_file_for_a_private_ca() {
-    let ca = Ca::new();
+/// A TLS server with a certificate of `ca`, the count of the connections it accepted, and the
+/// receiver that keeps it serving.
+fn wss(ca: &Ca) -> (String, Arc<AtomicUsize>, Receiver<()>) {
     let tls = wrap(ca.server_config(&["127.0.0.1"]));
-    let (address, _received) = serve(Box::new(tls), |stream| {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    let counted: Wrap = Box::new(move |socket| {
+        count.fetch_add(1, Ordering::SeqCst);
+        tls(socket)
+    });
+    let (address, served) = serve(counted, |stream| {
         // A handshake that fails verification sends nothing.
         let mut byte = [0];
         if stream.read(&mut byte).is_ok_and(|read| read == 1) {
@@ -486,6 +486,21 @@ fn wss_needs_the_accounts_ca_file_for_a_private_ca() {
         }
     });
     let url = format!("https://127.0.0.1:{}", address.port());
+    (url, accepted, served)
+}
+
+fn ca_file(name: &str, pem: &str) -> (PathBuf, CaFile) {
+    let dir = std::env::temp_dir().join(format!("tyr-channel-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ca.pem");
+    std::fs::write(&path, pem).unwrap();
+    (dir, CaFile::new(path).unwrap())
+}
+
+#[test]
+fn wss_needs_the_accounts_ca_file_for_a_private_ca() {
+    let ca = Ca::new();
+    let (url, accepted, _served) = wss(&ca);
     let other = Ca::new();
     let (other_dir, other_file) = ca_file("other", &other.pem());
     for file in [None, Some(other_file)] {
@@ -496,14 +511,48 @@ fn wss_needs_the_accounts_ca_file_for_a_private_ca() {
             Some(ConnectError::Unavailable)
         );
     }
+    let refused = accepted.load(Ordering::SeqCst);
+    assert_eq!(
+        refused, 3,
+        "bundled; then the CA file and the bundled roots"
+    );
     let (dir, file) = ca_file("right", &ca.pem());
-    assert!(
-        source(&url, Some(file), Deadlines::default())
-            .connect(&token())
-            .is_ok()
+    // Held: a dropped channel would not show a second connection.
+    let _channel = source(&url, Some(file), Deadlines::default())
+        .connect(&token())
+        .expect("open");
+    assert_eq!(
+        accepted.load(Ordering::SeqCst) - refused,
+        1,
+        "no refused handshake"
     );
     std::fs::remove_dir_all(dir).ok();
     std::fs::remove_dir_all(other_dir).ok();
+}
+
+#[test]
+fn an_unusable_ca_file_is_not_skipped_for_the_bundled_roots() {
+    let ca = Ca::new();
+    let (url, accepted, _served) = wss(&ca);
+    let not_a_root = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for (name, pem, connections) in [("text", "not a pem file", 0), ("no-root", not_a_root, 1)] {
+        let (dir, file) = ca_file(name, pem);
+        let before = accepted.load(Ordering::SeqCst);
+        assert_eq!(
+            source(&url, Some(file), Deadlines::default())
+                .connect(&token())
+                .err(),
+            Some(ConnectError::Unavailable)
+        );
+        // The server counts on its own thread.
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            accepted.load(Ordering::SeqCst) - before,
+            connections,
+            "{name}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 
 #[test]
