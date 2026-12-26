@@ -1,6 +1,7 @@
 //! `tyr password generate` (`cli-surface.md` section 3.17). The values are random: the tests
 //! check shapes, ranges and the exit codes, and the exact draws are in `tyr-generator`'s tests.
 
+use std::collections::HashSet;
 use std::fs;
 use std::process::Output;
 
@@ -59,10 +60,38 @@ fn password_options_apply() {
     assert_eq!(text(&generate(&["--length", "4"])).len(), 4);
 }
 
+/// How many words of the list `value` holds, joined by `-`, or `None` if it is not such a value.
+/// Some words hold a hyphen themselves; none of their first halves is a word, so there is only
+/// one way to read a value.
+fn hyphenated_word_count(value: &str) -> Option<usize> {
+    let words: HashSet<&str> = tyr_generator::words().iter().copied().collect();
+    let mut pieces = value.split('-');
+    let mut count = 0;
+    while let Some(piece) = pieces.next() {
+        if !words.contains(piece) && !words.contains(format!("{piece}-{}", pieces.next()?).as_str())
+        {
+            return None;
+        }
+        count += 1;
+    }
+    Some(count)
+}
+
+#[test]
+fn words_with_a_hyphen_count_as_one() {
+    let six = "drop-down-felt-tip-t-shirt-yo-yo-down-shirt";
+    assert_eq!(hyphenated_word_count(six), Some(6));
+    let five = "drop-down-felt-tip-t-shirt-yo-yo-down";
+    assert_eq!(hyphenated_word_count(five), Some(5));
+    assert_eq!(hyphenated_word_count(&format!("{six}-yo-yo")), Some(7));
+    assert_eq!(hyphenated_word_count("abacus-drop"), None);
+    assert_eq!(hyphenated_word_count("abacus--zoom"), None);
+}
+
 #[test]
 fn a_passphrase_has_the_documented_shape() {
     let value = text(&generate(&["--passphrase"]));
-    assert_eq!(value.split('-').count(), 6);
+    assert_eq!(hyphenated_word_count(&value), Some(6), "{value}");
     let value = text(&generate(&[
         "--passphrase",
         "--words",
@@ -87,7 +116,7 @@ fn a_passphrase_has_the_documented_shape() {
         "--separator",
         "",
     ]));
-    assert!(joined.chars().all(|c| c.is_ascii_lowercase()));
+    assert!(joined.chars().all(|c| c.is_ascii_lowercase() || c == '-'));
 }
 
 #[test]
