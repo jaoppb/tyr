@@ -1,0 +1,40 @@
+[package]
+name = "tyr-agent-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "tyr-agent-worker"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tyr-agent-server.workspace = true
+tyr-api.workspace = true
+tyr-cipher-json.workspace = true
+tyr-cipherstring.workspace = true
+tyr-hardening.workspace = true
+tyr-identity.workspace = true
+tyr-identity-domain.workspace = true
+tyr-ipc.workspace = true
+tyr-keyring.workspace = true
+tyr-keyring-domain.workspace = true
+tyr-random.workspace = true
+tyr-store.workspace = true
+tyr-vault.workspace = true
+tyr-vault-domain.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+serde_json.workspace = true
+base64ct.workspace = true

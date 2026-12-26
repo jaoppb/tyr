@@ -7,14 +7,19 @@
 //! - [`protect_pages`]: `mlock` and `MADV_DONTDUMP` on the pages of a value (`TM-MEM-9`,
 //!   `TM-MEM-10`).
 //!
-//! Exactly three call sites use `unsafe`: `rustix::mm::mlock`, `rustix::mm::madvise` and, on
-//! macOS, `libc::ptrace(PT_DENY_ATTACH)`. Each carries a `// SAFETY:` comment. The OS calls sit
+//! The descriptors a worker inherits from its supervisor, both ends of it, are here too
+//! ([`pass_descriptors`], [`adopt_descriptors`]), and the parent-death signal ([`die_with_parent`]).
+//!
+//! Exactly six call sites use `unsafe`: `rustix::mm::mlock`, `rustix::mm::madvise`, on macOS
+//! `libc::ptrace(PT_DENY_ATTACH)`, and for the descriptors `BorrowedFd::borrow_raw`,
+//! `OwnedFd::from_raw_fd` and `CommandExt::pre_exec`. Each carries a `// SAFETY:` comment. The OS calls sit
 //! behind the private [`Os`] trait so that the sequence and the error mapping are unit-tested with
 //! a fake that fails.
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("tyr-hardening supports Linux and macOS only");
 
+mod descriptors;
 mod pages;
 mod system;
 
@@ -22,6 +27,7 @@ use std::io;
 
 use thiserror::Error;
 
+pub use descriptors::{DescriptorError, adopt_descriptors, pass_descriptors};
 pub use pages::page_range;
 
 /// A protection step that failed. It names the step and carries no data beyond the OS error kind.
@@ -33,6 +39,12 @@ pub enum HardeningError {
     /// The process could not be made non-dumpable or its debugger attach could not be denied.
     #[error("cannot deny debugger attach ({0:?})")]
     Inspection(io::ErrorKind),
+    /// The parent-death signal could not be asked for.
+    #[error("cannot ask for a signal at the parent's death ({0:?})")]
+    ParentSignal(io::ErrorKind),
+    /// The parent is not the process that was expected: it has died.
+    #[error("the parent process is gone")]
+    ParentGone,
 }
 
 /// The result of one best-effort protection of [`protect_pages`].
@@ -98,6 +110,36 @@ pub fn disable_core_dumps() -> Result<(), HardeningError> {
 /// Returns [`HardeningError::Inspection`] when the call fails.
 pub fn deny_inspection() -> Result<(), HardeningError> {
     deny_inspection_with(&system::System)
+}
+
+/// On Linux, ask for `SIGKILL` at the death of the parent, then check that the parent is still
+/// `parent`, which covers a death before the request. Elsewhere there is no such signal and
+/// nothing is done.
+///
+/// The signal follows the thread of the parent that started this process.
+///
+/// # Errors
+///
+/// [`HardeningError::ParentSignal`] when the signal cannot be asked for and
+/// [`HardeningError::ParentGone`] when the parent is another process.
+pub fn die_with_parent(parent: u32) -> Result<(), HardeningError> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Signal, getppid, set_parent_process_death_signal};
+
+        set_parent_process_death_signal(Some(Signal::KILL))
+            .map_err(|error| HardeningError::ParentSignal(io::Error::from(error).kind()))?;
+        let now = getppid().map(|pid| pid.as_raw_nonzero().get().cast_unsigned());
+        if now != Some(parent) {
+            return Err(HardeningError::ParentGone);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    // Only Linux has the signal (`ipc-contract.md` section 11.4).
+    // Nothing is dropped but the unused argument.
+    // arch-lint: allow(no-silent-result-drop)
+    let _ = parent;
+    Ok(())
 }
 
 /// `mlock` the pages that hold `value`, then mark them `MADV_DONTDUMP`.

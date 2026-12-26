@@ -89,7 +89,7 @@ use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 /// The wiring of `tyr-agent`, so that the agent in process is the one the binary builds
 /// (`crate-layout.md` section 4).
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-#[path = "../../../tyr-agent/src/wiring.rs"]
+#[path = "../../../tyr-agent-worker/src/wiring.rs"]
 mod wiring;
 
 /// The `ok` payload of a scripted agent's `status`: a session, in the lock state `state`.

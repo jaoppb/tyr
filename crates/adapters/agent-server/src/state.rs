@@ -14,7 +14,7 @@ use tracing::{Instrument, Span};
 use tyr_identity::{LockError, StateError, StateLock};
 
 use tyr_key_bridge::{KdfTurn, KeySlot, SlotBlock, SlotRef};
-use tyr_keyring::{Clock, Keyring, WallClock};
+use tyr_keyring::{Clock, Keyring, Status, WallClock};
 use tyr_keyring_domain::IdleTimeout;
 
 use crate::Settings;
@@ -54,17 +54,17 @@ pub const DEFAULT: &str = "default";
 /// them a profile holds.
 pub struct Slots {
     block: SlotBlock,
-    used: Mutex<[bool; MAX_PROFILES]>,
+    used: Mutex<Vec<bool>>,
     /// Never holds a key: what the slot of a profile without one is made from.
     template: Mutex<Keyring>,
 }
 
 impl Slots {
-    fn new(template: Keyring) -> Self {
+    fn new(template: Keyring, count: usize) -> Self {
         let idle = template.idle_timeout();
         Self {
-            block: SlotBlock::new((0..MAX_PROFILES).map(|_| template.sibling(idle))),
-            used: Mutex::new([false; MAX_PROFILES]),
+            block: SlotBlock::new((0..count).map(|_| template.sibling(idle))),
+            used: Mutex::new(vec![false; count]),
             template: Mutex::new(template),
         }
     }
@@ -121,6 +121,8 @@ pub struct Agent<B> {
     /// The `flock` on the state directory, held for the life of the agent once it was had
     /// (`local-state.md` section 6.1).
     flock: Mutex<Option<Box<dyn Any + Send>>>,
+    /// The one profile of a worker (`ipc-contract.md` section 11). `None` in the one agent.
+    pub only: Option<Box<str>>,
 }
 
 impl<B: Backend> Agent<B> {
@@ -128,8 +130,21 @@ impl<B: Backend> Agent<B> {
         Arc::new(Self {
             turn: KdfTurn::new(),
             backend,
-            slots: Slots::new(keyring),
+            slots: Slots::new(keyring, MAX_PROFILES),
             flock: Mutex::new(None),
+            only: None,
+        })
+    }
+
+    /// The agent of one profile: one key slot, and a turn at the KDF shared with other processes.
+    /// It never takes the `flock` on the state directory, which is its supervisor's.
+    pub fn worker(backend: B, keyring: Keyring, profile: &str, turn: Arc<KdfTurn>) -> Arc<Self> {
+        Arc::new(Self {
+            turn,
+            backend,
+            slots: Slots::new(keyring, 1),
+            flock: Mutex::new(None),
+            only: Some(profile.into()),
         })
     }
 
@@ -140,6 +155,9 @@ impl<B: Backend> Agent<B> {
     ///
     /// [`LockError::Busy`] when another process holds it.
     pub fn hold_directory(&self) -> Result<(), LockError> {
+        if self.only.is_some() {
+            return Ok(());
+        }
         let mut held = guard(&self.flock);
         if held.is_none() {
             *held = Some(Box::new(self.backend.lock()?.acquire()?));
@@ -294,6 +312,16 @@ impl<B> Entry<B> {
 
     fn agent_slots(&self) -> &Slots {
         &self.agent.slots
+    }
+
+    /// The state of the key after the idle deadline was applied. A request can be the first to
+    /// find the deadline passed, before the watcher: it then writes the line of it.
+    pub fn key_status(&self) -> Status {
+        let slot = self.slot();
+        if slot.expire_if_due() {
+            tracing::info!(parent: &self.span, "idle timeout: locked");
+        }
+        slot.status()
     }
 
     /// Run `use_keyring` with the keyring locked. Never held across an `.await` or a KDF.

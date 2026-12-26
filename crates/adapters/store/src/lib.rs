@@ -106,6 +106,17 @@ impl StateDir {
         }
     }
 
+    /// The files of the profile `name` in `profiles/<name>`, `default` included: the directory of
+    /// the worker of that profile (`local-state.md` section 2.1). The caller checks that `name`
+    /// follows the rule of a profile name.
+    #[must_use]
+    pub fn in_profiles(&self, name: &str) -> Self {
+        Self {
+            path: self.path.clone(),
+            profile: Some(name.to_owned()),
+        }
+    }
+
     /// Create the directory of the profile, and those above it, each `0700`, when they are absent
     /// (`local-state.md` section 6.5, step 3).
     ///

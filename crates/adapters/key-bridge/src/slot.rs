@@ -1,5 +1,7 @@
 //! The slot and the turn at the key derivation.
 
+use std::fs::File;
+use std::io;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,27 +10,67 @@ use std::time::Instant;
 use tyr_keyring::{Keyring, Status, VerifiedUserKey};
 
 /// One key derivation at a time for the whole agent (`ipc-contract.md` section 8): every slot
-/// shares the same turn.
+/// shares the same turn. Across the processes of the workers it is the `flock` on a file.
 #[derive(Debug, Default)]
-pub struct KdfTurn(Mutex<()>);
+pub struct KdfTurn {
+    /// Among the threads of this process: a `flock` does not exclude a second holder of the same
+    /// open file.
+    threads: Mutex<()>,
+    processes: Option<File>,
+}
 
 /// Holding the turn. Dropping it lets the next derivation start.
 #[derive(Debug)]
-pub struct Turn<'a>(#[allow(dead_code, reason = "held until dropped")] MutexGuard<'a, ()>);
+pub struct Turn<'a> {
+    processes: Option<&'a File>,
+    /// Released after the `flock`, since the fields drop after `drop`.
+    _threads: MutexGuard<'a, ()>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if let Some(file) = self.processes {
+            // Nothing to do when it fails: the kernel releases it with the process.
+            // arch-lint: allow(no-silent-result-drop)
+            file.unlock().ok();
+        }
+    }
+}
 
 impl KdfTurn {
-    /// A new turn, free.
+    /// A new turn, free, within this process.
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
+    /// A turn shared with every process that holds its own open description of the same file.
+    #[must_use]
+    pub fn shared(file: File) -> Arc<Self> {
+        Arc::new(Self {
+            threads: Mutex::new(()),
+            processes: Some(file),
+        })
+    }
+
     /// Wait for the turn. Blocks: call it from a blocking thread.
-    pub fn take(&self) -> Turn<'_> {
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be locked: no derivation may run then.
+    pub fn take(&self) -> io::Result<Turn<'_>> {
         // A derivation that panicked left nothing behind to protect.
-        Turn(match self.0.lock() {
+        let threads = match self.threads.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
+        };
+        let processes = self.processes.as_ref();
+        if let Some(file) = processes {
+            file.lock()?;
+        }
+        Ok(Turn {
+            processes,
+            _threads: threads,
         })
     }
 }

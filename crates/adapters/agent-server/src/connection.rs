@@ -239,6 +239,15 @@ async fn answer<B: Backend>(
             ErrorCode::InvalidRequest,
             "send `hello` first",
         )),
+        // A worker serves its own profile only. The requests for every profile name none.
+        ref kind if misdirected(table, kind, name.as_deref()) => {
+            tracing::warn!("a request for another profile");
+            Answer::reply(Response::error(
+                id,
+                ErrorCode::Internal,
+                "the agent could not complete the request",
+            ))
+        }
         // A lock reads nothing and waits for nothing (`TM-MEM-14`).
         RequestKind::Lock { all: true } => {
             lock_all(table);
@@ -277,6 +286,23 @@ async fn answer<B: Backend>(
             profile_answer(id, kind, entry, peer).instrument(span).await
         }
     }
+}
+
+/// Whether a worker was asked about a profile that is not its own. No name is `default`.
+fn misdirected<B: Backend>(table: &Table<B>, kind: &RequestKind, name: Option<&str>) -> bool {
+    let every = matches!(
+        kind,
+        RequestKind::Lock { all: true }
+            | RequestKind::SignOut { all: true }
+            | RequestKind::Profiles
+    );
+    table
+        .agent
+        .only
+        .as_deref()
+        // No name is the default profile.
+        // arch-lint: allow(no-silent-result-drop)
+        .is_some_and(|own| !every && name.unwrap_or(DEFAULT) != own)
 }
 
 /// Find the profiles again when the defect was above them, off the runtime.
