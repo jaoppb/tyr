@@ -34,8 +34,9 @@ vault changed without polling. It was observed on the `1.38.0` image and read at
 
 The pins of section 2 were last moved on 2026-12-21 (#149: `VW` to `1.38.0`; the others on
 2026-12-17, #103). The document was re-verified against them on 2026-12-21 (#129, then #149:
-sections 15.2 and 15.3 say how, and why `VW` did not move the first time) and on 2026-12-23
-(#189, section 15.4: no pin moved). The observations keep the dates they were made on.
+sections 15.2 and 15.3 say how, and why `VW` did not move the first time), on 2026-12-23
+(#189, section 15.4: no pin moved) and on 2026-12-26 (#251, section 15.5: no pin moved). The
+observations keep the dates they were made on.
 
 `v0.1.0` calls: prelogin, the identity token endpoint (password grant with a TOTP second factor,
 and refresh), and `/sync` for read and list. It decrypts the user key, the item keys and the
@@ -83,7 +84,8 @@ test seeder (#147) worked on it (sections 15.2 and 15.3). Every `VW:` citation n
 `1.38.0` commit; a statement that names `1.37.5` was observed there and says so.
 
 On 2026-12-23 (#189) the four tags above were still the newest releases of their repositories
-(for `CL`, the newest `web-v` release), so no pin moved (section 15.4).
+(for `CL`, the newest `web-v` release), so no pin moved (section 15.4). On 2026-12-26 (#251)
+they still were (section 15.5).
 
 The pinned `VW` tag matches the server image used for verification (`just acceptance` and the
 `Live Contract` workflow take their image from `references.json`). The pinned `CL` tag is a
@@ -673,28 +675,28 @@ of these constraints into a contract, observed on Vaultwarden `1.37.5`:
 
 Every value below was taken from a reference at its pin, or observed on `1.37.5` or `1.38.0`. The
 `Verified` column is the date of the last check against the pins of section 2 (sections 15.1 to
-15.4).
+15.5).
 The rows of section 20 were read at the pins and observed on bitwarden.com on the date shown;
 "(read)" marks a row that was not observed. The live contract test does not exercise them.
 
 | Value | Where it matters | Citation | Verified |
 | :-- | :-- | :-- | :-- |
-| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-23 |
-| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-23 |
-| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-23 |
-| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-23 |
-| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-23 |
-| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-23 |
-| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-23 |
-| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-23 |
-| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-23 |
-| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-23 |
-| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-23 |
-| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-23 |
-| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-23 |
-| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-23 |
-| URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-23 |
-| `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-23 |
+| PBKDF2 prelogin minimum 5000 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-26 |
+| Argon2id prelogin minimums 2 / 16 MiB / 1 | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-26 |
+| Official setting maxima (basis of the ceilings) | section 12 | `CL:libs/legacy-crypto/src/models/kdf-config.ts` | 2026-12-26 |
+| Command-line device types 24 and 25 | section 4 | `CL:libs/common/src/enums/device-type.enum.ts` | 2026-12-26 |
+| Accepted `client_id`, required form fields, scope string | section 4 | `VW:src/api/identity.rs` | 2026-12-26 |
+| Cipherstring type numbers (0, 2, 3 to 7) | section 11 | `CL:libs/legacy-crypto/src/enums/encryption-type.enum.ts` | 2026-12-26 |
+| Second-factor provider numbers | section 7 | `VW:src/db/models/two_factor.rs` | 2026-12-26 |
+| `/sync` field names and casing | section 9 | `VW:src/api/core/ciphers.rs` | 2026-12-26 |
+| Argon2 salt hashing, HKDF info strings, hash iterations | section 10 | `SDK:crates/bitwarden-crypto/src/keys/kdf.rs` | 2026-12-26 |
+| Item-key handling | section 10.5 | `CL:libs/common/src/vault/services/cipher.service.ts` | 2026-12-26 |
+| Registration fields, the KDF bounds the server enforces | section 17.1, 17.2 | `VW:src/api/core/accounts.rs` | 2026-12-26 |
+| Authenticator enable flow (verification token bound to the seed) | section 17.3 | `VW:src/api/core/two_factor/authenticator.rs` | 2026-12-26 |
+| Cipher-create fields (`encryptedFor`, `key`, `login`) | section 17.5 | `VW:src/api/core/ciphers.rs` | 2026-12-26 |
+| TOTP secret forms, Steam alphabet and order, defaults | section 18 | `SDK:crates/bitwarden-vault/src/totp.rs`, `CL:libs/common/src/vault/services/totp.service.ts` | 2026-12-26 |
+| URI match rule numbers, the default rule, per-rule comparison, the `google.com` exception | section 19 | `CL:libs/common/src/models/domain/domain-service.ts`, `CL:libs/common/src/vault/models/view/login-uri.view.ts`, `CL:libs/common/src/platform/misc/utils.ts` | 2026-12-26 |
+| `uris[].match` is a number or `null` on the wire | sections 9, 19.1 | `VW:src/db/models/cipher.rs` | 2026-12-26 |
 | bitwarden.com hosts per region | section 20.1 | `CL:libs/common/src/platform/services/default-environment.service.ts` | 2026-12-19 |
 | `Bitwarden-Client-Version` required on the password grant; the floor `2026.10.1` (desktop `2026.10.2`) for the newer key format | section 20.2 | `BW:src/Identity/IdentityServer/RequestValidators/ClientVersionValidator.cs`, `BW:src/Core/KeyManagement/Constants.cs` | 2026-12-19 |
 | Order of the sign-in checks (password, version, second factor, device) | sections 20.2, 20.6 | `BW:src/Identity/IdentityServer/RequestValidators/BaseRequestValidator.cs` | 2026-12-19 |
@@ -706,23 +708,23 @@ The rows of section 20 were read at the pins and observed on bitwarden.com on th
 | No captcha | section 20.8 | absence in `BW` and `CL` | 2026-12-19 |
 | Refresh token not replaced on use; `expires_in` 3600; item types filtered by client version | section 20.9 | `BW:src/Identity/IdentityServer/StaticClientStore.cs`, `BW:src/Api/Vault/Controllers/SyncController.cs` | 2026-12-19 |
 | Type 7 private key and signature keys of a new account | section 20.11 | `BW:src/Core/Entities/User.cs` | 2026-12-19 |
-| Blob layers: the CEK as a padded `COSE_Key` in a type 2 `wrapped_cek`, the COSE_Encrypt0 headers, padding, and the version 1 content | section 22.6 | `SDK:crates/bitwarden-vault/src/cipher/blob/v1.rs`, `SDK:crates/bitwarden-crypto/src/safe/data_envelope.rs`, `SDK:crates/bitwarden-crypto/src/cose/mod.rs` | 2026-12-23 |
-| Write routes the `CL` pin sends: `POST /ciphers`, `PUT /ciphers/<id>`, `PUT /ciphers/<id>/delete`, `PUT /ciphers/<id>/restore`, `DELETE /ciphers/<id>`, `POST`, `PUT` and `DELETE` on `/folders` | section 21.1 | `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/create.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/edit.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/delete.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/restore.rs`, `CL:libs/common/src/vault/services/folder/folder-api.service.ts`, `CL:libs/common/src/vault/models/request/folder.request.ts`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs` | 2026-12-23 |
-| The cipher body: required keys, ignored keys, the answer statuses | section 21.2 | `VW:src/api/core/ciphers.rs` | 2026-12-23 |
-| The update replaces the whole cipher: what an absent field does, and the keys a `/sync` object maps to | sections 21.4, 21.5 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs` | 2026-12-23 |
-| `lastKnownRevisionDate`: refused when the stored date is 2 s or more later; unparseable dates skip the check; only an update checks | section 21.6 | `VW:src/api/core/ciphers.rs`, `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-23 |
-| A write answer is the same object as `/sync` (cipher and folder); trash, purge and folder delete answer empty | section 21.7 | `VW:src/db/models/cipher.rs`, `VW:src/db/models/folder.rs` | 2026-12-23 |
-| The error body and its statuses (`400` JSON for refusals, `422` and `401` HTML); no write route is rate limited (read) | section 21.8 | `VW:src/error.rs`, `VW:src/ratelimit.rs` | 2026-12-23 |
-| `encryptedFor` required on update, compared on create only (`1.37.5`); optional and compared on both on `1.38.0` (21.17); the id is `profile.id` | section 21.10 | `VW:src/api/core/ciphers.rs`, `VW:src/auth.rs` | 2026-12-23 |
-| Password history: new entry on a password change, newest first, cap 5, entry under the item's key (read), no server cap and date rewriting (observed) | section 21.11 | `SDK:crates/bitwarden-vault/src/cipher/cipher.rs`, `SDK:crates/bitwarden-vault/src/cipher/login.rs`, `SDK:crates/bitwarden-vault/src/password_history.rs`, `VW:src/util.rs` | 2026-12-23 (read for the client rule) |
-| Folder delete unlinks its items, no name uniqueness, no revision check | section 21.12 | `VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs` | 2026-12-23 |
-| Trash, restore and purge: shape in `/sync`, already-in-state answers; retention `TRASH_AUTO_DELETE_DAYS` (read) | section 21.13 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs`, `VW:src/config.rs` | 2026-12-23 (read for retention) |
-| Encrypt direction: item key arrangement of an edit and of a new item (read) | section 21.14 | `CL:libs/common/src/vault/services/cipher.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-23 (read) |
-| Notification hub path, the access token as bearer header or query parameter, no negotiate step, `401` and the disabled `404` | section 23.1 | `VW:src/api/notifications.rs`, `VW:src/auth.rs`, `VW:src/main.rs`, `VW:src/config.rs`, `CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts`, `CL:libs/common/src/platform/services/default-environment.service.ts` | 2026-12-23 |
-| Handshake, MessagePack framing, server ping every 15 s, client timeout 30 s, no server close frame | section 23.2 | `VW:src/api/notifications.rs` | 2026-12-23 |
-| Notification type numbers, payload fields, `ContextId`, which writes announce and which do not, logout reasons | sections 23.3, 23.4 | `VW:src/api/notifications.rs`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs`, `VW:src/api/core/accounts.rs`, `VW:src/api/core/mod.rs`, `CL:libs/common/src/enums/notification-type.enum.ts`, `CL:libs/common/src/enums/push-notification-logout-reason.enum.ts`, `CL:libs/common/src/models/response/notification.response.ts` | 2026-12-23 |
-| Official client: reconnect after 2 to 5 minutes, full sync on connect, handling per type | sections 23.3, 23.7 | `CL:libs/common/src/platform/server-notifications/internal/default-server-notifications.service.ts`, `CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts` | 2026-12-23 |
-| `GET /accounts/revision-date`: milliseconds of the last change | section 23.11 | `VW:src/api/core/accounts.rs`, `CL:libs/common/src/platform/sync/default-sync.service.ts` | 2026-12-23 |
+| Blob layers: the CEK as a padded `COSE_Key` in a type 2 `wrapped_cek`, the COSE_Encrypt0 headers, padding, and the version 1 content | section 22.6 | `SDK:crates/bitwarden-vault/src/cipher/blob/v1.rs`, `SDK:crates/bitwarden-crypto/src/safe/data_envelope.rs`, `SDK:crates/bitwarden-crypto/src/cose/mod.rs` | 2026-12-26 |
+| Write routes the `CL` pin sends: `POST /ciphers`, `PUT /ciphers/<id>`, `PUT /ciphers/<id>/delete`, `PUT /ciphers/<id>/restore`, `DELETE /ciphers/<id>`, `POST`, `PUT` and `DELETE` on `/folders` | section 21.1 | `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/create.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/edit.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/delete.rs`, `SDK:crates/bitwarden-vault/src/cipher/cipher_client/restore.rs`, `CL:libs/common/src/vault/services/folder/folder-api.service.ts`, `CL:libs/common/src/vault/models/request/folder.request.ts`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs` | 2026-12-26 |
+| The cipher body: required keys, ignored keys, the answer statuses | section 21.2 | `VW:src/api/core/ciphers.rs` | 2026-12-26 |
+| The update replaces the whole cipher: what an absent field does, and the keys a `/sync` object maps to | sections 21.4, 21.5 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs` | 2026-12-26 |
+| `lastKnownRevisionDate`: refused when the stored date is 2 s or more later; unparseable dates skip the check; only an update checks | section 21.6 | `VW:src/api/core/ciphers.rs`, `CL:libs/common/src/vault/services/cipher-sdk.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-26 |
+| A write answer is the same object as `/sync` (cipher and folder); trash, purge and folder delete answer empty | section 21.7 | `VW:src/db/models/cipher.rs`, `VW:src/db/models/folder.rs` | 2026-12-26 |
+| The error body and its statuses (`400` JSON for refusals, `422` and `401` HTML); no write route is rate limited (read) | section 21.8 | `VW:src/error.rs`, `VW:src/ratelimit.rs` | 2026-12-26 |
+| `encryptedFor` required on update, compared on create only (`1.37.5`); optional and compared on both on `1.38.0` (21.17); the id is `profile.id` | section 21.10 | `VW:src/api/core/ciphers.rs`, `VW:src/auth.rs` | 2026-12-26 |
+| Password history: new entry on a password change, newest first, cap 5, entry under the item's key (read), no server cap and date rewriting (observed) | section 21.11 | `SDK:crates/bitwarden-vault/src/cipher/cipher.rs`, `SDK:crates/bitwarden-vault/src/cipher/login.rs`, `SDK:crates/bitwarden-vault/src/password_history.rs`, `VW:src/util.rs` | 2026-12-26 (read for the client rule) |
+| Folder delete unlinks its items, no name uniqueness, no revision check | section 21.12 | `VW:src/api/core/folders.rs`, `VW:src/db/models/folder.rs` | 2026-12-26 |
+| Trash, restore and purge: shape in `/sync`, already-in-state answers; retention `TRASH_AUTO_DELETE_DAYS` (read) | section 21.13 | `VW:src/api/core/ciphers.rs`, `VW:src/db/models/cipher.rs`, `VW:src/config.rs` | 2026-12-26 (read for retention) |
+| Encrypt direction: item key arrangement of an edit and of a new item (read) | section 21.14 | `CL:libs/common/src/vault/services/cipher.service.ts`, `SDK:crates/bitwarden-vault/src/cipher/cipher.rs` | 2026-12-26 (read) |
+| Notification hub path, the access token as bearer header or query parameter, no negotiate step, `401` and the disabled `404` | section 23.1 | `VW:src/api/notifications.rs`, `VW:src/auth.rs`, `VW:src/main.rs`, `VW:src/config.rs`, `CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts`, `CL:libs/common/src/platform/services/default-environment.service.ts` | 2026-12-26 |
+| Handshake, MessagePack framing, server ping every 15 s, client timeout 30 s, no server close frame | section 23.2 | `VW:src/api/notifications.rs` | 2026-12-26 |
+| Notification type numbers, payload fields, `ContextId`, which writes announce and which do not, logout reasons | sections 23.3, 23.4 | `VW:src/api/notifications.rs`, `VW:src/api/core/ciphers.rs`, `VW:src/api/core/folders.rs`, `VW:src/api/core/accounts.rs`, `VW:src/api/core/mod.rs`, `CL:libs/common/src/enums/notification-type.enum.ts`, `CL:libs/common/src/enums/push-notification-logout-reason.enum.ts`, `CL:libs/common/src/models/response/notification.response.ts` | 2026-12-26 |
+| Official client: reconnect after 2 to 5 minutes, full sync on connect, handling per type | sections 23.3, 23.7 | `CL:libs/common/src/platform/server-notifications/internal/default-server-notifications.service.ts`, `CL:libs/common/src/platform/server-notifications/internal/signalr-connection.service.ts` | 2026-12-26 |
+| `GET /accounts/revision-date`: milliseconds of the last change | section 23.11 | `VW:src/api/core/accounts.rs`, `CL:libs/common/src/platform/sync/default-sync.service.ts` | 2026-12-26 |
 
 Pin-bump rule: the pins move only in a pull request that re-checks every row of this table, updates
 `references.json` and re-runs the vectors. The vectors are regenerated, against the new server,
@@ -893,6 +895,26 @@ release; the `desktop-v` releases are not the pinned family).
 - **Table.** Every row of the table of section 15 outside section 20 carries the new date and keeps
   its "(read)" mark. The rows of section 20 keep their dates and marks (#189 does not repeat the
   bitwarden.com observations). The new date records that the pin did not move, not a new reading.
+- **Live run.** `just acceptance` passed on `vaultwarden/server:1.38.0`.
+- **Vectors.** `vectors.json` is unchanged, because `VW` did not move (the pin-bump rule above);
+  its tests were run again and pass.
+- **Not repeated.** The observations made by hand keep their dates.
+
+No drift was found, and no contract changed.
+
+### 15.5 Verification at the current pins (2026-12-26, #251)
+
+No pin moved. `VW` (`1.38.0`), `CL` (`web-v2026.11.5`), `SDK` (`rust-v4.0.0`) and `BW`
+(`v2026.11.4`) were still the newest releases of their repositories (for `CL`, the newest `web-v`
+release; the `desktop-v` releases are not the pinned family).
+
+- **Cited paths.** Each of the four tags still points at the commit of section 2, and the compare
+  of each pinned commit with its tag reports the two as identical, with no file. No cited path
+  changed, so none was read again.
+- **Table.** Every row of the table of section 15 outside section 20, the rows of section 23
+  included, carries the new date and keeps its "(read)" mark. The rows of section 20 keep their
+  dates and marks (#251 does not repeat the bitwarden.com observations). The new date records that
+  the pin did not move, not a new reading.
 - **Live run.** `just acceptance` passed on `vaultwarden/server:1.38.0`.
 - **Vectors.** `vectors.json` is unchanged, because `VW` did not move (the pin-bump rule above);
   its tests were run again and pass.
