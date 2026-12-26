@@ -1377,7 +1377,9 @@ both binaries in one directory.
 sync and notification switches and timings), all PUBLIC. They are a private interface: not in any
 `--help` a person is pointed to, and not stable. **Environment**: inherited unchanged.
 **Descriptors**: the listener, the lifeline, its own open description of the `kdf` file (8.2) and
-stderr; stdin is the null device.
+stderr; stdin is the null device. Only the supervisor reads `config.toml`, once, at start, with
+exit 16 as today; a worker opens no configuration file, so a worker restarted later cannot take
+an edited or broken file, and "no reload" (D7 of #44) holds for every profile.
 
 **The interface** (#238). The command line is, every flag required and none with a default:
 
@@ -1403,9 +1405,7 @@ start failure 1.
 `lock`. A request that names another profile, no name counting as `default`, is answered
 `internal`, reads nothing and logs one `warn` line: the supervisor routes by name, so it is a
 defect or a direct connection. `hello`, `profiles` and `lock` or `sign-out` with `all` name no
-profile and are answered for the worker's own. It removes no socket file. Only the supervisor reads `config.toml`, once, at start, with
-exit 16 as today; a worker opens no configuration file, so a worker restarted later cannot take
-an edited or broken file, and "no reload" (D7 of #44) holds for every profile.
+profile and are answered for the worker's own. It removes no socket file.
 
 **No worker outlives the supervisor.** The kernel does not kill the children of a process that
 dies; without this they would be adopted by `init`.

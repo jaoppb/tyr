@@ -338,8 +338,9 @@ agent-side crates it wires: `tyr-agent-server`, `tyr-key-bridge`, Identity, Vaul
 `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random` and `tyr-cipherstring`, all under
 `[dev-dependencies]` only. A dev-dependency on the `tyr-agent` package is not allowed: nothing
 depends on a binary. The harness therefore includes the wiring file of the binary,
-`crates/bin/tyr-agent-worker/src/wiring.rs` (the package of the worker owns it since #238), with `#[path]`, so its agent runs the four glue ports the
-binary runs; what `main.rs` composes around it is covered by `tests/e2e/` and `just acceptance`.
+`crates/bin/tyr-agent-worker/src/wiring.rs` (the package of the worker owns it since #238),
+with `#[path]`, so its agent runs the four glue ports the binary runs; what `main.rs` composes
+around it is covered by `tests/e2e/` and `just acceptance`.
 The gates read `-e normal`, so none of these edges reaches them.
 
 `arch-lint` cannot guard these edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
@@ -564,11 +565,11 @@ How #12 uses it:
   `tyr_config_file::file` is the path rule, the checked read and the parsed document, for
   `tyr-config`. The agent-side sources may use the first only.
 - **The split (`v0.5.0`)** changes the block below in the stories. #238 added the worker's and the
-  descriptor module's exception above; #239 adds the
-  scope and allow-list of the supervisor crate and adds it to the file lists of
-  `http-in-api-only`, `no-child-process` and `os-memory-in-hardening-only`. `no-child-process` today excepts the pinentry
-  module of `tyr-prompt` only; it gains a second exception, the one module of the supervisor that
-  starts the worker (`TM-LEAK-5`).
+  descriptor module's exception above; #239 adds the scope and allow-list of the supervisor crate
+  and adds it to the file lists of `http-in-api-only`, `no-child-process` and
+  `os-memory-in-hardening-only`. `no-child-process` today excepts the pinentry module of
+  `tyr-prompt` only; it gains a second exception, the one module of the supervisor that starts the
+  worker (`TM-LEAK-5`).
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
