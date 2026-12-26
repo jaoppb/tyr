@@ -1,7 +1,7 @@
 //! The levels of the state directory: the location rule, and the directories opened and created
 //! without following a symbolic link, each one checked (`local-state.md` sections 2 and 5).
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
@@ -99,6 +99,47 @@ impl StateRoot {
         create_below(&profiles, name)
     }
 
+    /// Whether `account.json` of the profile `profiles/<name>` exists, as any kind of entry.
+    /// Nothing is opened for reading.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when a level is unsafe or the file cannot be looked for.
+    pub fn account_exists(&self, name: &str) -> Result<bool, Error> {
+        self.open_dir(Some(name))?
+            .map_or(Ok(false), |dir| exists(&dir, ACCOUNT))
+    }
+
+    /// Remove the temporary files that a killed process left in the directory of the profile
+    /// (`local-state.md` section 8.1). The caller owns the directory. A missing one holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the directory is unsafe or a file cannot be removed.
+    pub fn sweep(&self, profile: Option<&str>) -> Result<(), Error> {
+        let Some(dir) = self.open_dir(profile)? else {
+            return Ok(());
+        };
+        let prefixes = [ACCOUNT, SESSION, VAULT].map(|name| format!(".{name}.tmp."));
+        let leftovers: Vec<CString> = Dir::read_from(dir.as_fd())
+            .map_err(|_| Error::Io)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_owned())
+            .filter(|entry| {
+                prefixes
+                    .iter()
+                    .any(|prefix| entry.to_bytes().starts_with(prefix.as_bytes()))
+            })
+            .collect();
+        for name in leftovers {
+            match rustix::fs::unlinkat(&dir, name.as_c_str(), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(Error::Io),
+            }
+        }
+        Ok(())
+    }
+
     /// The names of the directories in `profiles`, sorted. Whether a name is a profile's is for the
     /// caller to say; an entry that is not a directory is left out, and nothing is ever removed.
     ///
@@ -186,6 +227,15 @@ fn check_directory(fd: &OwnedFd) -> Result<(), Error> {
         stat.st_mode,
         rustix::process::geteuid().as_raw(),
     )
+}
+
+/// Whether `dir` has an entry `name`, a symbolic link included.
+pub fn exists(dir: &OwnedFd, name: &str) -> Result<bool, Error> {
+    match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(_) => Err(Error::Io),
+    }
 }
 
 /// Open the directory `name` of `parent` without following a symbolic link and check it. `None`
