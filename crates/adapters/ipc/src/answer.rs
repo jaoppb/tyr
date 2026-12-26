@@ -89,6 +89,49 @@ pub enum ErrorCode {
     FolderExists,
 }
 
+impl ErrorCode {
+    /// The name on the wire, for a line of a log.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Locked => "locked",
+            Self::WrongPassword => "wrong_password",
+            Self::InvalidRequest => "invalid_request",
+            Self::Unsupported => "unsupported",
+            Self::TooLarge => "too_large",
+            Self::Internal => "internal",
+            Self::Usage => "usage",
+            Self::NotLoggedIn => "not_logged_in",
+            Self::AlreadyLoggedIn => "already_logged_in",
+            Self::WrongTotpCode => "wrong_totp_code",
+            Self::UnsupportedTwoFactor => "unsupported_two_factor",
+            Self::ClientVersionRefused => "client_version_refused",
+            Self::SessionExpired => "session_expired",
+            Self::ServerUnreachable => "server_unreachable",
+            Self::RateLimited => "rate_limited",
+            Self::SyncFailed => "sync_failed",
+            Self::StateBusy => "state_busy",
+            Self::StateUnsafe => "state_unsafe",
+            Self::StateUnreadable => "state_unreadable",
+            Self::NotSynced => "not_synced",
+            Self::NoMatch => "no_match",
+            Self::AmbiguousMatch => "ambiguous_match",
+            Self::FieldAbsent => "field_absent",
+            Self::TotpUnsupported => "totp_unsupported",
+            Self::WriteRejected => "write_rejected",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::OrganizationItem => "organization_item",
+            Self::NotALogin => "not_a_login",
+            Self::UnreadableFormat => "unreadable_format",
+            Self::ReadOnlyFormat => "read_only_format",
+            Self::ItemTrashed => "item_trashed",
+            Self::ItemNotTrashed => "item_not_trashed",
+            Self::UnsupportedEncryption => "unsupported_encryption",
+            Self::FolderExists => "folder_exists",
+        }
+    }
+}
+
 /// The `error` object of a response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {

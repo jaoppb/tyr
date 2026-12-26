@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tracing::{Instrument, Span};
-use tyr_ipc::{BackgroundSync, ErrorCode, SyncFailure};
+use tyr_ipc::{BackgroundSync, SyncFailure};
 use tyr_vault::Clock as _;
 
 use crate::Timings;
@@ -60,19 +60,6 @@ pub enum Requested {
     },
     /// The run in flight.
     Joined(SyncReceiver),
-}
-
-/// The kind of a failed run, as the log names it.
-const fn kind_name(code: ErrorCode) -> &'static str {
-    match code {
-        ErrorCode::ServerUnreachable => "server_unreachable",
-        ErrorCode::RateLimited => "rate_limited",
-        ErrorCode::SyncFailed => "sync_failed",
-        ErrorCode::SessionExpired => "session_expired",
-        ErrorCode::StateUnsafe => "state_unsafe",
-        ErrorCode::StateUnreadable => "state_unreadable",
-        _ => "internal",
-    }
 }
 
 impl Background {
@@ -201,7 +188,7 @@ impl Background {
             now,
         );
         if let Some(Effect::ReportFailure(code)) = effect {
-            tracing::warn!(kind = kind_name(code), "background sync failed");
+            tracing::warn!(code = %code.as_str(), "background sync failed");
         }
         answer();
         drop(driver);

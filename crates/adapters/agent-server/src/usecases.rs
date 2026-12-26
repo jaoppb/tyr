@@ -82,6 +82,12 @@ pub fn store_error(error: StoreError) -> ErrorBody {
     })
 }
 
+/// The line of an account action that failed: the code and nothing else of the error
+/// (`TM-LEAK-1`). The span of the profile says whose it was.
+pub fn log_failed(action: &str, code: ErrorCode) {
+    tracing::warn!(code = %code.as_str(), "{action} failed");
+}
+
 pub fn busy() -> ErrorBody {
     failed(
         ErrorCode::StateBusy,
@@ -406,6 +412,15 @@ async fn queued_run<B: Backend>(
             }
         }
     };
+    // The scheduler logs the failed runs of the timer, except those it takes for no run at all;
+    // one of them that a request joined is a failed sync for that request.
+    if let Err(body) = &answer
+        && (trigger != Trigger::Timer
+            || (matches!(body.code, ErrorCode::NotLoggedIn | ErrorCode::StateBusy)
+                && sender.receiver_count() > 1))
+    {
+        log_failed("sync", body.code);
+    }
     report(
         &entry,
         epoch,
@@ -611,6 +626,7 @@ fn run_sign_in<B: Backend>(
     held.hold(&access_token);
     drop(held);
     drop(guard);
+    tracing::info!("signed in");
     Ok(Committed::SignedIn { stamp })
 }
 
@@ -749,6 +765,10 @@ pub async fn unlock_request<B: Backend>(entry: Arc<Entry<B>>, request: Unlock) -
     })
     .await;
     rearm.rearm();
+    match &reply {
+        Ok(_) => tracing::info!("unlocked"),
+        Err(body) => log_failed("unlock", body.code),
+    }
     reply
 }
 
@@ -762,6 +782,9 @@ pub async fn sign_out_request<B: Backend>(entry: Arc<Entry<B>>) -> Reply {
     })
     .await;
     rearm.rearm();
+    if let Err(body) = &reply {
+        log_failed("sign-out", body.code);
+    }
     reply
 }
 
@@ -783,6 +806,9 @@ pub fn sign_out_profile<B: Backend>(entry: &Arc<Entry<B>>) -> Result<(), ErrorBo
             ended = true;
         },
     );
+    if outcome.is_ok() {
+        tracing::info!("signed out");
+    }
     outcome.map_err(|error| {
         // Half done: the disk may still hold the session, so the state is read again, as at
         // start, and its background work goes on.
@@ -816,11 +842,18 @@ pub async fn sign_out_all<B: Backend>(
     blocking(move || {
         let mut signed_out = 0_u64;
         let mut failures: Vec<ErrorBody> = above.map(state_error).into_iter().collect();
+        // A defect above the profiles is no profile's: its line names none.
+        if let Some(body) = failures.first() {
+            log_failed("sign-out", body.code);
+        }
         for entry in entries {
             entry.span().in_scope(|| match sign_out_profile(&entry) {
                 Ok(()) => signed_out += 1,
                 Err(body) if body.code == ErrorCode::NotLoggedIn => {}
-                Err(body) => failures.push(body),
+                Err(body) => {
+                    log_failed("sign-out", body.code);
+                    failures.push(body);
+                }
             });
             entry.rearm();
         }

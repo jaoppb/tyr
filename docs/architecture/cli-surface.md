@@ -1188,6 +1188,25 @@ served:
   cannot (`TM-MEM-11`).
 - A changed configuration value takes effect at the next start: there is no reload (D7 of #44).
 
+**Account events in the log.** At the default level the agent writes one line for each of these,
+each with `profile=<name>` and no other value of the request or the account (`TM-LEAK-1`,
+`TM-LEAK-2`):
+
+| Level | Line |
+| :-- | :-- |
+| `info` | `signed in`, `signed out`, `unlocked`, `locked`, `idle timeout: locked` |
+| `warn` | `sign-in failed`, `sign-out failed`, `unlock failed`, `sync failed`, `background sync failed`, each with `code=<error code>` |
+| `warn` | `write failed`, with `request=<type of the request>` and `code=<error code>` |
+
+- A failure is a line at every attempt, with no deduplication: the backoff of the sync and the key
+  derivation bound the rate. A refused pre-check of a sign-in or a write is a failure too.
+- `locked` is written only for a profile whose key was dropped, one line for each with `--all`.
+  `sign-out --all` writes one line for each profile that had a session or could not be signed out.
+  A defect above the profiles is no profile's, so its `sign-out failed` names none.
+- A failed sync is one line for the run, however many requests wait for it.
+- Successful syncs and writes, a pre-check that passes and a sign-in that asks for a second factor
+  write nothing. A refused read, and a `lock` of a name the agent does not hold, are at `debug`.
+
 **Restart after an upgrade.** The CLI and the agent of `v0.4.0` speak protocol `2` and those of
 `v0.3.0` protocol `1` (`ipc-contract.md` section 5). An agent left running across an upgrade
 answers every command with exit 12 until it is stopped and started again; so does a new agent to

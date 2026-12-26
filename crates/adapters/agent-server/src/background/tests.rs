@@ -1,6 +1,6 @@
 //! The wiring of the runs: who gets which channel. No runtime and no wait.
 
-use tyr_ipc::ErrorBody;
+use tyr_ipc::{ErrorBody, ErrorCode};
 
 use super::*;
 use crate::Timings;
