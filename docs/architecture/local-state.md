@@ -42,7 +42,7 @@ agent side:
 | `tyr-store` | The directories of the profiles, the files, the `lock` file, and the copy of the account, the session and the cache of each profile that the agent keeps in memory and writes through (section 4) |
 | `tyr-agent-server` | The profile table and, per profile, the queue, the commit lock, the account epoch and the account stamp (section 6): it owns the tasks |
 | `tyr-key-bridge` | The key slots, one per profile, each filled by an unlock only under the epoch it started with, and the one turn at the KDF (section 6) |
-| `tyr-agent` | The wiring, and the start sequence of section 8 |
+| `tyr-agent` | The start sequence of section 8. The wiring is in `tyr-agent-worker` since #238, which `tyr-agent` includes until #240 |
 
 The move landed in several stories. This document describes the final regime, that of `v0.4.0`:
 for the `default` profile it held from #196, and for the named profiles from #208. Section
@@ -963,7 +963,7 @@ between. Two things arrived late:
 
 | Story | Of this document |
 | :-- | :-- |
-| #238, the worker | `tyr-agent-worker` serves `profiles/<name>/` for every name, `default` included, takes no `lock` and takes the turn at the KDF by `flock`. The one agent is untouched |
+| #238, the worker | `tyr-agent-worker` serves `profiles/<name>/` for every name, `default` included, takes no `lock` and takes the turn at the KDF by `flock`. Its backend lists no profile and opens no other name. The state directory itself is made by the supervisor. The one agent behaves as before |
 | #239, the supervisor | As `tyr-agent-supervisor`, not shipped: the `lock`, the profile table and reservations, the migration of section 8.1, the split sign-out of every profile. The one agent is untouched; on a state directory that the supervisor migrated it sees `default` as logged out |
 | #240, the switch | The supervisor becomes `tyr-agent`, and a person meets the migration |
 

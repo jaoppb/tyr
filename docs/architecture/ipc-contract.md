@@ -1098,7 +1098,8 @@ From #240 the last row holds across processes. The supervisor creates an empty f
 `0600`, in the private directory of [section 11.2](#112-the-private-sockets), and opens it once per
 worker, so that each has an open file description of its own. A worker takes an exclusive `flock(2)`
 on its descriptor for the length of one derivation, on a blocking thread, holding none of its other
-locks, and releases it after. The kernel releases it when the worker dies. The supervisor is not in
+locks, and releases it after. The kernel releases it when the worker dies. A `flock` that fails
+answers `internal`: no derivation runs without the turn. The supervisor is not in
 that path, and `lock`, the idle timer and exit never take it (`TM-MEM-14`). Peak memory stays that
 of one derivation; #240 measures it.
 
@@ -1376,7 +1377,33 @@ both binaries in one directory.
 sync and notification switches and timings), all PUBLIC. They are a private interface: not in any
 `--help` a person is pointed to, and not stable. **Environment**: inherited unchanged.
 **Descriptors**: the listener, the lifeline, its own open description of the `kdf` file (8.2) and
-stderr; stdin is the null device. Only the supervisor reads `config.toml`, once, at start, with
+stderr; stdin is the null device.
+
+**The interface** (#238). The command line is, every flag required and none with a default:
+
+```text
+tyr-agent-worker --profile <name> --listen-fd <n> --lifeline-fd <n> --kdf-fd <n>
+  --supervisor-pid <pid> --idle-timeout-ms <ms>
+  --sync-interval-ms <ms> --sync-retry-min-ms <ms> --sync-retry-max-ms <ms>
+  --periodic-sync | --no-periodic-sync
+  --notifications --debounce-ms <ms> --min-gap-ms <ms>
+      --notify-retry-min-ms <ms> --notify-retry-max-ms <ms>
+  | --no-notifications
+```
+
+A descriptor keeps the number it had in the supervisor, which leaves it close-on-exec there and
+lets only the child being started inherit it (`tyr_hardening::pass_descriptors`). The worker takes
+the three once, refuses a number at or below stderr or given twice, one that is not open and one
+that is close-on-exec (it was not inherited), and marks each close-on-exec
+(`tyr_hardening::adopt_descriptors`). The supervisor passes one end of the pipe only: the worker's
+copy of the write end would keep the lifeline open for ever. A usage error exits 2 and any other
+start failure 1.
+
+**What a worker answers.** It serves its one profile with no discovery, one key slot and no
+`lock`. A request that names another profile, no name counting as `default`, is answered
+`internal`, reads nothing and logs one `warn` line: the supervisor routes by name, so it is a
+defect or a direct connection. `hello`, `profiles` and `lock` or `sign-out` with `all` name no
+profile and are answered for the worker's own. It removes no socket file. Only the supervisor reads `config.toml`, once, at start, with
 exit 16 as today; a worker opens no configuration file, so a worker restarted later cannot take
 an edited or broken file, and "no reload" (D7 of #44) holds for every profile.
 

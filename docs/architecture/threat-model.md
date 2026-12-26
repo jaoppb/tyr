@@ -198,7 +198,8 @@ section 3):
   network and no TLS, so the bug class the split is for does not reach it.
 - **A private socket is reachable by a process of the same user**, past the supervisor, which can
   ask the worker whatever the CLI can ask of that profile. It gains nothing it does not have on
-  the public socket (`TM-ACTOR-5`). A variant without paths is the spike #259.
+  the public socket (`TM-ACTOR-5`): a worker answers for its own profile only. A variant without
+  paths is the spike #259.
 - **On macOS a hung worker can outlive a supervisor that was killed**, with its user key. On Linux
   the parent-death signal covers it.
 - **A slow worker can be killed by a lock** on a badly overloaded machine (the bound is 1 second),
