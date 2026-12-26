@@ -440,7 +440,7 @@ the crate in section 7.
 | CLI side never links `tyr-uri-match` | durable (#47: URIs are matched in the agent) | `v0.2.0` | the same |
 | CLI side never links `tyr-otp`, and never parses or decrypts a seed | durable (D15, `v0.3.0`; kept by the move: a typed seed still goes to the agent unparsed) | `v0.3.0` | the same |
 | CLI side never links `tyr-key-bridge` | durable (it holds the key slot) | `v0.4.0`, #194 | the same |
-| CLI side never links `tyr-store`, `tyr-api`, `tyr-cipher-json` | durable (D1, D2 of #44) | `v0.4.0`, #196 | the same |
+| CLI side never links `tyr-store`, `tyr-state-dir`, `tyr-api`, `tyr-cipher-json` | durable (D1, D2 of #44; `tyr-state-dir` since #267) | `v0.4.0`, #196 | the same |
 | CLI side never links Identity, Vault | durable (#191: the use cases run in the agent) | `v0.4.0`, #196 | the same |
 | CLI side links no HTTP client and no TLS stack | durable (`TM-DISK-9`: it makes no request) | `v0.4.0`, #196 | tree gate of `tyr-cli` (`ureq`, `rustls` and the crates under it) |
 | Agent side never links `tyr-agent-client`, `tyr-prompt`, `tyr-generator` | durable | `v0.1.0` (`tyr-generator`: `v0.3.0`) | manifests, allow-list, tree gate of `tyr-agent` |
