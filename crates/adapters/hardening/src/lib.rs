@@ -8,7 +8,8 @@
 //!   `TM-MEM-10`).
 //!
 //! The descriptors a worker inherits from its supervisor, both ends of it, are here too
-//! ([`pass_descriptors`], [`adopt_descriptors`]), and the parent-death signal ([`die_with_parent`]).
+//! ([`pass_descriptors`], [`adopt_descriptors`]), and the check of the parent, with the parent-death signal of
+//! Linux ([`die_with_parent`]).
 //!
 //! Exactly six call sites use `unsafe`: `rustix::mm::mlock`, `rustix::mm::madvise`, on macOS
 //! `libc::ptrace(PT_DENY_ATTACH)`, and for the descriptors `BorrowedFd::borrow_raw`,
@@ -112,37 +113,26 @@ pub fn deny_inspection() -> Result<(), HardeningError> {
     deny_inspection_with(&system::System)
 }
 
-/// On Linux, ask for `SIGKILL` at the death of the parent, then check that the parent is still
-/// `parent`, which covers a death before the request. Elsewhere there is no such signal and
-/// nothing is done.
+/// Check that the parent is still `parent`, which covers a parent that died already.
+///
+/// On Linux, first ask for `SIGKILL` at the death of the parent; macOS has no such signal, so a
+/// death after the check is not noticed here.
 ///
 /// The signal follows the thread of the parent that started this process.
 ///
 /// # Errors
 ///
-/// [`HardeningError::ParentSignal`] when the signal cannot be asked for and
+/// [`HardeningError::ParentSignal`] when the signal cannot be asked for (Linux only) and
 /// [`HardeningError::ParentGone`] when the parent is another process.
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(clippy::missing_const_for_fn, reason = "only Linux does anything")
-)]
 pub fn die_with_parent(parent: u32) -> Result<(), HardeningError> {
+    // Before the check, so that no death falls between the two (`ipc-contract.md` section 11.4).
     #[cfg(target_os = "linux")]
-    {
-        use rustix::process::{Signal, getppid, set_parent_process_death_signal};
-
-        set_parent_process_death_signal(Some(Signal::KILL))
-            .map_err(|error| HardeningError::ParentSignal(io::Error::from(error).kind()))?;
-        let now = getppid().map(|pid| pid.as_raw_nonzero().get().cast_unsigned());
-        if now != Some(parent) {
-            return Err(HardeningError::ParentGone);
-        }
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))
+        .map_err(|error| HardeningError::ParentSignal(io::Error::from(error).kind()))?;
+    let now = rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get().cast_unsigned());
+    if now != Some(parent) {
+        return Err(HardeningError::ParentGone);
     }
-    #[cfg(not(target_os = "linux"))]
-    // Only Linux has the signal (`ipc-contract.md` section 11.4).
-    // Nothing is dropped but the unused argument.
-    // arch-lint: allow(no-silent-result-drop)
-    let _ = parent;
     Ok(())
 }
 
