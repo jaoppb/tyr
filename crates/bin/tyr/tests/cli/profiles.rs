@@ -2,14 +2,19 @@
 //! commands that reach every profile and `auth list` (`cli-surface.md` section 14). Synthetic
 //! values only (`TM-LEAK-7`).
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::process::Output;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::auth_login::vectors;
 use crate::harness::{
-    RealAgent, StateHome, assert_error, assert_valid, error_of, example, json_of, no_socket,
-    tyr_state, tyr_state_env,
+    OnUnlock, RealAgent, StateHome, assert_error, assert_valid, error_of, example,
+    fake_agent_unlocking, json_of, no_socket, scratch, tyr, tyr_state, tyr_state_env, tyr_stdin,
 };
 
 /// `default` and `work`, both logged in, and an agent over them.
@@ -127,27 +132,29 @@ fn all_excludes_the_flag_and_wins_over_the_variable() {
     assert_error(&out, "not_logged_in");
 }
 
+const SIGNED_OUT: &str = "not logged in. Run: tyr auth login --server <URL> --email <ADDR>";
+
+/// The error document of `args`, which must be `not_logged_in` (exit 3).
+fn signed_out(output: &Output) -> Value {
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_error(output, "not_logged_in");
+    error_of(output)["error"].clone()
+}
+
 #[test]
-fn a_hint_repeats_the_selected_profile_and_is_unchanged_with_none() {
+fn an_error_of_a_selected_profile_names_it_and_its_hints_repeat_it() {
     let home = StateHome::new();
-    home.seed_profile("work", "work@example.test", true);
     let agent = RealAgent::start(&home);
+    let hinted = "the profile home is not logged in. Run: tyr --profile home auth login --server <URL> --email <ADDR>";
 
-    // `default` is signed out although another profile is signed in (M5).
-    let out = run(&home, &agent, &["vault", "sync", "--json"]);
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(
-        error_of(&out)["error"]["message"],
-        "not logged in. Run: tyr auth login --server <URL> --email <ADDR>"
-    );
-
-    let hinted = "not logged in. Run: tyr --profile home auth login --server <URL> --email <ADDR>";
     let out = run(
         &home,
         &agent,
         &["--profile", "home", "vault", "sync", "--json"],
     );
-    assert_eq!(error_of(&out)["error"]["message"], hinted);
+    let error = signed_out(&out);
+    assert_eq!(error["message"], hinted);
+    assert_eq!(error["profile"], "home");
     let out = with_env(&home, &agent, &["vault", "sync"], "home");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
@@ -159,10 +166,144 @@ fn a_hint_repeats_the_selected_profile_and_is_unchanged_with_none() {
         &agent,
         &["vault", "lock", "--profile", "wrok", "--json"],
     );
-    assert_eq!(out.status.code(), Some(3));
-    assert_error(&out, "not_logged_in");
+    assert_eq!(signed_out(&out)["profile"], "wrok");
+}
+
+#[test]
+fn a_signed_out_default_names_the_profiles_that_are_logged_in() {
+    let home = StateHome::new();
+    home.seed_profile("work", "work@example.test", true);
+    home.seed_profile("home", "home@example.test", true);
+    home.seed_profile("old", "old@example.test", false);
+    let agent = RealAgent::start(&home);
+    let listed = "the profile default is not logged in; logged in: home, work. Select one with --profile <NAME>, or run: tyr auth login --server <URL> --email <ADDR>";
+
+    let out = run(&home, &agent, &["vault", "sync", "--json"]);
+    let error = signed_out(&out);
+    assert_eq!(error["message"], listed);
+    assert_eq!(error["profile"], "default");
+    assert_eq!(error_of(&out), example("error-profile-not_logged_in"));
+    assert_valid("error", &error_of(&out));
+
+    let hinted = listed.replace("tyr auth", "tyr --profile default auth");
+    for out in [
+        run(
+            &home,
+            &agent,
+            &["--profile", "default", "item", "list", "--json"],
+        ),
+        with_env(&home, &agent, &["vault", "sync", "--json"], "default"),
+    ] {
+        assert_eq!(signed_out(&out)["message"], hinted);
+    }
+    // Another profile gets no list.
+    let out = run(
+        &home,
+        &agent,
+        &["--profile", "old", "vault", "sync", "--json"],
+    );
+    assert_eq!(
+        signed_out(&out)["message"],
+        "the profile old is not logged in. Run: tyr --profile old auth login --server <URL> --email <ADDR>"
+    );
     let out = run(&home, &agent, &["vault", "lock", "--profile", "work"]);
     assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn with_no_other_login_and_no_selector_the_error_is_unchanged() {
+    let home = StateHome::new();
+    home.seed_profile("work", "work@example.test", false);
+    let agent = RealAgent::start(&home);
+    let out = run(&home, &agent, &["vault", "sync", "--json"]);
+    let error = signed_out(&out);
+    assert_eq!(error["message"], SIGNED_OUT);
+    assert_eq!(error.get("profile"), None);
+    // `--all` is about no profile, whatever the variable says.
+    let out = with_env(
+        &home,
+        &agent,
+        &["auth", "logout", "--all", "--json"],
+        "default",
+    );
+    let error = signed_out(&out);
+    assert_eq!(error["message"], SIGNED_OUT);
+    assert_eq!(error.get("profile"), None);
+}
+
+/// An agent that refuses `sync` with `not_logged_in` and, asked for `profiles`, answers an error
+/// or, when `silent`, nothing.
+#[allow(
+    clippy::collection_is_never_read,
+    reason = "the connections are held open"
+)]
+fn refusing_agent(dir: &Path, silent: bool) {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                line.clear();
+                let id = request["id"].clone();
+                let refusal = |code| json!({"id": id, "error": {"code": code, "message": "m"}});
+                let answer = match request["type"].as_str().unwrap() {
+                    "hello" => json!({"id": id, "ok": {
+                        "protocol": 2, "build": "0.0.0", "capabilities": []}}),
+                    "profiles" if silent => break,
+                    "profiles" => refusal("internal"),
+                    _ => refusal("not_logged_in"),
+                };
+                writeln!(writer, "{answer}").unwrap();
+            }
+            // A silent agent keeps the connection open.
+            held.push(writer);
+        }
+    });
+}
+
+#[test]
+fn a_lookup_that_fails_or_hangs_leaves_the_error_as_it_is() {
+    for silent in [false, true] {
+        let dir = scratch();
+        refusing_agent(&dir, silent);
+        let sock = dir.join("agent.sock");
+        let start = Instant::now();
+        let out = tyr(&sock, &["vault", "sync", "--json"]);
+        assert!(start.elapsed() < Duration::from_secs(2), "silent: {silent}");
+        let error = signed_out(&out);
+        assert_eq!(error["message"], SIGNED_OUT);
+        assert_eq!(error.get("profile"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_wrong_password_names_the_selected_profile_only() {
+    let dir = scratch();
+    let args = ["vault", "unlock", "--password-stdin"];
+    for (selector, message) in [
+        (
+            &["--profile", "work"][..],
+            "tyr: wrong master password for the profile work. Run the command again.\n",
+        ),
+        (
+            &[][..],
+            "tyr: wrong master password. Run the command again.\n",
+        ),
+    ] {
+        let _agent = fake_agent_unlocking(&dir, OnUnlock::Error("wrong_password"));
+        let args = [selector, &args].concat();
+        let out = tyr_stdin(&dir.join("agent.sock"), &dir, &args, &[], b"x\n");
+        assert_eq!(out.status.code(), Some(5), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), message);
+        std::fs::remove_file(dir.join("agent.sock")).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

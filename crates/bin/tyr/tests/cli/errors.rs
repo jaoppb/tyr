@@ -286,7 +286,12 @@ fn every_code_and_detail_of_the_agent_maps_to_one_error() {
             None,
             CliError::wrong_password(),
         ),
-        (Request, Agent::InvalidRequest, None, CliError::internal()),
+        (
+            Request,
+            Agent::InvalidRequest,
+            None,
+            CliError::agent_internal(),
+        ),
         (Request, Agent::NotSynced, None, CliError::not_synced()),
         (Request, Agent::NoMatch, None, CliError::no_match()),
         (
@@ -302,7 +307,7 @@ fn every_code_and_detail_of_the_agent_maps_to_one_error() {
             None,
             CliError::totp_unsupported(),
         ),
-        (Request, Agent::TooLarge, None, CliError::internal()),
+        (Request, Agent::TooLarge, None, CliError::agent_internal()),
         (
             Request,
             Agent::Internal,
@@ -582,4 +587,259 @@ fn a_refused_write_maps_to_the_sentence_of_the_write() {
     ] {
         assert_eq!(error, expected);
     }
+}
+
+/// Every error about an account, and its sentence for the profile `work`
+/// (`cli-surface.md` section 14).
+#[allow(clippy::too_many_lines, reason = "one table, a row per sentence")]
+fn named() -> Vec<(CliError, &'static str)> {
+    vec![
+        (
+            CliError::unsupported(),
+            "the agent does not support the key derivation of the profile work. Update tyr-agent and tyr.",
+        ),
+        (
+            CliError::client_version_refused(),
+            "the server of the profile work requires a newer client than this tyr. Update tyr, then run: tyr --profile work auth login",
+        ),
+        (
+            CliError::already_logged_in(),
+            "the profile work is already logged in. Run: tyr --profile work auth logout",
+        ),
+        (
+            CliError::not_logged_in(),
+            "the profile work is not logged in. Run: tyr --profile work auth login --server <URL> --email <ADDR>",
+        ),
+        (
+            CliError::vault_locked(),
+            "the vault of the profile work is locked and no prompt is possible. Run: tyr --profile work vault unlock",
+        ),
+        (
+            CliError::wrong_password(),
+            "wrong master password for the profile work. Run the command again.",
+        ),
+        (
+            CliError::wrong_totp_code(),
+            "the two-factor code for the profile work was rejected. Run: tyr --profile work auth login",
+        ),
+        (
+            CliError::unsupported_two_factor(),
+            "only TOTP two-factor is supported and the profile work asks for another. Use a TOTP method, then run: tyr --profile work auth login",
+        ),
+        (
+            CliError::session_expired(),
+            "the session of the profile work expired. Run: tyr --profile work auth login",
+        ),
+        (
+            CliError::server_unreachable(),
+            "cannot reach the server of the profile work. Check the network, then run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::sync_failed(),
+            "the sync of the profile work failed; the previous cache is kept. Run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::no_match(),
+            "no item matches in the profile work. Run: tyr --profile work item list",
+        ),
+        (
+            CliError::no_folder_match(),
+            "no folder matches in the profile work. Run: tyr --profile work folder list",
+        ),
+        (
+            CliError::field_absent(),
+            "the item in the profile work has no such field. Run: tyr --profile work item get <item>",
+        ),
+        (
+            CliError::rate_limited(),
+            "the server of the profile work is limiting sign-in attempts. Wait a minute, then run: tyr --profile work auth login",
+        ),
+        (
+            CliError::sync_rate_limited(),
+            "the server of the profile work is limiting requests. Wait a minute, then run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::not_synced(),
+            "the vault of the profile work has not been synced. Run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::undecryptable(),
+            "the vault of the profile work could not be decrypted with the key the agent holds. Run: tyr --profile work vault lock, then tyr --profile work vault unlock",
+        ),
+        (
+            CliError::totp_unsupported(),
+            "the item's TOTP secret in the profile work is in a format tyr does not support.",
+        ),
+        (
+            CliError::totp_unsupported_write(),
+            "the TOTP secret for the profile work is in a format tyr does not support.",
+        ),
+        (
+            CliError::item_undecryptable(),
+            "the item in the profile work could not be decrypted. Run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::login_unreachable(),
+            "cannot reach the server of the profile work. Check the network and --server, then run: tyr --profile work auth login",
+        ),
+        (
+            CliError::first_sync_failed(),
+            "logged in to the profile work, but the first sync failed. Run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::first_sync_rate_limited(),
+            "logged in to the profile work, but the first sync failed. Run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::first_sync_unreachable(),
+            "logged in to the profile work, but the first sync failed. Run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::certificate_rejected(),
+            "the certificate of the server of the profile work was not accepted. For a private CA run: tyr --profile work auth login --ca-file <PATH>",
+        ),
+        (
+            CliError::answer_not_understood(),
+            "the server of the profile work answered something tyr does not understand. Check --server, then run: tyr --profile work auth login",
+        ),
+        (
+            CliError::state_unsafe(),
+            "the tyr state for the profile work has unsafe ownership or permissions. Fix them, or remove the state directory and log in again.",
+        ),
+        (
+            CliError::state_unreadable(),
+            "the tyr state for the profile work is unreadable. Remove the state directory and log in again.",
+        ),
+        (
+            CliError::state_busy(),
+            "the agent is busy with another sync or change of the vault of the profile work. Run the command again.",
+        ),
+        (
+            CliError::no_match_unsynced(),
+            "no item matches in the profile work. Run: tyr --profile work item list. If the item is new, run: tyr --profile work vault sync",
+        ),
+        (
+            CliError::organization_item(),
+            "the item in the profile work belongs to an organization and tyr does not change those. Use another client.",
+        ),
+        (
+            CliError::not_a_login(),
+            "the item in the profile work is not a login and tyr changes logins only. Use another client.",
+        ),
+        (
+            CliError::unreadable_format(),
+            "the item in the profile work is stored in a format tyr cannot read yet and tyr changes only what it can read. Use another client.",
+        ),
+        (
+            CliError::read_only_format(),
+            "the item in the profile work is stored in a format tyr reads but does not write yet. Use another client to change it.",
+        ),
+        (
+            CliError::item_trashed(),
+            "the item in the profile work is in the trash. Run: tyr --profile work item restore <ID>, or delete it for good with: tyr --profile work item delete <ID> --permanent",
+        ),
+        (
+            CliError::item_not_trashed(),
+            "the item in the profile work is not in the trash. Run: tyr --profile work item delete <ID>",
+        ),
+        (
+            CliError::unsupported_encryption(),
+            "the item in the profile work holds a value in an encryption format tyr does not support. Use another client.",
+        ),
+        (
+            CliError::folder_exists(),
+            "a folder with that name already exists in the profile work. Choose another name.",
+        ),
+        (
+            CliError::write_rejected_synced(),
+            "the server of the profile work rejected the change; the vault was synced. Check the item, then run the command again.",
+        ),
+        (
+            CliError::write_rejected(),
+            "the server of the profile work rejected the change. Run: tyr --profile work vault sync, then run the command again.",
+        ),
+        (
+            CliError::outcome_unknown(),
+            "no answer from the server of the profile work; the change may have been applied. Run: tyr --profile work vault sync, and check before running the command again.",
+        ),
+        (
+            CliError::write_rate_limited(),
+            "the server of the profile work is limiting requests; nothing was changed. Wait a minute, then run the command again.",
+        ),
+        (
+            CliError::write_unreachable(),
+            "cannot reach the server of the profile work; nothing was changed. Check the network, then run the command again.",
+        ),
+        (
+            CliError::account_changed(),
+            "the account of the profile work changed while the prompt was open. Run: tyr --profile work auth login",
+        ),
+        (
+            from_agent_error(Answering::Request, Code::Internal, None),
+            "internal error for the profile work. Run tyr-agent and tyr again, then report a bug if it repeats.",
+        ),
+    ]
+}
+
+#[test]
+fn an_account_error_names_the_selected_profile_and_nothing_changes_without_one() {
+    for (error, sentence) in named() {
+        assert_eq!(error.clone().for_profile(None), error);
+        let told = error.clone().for_profile(Some("work"));
+        assert_eq!(told.message(), sentence);
+        assert_eq!(told.code(), error.code());
+        let document = document(&told);
+        assert_eq!(document["error"]["profile"], "work", "{sentence}");
+        assert_valid("error", &document);
+    }
+}
+
+#[test]
+fn an_error_that_is_not_about_an_account_names_no_profile() {
+    for error in [
+        CliError::internal(),
+        CliError::usage_default(),
+        CliError::prompt_required(),
+        CliError::agent_unavailable(),
+        CliError::agent_version_mismatch(),
+        CliError::cancelled(),
+        CliError::config_unsafe(),
+        CliError::config_invalid(),
+        CliError::config_unmanaged(),
+        CliError::pinentry_unsafe(),
+        CliError::pinentry_failed(),
+        CliError::too_many_profiles(),
+        CliError::core_dumps_on(),
+    ] {
+        let told = error.for_profile(Some("work"));
+        assert_eq!(told.profile(), None, "{}", told.message());
+        assert_eq!(document(&told)["error"].get("profile"), None);
+        assert!(!told.message().contains("the profile work"));
+    }
+}
+
+#[test]
+fn an_ambiguous_match_names_the_profile_in_both_forms() {
+    let told = CliError::ambiguous_match(id(FIRST), id(SECOND), vec![]).for_profile(Some("work"));
+    assert_eq!(
+        told.human_line(),
+        format!(
+            "tyr: 2 items match in the profile work: {FIRST}, {SECOND}. Narrow with --username, --folder or --uri, or run: tyr --profile work item list --name <NAME> or tyr --profile work item list --uri <URL>"
+        )
+    );
+    assert_eq!(document(&told)["error"]["profile"], "work");
+    let folders = CliError::ambiguous_folders(id(FIRST), id(SECOND), vec![]);
+    assert_eq!(
+        folders.for_profile(Some("work")).human_line(),
+        format!("tyr: 2 folders match in the profile work: {FIRST}, {SECOND}. Use the ID.")
+    );
+}
+
+#[test]
+fn only_a_signed_out_error_lists_other_logins() {
+    let others = ["work".to_owned()];
+    let other = CliError::account_changed().with_other_logins(&others);
+    assert_eq!(other, CliError::account_changed());
+    let none = CliError::not_logged_in().with_other_logins(&[]);
+    assert_eq!(none, CliError::not_logged_in());
 }

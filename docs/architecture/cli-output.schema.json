@@ -448,6 +448,10 @@
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
             "exit_code": { "type": "integer", "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 130] },
+            "profile": {
+              "description": "The profile the message names (#241); absent when it names none.",
+              "$ref": "#/$defs/profile_name"
+            },
             "candidates": {
               "description": "Item IDs, or folder IDs when a folder is ambiguous; only on ambiguous_match.",
               "type": "array",

@@ -14,12 +14,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- With `--profile` or `TYR_PROFILE`, errors about the account name the profile in their sentence
+  (`wrong master password for the profile work.`), and the `--json` error document has a new
+  `profile` key. Scripts should match `code`, not the text. With no selector, messages are
+  unchanged, but for a signed-out `default` while another profile is logged in: the error now says
+  so and lists the logged-in profiles. Codes and exit numbers are unchanged (#241).
 - The `background sync failed` line of `tyr-agent` names the failure `code=`, not `kind=`.
 
 ### Fixed
 
 - `tyr-agent` logged no `idle timeout: locked` line when a request such as `status` was the first
   to find the timeout passed (#238).
+- The human line of an ambiguous match did not repeat `--profile` in its `Run:` hints (#241).
 - A command run right after `tyr-agent` started could answer exit 11 (no agent): the socket file
   appeared a moment before the agent accepted connections. It now appears only once the agent
   listens (#231).

@@ -1,0 +1,1 @@
+{"error": {"code": "not_logged_in", "message": "the profile default is not logged in; logged in: home, work. Select one with --profile <NAME>, or run: tyr auth login --server <URL> --email <ADDR>", "exit_code": 3, "profile": "default"}}
