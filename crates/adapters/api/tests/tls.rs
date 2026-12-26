@@ -93,11 +93,7 @@ fn another_cas_file_does_not_help() {
         prelogin(&https_url(&mock), Some(&file)).unwrap_err(),
         ServerError::Certificate
     );
-    assert_eq!(
-        mock.connections(),
-        2,
-        "the CA file, then the bundled roots"
-    );
+    assert_eq!(mock.connections(), 2, "the CA file, then the bundled roots");
 }
 
 #[test]

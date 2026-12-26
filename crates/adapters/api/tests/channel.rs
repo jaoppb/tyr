@@ -512,7 +512,10 @@ fn wss_needs_the_accounts_ca_file_for_a_private_ca() {
         );
     }
     let refused = accepted.load(Ordering::SeqCst);
-    assert_eq!(refused, 3, "bundled; then the CA file and the bundled roots");
+    assert_eq!(
+        refused, 3,
+        "bundled; then the CA file and the bundled roots"
+    );
     let (dir, file) = ca_file("right", &ca.pem());
     // Held: a dropped channel would not show a second connection.
     let _channel = source(&url, Some(file), Deadlines::default())
