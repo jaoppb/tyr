@@ -2127,6 +2127,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-state-dir"
+version = "0.4.0"
+dependencies = [
+ "rustix",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "tyr-store"
 version = "0.4.0"
 dependencies = [
@@ -2139,6 +2148,7 @@ dependencies = [
  "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",
+ "tyr-state-dir",
  "tyr-vault",
  "tyr-vault-domain",
  "zeroize",

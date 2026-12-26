@@ -74,6 +74,7 @@ stories of the move have landed (#194, #195, #196); section 4 says what each sto
 | `crates/keyring/domain` | `tyr-keyring-domain` | domain | agent | agent | Keyring model |
 | `crates/keyring/app` | `tyr-keyring` | application | agent | agent | Keyring use cases and ports, among them the random-source port that serves encryption |
 | `crates/adapters/api` | `tyr-api` | adapter | CLI | agent | Vaultwarden HTTP client (`ureq` with rustls and `aws-lc-rs`); implements Identity's server-access port and Vault's server access (`/sync`, the writes); cuts each cipher object of the `/sync` body out as raw text (`serde_json` with its `raw_value` feature) and reads no field of one. The only crate that opens a connection to the server; holds the notification client: WebSocket, SignalR framing and a MessagePack reader (section 6) |
+| `crates/adapters/state-dir` | `tyr-state-dir` | adapter | none | agent | the state directory without what is in its files (`local-state.md` sections 2, 5 and 6): the location rule, the ownership and mode checks, the levels opened and created without following a link, the `lock` file and the profile names. It opens no state file for reading. `tyr-store` builds on it, and the supervisor links it and not `tyr-store` (#239); context-free |
 | `crates/adapters/store` | `tyr-store` | adapter | CLI | agent | local disk state (`local-state.md`) and the state lock (`local-state.md` section 6); also Identity's device-identifier port and Vault's snapshot store. It writes and reads the raw ciphers of `vault.json` as opaque text and reads no field of one (`serde_json` with its `raw_value` feature). From `v0.4.0` it holds the cache in memory behind the snapshot-store port and writes it through (`state-store.md`, #193) |
 | `crates/adapters/cipher-json` | `tyr-cipher-json` | adapter | CLI | agent | the one place for every JSON operation on a raw cipher (`v0.3.0`): reading its fields for the read view (`local-state.md` section 3); replacing fields and scanning strings for the write commands (#136 to #139, designed in #132). Implements a Vault port; uses `serde_json`. The wire names of a cipher (`bitwarden-contracts.md` section 9) are used in this crate and in `tyr-api` only |
 | `crates/adapters/random` | `tyr-random` | adapter | both | both | fills a buffer from the OS random source (`getrandom`) and nothing else; context-free, no `tyr-*` dependency. The agent wires it into `tyr-keyring`'s random-source port (IVs and item keys), the CLI into `tyr-generator`; the sole OS random source for those two uses (`tyr-store`'s device-identifier code may keep its own `getrandom` call) |
@@ -133,7 +134,8 @@ records which rows were already final after #194 and what the others held until 
 | `tyr-cipher-json` | Vault, `tyr-cipherstring` |
 | `tyr-keyring` | `tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-uri-match`, `tyr-blob` |
 | `tyr-api` | Identity, Vault, `tyr-cipherstring` |
-| `tyr-store` | Identity, Vault, `tyr-cipherstring` |
+| `tyr-state-dir` | nothing |
+| `tyr-store` | Identity, Vault, `tyr-cipherstring`, `tyr-state-dir` |
 | `tyr-config-file` | nothing |
 | `tyr-config` | `tyr-config-file` |
 | `tyr-prompt` | nothing |
@@ -312,8 +314,8 @@ changes the edges, with `arch-lint.toml` and the gates of `just lint`.
   `just lint` and its allow-list check. Its package owns the adapters both binaries share,
   `wiring.rs` and `process.rs`, which `tyr-agent` includes with `#[path]` until #240.
 - **The supervisor** (#239) holds no key and parses no secret field. It uses `tyr-ipc`, the
-  `agent` module of `tyr-config-file` and `tyr-hardening`, and whatever crate #239 puts the lock
-  file, the directory checks and the migration in. **Its binary links no network, TLS or HTTP
+  `agent` module of `tyr-config-file` and `tyr-hardening`, and `tyr-state-dir` (#267), which holds the
+  lock file, the directory checks and the migration. **Its binary links no network, TLS or HTTP
   crate and no `tyr-api`** (#237), which a tree gate of `just lint` checks on the binary, like the
   other gates: the supervisor process then contains no code of the kind the split is meant to
   contain.
@@ -411,7 +413,7 @@ The rule of `v0.1.0` that `v0.4.0` removes: "nothing on the agent side reaches `
 | Side | Crates linked from `v0.4.0` (after #196) | Binary |
 | :-- | :-- | :-- |
 | CLI | `tyr-cli`, `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-agent-client`, `tyr-generator`, `tyr-hardening`, `tyr-ipc`, `tyr-random` | `tyr` |
-| Agent | `tyr-agent`, Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
+| Agent | `tyr-agent`, Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-state-dir`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
 
 Shared by both: `tyr-ipc`, `tyr-hardening`, `tyr-random` and `tyr-config-file`. They are
 context-free and depend on no `tyr-*` crate. `tyr-cipherstring` is no longer shared: the CLI
@@ -574,10 +576,12 @@ How #12 uses it:
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
-preset = "minimal"
+# Built-in code rules (the recommended preset) run too, and warnings fail the gate.
+fail_on = "warning"
 
-[rules.no-unwrap-expect]
-enabled = false
+# Test code may block: it runs outside the async paths this rule protects.
+[rules.no-sync-io]
+exclude_files = ["**/tests/**"]
 
 # One scope per crate.
 
@@ -636,6 +640,10 @@ paths = ["crates/keyring/app/**"]
 [[scopes]]
 name = "tyr-api"
 paths = ["crates/adapters/api/**"]
+
+[[scopes]]
+name = "tyr-state-dir"
+paths = ["crates/adapters/state-dir/**"]
 
 [[scopes]]
 name = "tyr-store"
@@ -731,6 +739,11 @@ to = []
 name = "allow-dep:tyr-generator"
 
 [[allow-dep]]
+from = "tyr-cipher-json"
+to = ["tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+name = "allow-dep:tyr-cipher-json"
+
+[[allow-dep]]
 from = "tyr-random"
 to = []
 name = "allow-dep:tyr-random"
@@ -756,11 +769,6 @@ to = ["tyr-vault-domain", "tyr-cipherstring", "tyr-uri-checksum"]
 name = "allow-dep:tyr-vault"
 
 [[allow-dep]]
-from = "tyr-cipher-json"
-to = ["tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
-name = "allow-dep:tyr-cipher-json"
-
-[[allow-dep]]
 from = "tyr-keyring-domain"
 to = ["tyr-crypto", "tyr-cipherstring"]
 name = "allow-dep:tyr-keyring-domain"
@@ -776,8 +784,13 @@ to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "t
 name = "allow-dep:tyr-api"
 
 [[allow-dep]]
+from = "tyr-state-dir"
+to = []
+name = "allow-dep:tyr-state-dir"
+
+[[allow-dep]]
 from = "tyr-store"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring"]
+to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-cipherstring", "tyr-state-dir"]
 name = "allow-dep:tyr-store"
 
 [[allow-dep]]
@@ -858,7 +871,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).
 [[restrict-use]]
 name = "http-in-api-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/config-file/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["ureq::**", "rustls::**", "webpki_roots::**", "tungstenite::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
@@ -867,7 +880,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # `crates/adapters/prompt/src/pinentry/`: a new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/store/src/**", "crates/adapters/config/src/**", "crates/adapters/config-file/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/api/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/cipher-json/src/**", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/**/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt (TM-LEAK-5, TM-ACTOR-8)."
 
@@ -875,7 +888,7 @@ message = "A child process may be started only by the pinentry module of tyr-pro
 # TM-MEM-10; crate-layout.md section 6).
 [[restrict-use]]
 name = "os-memory-in-hardening-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/store/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/config-file/**", "crates/adapters/cipher-json/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["rustix::mm::**", "libc::**"]
 message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."
 
@@ -884,7 +897,7 @@ message = "Memory locking, madvise and raw libc calls may be used only in crates
 # section 6).
 [[restrict-use]]
 name = "no-runtime-under-use-cases"
-files = ["crates/adapters/api/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**"]
+files = ["crates/adapters/api/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**"]
 deny = ["tokio::**"]
 message = "The adapters under the use cases are synchronous; tyr-agent-server runs them on blocking threads (crate-layout.md section 6)."
 
@@ -898,8 +911,8 @@ files = ["crates/adapters/key-bridge/src/**", "crates/adapters/agent-server/src/
 deny = ["serde_json::**"]
 message = "No JSON is parsed beside the user key: server documents belong in tyr-api, tyr-store and tyr-cipher-json (threat-model.md section 8)."
 
-# v0.4.0 (#191). The agent uses the `agent` table of the configuration file only (TM-DISK-10, D7
-# of #44): of `tyr-config-file` it may use the `agent` module, and `tyr-config`, which knows the
+# v0.4.0 (#197). The agent side reads the `agent` table only: `tyr_config_file::file` hands out the
+# whole parsed document, `pinentry` included (TM-DISK-10). `tyr-config`, the crate that knows the
 # `cli` and `pinentry` keys, is not linked into it at all (the tree gate of `just lint`).
 [[restrict-use]]
 name = "agent-table-only"
