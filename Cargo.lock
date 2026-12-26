@@ -1841,6 +1841,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "tyr-cipherstring",
  "tyr-identity",
  "tyr-identity-domain",

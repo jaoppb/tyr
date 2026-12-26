@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `tyr-agent` logs the account events of each profile at its default level: sign-in, sign-out,
+  unlock and lock at `info`, and a failed sign-in, sign-out, unlock, sync or write at `warn` with
+  its error code, each with `profile=<name>`.
+
+### Changed
+
+- The `background sync failed` line of `tyr-agent` names the failure `code=`, not `kind=`.
+
 ### Fixed
 
 - A command run right after `tyr-agent` started could answer exit 11 (no agent): the socket file

@@ -46,7 +46,7 @@ use crate::state::Entry;
 use crate::token::SharedToken;
 use crate::usecases::{
     account_and_stamp, account_changed, blocking, busy, detailed, failed, internal, loaded,
-    not_logged_in, rate_limited, report, run_sync, store_error, unreachable, usage,
+    log_failed, not_logged_in, rate_limited, report, run_sync, store_error, unreachable, usage,
 };
 
 /// The answer of a write request, and whether it used the key, which restarts the idle timer.
@@ -675,6 +675,9 @@ fn send<B: Backend>(
     let resync = || {
         entry.background.inline_started(now(entry.backend()));
         let answer = run_sync(entry, epoch);
+        if let Err(body) = &answer {
+            log_failed("sync", body.code);
+        }
         report(entry, epoch, Trigger::Command, None, &answer, || {});
         answer.is_ok()
     };

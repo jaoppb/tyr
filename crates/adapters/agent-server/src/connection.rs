@@ -1,6 +1,7 @@
 //! One connection: peer check, then the protocol state machine.
 //!
-//! Nothing from a request is logged: no id and no field (`TM-LEAK-1`). The line of a request is
+//! Nothing from a request is logged but its type and the name of its profile: no id and no field
+//! (`TM-LEAK-1`). The line of a request is
 //! wiped as soon as it is parsed, the line of an answer once it is written (`TM-SOCK-7`).
 
 use std::io;
@@ -240,7 +241,7 @@ async fn answer<B: Backend>(
         )),
         // A lock reads nothing and waits for nothing (`TM-MEM-14`).
         RequestKind::Lock { all: true } => {
-            table.lock_all();
+            lock_all(table);
             Answer::reply(Response::ok(id, Payload::Empty))
         }
         RequestKind::Lock { all: false } => lock(id, table, name.as_deref()),
@@ -299,9 +300,39 @@ fn lock<B: Backend>(id: Option<Id>, table: &Table<B>, name: Option<&str>) -> Ans
     let Some(entry) = table.held(name.unwrap_or(DEFAULT)) else {
         return reply(id, Err(usecases::not_logged_in()));
     };
-    entry.with(tyr_keyring::Keyring::lock);
+    let dropped = drop_key(&entry);
     entry.rearm();
+    if dropped {
+        log_locked(&entry);
+    }
     Answer::reply(Response::ok(id, Payload::Empty))
+}
+
+/// Drop every key, and only then write a line for each profile that had one: a log that blocks
+/// delays no lock (`TM-MEM-14`).
+fn lock_all<B: Backend>(table: &Table<B>) {
+    let locked: Vec<_> = table
+        .existing()
+        .into_iter()
+        .filter(|entry| drop_key(entry))
+        .collect();
+    table.lock_all();
+    for entry in locked {
+        log_locked(&entry);
+    }
+}
+
+/// Lock the key of a profile; whether it held one.
+fn drop_key<B: Backend>(entry: &Entry<B>) -> bool {
+    entry.with(|keyring| {
+        let held = keyring.holds_key();
+        keyring.lock();
+        held
+    })
+}
+
+fn log_locked<B>(entry: &Entry<B>) {
+    entry.span().in_scope(|| tracing::info!("locked"));
 }
 
 async fn sign_in_answer<B: Backend>(
@@ -312,7 +343,12 @@ async fn sign_in_answer<B: Backend>(
 ) -> Answer<B> {
     let ticket = match table.begin_sign_in(name) {
         Ok(ticket) => ticket,
-        Err(error) => return reply(id, Err(usecases::state_error(error))),
+        Err(error) => {
+            let body = usecases::state_error(error);
+            let span = table.lookup(name).span();
+            span.in_scope(|| usecases::log_failed("sign-in", body.code));
+            return reply(id, Err(body));
+        }
     };
     let entry = Arc::clone(&ticket.entry);
     let admitting = (Arc::clone(table), Arc::clone(&entry));
@@ -329,7 +365,7 @@ async fn sign_in_answer<B: Backend>(
             drop(ticket);
             answer
         }
-        .instrument(span),
+        .instrument(span.clone()),
     );
     // A task that panicked has no answer of its own.
     // arch-lint: allow(no-error-swallowing, no-silent-result-drop)
@@ -337,6 +373,9 @@ async fn sign_in_answer<B: Backend>(
         tracing::warn!(%error, "a sign-in did not finish");
         Err(usecases::internal())
     });
+    if let Err(body) = &outcome {
+        span.in_scope(|| usecases::log_failed("sign-in", body.code));
+    }
     reply(id, outcome)
 }
 
@@ -361,7 +400,13 @@ async fn profile_answer<B: Backend>(
         RequestKind::FolderList => chunked(id, reads::folder_list(entry).await, used),
         RequestKind::Unlock(unlock) => reply(id, usecases::unlock_request(entry, unlock).await),
         RequestKind::Write(request) => {
+            let name = request.body.type_name();
             let (outcome, used_key) = writes::write(entry, request, peer).await;
+            // The error is the answer too, below.
+            // arch-lint: allow(no-error-swallowing)
+            if let Err(body) = &outcome {
+                tracing::warn!(request = %name, code = %body.code.as_str(), "write failed");
+            }
             Answer {
                 used_key: used_key.then_some(used),
                 ..reply(id, outcome)
