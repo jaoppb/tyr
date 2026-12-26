@@ -87,6 +87,9 @@ pub enum ErrorCode {
     UnsupportedEncryption,
     /// A folder has that name already.
     FolderExists,
+    /// The worker of the profile is of another build than the supervisor, which was upgraded
+    /// while it ran (`ipc-contract.md` section 11.3).
+    AgentVersionMismatch,
 }
 
 impl ErrorCode {
@@ -128,6 +131,7 @@ impl ErrorCode {
             Self::ItemNotTrashed => "item_not_trashed",
             Self::UnsupportedEncryption => "unsupported_encryption",
             Self::FolderExists => "folder_exists",
+            Self::AgentVersionMismatch => "agent_version_mismatch",
         }
     }
 }
@@ -894,5 +898,21 @@ mod tests {
         for (line, expected) in cases {
             assert_eq!(ends_answer(line.as_bytes()), expected, "{line}");
         }
+    }
+
+    #[test]
+    fn the_code_of_another_build_crosses_the_socket_under_its_name() {
+        let line =
+            encode_response(&Response::error(None, ErrorCode::AgentVersionMismatch, "m")).unwrap();
+        assert!(text(&line).contains(r#""code":"agent_version_mismatch""#));
+        assert_eq!(
+            ErrorCode::AgentVersionMismatch.as_str(),
+            "agent_version_mismatch"
+        );
+        let response = decode_response(text(&line).trim_end().as_bytes(), Expect::Empty).unwrap();
+        assert!(matches!(
+            response.outcome,
+            Outcome::Error(body) if body.code == ErrorCode::AgentVersionMismatch
+        ));
     }
 }

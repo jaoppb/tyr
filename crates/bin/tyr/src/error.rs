@@ -320,6 +320,9 @@ fixed! {
     agent_unavailable => AgentUnavailable, "the agent is not running. Start it with: tyr-agent";
     /// The agent speaks another protocol version.
     agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it and start it again: tyr-agent";
+    /// The agent was upgraded while it ran: a worker of another build (section 8).
+    agent_upgraded => AgentVersionMismatch, "the agent was upgraded while it was running. Stop it and start it again: tyr-agent"
+        / "the agent was upgraded while it was running and cannot serve {}. Stop it and start it again: tyr-agent";
     /// No folder matches the selector.
     no_folder_match => NoMatch, "no folder matches. Run: tyr folder list"
         / "no folder matches in {}. Run: tyr folder list";
@@ -783,6 +786,7 @@ pub fn from_agent_error(
 ) -> CliError {
     use tyr_ipc::ErrorCode as Code;
     match code {
+        Code::AgentVersionMismatch => CliError::agent_upgraded(),
         Code::Locked => CliError::vault_locked(),
         Code::WrongPassword => CliError::wrong_password(),
         // A key derivation the agent does not support, or a request it does not implement.

@@ -112,6 +112,7 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::prompt_required(),
         CliError::agent_unavailable(),
         CliError::agent_version_mismatch(),
+        CliError::agent_upgraded(),
         CliError::field_absent(),
         CliError::rate_limited(),
         CliError::cancelled(),
@@ -144,7 +145,7 @@ fn every_code_is_reported_on_stderr_in_one_line() {
         CliError::state_unsafe(),
         CliError::state_unreadable(),
     ];
-    assert_eq!(errors.len(), ErrorCode::ALL.len() + 8);
+    assert_eq!(errors.len(), ErrorCode::ALL.len() + 9);
     for error in &errors {
         for json in [false, true] {
             let mut stderr = Vec::new();
