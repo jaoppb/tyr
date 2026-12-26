@@ -7,6 +7,7 @@
 mod answer;
 mod duration;
 mod framing;
+mod listener;
 mod message;
 mod read;
 mod secret;
@@ -22,6 +23,7 @@ pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
     Fragment, LineBuffer, LineReader, LineTooLong, MAX_LINE_BYTES, Step, extend_line,
 };
+pub use listener::{ClaimError, PendingSocket, claim_socket_path};
 pub use message::{
     Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, SignIn, Unlock, encode_request,
     encode_sign_in, encode_unlock, is_profile_name, parse_request,
