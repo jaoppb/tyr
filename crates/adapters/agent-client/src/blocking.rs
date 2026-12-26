@@ -9,7 +9,7 @@ use tokio::runtime::{Builder, Runtime};
 use crate::{
     AccountOk, Agent, AgentStatus, CheckOk, ConnectError, FolderRow, ItemGetOk, ItemGetRequest,
     ItemListRequest, ItemTotpOk, ItemTotpRequest, ProfileRow, RequestError, Row, SecretBytes,
-    SignInFields, SignInOk, Skipped, SyncOk, WriteOk, WriteRequest,
+    SignInFields, SignInOk, Skipped, SyncOk, Unavailable, WriteOk, WriteRequest,
 };
 
 /// A connected agent that blocks the calling thread on every request.
@@ -33,6 +33,36 @@ impl BlockingAgent {
             .map_err(|_| ConnectError::Protocol("cannot start the async runtime"))?;
         let agent = runtime.block_on(Agent::connect(socket))?;
         Ok(Self { agent, runtime })
+    }
+
+    /// Connect and ask [`Agent::profiles`], all within `limit`: for a caller that only adds to
+    /// what it already has to say.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectError`], a failed or late `profiles` answer included.
+    pub fn profiles_within(
+        socket: &Path,
+        limit: Duration,
+    ) -> Result<Vec<ProfileRow>, ConnectError> {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| ConnectError::Protocol("cannot start the async runtime"))?;
+        runtime.block_on(async {
+            let ask = async {
+                let mut agent = Agent::connect(socket).await?;
+                agent
+                    .profiles()
+                    .await
+                    .map_err(|_| ConnectError::Protocol("`profiles` was not answered"))
+            };
+            tokio::time::timeout(limit, ask)
+                .await
+                // The elapsed timer has nothing more to say than `Timeout`.
+                // arch-lint: allow(no-silent-result-drop)
+                .unwrap_or_else(|_| Err(Unavailable::Timeout.into()))
+        })
     }
 
     /// As [`Agent::on_slow`].

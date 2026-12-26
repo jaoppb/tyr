@@ -1509,7 +1509,8 @@ say. With both off, selection is exactly the rules above.
 - Under `--json`, an error is one JSON object on stderr with a stable `code` string, a human
   `message`, and the exit code. stdout stays empty on error.
   The JSON `message` has no `tyr:` prefix (only the human stderr line has it), and under `--json`
-  every stderr line is a JSON object, with the error document as the last line.
+  every stderr line is a JSON object, with the error document as the last line. An error whose
+  message names a profile also has `profile` ([section 14](#14-profiles)).
 
 - stdout carries only the requested data. Prompts, warnings, and errors go to stderr. Nothing SECRET
   goes to stderr (`TM-LEAK-6`). A decrypted value reaches stdout only from a command whose purpose
@@ -2381,6 +2382,31 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
   --profile work auth login`). With no selector the messages are unchanged. So the warning of a
   stale cache ([section 3.18](#318-the-write-commands-in-common)) then reads `Run: tyr --profile
   work vault sync`.
+- **Errors name the account** (#241). When `--profile` or `TYR_PROFILE` selected a profile
+  (`default` included), an error about that profile says `the profile <NAME>` in its sentence, and
+  the `--json` error document has the key `profile`. Warnings are not reworded.
+  - **Named:** every error from the account once the request reaches the profile: login and session
+    (`already_logged_in`, `not_logged_in`, the account that changed during a prompt, `auth login`
+    and its first sync), password and two-factor, lock, server, rate limit, sync, state (busy, not
+    synced, `state_unsafe`, `state_unreadable`), writes, item and folder errors, `unsupported`,
+    `client_version_refused` and an `internal` the agent answered. A state error names the selected
+    profile although the defect may be in the state directory all profiles share.
+  - **Not named:** usage, configuration, pinentry, `prompt_required`, `cancelled`,
+    `agent_unavailable`, `agent_version_mismatch`, too many profiles, `auth list`, anything with
+    `--all`, and a failure inside `tyr` itself.
+  - **Examples:** `wrong master password for the profile work. Run the command again.`, `cannot
+    reach the server of the profile work. Check the network, then run: tyr --profile work vault
+    sync`, `no item matches in the profile work. Run: tyr --profile work item list`.
+  - With no selector the messages are unchanged and there is no `profile` key, but for the case
+    below.
+- **Signed out of `default`, signed in elsewhere** (#241). When `default` is `not_logged_in` and
+  another profile is logged in, whether `default` was selected or not, the message is `the profile
+  default is not logged in; logged in: home, work. Select one with --profile <NAME>, or run: tyr
+  auth login --server <URL> --email <ADDR>` (the `Run:` rule above applies), with `"profile":
+  "default"`. `tyr` learns it with one `profiles` request, which it waits for at most 500
+  milliseconds. When that fails, is late or finds no other login, the message is the one for a
+  signed-out profile: unchanged with no selector, named with `default` selected. The code and the
+  exit number never change.
 - **Prompts.** The master password and two-factor prompts name the profile, `default` included.
 - **Creating one**, new: `tyr auth login --profile <NAME>` creates the profile when it does not
   exist. One agent holds at most 8; a ninth login is exit 2 with `tyr: this agent already holds 8
@@ -2472,3 +2498,10 @@ Designed in #237; nothing of it is released, and it arrives with #240.
   `vault.json` back into the state directory. A `v0.4.0` agent started without that sees `default`
   as logged out (`local-state.md` section 9).
 - **A second binary**, `tyr-agent-worker`, is installed beside `tyr-agent`. A person never runs it.
+
+Delivered in the CLI by #241:
+
+- **Errors name the account** ([section 14](#14-profiles)). With `--profile` or `TYR_PROFILE` the
+  sentences of account errors change, so a script that matches the text of a message must match
+  `code` instead; the `--json` document gains `profile`. With no selector only `not_logged_in` of
+  `default` changes, and only when another profile is logged in.

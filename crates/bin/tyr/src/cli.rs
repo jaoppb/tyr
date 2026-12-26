@@ -24,7 +24,7 @@ use crate::item_input::{
 };
 use crate::item_repair::{RepairTarget, item_repair};
 use crate::list::{ItemListOptions, folder_list, item_list};
-use crate::lock::{vault_lock, vault_unlock};
+use crate::lock::{other_logins, vault_lock, vault_unlock};
 use crate::output::NewlineFlag;
 use crate::password::{Mode, password_generate};
 use crate::status::vault_status;
@@ -809,18 +809,32 @@ fn load_configuration(
 /// The profile the command acts on, or the usage error of its selection. `--all` excludes
 /// `--profile`; a command that reaches every profile, or none, does not read `TYR_PROFILE`.
 fn selection(cli: &Cli) -> Result<Option<String>, CliError> {
-    let all = matches!(
+    let all = acts_on_all(cli);
+    if all && cli.profile.is_some() {
+        return Err(usage::from_kind(clap::error::ErrorKind::ArgumentConflict));
+    }
+    select_profile(
+        cli.profile.as_deref(),
+        std::env::var_os("TYR_PROFILE").as_deref(),
+        uses_selection(cli),
+    )
+}
+
+/// Whether the command has `--all`.
+const fn acts_on_all(cli: &Cli) -> bool {
+    matches!(
         &cli.command,
         Command::Auth(AuthArgs {
             command: AuthCommand::Logout(AllArgs { all: true }),
         }) | Command::Vault(VaultArgs {
             command: VaultCommand::Lock(AllArgs { all: true }),
         })
-    );
-    if all && cli.profile.is_some() {
-        return Err(usage::from_kind(clap::error::ErrorKind::ArgumentConflict));
-    }
-    let uses = !all
+    )
+}
+
+/// Whether the command acts on one profile, so the selection applies to it.
+const fn uses_selection(cli: &Cli) -> bool {
+    !acts_on_all(cli)
         && !matches!(
             &cli.command,
             Command::Password(_)
@@ -830,12 +844,7 @@ fn selection(cli: &Cli) -> Result<Option<String>, CliError> {
                 | Command::Config(ConfigArgs {
                     command: ConfigCommand::Set(_) | ConfigCommand::Unset(_) | ConfigCommand::Path,
                 })
-        );
-    select_profile(
-        cli.profile.as_deref(),
-        std::env::var_os("TYR_PROFILE").as_deref(),
-        uses,
-    )
+        )
 }
 
 /// Help and version are plain text on stdout, exit 0; painted only when stdout is.
@@ -1048,6 +1057,8 @@ pub fn run_with(
         profile: None,
     };
     // Usage first: the selection (`cli-surface.md` section 14).
+    // Whether the command acts on one profile, selected or `default`.
+    let one_profile = uses_selection(&cli);
     let selected = match selection(&cli) {
         Ok(selected) => selected,
         Err(error) => return report_color(&error, cli.json, globals.colors.err, stderr),
@@ -1106,7 +1117,10 @@ pub fn run_with(
     };
     match result {
         Ok(()) => 0,
-        Err(error) => {
+        Err(mut error) => {
+            if one_profile && globals.profile_name() == "default" && error.is_not_logged_in() {
+                error = error.with_other_logins(&other_logins());
+            }
             let error = error.for_profile(globals.profile);
             report_color(&error, globals.json, globals.colors.err, stderr)
         }

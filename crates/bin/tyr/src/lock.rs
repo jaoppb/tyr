@@ -5,6 +5,7 @@
 //! (`TM-LEAK-1`).
 
 use std::io::{IsTerminal, Write};
+use std::time::Duration;
 
 use tyr_agent_client::{BlockingAgent, ConnectError, SLOW_AFTER, Unavailable};
 
@@ -44,6 +45,29 @@ pub(crate) fn connect(
         agent.set_profile(globals.profile.map(str::to_owned));
         agent
     })
+}
+
+/// The most the error of a signed-out `default` waits to learn of other logins.
+const OTHER_LOGINS_WAIT: Duration = Duration::from_millis(500);
+
+/// The other profiles that are logged in, ordered by name; empty when the agent does not say so
+/// within [`OTHER_LOGINS_WAIT`]. It only adds to an error already decided, so no failure here is
+/// reported.
+pub(crate) fn other_logins() -> Vec<String> {
+    let socket = tyr_ipc::socket_path_from_env();
+    let rows = match BlockingAgent::profiles_within(&socket, OTHER_LOGINS_WAIT) {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::debug!(%error, "the other profiles are not known");
+            return Vec::new();
+        }
+    };
+    rows.into_iter()
+        .filter(|row| row.logged_in == Some(true) && row.profile != "default")
+        .map(|row| row.profile)
+        // Only a valid name is echoed.
+        .filter(|name| tyr_ipc::is_profile_name(name))
+        .collect()
 }
 
 /// Say on stderr that the server is slow, once, when a person is at a terminal and did not ask for
