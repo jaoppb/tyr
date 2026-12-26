@@ -336,11 +336,18 @@ Rules:
   example one with an escape sequence) is "not understood", so the secret is borrowed from the
   buffer and copied once into a zeroizing type. An answer is read up to 1 MiB.
 - **Proxy variables are ignored**, and the trust roots are the bundled ones plus the account's CA
-  file (`TM-NET-4`, `TM-NET-6`). The client library takes one root set per agent, so `tyr` tries
-  the bundled roots first and, only when the certificate is not accepted and the account has a CA
-  file, the same request again with that file's certificates. A handshake that fails
-  verification sends no request, so the two attempts together accept exactly what the union of
-  both root sets accepts.
+  file (`TM-NET-4`, `TM-NET-6`). The client library takes one root set per agent, so `tyr` makes
+  two attempts. With a CA file (#230): first with that file's certificates only and, only when the
+  certificate is not accepted, the same request again with the bundled roots. Without one: the
+  bundled roots. A handshake that fails verification sends no request, so the two attempts
+  together accept exactly what the union of both root sets accepts.
+- **Refused handshakes**: the CA file goes first so that a server with a private CA sees no
+  handshake that `tyr` refuses. The price: an account with a CA file whose server has a publicly
+  trusted certificate has one refused handshake per connection. Nothing is remembered between
+  connections.
+- **An unusable CA file** (unreadable, no certificate, or, for the notification channel, a
+  certificate that cannot be a root) is never skipped: a request is "certificate not accepted" and
+  the channel is "not available", and neither tries the bundled roots.
 
 ## 9. `/sync`
 
@@ -394,7 +401,7 @@ and structure, never by message text.
 - **Request**: `GET /api/sync?excludeDomains=true`, `Authorization: Bearer <access token>` (the
   header value is built in a zeroizing buffer), the headers of section 8.1, no body and no
   `Bitwarden-Client-*` header. The client configuration is the one of section 8.1: no redirect, no
-  proxy, 30-second timeout, the bundled roots and then the account's CA file.
+  proxy, 30-second timeout, the account's CA file and then the bundled roots.
 - **Limit**: the answer is read up to 64 MiB; every other answer keeps its 1 MiB limit.
 
 | Answer | Result |
