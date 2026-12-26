@@ -1221,6 +1221,7 @@ in order:
 | Move the files of `default` to `profiles/default/` when they are in the old place (`local-state.md` section 8.1) | a file cannot be moved | the agent starts; `default` answers the state error and the move is retried |
 | | files in both places | nothing moves; one `warn` line at every start |
 | Bind the public socket, and one private socket per profile | as above | exit 1 |
+| | the public socket path is so close to the system limit that a private one, 4 bytes longer, passes it | a message that says the socket path is too long; exit 1 |
 | Start one worker per profile, after the check of the worker program | the program is missing or fails the check | the agent serves; that profile answers `internal`, one `warn` line |
 | | a worker is of another build | that profile answers exit 12 until the agent is restarted |
 

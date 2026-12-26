@@ -208,6 +208,13 @@ open.
 - After `v0.4.0`, additive changes are new capabilities and ignored unknown fields, with no
   version bump. The version is bumped only for a change that would break an existing receiver.
 
+- **A new error code, from #239** (#237): `agent_version_mismatch` crosses the socket
+  ([section 11.3](#113-the-private-link)). A new code is not one of the additive changes above,
+  because a CLI of `v0.4.0` cannot read it: its list of codes is closed, so the answer line does
+  not decode and it reports `internal` (exit 1). The version stays `2` all the same (#237): the
+  code is sent only for a profile whose worker is of another build, #239 adds it to `tyr-ipc` and
+  to the CLI together, and the CLI and the agent are upgraded together.
+
 ## 6. Requests and responses
 
 All examples use synthetic values, and lines are shown wrapped where they are long; on the wire
@@ -1087,13 +1094,13 @@ In the agent:
 | A sign-in | its turn at the KDF, the prelogin, the grant and the first sync |
 | A KDF run | one at a time for the whole agent; a second waits its turn |
 
-From #240 the last row holds across processes. The supervisor creates an empty file `kdf` in the
-socket directory, mode `0600`, and opens it once per worker, so that each has an open file
-description of its own. A worker takes an exclusive `flock(2)` on its descriptor for the length
-of one derivation, on a blocking thread, holding none of its other locks, and releases it after.
-The kernel releases it when the worker dies. The supervisor is not in that path, and `lock`, the
-idle timer and exit never take it (`TM-MEM-14`). Peak memory stays that of one derivation; #240
-measures it.
+From #240 the last row holds across processes. The supervisor creates an empty file `kdf`, mode
+`0600`, in the private directory of [section 11.2](#112-the-private-sockets), and opens it once per
+worker, so that each has an open file description of its own. A worker takes an exclusive `flock(2)`
+on its descriptor for the length of one derivation, on a blocking thread, holding none of its other
+locks, and releases it after. The kernel releases it when the worker dies. The supervisor is not in
+that path, and `lock`, the idle timer and exit never take it (`TM-MEM-14`). Peak memory stays that
+of one derivation; #240 measures it.
 
 The supervisor's own bounds, from #240:
 
@@ -1323,10 +1330,14 @@ The supervisor answers by itself:
 The private link is an **inherited listener**. For each worker the supervisor binds and listens
 on a socket file and passes the listening descriptor to the worker, which never binds.
 
-- The files are in a subdirectory of the socket directory named after the public socket file,
-  `<socket file name>.d/`, so that two agents whose sockets share a directory do not share private
-  sockets. The subdirectory is mode `0700` and each file `0600`. `TM-SOCK-1`, `TM-SOCK-2` and
-  `TM-SOCK-4` to `TM-SOCK-6` apply to them; `TM-SOCK-3` applies in the worker.
+- The files are in a **private directory** beside the public socket and named after it,
+  `<socket file name>.d/`, which also holds the `kdf` file (8.2). So two agents whose sockets share
+  a directory share nothing. The directory is mode `0700` and each file `0600`. `TM-SOCK-1`,
+  `TM-SOCK-2` and `TM-SOCK-4` to `TM-SOCK-6` apply to the sockets; `TM-SOCK-3` applies in the
+  worker.
+- A private path is longer than the public one by `.d/` and one digit. A public socket path close
+  to the `sun_path` limit can therefore be bound while its private ones cannot: the start then
+  fails with an error that says the socket path is too long, and serves nothing.
 - A file is named by a number from 0 to 7, not by the profile, so that the length of the path does
   not depend on the profile's name (the `sun_path` limit; macOS temporary directories are long).
 - A stale file is removed first (`TM-SOCK-5`). The supervisor owns the path, so nothing waits for

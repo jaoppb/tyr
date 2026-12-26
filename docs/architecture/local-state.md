@@ -362,12 +362,12 @@ disk. The one lock becomes the mechanisms below, each with one job. They are def
 `ipc-contract.md` section 8.3 says what a peer observes of them and `cli-surface.md` what a
 command does.
 
-From #240 the mechanisms are split between processes: the `lock` file and the profile table are
-the supervisor's; the queue, the commit lock, the epoch and the stamp of a profile live in its
-worker, unchanged; the turn at the KDF becomes a `flock` on the file `kdf` of the socket directory
-(`ipc-contract.md` section 8.2). In the table below "one per agent" then means one per supervisor,
-or for the turn at the KDF one across the workers of a supervisor, and no lock of one process is
-ever taken by another.
+From #240 the mechanisms are split between processes: the `lock` file and the profile table are the
+supervisor's; the queue, the commit lock, the epoch and the stamp of a profile live in its worker,
+unchanged; the turn at the KDF becomes a `flock` on the file `kdf` of the supervisor's private
+directory (`ipc-contract.md` sections 8.2 and 11.2). In the table below "one per agent" then means
+one per supervisor, or for the turn at the KDF one across the workers of a supervisor, and no lock
+of one process is ever taken by another.
 
 | Mechanism | How many | What it is | What it serialises | Held across the network |
 | :-- | :-- | :-- | :-- | :-- |
