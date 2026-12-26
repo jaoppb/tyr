@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A command run right after `tyr-agent` started could answer exit 11 (no agent): the socket file
+  appeared a moment before the agent accepted connections. It now appears only once the agent
+  listens (#231).
+
 ## [0.4.0] - 2026-12-25
 
 ### Security status
