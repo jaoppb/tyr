@@ -122,6 +122,10 @@ pub fn deny_inspection() -> Result<(), HardeningError> {
 ///
 /// [`HardeningError::ParentSignal`] when the signal cannot be asked for and
 /// [`HardeningError::ParentGone`] when the parent is another process.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(clippy::missing_const_for_fn, reason = "only Linux does anything")
+)]
 pub fn die_with_parent(parent: u32) -> Result<(), HardeningError> {
     #[cfg(target_os = "linux")]
     {
