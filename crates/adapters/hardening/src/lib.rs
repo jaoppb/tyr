@@ -113,9 +113,10 @@ pub fn deny_inspection() -> Result<(), HardeningError> {
     deny_inspection_with(&system::System)
 }
 
-/// Check that the parent is still `parent`, which covers a parent that died already. On Linux,
-/// first ask for `SIGKILL` at the death of the parent; macOS has no such signal, so a death after
-/// the check is not noticed here.
+/// Check that the parent is still `parent`, which covers a parent that died already.
+///
+/// On Linux, first ask for `SIGKILL` at the death of the parent; macOS has no such signal, so a
+/// death after the check is not noticed here.
 ///
 /// The signal follows the thread of the parent that started this process.
 ///
