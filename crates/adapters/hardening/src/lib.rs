@@ -11,6 +11,9 @@
 //! ([`pass_descriptors`], [`adopt_descriptors`]), and the check of the parent, with the parent-death signal of
 //! Linux ([`die_with_parent`]).
 //!
+//! The check of a program before it is started is here as well ([`check_program`],
+//! `TM-ACTOR-8`), so that it exists once. It needs no `unsafe`.
+//!
 //! Exactly six call sites use `unsafe`: `rustix::mm::mlock`, `rustix::mm::madvise`, on macOS
 //! `libc::ptrace(PT_DENY_ATTACH)`, and for the descriptors `BorrowedFd::borrow_raw`,
 //! `OwnedFd::from_raw_fd` and `CommandExt::pre_exec`. Each carries a `// SAFETY:` comment. The OS calls sit
@@ -22,6 +25,7 @@ compile_error!("tyr-hardening supports Linux and macOS only");
 
 mod descriptors;
 mod pages;
+mod program;
 mod system;
 
 use std::io;
@@ -30,6 +34,7 @@ use thiserror::Error;
 
 pub use descriptors::{DescriptorError, adopt_descriptors, pass_descriptors};
 pub use pages::page_range;
+pub use program::{ProgramError, check_program};
 
 /// A protection step that failed. It names the step and carries no data beyond the OS error kind.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]

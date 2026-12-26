@@ -1,20 +1,7 @@
-//! The ownership and mode rules as pure functions, so every case is testable without root
-//! (`TM-DISK-5`, `TM-DISK-7`).
+//! The ownership and mode rules of `tyr-state-dir`, with the errors of the state.
 
 use tyr_identity::StateError;
-
-/// What the file system says an entry is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryKind {
-    /// A directory.
-    Directory,
-    /// A regular file.
-    File,
-    /// A symbolic link.
-    Symlink,
-    /// Anything else (socket, device, FIFO).
-    Other,
-}
+use tyr_state_dir::EntryKind;
 
 /// Check an entry of the state: `kind`, its owner and permission bits (`mode & 0o777` is used)
 /// against `expected_uid`.
@@ -32,18 +19,8 @@ pub const fn check_entry(
     mode: rustix::fs::RawMode,
     expected_uid: u32,
 ) -> Result<(), StateError> {
-    if owner != expected_uid {
-        return Err(StateError::Unsafe);
-    }
-    let permissions = mode & 0o777;
-    let allowed = match kind {
-        EntryKind::Directory => permissions == 0o700,
-        EntryKind::File => permissions.trailing_zeros() >= 6, // no group or other bit
-        EntryKind::Symlink | EntryKind::Other => false,
-    };
-    if allowed {
-        Ok(())
-    } else {
-        Err(StateError::Unsafe)
+    match tyr_state_dir::check_entry(kind, owner, mode, expected_uid) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(StateError::Unsafe),
     }
 }

@@ -775,6 +775,10 @@ fn named() -> Vec<(CliError, &'static str)> {
             "the account of the profile work changed while the prompt was open. Run: tyr --profile work auth login",
         ),
         (
+            from_agent_error(Answering::Request, Code::AgentVersionMismatch, None),
+            "the agent was upgraded while it was running and cannot serve the profile work. Stop it and start it again: tyr-agent",
+        ),
+        (
             from_agent_error(Answering::Request, Code::Internal, None),
             "internal error for the profile work. Run tyr-agent and tyr again, then report a bug if it repeats.",
         ),
@@ -842,4 +846,26 @@ fn only_a_signed_out_error_lists_other_logins() {
     assert_eq!(other, CliError::account_changed());
     let none = CliError::not_logged_in().with_other_logins(&[]);
     assert_eq!(none, CliError::not_logged_in());
+}
+
+#[test]
+fn an_upgraded_agent_is_exit_12_with_its_own_message() {
+    for answering in [
+        Answering::Request,
+        Answering::SignIn,
+        Answering::Unlock,
+        Answering::Sync,
+        Answering::FirstSync,
+    ] {
+        let error = from_agent_error(answering, Code::AgentVersionMismatch, None);
+        assert_eq!(
+            (error.code(), error.exit_code()),
+            (ErrorCode::AgentVersionMismatch, 12)
+        );
+        assert_eq!(
+            error.message(),
+            "the agent was upgraded while it was running. Stop it and start it again: tyr-agent"
+        );
+        assert_ne!(error, CliError::agent_version_mismatch());
+    }
 }

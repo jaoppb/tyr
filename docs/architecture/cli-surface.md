@@ -1581,7 +1581,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp`, `item edit`, `item delete`, a folder selector (3.18); `candidates` are item IDs, or folder IDs for a folder |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt`; on a write, an item-secret prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt` or with no prompt possible, or end of input before a wanted stdin line (3.19) |
 | 11 | Agent not answering | `agent_unavailable` | Every command that touches an account, when no agent answers (D13 of #44; section 3). The message prints `tyr-agent` as the command to run. Also an agent that stopped answering during a command, except a write already sent (21) |
-| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The agent speaks another protocol version than `2`, typically one left running across an upgrade; also an agent that answers a request of protocol 2 with `unsupported`. The message says to restart the agent. The capability cases of `v0.3.0` (`uri-match`, `encrypt`, `encrypt-compare`) are gone: protocol 2 has no capability |
+| 12 | Agent protocol version mismatch | `agent_version_mismatch` | The agent speaks another protocol version than `2`, typically one left running across an upgrade; also an agent that answers a request of protocol 2 with `unsupported`. The message says to restart the agent. From `v0.5.0` also an agent that answers `agent_version_mismatch` itself, since it was upgraded while it was running (`ipc-contract.md` section 11.3), with a message of its own. The capability cases of `v0.3.0` (`uri-match`, `encrypt`, `encrypt-compare`) are gone: protocol 2 has no capability |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
 | 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent, or is of version 1 (`v0.1.0`) or 2 (`v0.2.0`; the cache of `v0.3.0` is version 3): sync again |
 | 15 | TOTP secret not supported | `totp_unsupported` | `item totp` on a secret in a format `tyr` does not support; `item create` and `item edit` with a TOTP secret the agent refuses |
@@ -1623,6 +1623,7 @@ its own wording; the agent's message is never shown.
 | `usage` | 2 | `usage`, the message of its `detail` |
 | `unsupported` (a stored KDF or key type) | 1 | `unsupported` |
 | `unsupported` (the request itself) | 12 | `agent_version_mismatch` |
+| `agent_version_mismatch` (from `v0.5.0`: a worker of another build) | 12 | `agent_version_mismatch`, with the message of an upgraded agent |
 | `invalid_request`, `too_large` | 1 | `internal` |
 | `internal` | 1 | `internal`; with the detail `undecryptable` or `item_undecryptable`, the message of that case |
 | a closed connection or no answer in time | 11 | `agent_unavailable`; 21 `outcome_unknown` for a write request already sent |
@@ -1646,6 +1647,7 @@ The cases the issue names:
 | Answer not understood | 7 | `tyr: the server answered something tyr does not understand. Check --server, then run: tyr auth login` |
 | Rate limited | 7 | `tyr: the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login` |
 | Rate limited, at sync | 7 | `tyr: the server is limiting requests. Wait a minute, then run: tyr vault sync` |
+| Agent upgraded while it ran (from `v0.5.0`) | 12 | `tyr: the agent was upgraded while it was running. Stop it and start it again: tyr-agent` |
 | Cancelled | 130 | `tyr: cancelled.` |
 | Input line too long | 2 | `tyr: the input line is too long.` |
 | First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
@@ -2389,14 +2391,18 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
     (`already_logged_in`, `not_logged_in`, the account that changed during a prompt, `auth login`
     and its first sync), password and two-factor, lock, server, rate limit, sync, state (busy, not
     synced, `state_unsafe`, `state_unreadable`), writes, item and folder errors, `unsupported`,
-    `client_version_refused` and an `internal` the agent answered. A state error names the selected
-    profile although the defect may be in the state directory all profiles share.
+    `client_version_refused`, an `internal` the agent answered and, from `v0.5.0`, the
+    `agent_version_mismatch` the agent answered. A state error names the selected profile although
+    the defect may be in the state directory all profiles share.
   - **Not named:** usage, configuration, pinentry, `prompt_required`, `cancelled`,
-    `agent_unavailable`, `agent_version_mismatch`, too many profiles, `auth list`, anything with
+    `agent_unavailable`, the `agent_version_mismatch` that `tyr` finds itself (another protocol
+    version, or a request the agent does not know), too many profiles, `auth list`, anything with
     `--all`, and a failure inside `tyr` itself.
   - **Examples:** `wrong master password for the profile work. Run the command again.`, `cannot
     reach the server of the profile work. Check the network, then run: tyr --profile work vault
-    sync`, `no item matches in the profile work. Run: tyr --profile work item list`.
+    sync`, `no item matches in the profile work. Run: tyr --profile work item list`, `the agent was
+    upgraded while it was running and cannot serve the profile work. Stop it and start it again:
+    tyr-agent`.
   - With no selector the messages are unchanged and there is no `profile` key, but for the case
     below.
 - **Signed out of `default`, signed in elsewhere** (#241). When `default` is `not_logged_in` and

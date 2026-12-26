@@ -195,8 +195,8 @@ jobs:
           sw_vers
           uname -m
 
-      - name: Test tyr-hardening, tyr-agent and tyr-agent-worker
-        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent -p tyr-agent-worker --locked --no-capture
+      - name: Test tyr-hardening, tyr-agent, tyr-agent-worker and tyr-state-dir
+        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent -p tyr-agent-worker -p tyr-state-dir --locked --no-capture
 
       - name: Lint the whole workspace
         run: nix develop --command cargo clippy --workspace --all-targets --locked -- -D warnings
