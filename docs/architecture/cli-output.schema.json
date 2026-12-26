@@ -30,6 +30,8 @@
     { "$ref": "#/$defs/config_unset" },
     { "$ref": "#/$defs/config_path" },
     { "$ref": "#/$defs/password_generate" },
+    { "$ref": "#/$defs/completion_generate" },
+    { "$ref": "#/$defs/man_generate" },
     { "$ref": "#/$defs/error" }
   ],
   "$defs": {
@@ -421,6 +423,29 @@
       "required": ["password"],
       "properties": {
         "password": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "completion_generate": {
+      "description": "tyr completion generate: the completion script of one shell.",
+      "type": "object",
+      "required": ["shell", "script"],
+      "properties": {
+        "shell": {"enum": ["bash", "zsh", "fish"]},
+        "script": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "man_generate": {
+      "description": "tyr man generate: the names of the pages written, without the directory.",
+      "type": "object",
+      "required": ["files"],
+      "properties": {
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "pattern": "^tyr(-[a-z]+)*\\.1$"}
+        }
       },
       "additionalProperties": false
     },

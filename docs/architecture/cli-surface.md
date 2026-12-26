@@ -62,6 +62,8 @@ Nouns in `v0.1.0`:
 | `folder` | A folder (`v0.3.0` adds `create`, `rename` and `delete`) |
 | `config` | The user-edited configuration file (added after `v0.1.0`, [section 13](#13-the-configuration-file)) |
 | `password` | A generated password or passphrase (added in `v0.3.0`, [section 3.17](#317-tyr-password-generate)) |
+| `completion` | The completion script of a shell (`v0.5.0`, [section 3.29](#329-tyr-completion-generate-shell)) |
+| `man` | The man pages (`v0.5.0`, [section 3.30](#330-tyr-man-generate-dir)) |
 
 Naming rule for later milestones:
 
@@ -100,8 +102,9 @@ Common to every command below: exit code 0 on success; the error exit codes in
 **The agent rule** (D13 of #44, `v0.4.0`). Every command that touches an account needs a running
 `tyr-agent` and fails with exit 11 when none answers and with exit 12 when it speaks another
 protocol version: the `auth`, `vault`, `item` and `folder` nouns, all of them, `vault sync`,
-`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. Four
-things work alone: `tyr password generate`, the `config` noun, `--help` and `--version`. The CLI
+`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. Six
+things work alone: `tyr password generate`, the `config` noun, `tyr completion generate`,
+`tyr man generate`, `--help` and `--version`. The CLI
 opens nothing in the state directory and makes no request to the server; it asks the agent
 (`ipc-contract.md` section 6) and prints the answer.
 
@@ -159,6 +162,8 @@ agent exited, or 300 seconds passed), a write command whose request was already 
 | `tyr config unset <key>` | Remove one key from the configuration file | none |
 | `tyr config path` | Print the path of the configuration file | none |
 | `tyr password generate` | Print a generated password or passphrase | `--length <N>`, `--no-lowercase`, `--no-uppercase`, `--no-digits`, `--no-symbols`; `--passphrase`, `--words <N>`, `--separator <TEXT>`, `--capitalize`, `--include-digit`; `--newline`, `--no-newline` |
+| `tyr completion generate <shell>` | Print the completion script of `bash`, `zsh` or `fish` | none |
+| `tyr man generate <dir>` | Write the man pages into a directory | none |
 | `tyr-agent` | Run the agent in the foreground | none ([section 4](#4-starting-the-agent)) |
 
 ### 3.1 `tyr auth login`
@@ -646,7 +651,7 @@ tyr password generate --passphrase [--words <N>] [--separator <TEXT>] [--capital
 ```
 
 - Prints one generated value, the `v0.3.0` generator (D7). It needs no account, no agent and no
-  network (it is one of the four things that work without an agent, section 3), and loads no
+  network (it is one of the things that work without an agent, section 3), and loads no
   configuration file ([section 13.4](#134-which-commands-load-it)). It reads
   and writes no state. The random bytes come from the OS, through `tyr-random`, into
   `tyr-generator` (`crate-layout.md` section 3).
@@ -1145,6 +1150,42 @@ tyr item repair [<item>] [--username <NAME>] [--folder <NAME or ID>] [--uri <URL
 - Exit codes: 2, 3, 4, 5, 6, 7, 8, 9 (a `--folder` value), 10, 11, 12, 14, 17, 18, 20, 21, 22,
   130, 1. JSON: `item_repair`.
 
+### 3.29 `tyr completion generate <shell>`
+
+Synopsis: `tyr completion generate <bash|zsh|fish>` (`v0.5.0`, #61).
+
+- Prints one completion script on stdout. It is made from the command definition of the binary
+  that runs, so a new noun, verb or flag is in it without further work. It needs no agent, no
+  account, no network and no configuration file, and reads nothing from the user's files.
+- **The script is static** (R8 of #61). Completing never runs `tyr`, never contacts the agent and
+  reads no file of `tyr`: nouns, verbs, flags and fixed values (such as `--field password` or a
+  shell's name) complete, and so do the key names of `config get`, `config set` and `config
+  unset`. Item, folder and profile names do not. Where nothing fixed is known the shell does what
+  it does by default, which may be to offer file names.
+- The key names are offered by the script only: the command line is parsed as before, and an
+  unknown key is the usage error of 3.13 to 3.15.
+- `--json`: `completion_generate`, `{"shell": "bash", "script": "<the script>"}`.
+- Exit codes: 2, 1.
+
+### 3.30 `tyr man generate <dir>`
+
+Synopsis: `tyr man generate <DIR>` (`v0.5.0`, #61).
+
+- Writes one man page of section 1 per command into `DIR`: `tyr.1`, `tyr-item.1`,
+  `tyr-item-get.1` and so on. `help` has none. It needs no agent, no account, no network and no
+  configuration file.
+- `DIR` and its missing parents are created. A file with the name of a page is overwritten; no
+  other file is touched.
+- A page holds the command's help text and the version of `tyr`, and no date, path or user data.
+- Prints nothing on success. `--json`: `man_generate`, `{"files": ["tyr-auth.1", ...]}`, the
+  names written, sorted, without the directory.
+- A directory or page that cannot be written is exit 1 with `tyr: cannot write the man pages.
+  Check the directory and its permissions.` Pages already written stay.
+- Exit codes: 2, 1.
+- `tyr-agent(1)` is not generated: it is written by hand in `man/tyr-agent.1`. `tyr-agent-worker`
+  has no page, since a person never runs it. How the archives carry the scripts and the pages is in
+  [`docs/release.md`](../release.md).
+
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent`. It stays in the foreground, logs to stderr
@@ -1501,6 +1542,8 @@ say. With both off, selection is exactly the rules above.
   | `config unset` | `config_unset`: `key` |
   | `config path` | `config_path`: `path`, `exists` |
   | `password generate` | `password_generate`: `password` (the value, for both modes; SECRET) |
+  | `completion generate` | `completion_generate`: `shell`, `script` |
+  | `man generate` | `man_generate`: `files` |
   | any error | `error`: `error` with `code`, `message`, `exit_code` (1 to 21, or 130 for `cancelled`), and `candidates` |
 
 - Folders are shown by name in item documents, and `null` when the item has none. Timestamps are
@@ -2029,7 +2072,8 @@ Not in `v0.1.0`. Each was a follow-up for #16; what has shipped since says so:
   without a restart; events pushed from the agent to a CLI connection (`ipc-contract.md` section
   9); offline or queued writes; fetching one object on a notification; desktop notifications; a
   command that removes a profile.
-- Shell completions, man pages, clipboard support, command aliases, a pager.
+- Clipboard support, command aliases, a pager. Shell completions and man pages: done in `v0.5.0`
+  (#61, sections 3.29 and 3.30); completing item and folder names is not done.
 - Custom fields on items, Windows. Several accounts: delivered in `v0.4.0` as profiles (#66, #208,
   [section 14](#14-profiles)).
 - Done in `v0.3.0`: the write commands (#132, sections 3.18 to 3.26). Not in `v0.3.0` and left as
@@ -2252,8 +2296,9 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 
 ### 13.4 Which commands load it
 
-- Every command, except `tyr vault lock` (nothing on disk can prevent locking), `tyr config path`
-  and `tyr password generate` (it reads nothing from the user's files). `--help` and `--version` do
+- Every command, except `tyr vault lock` (nothing on disk can prevent locking), `tyr config path`,
+  and `tyr password generate`, `tyr completion generate` and `tyr man generate` (they read nothing
+  from the user's files). `--help` and `--version` do
   not load it.
 - Order: usage (2), then the configuration (16), then the order of the command. An unsafe or
   invalid file stops the command before anything else is read, sent or asked; there is no fallback
@@ -2504,6 +2549,12 @@ Designed in #237; nothing of it is released, and it arrives with #240.
   `vault.json` back into the state directory. A `v0.4.0` agent started without that sees `default`
   as logged out (`local-state.md` section 9).
 - **A second binary**, `tyr-agent-worker`, is installed beside `tyr-agent`. A person never runs it.
+
+Delivered by #61:
+
+- **Two new nouns**, `tyr completion generate` and `tyr man generate` (sections 3.29 and 3.30).
+- **Release archives gain `share/`**: completion scripts for bash, zsh and fish and the man pages,
+  `tyr-agent(1)` included.
 
 Delivered in the CLI by #241:
 
