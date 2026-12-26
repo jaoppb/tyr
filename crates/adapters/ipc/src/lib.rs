@@ -18,6 +18,7 @@ pub use answer::{
     AccountOk, BackgroundState, BackgroundSync, ErrorBody, ErrorCode, Expect, HelloOk, LockState,
     MalformedResponse, NotificationState, Outcome, Payload, ProfileRow, ProfilesOk, Response,
     SignInOk, SignedOutOk, StatusOk, SyncFailure, SyncOk, decode_response, encode_response,
+    ends_answer,
 };
 pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
@@ -25,8 +26,8 @@ pub use framing::{
 };
 pub use listener::{ClaimError, PendingSocket, claim_socket_path};
 pub use message::{
-    Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, SignIn, Unlock, encode_request,
-    encode_sign_in, encode_unlock, is_profile_name, parse_request,
+    Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, Route, SignIn, Unlock,
+    encode_request, encode_sign_in, encode_unlock, is_profile_name, parse_request, parse_route,
 };
 pub use read::{
     CandidatesOk, EntryTooLarge, FieldName, FolderListOk, FolderRow, ItemContent, ItemGetOk,

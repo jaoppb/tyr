@@ -617,6 +617,35 @@ pub fn decode_response(line: &[u8], expect: Expect) -> Result<Response, Malforme
     })
 }
 
+#[derive(Deserialize)]
+struct End {
+    ok: Option<EndOfOk>,
+    error: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct EndOfOk {
+    #[serde(rename = "final")]
+    last: Option<bool>,
+}
+
+/// Whether an answer line (without its newline) ends its answer.
+///
+/// An `error` does, and an `ok` whose `final` is absent or `true` (`ipc-contract.md` section 4.1).
+/// No other field is read, so what a chunk holds is not decoded.
+///
+/// # Errors
+///
+/// [`MalformedResponse`] when the line is not a JSON object with one of `ok` and `error`.
+pub fn ends_answer(line: &[u8]) -> Result<bool, MalformedResponse> {
+    let end: End = serde_json::from_slice(line).map_err(|_| MalformedResponse)?;
+    match (end.ok, end.error) {
+        (None, Some(_)) => Ok(true),
+        (Some(ok), None) => Ok(ok.last != Some(false)),
+        _ => Err(MalformedResponse),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,5 +874,25 @@ mod tests {
             text(&line),
             r#"{"id":1,"error":{"code":"write_rejected","message":"m","synced":true}}"#
         );
+    }
+
+    #[test]
+    fn an_answer_ends_with_an_error_or_an_ok_that_is_not_a_chunk_before_it() {
+        let cases: [(&str, Result<bool, MalformedResponse>); 8] = [
+            (
+                r#"{"id":1,"error":{"code":"internal","message":"m"}}"#,
+                Ok(true),
+            ),
+            (r#"{"id":1,"ok":{}}"#, Ok(true)),
+            (r#"{"id":1,"ok":{"final":true,"items":[]}}"#, Ok(true)),
+            (r#"{"id":1,"ok":{"final":false,"items":[]}}"#, Ok(false)),
+            (r#"{"id":1}"#, Err(MalformedResponse)),
+            (r#"{"id":1,"ok":{},"error":{}}"#, Err(MalformedResponse)),
+            (r#"{"id":1,"ok":{"final":1}}"#, Err(MalformedResponse)),
+            ("not json", Err(MalformedResponse)),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(ends_answer(line.as_bytes()), expected, "{line}");
+        }
     }
 }
