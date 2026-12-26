@@ -48,6 +48,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just acceptance [image]` | The CLI acceptance scenario (`docs/architecture/cli-acceptance.sh`, #39) for both KDF accounts, with the live contract driver, against a throwaway Vaultwarden (default: the pinned `VW` tag); CI job `CLI Acceptance`; needs docker or podman, the network and a minute or two; not part of `just check` |
 | `just release-build <target>` | `cargo build --release --locked` of `tyr` and `tyr-agent` for one release target (#40) |
 | `just release-verify <target>` | The `TM-CRYPTO-6` tree checks, static linking (musl) and `--version` of both binaries, on a runner of that architecture (#40) |
+| `just release-share <target>` | Fills `share/` with the completion scripts and man pages the archives carry (#61), using the built `tyr` of the target |
 | `just release-notes-guard` | Lints and tests the pre-1.0 `Security status` guard of the release notes (part of `just test`) |
 | `just live-contract [image]` | The same run as `just acceptance`, kept for the drift alarm (#20); not part of `just check` |
 

@@ -49,6 +49,10 @@ tar -xzf tyr-<tag>-<target>.tar.gz
 On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-agent` on your
 `PATH`. See [docs/release.md](docs/release.md) for how releases are built.
 
+The archive's `share/` holds completion scripts for bash, zsh and fish and the man pages; see
+[how to install them](docs/release.md#completions-and-man-pages). `tyr completion generate` and
+`tyr man generate` write them too.
+
 ## First use
 
 `tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
