@@ -1150,7 +1150,8 @@ tyr item repair [<item>] [--username <NAME>] [--folder <NAME or ID>] [--uri <URL
 The user starts the agent by running `tyr-agent`. It stays in the foreground, logs to stderr
 (level from `TYR_LOG`, default `info`), and exits on `SIGTERM` (`TM-MEM-5`: exit zeroizes like
 lock, and waits for no network or disk operation, `TM-MEM-14`). The CLI never spawns it
-(`ipc-contract.md` section 8.1, #59), and `tyr` has no start or stop command. Every profile starts
+(`ipc-contract.md` section 8.1, #59; #59 adds the one exception, `tyr agent start`), and `tyr` has
+no start or stop command. Every profile starts
 locked; one that is logged in starts its background sync at once
 ([section 9](#9-network-and-cache-behaviour)).
 
@@ -1206,6 +1207,29 @@ each with `profile=<name>` and no other value of the request or the account (`TM
 - A failed sync is one line for the run, however many requests wait for it.
 - Successful syncs and writes, a pre-check that passes and a sign-in that asks for a second factor
   write nothing. A refused read, and a `lock` of a name the agent does not hold, are at `debug`.
+
+**From `v0.5.0`** (#240; until then everything above is what runs) `tyr-agent` is a supervisor
+that starts one `tyr-agent-worker` per profile (`ipc-contract.md` section 11). A person still runs
+`tyr-agent` only; `tyr-agent-worker` is installed beside it and is never run by hand. The start,
+in order:
+
+| Step | Failure | What happens |
+| :-- | :-- | :-- |
+| Harden the process | as above | exit 1 |
+| Read `config.toml`, once, for every profile | as above | exit 16 |
+| Take the state directory | as above | exit 1 |
+| Move the files of `default` to `profiles/default/` when they are in the old place (`local-state.md` section 8.1) | a file cannot be moved | the agent starts; `default` answers the state error and the move is retried |
+| | files in both places | nothing moves; one `warn` line at every start |
+| Bind the public socket, and one private socket per profile | as above | exit 1 |
+| | the public socket path is so close to the system limit that a private one, 4 bytes longer, passes it | a message that says the socket path is too long; exit 1 |
+| Start one worker per profile, after the check of the worker program | the program is missing or fails the check | the agent serves; that profile answers `internal`, one `warn` line |
+| | a worker is of another build | that profile answers exit 12 until the agent is restarted |
+
+The log gains `worker started` and `worker exited` lines (the second a `warn`, with the exit
+status or the signal), each with `profile=<name>`; every line of a worker carries `profile=<name>`.
+A worker that dies is started again at once, locked. The account event lines above are unchanged.
+A worker inherits the supervisor's environment unchanged, so the variables above reach it. The
+units below stay examples until #59.
 
 **Restart after an upgrade.** The CLI and the agent of `v0.4.0` speak protocol `2` and those of
 `v0.3.0` protocol `1` (`ipc-contract.md` section 5). An agent left running across an upgrade
@@ -2341,6 +2365,8 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
 - **A profile is one account under a name.** The account of `v0.1.0` to `v0.3.0` is the profile
   `default`; its files stay where they are, so an upgrade needs no migration and no new login
   (`local-state.md`). A script that never names a profile behaves as before.
+  That holds until #240: from `v0.5.0` the files of `default` move to `profiles/default/` by
+  themselves ([section 16](#16-what-changes-in-v050-for-a-person-or-a-script)).
 - **Selection** (M2), new: the global flag `--profile <NAME>`, else the variable `TYR_PROFILE`
   when set and not empty, else `default`. There is no stored current profile and no command that
   switches one: two terminals can use two profiles at once. An invalid name is exit 2.
@@ -2435,3 +2461,14 @@ auth list`, `tyr vault lock --all`, `tyr auth logout --all`, the tables of a pro
 **Unchanged.** Every other command, flag, output, `--json` document, error `code` and exit
 number; the prompts of an item; the state files, so an
 upgrade needs no new login and no new sync (`local-state.md`, #193). No exit number is added.
+
+## 16. What changes in `v0.5.0` for a person or a script
+
+Designed in #237; nothing of it is released, and it arrives with #240.
+
+- **The files of `default` move** from the state directory to `profiles/default/`. The agent does
+  it at its first start: restarting it is all an upgrade needs, with no new login.
+- **A downgrade is manual**: stop the agent and move `account.json`, `session.json` and
+  `vault.json` back into the state directory. A `v0.4.0` agent started without that sees `default`
+  as logged out (`local-state.md` section 9).
+- **A second binary**, `tyr-agent-worker`, is installed beside `tyr-agent`. A person never runs it.

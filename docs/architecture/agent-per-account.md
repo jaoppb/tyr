@@ -9,6 +9,10 @@ differs from the recommendation below, which was to keep one agent: the maintain
 containment of a memory disclosure (section 3) as worth the change. Until it is
 implemented, `threat-model.md` describes the one agent.
 
+**The design** of the supervisor and the workers is #237: [`ipc-contract.md`](ipc-contract.md)
+section 11, with `threat-model.md` section 3, `local-state.md`, `crate-layout.md` and
+`cli-surface.md` sections 4 and 16. It replaces M7 of #66: `default` moves to `profiles/default/`.
+
 ## 1. Recommendation of the spike
 
 **Keep one agent.** Close the tracing gaps inside it (section 4). Nothing has to land before

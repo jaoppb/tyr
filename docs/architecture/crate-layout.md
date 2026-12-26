@@ -94,6 +94,17 @@ at `v0.2.0`, plus three of #131, plus `tyr-blob` of #152) and two of the agent m
 `tyr-ipc` holds only the protocol types and framing; the message set, framing, socket path, and
 lifecycle are `ipc-contract.md`'s.
 
+### The split (`v0.5.0`)
+
+Designed in #237 (`ipc-contract.md` section 11). The count and the table above are today's, and
+**until #240 the one agent is what runs**. The split adds:
+
+| Package or binary | Kind | Purpose | Story |
+| :-- | :-- | :-- | :-- |
+| binary `tyr-agent-worker` | binary | composition root of the agent of one profile: today's agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file | #238 |
+| the supervisor crate (named by #239) with the binary `tyr-agent-supervisor` | binary | the public socket, the `lock`, the profile table, the workers, the relay, the migration of `default`. A temporary name that no release archive ships | #239 |
+| binary `tyr-agent` | binary | the supervisor under its final name; the one-agent `main`, the profile table inside an agent and the block of 8 key slots are removed. `tyr-agent-worker` ships beside it, so the release archives, `release-verify` and packages carry a third binary | #240 |
+
 ## 4. Dependency table
 
 Anything not listed is forbidden. In the table, "Identity", "Vault", and "Keyring" each mean both
@@ -290,6 +301,23 @@ This is the layout of `v0.3.0`; it held until #196.
 - **The settings** of the `agent` table are not a port of a context: `tyr-agent` reads them once
   and passes the values on as plain arguments.
 
+### The agent split (`v0.5.0`)
+
+The rows above are the layout until the stories of the split change them, each in the PR that
+changes the edges, with `arch-lint.toml` and the gates of `just lint`.
+
+- **The worker** (`tyr-agent-worker`, #238) wires what `tyr-agent` wires today, for one profile.
+  Its allowed edges are a subset of the row of `tyr-agent`; it reaches no `tyr-config` and starts
+  no child process.
+- **The supervisor** (#239) holds no key and parses no secret field. It uses `tyr-ipc`, the
+  `agent` module of `tyr-config-file` and `tyr-hardening`, and whatever crate #239 puts the lock
+  file, the directory checks and the migration in. **Its binary links no network, TLS or HTTP
+  crate and no `tyr-api`** (#237), which a tree gate of `just lint` checks on the binary, like the
+  other gates: the supervisor process then contains no code of the kind the split is meant to
+  contain.
+- **`tyr-agent-server`** loses the profile table and the 8 slots with #240: a worker has one
+  profile. A worker's backend has no port that lists profiles or opens another name.
+
 ### Test-only edges
 
 `tyr-agent-client` declares `tyr-agent-server`, `tyr-keyring` and `tyr-keyring-domain` under
@@ -386,6 +414,12 @@ Shared by both: `tyr-ipc`, `tyr-hardening`, `tyr-random` and `tyr-config-file`. 
 context-free and depend on no `tyr-*` crate. `tyr-cipherstring` is no longer shared: the CLI
 holds no ciphertext.
 
+**From `v0.5.0` there are three sides** (#237): the CLI, unchanged; the supervisor; and the
+worker, which links what the agent side of the table links. Until #240 the two sides above are
+what is built. The new rule is durable: **the supervisor side links no network, TLS or HTTP crate
+and no `tyr-api`**, enforced by its allow-list and by a tree gate of its binary (#239). The rules
+of the table below that bind "the agent side" bind the worker and the supervisor alike.
+
 Until `v0.3.0` the CLI side linked Identity, Vault, `tyr-api`, `tyr-store`, `tyr-cipher-json` and
 `tyr-cipherstring` as well, and the agent side only Keyring, `tyr-agent-server`, the kernel crates
 it needs, `tyr-hardening`, `tyr-ipc` and `tyr-random`.
@@ -467,6 +501,10 @@ the crate in section 7.
   The rule `os-memory-in-hardening-only` denies `rustix::mm::**` and `libc::**` everywhere else
   (`TM-MEM-9`, `TM-MEM-10`). `libc` is a dependency of `tyr-hardening` on macOS only, pinned to the
   version of `Cargo.lock`.
+  The split (#238, #239) adds calls to `tyr-hardening`: the parent-death signal of Linux
+  (`PR_SET_PDEATHSIG`, then a check of the parent) and whatever passing the inherited descriptors
+  needs. A call site that needs `unsafe` lives there, and the count of three above changes in the
+  PR that adds it.
 - `subtle`, `zeroize`, `base64ct`, `getrandom`, and the TLS crates are on the allowlist but are
   not primitives in this rule's sense; they are not in the deny list.
 - Enforcing the allowlist as a whole (which crates may be used at all) is `cargo-deny`, owned by
@@ -520,6 +558,12 @@ How #12 uses it:
   the file for the agent (path, `TM-DISK-10` check, parse, the typed settings or the error);
   `tyr_config_file::file` is the path rule, the checked read and the parsed document, for
   `tyr-config`. The agent-side sources may use the first only.
+- **The split (`v0.5.0`)** changes the block below in the stories, not here. #238 and #239 add the
+  scopes and allow-lists of the worker and supervisor crates and add them to the file lists of
+  `http-in-api-only`, `no-child-process`, `os-memory-in-hardening-only` and, for the worker,
+  `agent-table-only` and `no-json-beside-the-key`. `no-child-process` today excepts the pinentry
+  module of `tyr-prompt` only; it gains a second exception, the one module of the supervisor that
+  starts the worker (`TM-LEAK-5`).
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
@@ -849,6 +893,8 @@ message = "The agent reads the agent table only, through tyr_config_file::agent 
 ```
 
 ## 8. Proof run
+
+The proof run was not re-run for the split (#237, documents only).
 
 "Confirmed" means the rule set above has actually run. It ran on a stub workspace in a directory
 outside the repository; the stub and its scripts are not committed.

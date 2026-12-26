@@ -23,6 +23,13 @@ about "the account", "the session", "the cache", "the key" and what serialises t
 occur: the state directory and its `lock` file, the profile table and the turn at the KDF are
 one per agent. The account of `v0.1.0` to `v0.3.0` is the profile `default`.
 
+**`v0.5.0` splits the agent** into a supervisor and one worker per profile (designed in #237,
+`ipc-contract.md` section 11). What it changes here is marked "from #240" or "from `v0.5.0`";
+**until #240 the one agent of `v0.4.0` is what runs** and the rest of the text holds as written.
+From #240 the supervisor holds the `lock` file and the profile table and migrates `default`; a
+worker opens the files of its one profile and does everything else this document says about them.
+Section 10.4 says which story brings what.
+
 The crates that implement it, as `crate-layout.md` sections 4 and 5 place them, are all on the
 agent side:
 
@@ -81,6 +88,7 @@ $XDG_STATE_HOME/tyr/            0700   the state directory
 
 - **`default` stays where the single account of `v0.3.0` is**: its three files are in the state
   directory itself. There is no migration, and an older `tyr` still finds them (section 9).
+  This holds until #240 (M7 of #66).
 - **A named profile** has the same three files (section 3), in `profiles/<name>/`. Nothing is
   shared between two profiles: each has its own `account.json`, and so its own device
   identifier, also when two profiles are signed in to the same account.
@@ -90,9 +98,14 @@ $XDG_STATE_HOME/tyr/            0700   the state directory
   remove one, stop the agent and remove its directory.
 - **At most 8 profiles exist in one agent**, `default` included when it exists. The limit is
   checked by a sign-in that would create one (section 6.5).
+  From #240 the supervisor keeps the profile table and the limit, starts a worker for each profile
+  that exists (it looks at names and at the existence of `account.json`, and reads no state file)
+  and reserves a place for a new name before its worker starts (section 6.5). `profiles` and the
+  directory of a profile are still created by the sign-in commit, in the worker.
 - **What the agent finds in `profiles`** when it starts (section 8.1): a directory whose name is
   a valid profile name is a profile directory. An entry of any other name, or named `default`,
-  and an entry that is not a directory, is not a profile: it is never opened and never removed.
+  and an entry that is not a directory, is not a profile (from #240 `default` is one): it is
+  never opened and never removed.
   When more than 8 profiles exist on disk, which only a person who copied directories can cause,
   the agent loads `default` and then the others in the order of their names until it holds 8,
   and logs one `warn` line with the number left out, not their names. A profile left out does
@@ -101,6 +114,23 @@ $XDG_STATE_HOME/tyr/            0700   the state directory
   warnings and logs. The paths it is part of stay PRIVATE.
 - **One `lock` file** covers the whole state directory, the profiles included (section 6.1).
   There is none in a profile's directory.
+
+**From `v0.5.0` `default` is `profiles/default/`**, as every other profile is (#237, which
+replaces M7 of #66). The supervisor moves the three files at start (section 8.1). The name
+`default` under `profiles` is then a profile. Every worker has a directory that contains no
+other profile, and its backend has no port that lists profiles or opens another name: it builds
+one directory, `profiles/<its name>/`. This is confinement of correct code, not a boundary:
+code running in a worker can open any file of the user (`agent-per-account.md` section 3).
+
+```text
+$XDG_STATE_HOME/tyr/            0700   the state directory
+  lock                                 held by the supervisor
+  profiles/                     0700
+    default/                    0700   the profile default
+      account.json session.json vault.json
+    work/                       0700   the profile work
+      account.json session.json vault.json
+```
 
 ## 3. The files
 
@@ -297,6 +327,9 @@ removed:
 
 Nothing else sweeps them: a directory that no agent opens again keeps its leftover until a
 sign-out by an older `tyr` or until the person removes it.
+From #240 there is one process id per worker, so the same holds per profile: a worker removes the
+leftovers of its own directory when it starts, and the supervisor, which holds the lock, removes
+those of the old place of `default` when it migrates (section 8.1).
 
 ## 5. Errors
 
@@ -329,6 +362,13 @@ disk. The one lock becomes the mechanisms below, each with one job. They are def
 `ipc-contract.md` section 8.3 says what a peer observes of them and `cli-surface.md` what a
 command does.
 
+From #240 the mechanisms are split between processes: the `lock` file and the profile table are the
+supervisor's; the queue, the commit lock, the epoch and the stamp of a profile live in its worker,
+unchanged; the turn at the KDF becomes a `flock` on the file `kdf` of the supervisor's private
+directory (`ipc-contract.md` sections 8.2 and 11.2). In the table below "one per agent" then means
+one per supervisor, or for the turn at the KDF one across the workers of a supervisor, and no lock
+of one process is ever taken by another.
+
 | Mechanism | How many | What it is | What it serialises | Held across the network |
 | :-- | :-- | :-- | :-- | :-- |
 | The `lock` file | one per state directory | an exclusive `flock(2)`, taken once when the agent starts and held until it exits | one agent per state directory; an older `tyr` beside it | for the agent's whole life; nothing waits on it inside the agent |
@@ -348,6 +388,9 @@ network or a disk call, nor across a key derivation (`crate-layout.md` section 4
 never answers can delay a sync or a write, never a lock. `tyr vault lock --all` (M9) takes the
 mutex of each key slot in turn, one at a time, and drops every key; it reads no state and looks
 at no profile's files, so it works whatever state any profile is in.
+From #240 it is instead a `lock` sent to every worker at once, and a worker that has not answered
+within 1 second is killed (`ipc-contract.md` section 6.10): the supervisor never waits on one
+worker to reach another, and a lock of one profile has the same bound.
 
 ### 6.1 The `lock` file
 
@@ -368,6 +411,9 @@ at no profile's files, so it works whatever state any profile is in.
   have nothing to do with profiles. Two agents on one directory are never both running.
 - **A lock left by a killed agent means nothing.** The kernel released it when the process died;
   the file that remains is the same empty file, and the next agent takes it.
+- **From #240 the supervisor takes it**, once, and holds it for its life; a worker takes none.
+  Every "the agent" of this section is then the supervisor, and `TM-DISK-11`'s "one agent per
+  state directory" reads "one supervisor per state directory".
 - **An older `tyr`** (`v0.3.0`) that takes the lock beside a running agent waits its own 45
   seconds and fails with its `state_busy`, having changed nothing (section 9).
 
@@ -430,6 +476,10 @@ refresh (6.6), then its commit lock, then the profile table, then the mutex of i
 Never the other way round, and never two profiles' locks at once. The turn at the KDF is waited
 for and held with none of these held. Lock, the idle timer and exit take the mutex of a key slot
 only.
+
+**From #240 the profile table is the supervisor's.** It holds which profiles exist, their workers
+and the reservations of section 6.5. It takes no part in a worker's order above: a worker has one
+profile and one key slot.
 
 ### 6.4 The queue
 
@@ -503,6 +553,15 @@ all or nothing up to the session.
 The first sync then asks for a turn like any sync. A sign-in whose first sync fails, or meets the
 bound, is still signed in.
 
+**From #240 the pending entry and the check of step 3 become a reservation in the supervisor.** A
+`sign-in` under a new name reserves a place when it arrives, before a worker is started; a second
+sign-in of the name shares it and the worker, whose commit answers `already_logged_in` to the
+loser (steps 1 and 2). With 8 existing or reserved, a further new name is refused at once with
+`too_many_profiles`. When the sign-in ends and no `account.json` exists, the reservation is
+dropped and the worker stopped. So when two new names race for the last place the later arrival is
+refused even if the earlier one then fails. `profiles` and the directory are created at the
+commit, in the worker.
+
 **Sign-out** (`ipc-contract.md` section 6.8). It needs no turn in the queue and never waits for
 the server.
 
@@ -536,6 +595,15 @@ the error mode tries to leave it first. A failure in one does not stop the other
 and the request then answers that failure, a state error before any other. A defect above the
 profiles is answered the same way.
 
+**From #240 the supervisor runs it, and the profiles are signed out at the same time**, not one
+after the other. It drops every key first (`ipc-contract.md` section 6.10), sends the sign-out to
+every worker at once, starting again first a worker that was killed, since its files must be
+deleted, and gathers the answers; a worker that has not answered within 25 seconds, and one refused
+for its build, count as `internal`. Every profile is tried. `signed_out` counts those that had a
+session and were signed out; when any failed the request answers one failure, a state error before
+any other and among equals that of the first profile in the order of the names; `not_logged_in` is
+the answer only when every worker answered and none had a session (`ipc-contract.md` section 6.8).
+
 **Unlock** (`ipc-contract.md` section 6.9). The agent, not the CLI, reads the KDF parameters and
 the protected key: they are those of the profile's session in memory.
 
@@ -544,6 +612,8 @@ the protected key: they are those of the profile's session in memory.
 2. With no lock held, it waits for its turn at the KDF and derives the key. This is the slow
    part. **One derivation runs at a time in the whole agent** (M4): an unlock or a sign-in of
    any profile waits here behind another's, and nowhere else.
+   From #240 the turn is the exclusive `flock` of `ipc-contract.md` section 8.2, taken on a
+   blocking thread.
 3. Under the mutex of the profile's key slot it compares the epoch again and puts the key in
    only if it has not moved; otherwise the key is zeroized and the answer is `not_logged_in`,
    as for a stale stamp.
@@ -651,6 +721,31 @@ then memory.
 
 ### 8.1 At start
 
+This is the one agent. From #240 the steps are split, and the supervisor's come first:
+
+1. resolves the directory and creates its last level `0700` if it is absent;
+2. opens `lock` and takes the `flock` once, as below;
+3. **migrates `default`** (below);
+4. finds the profiles: the directories of `profiles` whose name is a valid profile name,
+   `default` included, that hold an `account.json`, at most 8;
+5. starts one worker for each.
+
+Each worker then removes the leftovers of its directory, reads its three files and starts locked
+(steps 4 to 6 below, for one profile). It takes no `lock`.
+
+**The migration.** Each of `account.json`, `session.json` and `vault.json` found in the state
+directory itself is renamed into `profiles/default/`, which is created with `profiles`, `0700`,
+`account.json` last, so that a start that was killed halfway finishes at the next one. Leftover
+temporary files in the old place are removed. No file content is read. **Nothing is moved when
+`profiles/default/account.json` exists or a file is in both places**: an older `tyr` or agent ran
+after the upgrade and signed in again, and moving the rest would put the session of one account
+beside the account of another. Nothing is deleted, `profiles/default/` wins, the old files stay
+untouched, and the supervisor logs one `warn` line at every start until a person removes them. A
+failure of the migration puts `default` in the error mode and is retried as any state error is
+(section 8.2).
+
+The one agent's sequence:
+
 Before it serves a request, and after it read `config.toml` (`cli-surface.md` section 4),
 `tyr-agent`:
 
@@ -725,6 +820,18 @@ The rest holds per profile:
   reason (a full disk, an I/O error) does not: the operation fails, memory and disk both keep
   what they had, and the next sync tries again.
 
+**From #240** the error mode of a profile is its worker's, and the table above and the rules
+below hold in it. What is above the profiles is the supervisor's:
+
+- A defect of the state directory, of the `lock` file or of `profiles` puts every profile in the
+  error mode, `default` included, since it is under `profiles` now. The supervisor answers the
+  requests that need the state with that error itself and runs the steps of 8.1 again at each.
+- A failed migration puts `default` in the error mode in the supervisor, with the error of the
+  rows of section 5, and no worker serves `default` until a retry succeeds.
+- A profile whose `account.json` cannot be looked for (its directory cannot be read) counts as
+  existing, so that its worker reports the state error.
+- `profiles` (`tyr auth list`) is still not failed by the error of one profile.
+
 The errors are logged without a path above debug level (`TM-LEAK-2`); every line the agent logs
 about a profile carries `profile=<name>`, and the
 kind of the last failure of the background work is reported by `status` (`ipc-contract.md`
@@ -736,6 +843,14 @@ section 6.4, D8 of #44).
 at version 3, with the same fields (`TM-DISK-3`), and the files of `default` stay in the same
 directory. There is no migration. What is new on disk is the directory `profiles`, which exists
 only once a named profile signed in.
+
+**`v0.5.0`** (from #240) moves `default` to `profiles/default/` (section 8.1). The files do not
+change. An upgrade needs only an agent restart.
+
+**Downgrade from `v0.5.0` is manual.** Stop the agent and move `account.json`, `session.json` and
+`vault.json` from `profiles/default/` back into the state directory. A `v0.4.0` agent started
+without that sees `default` as logged out. The paragraphs below, on `v0.4.0` and `v0.3.0`, hold
+after that move.
 
 **Upgrade.** A `v0.4.0` agent started on a directory that `v0.3.0` wrote reads it as section 8.1
 says: the profile `default`, logged in, locked, serving the cache `v0.3.0` synced. No new login
@@ -843,6 +958,14 @@ between. Two things arrived late:
 | #196, the writes | The switch, in one PR: the `flock` held for the agent's life, the copy in memory as the authority, the queue, the commit lock, the single token refresh, the sweep at start and the error mode. The CLI opens nothing and takes no lock; the per-operation use of the `flock` and the CLI's reading of `TYR_STATE_LOCK_WAIT_MS` go |
 | #198, the notification sync | Nothing of this document changes: a notification asks for a sync, which takes its turn (section 6.4), and the connection ends with its epoch (section 6.2) |
 | the story of #66 | Section 2.1: the directory `profiles`, the profile table and the limit of 8, the profiles found at start, the error mode per profile, the turn at the KDF shared by the profiles, `lock --all` and the sign-out of every profile |
+
+### 10.4 The split (`v0.5.0`)
+
+| Story | Of this document |
+| :-- | :-- |
+| #238, the worker | `tyr-agent-worker` serves `profiles/<name>/` for every name, `default` included, takes no `lock` and takes the turn at the KDF by `flock`. The one agent is untouched |
+| #239, the supervisor | As `tyr-agent-supervisor`, not shipped: the `lock`, the profile table and reservations, the migration of section 8.1, the split sign-out of every profile. The one agent is untouched; on a state directory that the supervisor migrated it sees `default` as logged out |
+| #240, the switch | The supervisor becomes `tyr-agent`, and a person meets the migration |
 
 ### 10.3 The background sync before the switch (#197)
 
