@@ -60,7 +60,7 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 `Changelog Entry` and `CLI Acceptance`; renaming a job needs a ruleset update.
 
 The `macOS Hardening` job runs on every pull request on `macos-latest`: the tests of
-`tyr-hardening`, `tyr-agent` and `tyr-agent-worker`, then `cargo clippy --workspace
+`tyr-hardening`, `tyr-agent`, `tyr-agent-worker` and `tyr-state-dir`, then `cargo clippy --workspace
 --all-targets --locked -- -D warnings` over the whole workspace, so a change cannot break the
 macOS build silently (#124).
 File modes are `rustix::fs::RawMode` (`u16` on macOS), never `u32`.

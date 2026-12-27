@@ -68,13 +68,13 @@ rust-fmt:
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
-    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|store|cipher-json) '
+    ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|state-dir|store|cipher-json) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
     ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
     ! cargo tree -p tyr-agent-worker -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-config-file|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
-    ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|store|cipher-json|config|config-file|prompt|agent-client|generator) '
-    ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
+    ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|state-dir|store|cipher-json|config|config-file|prompt|agent-client|generator) '
+    ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|state-dir|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
     ! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
 
 # Lint the live contract test (#87): shellcheck and a syntax check that leaves no bytecode behind

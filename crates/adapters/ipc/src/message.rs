@@ -168,6 +168,24 @@ pub struct SignIn {
     pub check: bool,
 }
 
+/// What the envelope of a request line says, without any field of its request type.
+///
+/// The supervisor routes on it (`ipc-contract.md` section 11.1), and [`parse_request`] starts from
+/// it, so that the two never read one line two ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    /// The request id.
+    pub id: Id,
+    /// The `type` string.
+    pub kind: String,
+    /// The profile the request names, `None` for the default one. Never on `hello` or `profiles`.
+    pub profile: Option<String>,
+    /// `all` of a `lock` or a `sign-out`; `false` for every other request.
+    pub all: bool,
+    /// The protocol version of a `hello`; `None` for every other request.
+    pub protocol: Option<i64>,
+}
+
 /// A line that is not a valid request. Answered with `invalid_request`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message}")]
@@ -284,28 +302,16 @@ fn parse_profile(
     }
 }
 
-/// Read `lock` or `sign-out`: an optional boolean `all`, which a `profile` excludes.
-fn parse_all(
-    kind: &str,
-    all: Option<&Value>,
-    profile: Option<&str>,
-    id: &Id,
-) -> Result<RequestKind, InvalidRequest> {
-    let all = match all {
-        None => false,
-        Some(Value::Bool(all)) if !(*all && profile.is_some()) => *all,
-        Some(_) => {
-            return Err(InvalidRequest {
-                id: Some(id.clone()),
-                message: BAD_FIELDS,
-            });
-        }
-    };
-    Ok(if kind == "lock" {
-        RequestKind::Lock { all }
-    } else {
-        RequestKind::SignOut { all }
-    })
+/// The `all` of `lock` or `sign-out`: an optional boolean, which a `profile` excludes.
+fn parse_all(all: Option<&Value>, profile: Option<&str>, id: &Id) -> Result<bool, InvalidRequest> {
+    match all {
+        None => Ok(false),
+        Some(Value::Bool(all)) if !(*all && profile.is_some()) => Ok(*all),
+        Some(_) => Err(InvalidRequest {
+            id: Some(id.clone()),
+            message: BAD_FIELDS,
+        }),
+    }
 }
 
 /// Read a `sign-in` request. A check carries no secret; anything else carries the password.
@@ -388,12 +394,14 @@ fn encode_read<T: Serialize>(
     finish(result, line)
 }
 
-/// Parse one request line (without its newline). Unknown fields are ignored.
+/// Read the envelope of one request line (without its newline). Every other field is skipped
+/// without being copied, a secret included, and is not checked.
 ///
 /// # Errors
 ///
-/// Returns [`InvalidRequest`] when the line is not a valid request.
-pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
+/// Returns [`InvalidRequest`] when the line is not a JSON object, `id`, `type`, `profile` or `all`
+/// is wrong, or a `hello` has no protocol.
+pub fn parse_route(line: &[u8]) -> Result<Route, InvalidRequest> {
     let invalid = |id: Option<Id>, message| InvalidRequest { id, message };
     let Ok(envelope) = serde_json::from_slice::<Envelope>(line) else {
         return Err(invalid(None, "the line is not a JSON object"));
@@ -412,17 +420,52 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
     let Some(TypeField::Str(kind)) = envelope.kind else {
         return Err(invalid(Some(id), "`type` is missing or is not a string"));
     };
-    let bad = |id: &Id| invalid(Some(id.clone()), BAD_FIELDS);
     let profile = parse_profile(&kind, envelope.profile, &id)?;
-    let kind = match kind.as_str() {
+    let mut all = false;
+    let mut protocol = None;
+    match kind.as_str() {
         "hello" => match envelope.protocol.as_ref().and_then(Value::as_i64) {
-            Some(protocol) => RequestKind::Hello { protocol },
+            Some(version) => protocol = Some(version),
             None => {
                 return Err(invalid(
                     Some(id),
                     "`protocol` is missing or is not an integer",
                 ));
             }
+        },
+        "lock" | "sign-out" => all = parse_all(envelope.all.as_ref(), profile.as_deref(), &id)?,
+        _ => {}
+    }
+    Ok(Route {
+        id,
+        kind,
+        profile,
+        all,
+        protocol,
+    })
+}
+
+/// Parse one request line (without its newline). Unknown fields are ignored.
+///
+/// # Errors
+///
+/// Returns [`InvalidRequest`] when the line is not a valid request.
+pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
+    let Route {
+        id,
+        kind,
+        profile,
+        all,
+        protocol,
+    } = parse_route(line)?;
+    let bad = |id: &Id| InvalidRequest {
+        id: Some(id.clone()),
+        message: BAD_FIELDS,
+    };
+    let kind = match kind.as_str() {
+        // `parse_route` refuses a `hello` without one.
+        "hello" => RequestKind::Hello {
+            protocol: protocol.ok_or_else(|| bad(&id))?,
         },
         "status" => RequestKind::Status,
         "account" => RequestKind::Account,
@@ -438,7 +481,8 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "item-totp" => RequestKind::ItemTotp(Box::new(
             parse_read(line, ItemTotpRequest::is_valid).ok_or_else(|| bad(&id))?,
         )),
-        "lock" | "sign-out" => parse_all(&kind, envelope.all.as_ref(), profile.as_deref(), &id)?,
+        "lock" => RequestKind::Lock { all },
+        "sign-out" => RequestKind::SignOut { all },
         "sign-in" => RequestKind::SignIn(Box::new(parse_sign_in(line, &id)?)),
         "unlock" => RequestKind::Unlock(parse_unlock(line, &id)?),
         "item-create" | "item-edit" | "item-delete" | "item-restore" | "item-repair"
@@ -605,9 +649,39 @@ impl Write for Counter {
     }
 }
 
+/// [`parse_request`], after checking that [`parse_route`] reads the line the same way. Every test
+/// of a request in this crate parses with it.
+#[cfg(test)]
+pub fn agreeing(line: &[u8]) -> Result<Request, InvalidRequest> {
+    let request = parse_request(line);
+    match (parse_route(line), &request) {
+        (Ok(route), Ok(request)) => {
+            assert_eq!(route.id, request.id);
+            assert_eq!(route.kind, request.kind.type_name());
+            assert_eq!(route.profile, request.profile);
+            let all = matches!(
+                request.kind,
+                RequestKind::Lock { all: true } | RequestKind::SignOut { all: true }
+            );
+            assert_eq!(route.all, all);
+            let protocol = match request.kind {
+                RequestKind::Hello { protocol } => Some(protocol),
+                _ => None,
+            };
+            assert_eq!(route.protocol, protocol);
+        }
+        // A wrong field of the request type: only the full parse sees it.
+        (Ok(route), Err(error)) => assert_eq!(Some(route.id), error.id),
+        (Err(refused), Err(error)) => assert_eq!(&refused, error),
+        (Err(_), Ok(_)) => panic!("parse_route refuses a line that parse_request accepts"),
+    }
+    request
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::agreeing as parse_request;
 
     fn text(line: &LineBuffer) -> &str {
         std::str::from_utf8(line.as_bytes()).unwrap().trim_end()
@@ -743,6 +817,56 @@ mod tests {
     }
 
     #[test]
+    fn a_route_reads_no_field_of_the_request_type() {
+        let line = br#"{"id":2,"type":"unlock","password":"not base64!","profile":"work"}"#;
+        assert_eq!(
+            parse_route(line),
+            Ok(Route {
+                id: Id::Int(2),
+                kind: "unlock".to_owned(),
+                profile: Some("work".to_owned()),
+                all: false,
+                protocol: None,
+            })
+        );
+        assert!(parse_request(line).is_err());
+    }
+
+    #[test]
+    fn a_route_reads_every_request_type() {
+        for name in [
+            "hello",
+            "status",
+            "unlock",
+            "lock",
+            "account",
+            "sign-in",
+            "sign-out",
+            "sync",
+            "profiles",
+            "item-list",
+            "item-get",
+            "item-totp",
+            "folder-list",
+            "item-create",
+            "item-edit",
+            "item-delete",
+            "item-restore",
+            "item-repair",
+            "folder-create",
+            "folder-rename",
+            "folder-delete",
+            "export",
+        ] {
+            for extra in ["", r#","profile":"work""#, r#","all":true"#, r#","all":1"#] {
+                let line = format!(r#"{{"id":"a","type":"{name}","protocol":2{extra}}}"#);
+                // What the two say is compared inside.
+                let _request = parse_request(line.as_bytes());
+            }
+        }
+    }
+
+    #[test]
     fn debug_never_prints_a_secret() {
         let line = br#"{"id":1,"type":"unlock","password":"c2VjcmV0","stamp":"s"}"#;
         let request = parse_request(line).unwrap();
@@ -757,6 +881,7 @@ mod tests {
 #[cfg(test)]
 mod blob_tests {
     use super::*;
+    use crate::message::agreeing as parse_request;
 
     fn parsed(line: &str) -> Result<RequestKind, InvalidRequest> {
         parse_request(line.as_bytes()).map(|request| request.kind)

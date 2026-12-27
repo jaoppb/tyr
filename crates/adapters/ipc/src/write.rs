@@ -543,7 +543,7 @@ pub struct WriteOk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{RequestKind, parse_request};
+    use crate::message::{RequestKind, agreeing as parse_request};
 
     fn parsed(line: &str) -> Option<WriteRequest> {
         match parse_request(line.as_bytes()).ok()?.kind {

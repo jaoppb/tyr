@@ -20,6 +20,7 @@ tracing.workspace = true
 tyr-cipherstring.workspace = true
 tyr-identity.workspace = true
 tyr-identity-domain.workspace = true
+tyr-state-dir.workspace = true
 tyr-vault.workspace = true
 tyr-vault-domain.workspace = true
 zeroize.workspace = true

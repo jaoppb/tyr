@@ -755,7 +755,7 @@ mod tests {
     use super::*;
     use crate::answer::{Expect, Outcome, Payload, Response, decode_response, encode_response};
     use crate::framing::MAX_LINE_BYTES;
-    use crate::message::{Id, RequestKind, parse_request};
+    use crate::message::{Id, RequestKind, agreeing as parse_request};
 
     fn bytes(text: &str) -> SecretBytes {
         SecretBytes::new(text.as_bytes().to_vec())

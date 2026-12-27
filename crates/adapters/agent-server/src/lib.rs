@@ -10,7 +10,6 @@ mod channel;
 mod connection;
 mod current;
 mod link;
-mod listener;
 mod memory;
 mod profile;
 mod reads;
@@ -22,26 +21,24 @@ mod usecases;
 mod writes;
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::runtime::Handle;
 use tokio::task::spawn_blocking;
 use tyr_identity::LockError;
-use tyr_ipc::{SafetyError, check_socket_dir, check_socket_file, current_uid, socket_dir};
+use tyr_ipc::{ClaimError, PendingSocket, SafetyError, claim_socket_path, current_uid};
 use tyr_key_bridge::KdfTurn;
 use tyr_keyring::Keyring;
 use tyr_keyring_domain::IdleTimeout;
 use tyr_vault::{NotificationTiming, SyncTiming};
 
-use crate::listener::PendingSocket;
 use crate::state::Agent;
 use crate::table::Table;
 
@@ -209,31 +206,16 @@ pub async fn bind<B: Backend>(
         path: path.to_owned(),
         source,
     };
-    let dir = socket_dir(path);
-    match check_socket_dir(dir) {
-        Err(SafetyError::Missing(_)) => {
-            DirBuilder::new()
-                .mode(0o700)
-                .create(dir)
-                .map_err(io_error)?;
-            // The creation mode is reduced by the umask; make it exactly 0700 regardless.
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
-            check_socket_dir(dir)?;
-        }
-        other => other?,
-    }
-
-    match check_socket_file(path) {
-        Ok(()) => match UnixStream::connect(path).await {
-            Ok(_) => return Err(StartError::AlreadyRunning(path.to_owned())),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                fs::remove_file(path).map_err(io_error)?;
-            }
-            Err(e) => return Err(io_error(e)),
-        },
-        Err(SafetyError::Missing(_)) => {}
-        Err(other) => return Err(other.into()),
-    }
+    // The probe of a stale file is a blocking `connect`.
+    let claimed = path.to_owned();
+    spawn_blocking(move || claim_socket_path(&claimed))
+        .await
+        .map_err(|error| io_error(io::Error::other(error)))?
+        .map_err(|error| match error {
+            ClaimError::Unsafe(error) => StartError::Unsafe(error),
+            ClaimError::AlreadyListening(path) => StartError::AlreadyRunning(path),
+            ClaimError::Io(error) => io_error(error),
+        })?;
 
     // The state is taken and read before anything is served (`local-state.md` section 8.1). A
     // state error does not stop the start: the requests report it.
@@ -254,12 +236,19 @@ pub async fn bind<B: Backend>(
     // After the directory step, which needs the owner bits the socket's umask removes.
     let listener = PendingSocket::listen(path)
         .and_then(PendingSocket::publish)
+        .and_then(tokio_listener)
         .map_err(io_error)?;
     Ok(Server {
         listener,
         path: Some(path.to_owned()),
         table,
     })
+}
+
+/// The blocking listener as one of the runtime.
+fn tokio_listener(listener: std::os::unix::net::UnixListener) -> io::Result<UnixListener> {
+    listener.set_nonblocking(true)?;
+    UnixListener::from_std(listener)
 }
 
 /// Serve one profile on a listener that another process bound (`ipc-contract.md` section 11).
@@ -280,12 +269,9 @@ pub async fn inherited<B: Backend>(
     timings: Timings,
     kdf: File,
 ) -> Result<Server<B>, StartError> {
-    listener
-        .set_nonblocking(true)
-        .map_err(StartError::Listener)?;
     // Fails for a descriptor that is not a Unix socket, which would fail every accept.
     listener.local_addr().map_err(StartError::Listener)?;
-    let listener = UnixListener::from_std(listener).map_err(StartError::Listener)?;
+    let listener = tokio_listener(listener).map_err(StartError::Listener)?;
     let agent = Agent::worker(backend, keyring, profile, KdfTurn::shared(kdf));
     let table = Table::new(agent, timings.into());
     let loading = Arc::clone(&table);

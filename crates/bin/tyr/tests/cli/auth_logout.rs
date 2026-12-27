@@ -153,6 +153,22 @@ fn a_refused_or_broken_sign_out_maps_to_its_exit() {
     }
 }
 
+#[test]
+fn an_agent_that_answers_the_code_is_told_as_upgraded() {
+    let home = StateHome::new();
+    let dir = scratch();
+    let agent = fake_agent_locking(&dir, 2, OnLock::Error("agent_version_mismatch"));
+    let out = logout_json(&dir.join("agent.sock"), &home);
+    assert_eq!(out.status.code(), Some(12));
+    assert_error(&out, "agent_version_mismatch");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("the agent was upgraded while it was running")
+    );
+    agent.join().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// A cache and a leftover temporary file, as a sync and a killed sync leave them.
 fn plant_cache(home: &StateHome) {
     for name in ["vault.json", ".vault.json.tmp.4242"] {
