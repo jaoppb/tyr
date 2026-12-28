@@ -111,6 +111,9 @@ impl Starter {
         let mut command = Command::new(program);
         // The environment is inherited as it is, and stderr with it.
         command.stdin(Stdio::null()).stdout(Stdio::null());
+        for variable in crate::activation::VARIABLES {
+            command.env_remove(variable);
+        }
         let descriptors = vec![spec.listener.into(), spec.lifeline.into(), spec.kdf.into()];
         let numbers = tyr_hardening::pass_descriptors(&mut command, descriptors)?;
         command

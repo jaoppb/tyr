@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The tyr agent, a launchd agent. Replace @TYR_AGENT@ with the absolute path of tyr-agent and
+     @SOCKET@ with the socket path of the user, or let `tyr agent install` do it. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.jaoppb.tyr-agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@TYR_AGENT@</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TYR_AGENT_SOCK</key>
+    <string>@SOCKET@</string>
+    <!-- @ENVIRONMENT@ -->
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>Sockets</key>
+  <dict>
+    <key>Listeners</key>
+    <dict>
+      <key>SockPathName</key>
+      <string>@SOCKET@</string>
+      <key>SockPathMode</key>
+      <integer>384</integer>
+    </dict>
+  </dict>
+</dict>
+</plist>

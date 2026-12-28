@@ -54,11 +54,14 @@ pub fn current_uid() -> u32 {
 ///
 /// 1. `TYR_AGENT_SOCK`, used as the full path.
 /// 2. `$XDG_RUNTIME_DIR/tyr/agent.sock`.
-/// 3. `<temp_dir>/tyr-<uid>/agent.sock`.
+/// 3. `$HOME/Library/Application Support/tyr/agent.sock`, when `macos_home` is given: the caller
+///    gives it on macOS only.
+/// 4. `<temp_dir>/tyr-<uid>/agent.sock`.
 #[must_use]
 pub fn resolve_socket_path(
     override_path: Option<OsString>,
     xdg_runtime_dir: Option<OsString>,
+    macos_home: Option<OsString>,
     temp_dir: &Path,
     uid: u32,
 ) -> PathBuf {
@@ -67,6 +70,11 @@ pub fn resolve_socket_path(
     }
     if let Some(dir) = xdg_runtime_dir.filter(|v| !v.is_empty()) {
         return PathBuf::from(dir).join("tyr").join("agent.sock");
+    }
+    if let Some(home) = macos_home.filter(|v| !v.is_empty()) {
+        return PathBuf::from(home)
+            .join("Library/Application Support/tyr")
+            .join("agent.sock");
     }
     temp_dir.join(format!("tyr-{uid}")).join("agent.sock")
 }
@@ -77,6 +85,7 @@ pub fn socket_path_from_env() -> PathBuf {
     resolve_socket_path(
         std::env::var_os("TYR_AGENT_SOCK"),
         std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos")),
         &std::env::temp_dir(),
         current_uid(),
     )
@@ -171,20 +180,53 @@ mod tests {
 
     #[test]
     fn the_override_wins() {
-        let path = resolve_socket_path(os("/x/s.sock"), os("/run/user/1"), Path::new("/tmp"), 7);
+        let path = resolve_socket_path(
+            os("/x/s.sock"),
+            os("/run/user/1"),
+            os("/Users/u"),
+            Path::new("/tmp"),
+            7,
+        );
         assert_eq!(path, Path::new("/x/s.sock"));
     }
 
     #[test]
     fn xdg_runtime_dir_is_second() {
-        let path = resolve_socket_path(None, os("/run/user/1"), Path::new("/tmp"), 7);
+        let path = resolve_socket_path(
+            None,
+            os("/run/user/1"),
+            os("/Users/u"),
+            Path::new("/tmp"),
+            7,
+        );
         assert_eq!(path, Path::new("/run/user/1/tyr/agent.sock"));
     }
 
     #[test]
     fn the_temp_dir_is_the_fallback_and_empty_counts_as_unset() {
-        let path = resolve_socket_path(os(""), os(""), Path::new("/tmp"), 7);
+        let path = resolve_socket_path(os(""), os(""), os(""), Path::new("/tmp"), 7);
         assert_eq!(path, Path::new("/tmp/tyr-7/agent.sock"));
+    }
+
+    #[test]
+    fn a_macos_home_names_a_path_that_stays() {
+        let path = resolve_socket_path(None, None, os("/Users/u"), Path::new("/tmp"), 7);
+        assert_eq!(
+            path,
+            Path::new("/Users/u/Library/Application Support/tyr/agent.sock")
+        );
+    }
+
+    /// `sun_path` holds 104 bytes on macOS, the terminator included; a private socket adds `.d/N`.
+    #[test]
+    fn the_macos_path_and_its_private_sockets_fit_sun_path() {
+        let home = format!("/Users/{}", "u".repeat(32));
+        let path = resolve_socket_path(None, None, os(&home), Path::new("/tmp"), 7);
+        assert!(
+            path.as_os_str().len() + ".d/7".len() < 104,
+            "{}",
+            path.display()
+        );
     }
 
     #[test]

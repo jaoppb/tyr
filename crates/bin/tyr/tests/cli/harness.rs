@@ -607,6 +607,7 @@ impl RealAgent {
                 base,
                 profiles: BTreeMap::new(),
             },
+            inherited: None,
         };
         let (stop, rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();

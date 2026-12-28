@@ -1,0 +1,12 @@
+# The socket of the tyr agent: the first connection starts tyr-agent.service.
+[Unit]
+Description=tyr agent socket
+
+[Socket]
+ListenStream=%t/tyr/agent.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

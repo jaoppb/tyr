@@ -260,7 +260,8 @@ async fn answer<B: Backend>(
             reply(id, usecases::sign_out_all(served.existing()).await)
         }
         RequestKind::Profiles => reply(id, usecases::profiles(served.existing()).await),
-        RequestKind::Other(_) => Answer::reply(Response::error(
+        // `stop` is the supervisor's (6.26): a worker announces no capability for it.
+        RequestKind::Stop | RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
             "this request is not implemented",
@@ -281,6 +282,7 @@ fn misdirected<B: Backend>(served: &Served<B>, kind: &RequestKind, name: Option<
         RequestKind::Lock { all: true }
             | RequestKind::SignOut { all: true }
             | RequestKind::Profiles
+            | RequestKind::Stop
     );
     // No name is the default profile.
     // arch-lint: allow(no-silent-result-drop)
@@ -382,6 +384,7 @@ async fn profile_answer<B: Backend>(
         | RequestKind::Lock { .. }
         | RequestKind::SignIn(_)
         | RequestKind::Profiles
+        | RequestKind::Stop
         | RequestKind::Other(_) => reply(id, Err(usecases::internal())),
     }
 }

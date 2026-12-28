@@ -80,6 +80,8 @@ pub enum RequestKind {
     Sync,
     /// What `auth list` prints: every profile. It names none.
     Profiles,
+    /// Exit as on `SIGTERM` (`ipc-contract.md` section 6.26). It names no profile.
+    Stop,
     /// The login items of the read view.
     ItemList(ItemListRequest),
     /// One item.
@@ -108,6 +110,7 @@ impl RequestKind {
             Self::SignOut { .. } => "sign-out",
             Self::Sync => "sync",
             Self::Profiles => "profiles",
+            Self::Stop => "stop",
             Self::ItemList(_) => "item-list",
             Self::ItemGet(_) => "item-get",
             Self::ItemTotp(_) => "item-totp",
@@ -132,6 +135,7 @@ impl fmt::Debug for RequestKind {
             Self::SignOut { all } => f.debug_struct("SignOut").field("all", all).finish(),
             Self::Sync => f.write_str("Sync"),
             Self::Profiles => f.write_str("Profiles"),
+            Self::Stop => f.write_str("Stop"),
             Self::ItemList(_) => f.write_str("ItemList"),
             Self::ItemGet(_) => f.write_str("ItemGet"),
             Self::ItemTotp(_) => f.write_str("ItemTotp"),
@@ -293,7 +297,7 @@ fn parse_profile(
     id: &Id,
 ) -> Result<Option<String>, InvalidRequest> {
     match (kind, profile) {
-        ("hello" | "profiles", _) | (_, None) => Ok(None),
+        ("hello" | "profiles" | "stop", _) | (_, None) => Ok(None),
         (_, Some(Value::String(name))) if is_profile_name(&name) => Ok(Some(name)),
         (_, Some(_)) => Err(InvalidRequest {
             id: Some(id.clone()),
@@ -471,6 +475,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
         "account" => RequestKind::Account,
         "sync" => RequestKind::Sync,
         "profiles" => RequestKind::Profiles,
+        "stop" => RequestKind::Stop,
         "folder-list" => RequestKind::FolderList,
         "item-list" => RequestKind::ItemList(
             parse_read(line, ItemListRequest::is_valid).ok_or_else(|| bad(&id))?,

@@ -349,6 +349,7 @@ impl Home {
                 base: settings(),
                 profiles: BTreeMap::new(),
             },
+            inherited: None,
         };
         let supervisor = Supervisor::start(options, launcher).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -854,6 +855,7 @@ async fn a_second_supervisor_on_the_state_directory_is_refused() {
                 base: settings(),
                 profiles: BTreeMap::new(),
             },
+            inherited: None,
         },
         Scripts {
             shared: Arc::clone(&home.shared),

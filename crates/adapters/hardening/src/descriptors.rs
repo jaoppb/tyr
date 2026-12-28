@@ -30,6 +30,19 @@ pub enum DescriptorError {
     Taken,
 }
 
+/// Let the program that `command` starts lead a session of its own, away from the terminal of the
+/// person who started it.
+#[allow(unsafe_code)]
+pub fn new_session(command: &mut Command) {
+    let leave = || {
+        rustix::process::setsid()?;
+        Ok(())
+    };
+    // SAFETY: the closure runs in the child between fork and exec, where it only calls `setsid`,
+    // which is async-signal-safe; it allocates nothing and takes no lock.
+    unsafe { command.pre_exec(leave) };
+}
+
 /// Own the descriptors this process was started with, and mark each close-on-exec.
 ///
 /// Call it once, first thing: it succeeds one time in a process. A number is taken only when it is

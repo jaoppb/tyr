@@ -192,6 +192,10 @@ pub struct Agent {
     notice: Option<Notice>,
     /// The profile every request names; `None` for the default one.
     profile: Option<String>,
+    /// The build the agent reported in `hello`.
+    build: String,
+    /// Whether the agent announced `stop`.
+    can_stop: bool,
 }
 
 /// What can go wrong with one exchange, before it is given the shape of a request or connect
@@ -266,6 +270,8 @@ impl Agent {
             broken: false,
             notice: None,
             profile: None,
+            build: String::new(),
+            can_stop: false,
         };
         let line = agent
             .encode(RequestKind::Hello {
@@ -281,6 +287,8 @@ impl Agent {
                 agent_protocol: hello.protocol,
             });
         }
+        agent.can_stop = hello.capabilities.iter().any(|name| name == "stop");
+        agent.build = hello.build;
         Ok(agent)
     }
 
@@ -309,6 +317,7 @@ impl Agent {
         let profile = match &kind {
             RequestKind::Hello { .. }
             | RequestKind::Profiles
+            | RequestKind::Stop
             | RequestKind::Lock { all: true }
             | RequestKind::SignOut { all: true } => None,
             _ => self.profile.clone(),
@@ -692,6 +701,33 @@ impl Agent {
         {
             Payload::SignedOut(answer) => Ok(answer.signed_out),
             _ => Err(RequestError::Protocol("unexpected `sign-out` payload")),
+        }
+    }
+
+    /// The build version the agent reported.
+    #[must_use]
+    pub fn build(&self) -> &str {
+        &self.build
+    }
+
+    /// Whether the agent has the `stop` request (`ipc-contract.md` section 6.26).
+    #[must_use]
+    pub const fn can_stop(&self) -> bool {
+        self.can_stop
+    }
+
+    /// Ask the agent to exit.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub async fn stop(&mut self) -> Result<(), RequestError> {
+        let line = self
+            .encode(RequestKind::Stop)
+            .map_err(|_| RequestError::Oversized)?;
+        match self.exchange(line, Expect::Empty, TIMEOUT).await? {
+            Payload::Empty => Ok(()),
+            _ => Err(RequestError::Protocol("unexpected `stop` payload")),
         }
     }
 
