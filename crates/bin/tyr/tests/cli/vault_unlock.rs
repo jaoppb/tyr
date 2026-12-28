@@ -136,10 +136,10 @@ fn not_logged_in_is_exit_3_before_any_password_is_read() {
 }
 
 #[test]
-fn a_session_without_an_account_is_unreadable_before_any_password_is_read() {
+fn a_session_without_an_account_is_not_logged_in_before_any_password_is_read() {
     let home = StateHome::new();
     home.seed_logged_in();
-    fs::remove_file(home.state_dir().join("account.json")).unwrap();
+    fs::remove_file(home.default_dir().join("account.json")).unwrap();
     let agent = RealAgent::start(&home);
     let out = tyr_stdin(
         &agent.sock(),
@@ -148,8 +148,8 @@ fn a_session_without_an_account_is_unreadable_before_any_password_is_read() {
         &[],
         b"",
     );
-    assert_eq!(out.status.code(), Some(22));
-    assert_error(&out, "state_unreadable");
+    assert_eq!(out.status.code(), Some(3));
+    assert_error(&out, "not_logged_in");
 }
 
 #[test]
@@ -269,9 +269,9 @@ fn the_agents_errors_are_mapped() {
 fn an_unsafe_state_directory_and_a_corrupt_session_are_exit_22() {
     let home = StateHome::new();
     home.seed_logged_in();
-    fs::write(home.state_dir().join("session.json"), "{").unwrap();
+    fs::write(home.default_dir().join("session.json"), "{").unwrap();
     fs::set_permissions(
-        home.state_dir().join("session.json"),
+        home.default_dir().join("session.json"),
         fs::Permissions::from_mode(0o600),
     )
     .unwrap();
@@ -296,8 +296,8 @@ fn the_state_files_are_byte_identical_after_an_unlock() {
     let world = World::new(vectors::pbkdf2());
     let read = || {
         (
-            fs::read(world.home.state_dir().join("account.json")).unwrap(),
-            fs::read(world.home.state_dir().join("session.json")).unwrap(),
+            fs::read(world.home.default_dir().join("account.json")).unwrap(),
+            fs::read(world.home.default_dir().join("session.json")).unwrap(),
         )
     };
     let before = read();

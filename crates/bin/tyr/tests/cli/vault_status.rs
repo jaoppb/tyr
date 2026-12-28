@@ -106,7 +106,7 @@ fn the_status_document_is_valid_and_no_prompt_changes_nothing() {
 const SYNCED: &str = "2026-01-15T10:30:00Z";
 
 fn plant(home: &StateHome) {
-    home.ensure_dir();
+    home.ensure_default();
     home.store()
         .save(&Snapshot {
             synced_at: SyncTime::parse(SYNCED).unwrap(),
@@ -159,8 +159,10 @@ fn no_cache_is_null_and_never() {
 #[test]
 fn an_unsafe_or_corrupt_cache_is_exit_22_with_empty_stdout() {
     let home = StateHome::new();
+    // Without an account `default` is no profile, and its cache is not read.
+    home.seed_account();
     plant(&home);
-    let cache = home.state_dir().join("vault.json");
+    let cache = home.default_dir().join("vault.json");
     let agent = RealAgent::start(&home);
     let sock = agent.sock();
 

@@ -171,7 +171,7 @@ impl World {
     }
 
     pub fn cache_text(&self) -> String {
-        fs::read_to_string(self.home.state_dir().join("vault.json")).unwrap()
+        fs::read_to_string(self.home.default_dir().join("vault.json")).unwrap()
     }
 
     pub fn cache(&self) -> Value {
@@ -848,7 +848,7 @@ fn a_cache_that_cannot_be_updated_after_an_accepted_write_is_exit_0_with_the_war
         vectors::pbkdf2(),
         vec![Post::DamageCache(Arc::clone(&path))],
     );
-    let cache = world.home.state_dir().join("vault.json");
+    let cache = world.home.default_dir().join("vault.json");
     *path.lock().unwrap() = Some(cache.clone());
     let out = world.create(&["--name", NAME], "");
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));

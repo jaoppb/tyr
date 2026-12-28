@@ -12,7 +12,7 @@ use crate::harness::{
 };
 
 fn session_exists(home: &StateHome) -> bool {
-    home.state_dir().join("session.json").exists()
+    home.default_dir().join("session.json").exists()
 }
 
 fn logout_json(sock: &std::path::Path, home: &StateHome) -> Output {
@@ -77,7 +77,7 @@ fn it_deletes_the_session_and_keeps_the_account_and_the_human_form_is_one_line()
     for json in [false, true] {
         let home = StateHome::new();
         home.seed_logged_in();
-        let account = fs::read(home.state_dir().join("account.json")).unwrap();
+        let account = fs::read(home.default_dir().join("account.json")).unwrap();
         let agent = RealAgent::start(&home);
         let args: &[&str] = if json {
             &["auth", "logout", "--json"]
@@ -96,7 +96,7 @@ fn it_deletes_the_session_and_keeps_the_account_and_the_human_form_is_one_line()
         }
         assert!(!session_exists(&home));
         assert_eq!(
-            fs::read(home.state_dir().join("account.json")).unwrap(),
+            fs::read(home.default_dir().join("account.json")).unwrap(),
             account
         );
     }
@@ -172,7 +172,7 @@ fn an_agent_that_answers_the_code_is_told_as_upgraded() {
 /// A cache and a leftover temporary file, as a sync and a killed sync leave them.
 fn plant_cache(home: &StateHome) {
     for name in ["vault.json", ".vault.json.tmp.4242"] {
-        let path = home.state_dir().join(name);
+        let path = home.default_dir().join(name);
         fs::write(&path, b"{}").unwrap();
         // The agent reads the cache with the state, and a file of another mode is unsafe.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -184,18 +184,17 @@ fn logout_deletes_the_cache_and_its_leftovers_and_keeps_the_account() {
     let home = StateHome::new();
     home.seed_logged_in();
     plant_cache(&home);
-    let account = fs::read(home.state_dir().join("account.json")).unwrap();
+    let account = fs::read(home.default_dir().join("account.json")).unwrap();
     let agent = RealAgent::start(&home);
     assert_eq!(logout_json(&agent.sock(), &home).status.code(), Some(0));
-    let mut names: Vec<String> = fs::read_dir(home.state_dir())
+    let mut names: Vec<String> = fs::read_dir(home.default_dir())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    // `lock` is the empty state lock file: created on first use, never deleted.
-    assert_eq!(names, ["account.json", "lock"]);
+    assert_eq!(names, ["account.json"]);
     assert_eq!(
-        fs::read(home.state_dir().join("account.json")).unwrap(),
+        fs::read(home.default_dir().join("account.json")).unwrap(),
         account
     );
 }
@@ -208,7 +207,7 @@ fn a_cache_that_cannot_be_deleted_keeps_the_session_and_holds_no_key() {
     let agent = RealAgent::start(&home);
     unlock(&agent.sock(), &home, &account.password);
     // A directory the cache's name cannot be unlinked from.
-    let cache = home.state_dir().join("vault.json");
+    let cache = home.default_dir().join("vault.json");
     make_dir(&cache);
     fs::write(cache.join("keep"), b"x").unwrap();
     let out = logout_json(&agent.sock(), &home);

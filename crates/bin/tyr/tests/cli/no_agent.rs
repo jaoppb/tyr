@@ -14,7 +14,7 @@ use crate::harness::{
 
 /// The name and the content of every file of the state.
 fn files(home: &StateHome) -> BTreeMap<String, Vec<u8>> {
-    fs::read_dir(home.state_dir())
+    fs::read_dir(home.default_dir())
         .unwrap()
         .map(|entry| entry.unwrap())
         .map(|entry| {

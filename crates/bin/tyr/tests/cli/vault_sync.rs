@@ -10,8 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_store::StateDir;
-// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault::SnapshotStore;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_vault_domain::Folder;
@@ -162,7 +160,7 @@ fn syncs(mock: &Mock) -> usize {
 }
 
 fn cache(home: &StateHome) -> Option<Vec<u8>> {
-    fs::read(home.state_dir().join("vault.json")).ok()
+    fs::read(home.default_dir().join("vault.json")).ok()
 }
 
 /// Write a cache an earlier sync could have written.
@@ -177,7 +175,7 @@ fn plant_cache(home: &StateHome) -> Vec<u8> {
         user_id: None,
         ciphers: Vec::new(),
     };
-    StateDir::at(home.state_dir()).save(&snapshot).unwrap();
+    home.store().save(&snapshot).unwrap();
     cache(home).unwrap()
 }
 
@@ -212,7 +210,7 @@ fn a_cache_of_an_unknown_version_is_replaced_by_the_sync() {
     let mock = ok();
     let home = logged_in(&mock);
     plant_cache(&home);
-    fs::write(home.state_dir().join("vault.json"), r#"{"version":4}"#).unwrap();
+    fs::write(home.default_dir().join("vault.json"), r#"{"version":4}"#).unwrap();
     assert_eq!(sync(&home, &[]).status.code(), Some(0));
     let document: Value = serde_json::from_slice(&cache(&home).unwrap()).unwrap();
     assert_eq!(document["version"], 3);
@@ -269,7 +267,7 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
     let mock = ok();
     let home = logged_in(&mock);
     assert_eq!(sync(&home, &[]).status.code(), Some(0));
-    let path = home.state_dir().join("vault.json");
+    let path = home.default_dir().join("vault.json");
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
@@ -323,15 +321,12 @@ fn the_cache_holds_only_the_closed_key_set_and_no_plaintext_token_or_skipped_cip
         assert!(!text.contains(&text_part), "{text_part}");
     }
     // Only the three files of the state.
-    let mut names: Vec<String> = fs::read_dir(home.state_dir())
+    let mut names: Vec<String> = fs::read_dir(home.default_dir())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(
-        names,
-        ["account.json", "lock", "session.json", "vault.json"]
-    );
+    assert_eq!(names, ["account.json", "session.json", "vault.json"]);
 }
 
 #[test]
@@ -486,14 +481,14 @@ fn a_cache_that_cannot_be_written_is_sync_failed_and_the_old_one_is_kept() {
     let mock = ok();
     let home = logged_in(&mock);
     // The target is a non-empty directory: the rename fails with an I/O error.
-    home.ensure_dir();
-    make_dir(&home.state_dir().join("vault.json"));
-    fs::write(home.state_dir().join("vault.json").join("keep"), b"x").unwrap();
+    home.ensure_default();
+    make_dir(&home.default_dir().join("vault.json"));
+    fs::write(home.default_dir().join("vault.json").join("keep"), b"x").unwrap();
     let out = sync(&home, &["--json"]);
     assert_eq!(out.status.code(), Some(7));
     assert_error(&out, "sync_failed");
-    assert!(home.state_dir().join("vault.json").join("keep").exists());
-    let leftovers = fs::read_dir(home.state_dir())
+    assert!(home.default_dir().join("vault.json").join("keep").exists());
+    let leftovers = fs::read_dir(home.default_dir())
         .unwrap()
         .filter(|entry| {
             entry
@@ -682,7 +677,7 @@ fn blob_ciphers_are_kept_counted_on_their_own_and_warned_about_with_the_count_on
         let warning: Value = serde_json::from_str(&warnings[0]).unwrap();
         assert_eq!(warning["warning"]["message"], message);
         // The cache holds every one of them, as sent.
-        let kept = fs::read_to_string(home.state_dir().join("vault.json")).unwrap();
+        let kept = fs::read_to_string(home.default_dir().join("vault.json")).unwrap();
         assert!(kept.contains(&blob_cipher("50000000-0000-4000-8000-000000000000").to_string()));
         // The human form says the same, with the usual prefix.
         let human = sync(&home, &[]);

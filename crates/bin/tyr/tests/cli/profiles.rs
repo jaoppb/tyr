@@ -124,7 +124,7 @@ fn all_excludes_the_flag_and_wins_over_the_variable() {
     );
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(json_of(&out.stdout), example("auth-logout"));
-    assert!(!home.state_dir().join("session.json").exists());
+    assert!(!home.default_dir().join("session.json").exists());
     assert!(!home.state_dir().join("profiles/work/session.json").exists());
 
     let out = run(&home, &agent, &["auth", "logout", "--all", "--json"]);

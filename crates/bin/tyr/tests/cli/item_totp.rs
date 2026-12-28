@@ -298,7 +298,7 @@ fn usage_errors_are_exit_2_and_echo_nothing_typed() {
 #[test]
 fn the_state_files_are_byte_identical_after_a_totp() {
     let world = World::new(vectors::pbkdf2(), true);
-    let read = |name: &str| fs::read(world.home.state_dir().join(name)).unwrap();
+    let read = |name: &str| fs::read(world.home.default_dir().join(name)).unwrap();
     let before = ["account.json", "session.json", "vault.json"].map(read);
     assert_eq!(totp(&world, &[ITEM_A_ID]).status.code(), Some(0));
     let after = ["account.json", "session.json", "vault.json"].map(read);

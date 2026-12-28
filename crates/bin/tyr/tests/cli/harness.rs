@@ -15,10 +15,11 @@
 //! The validator is `jsonschema` with default features off: no HTTP resolver, no network.
 //! Tests use synthetic values only (`TM-LEAK-7`).
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
@@ -30,7 +31,29 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_agent_server::{StateProbe, TokioClock, bind};
+use tyr_agent_server::{StateProbe, TokioClock};
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Config;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Exit;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Launcher;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Options;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Process;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Settings;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Started;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::Supervisor;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::SyncSettings;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_agent_supervisor::WorkerSpec;
+// arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+use tyr_state_dir::StateRoot;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_identity::LocalState;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
@@ -86,7 +109,7 @@ use tyr_vault_domain::VaultView;
 
 use crate::auth_login::vectors::{Account as VectorAccount, Kdf as VectorKdf};
 
-/// The wiring of `tyr-agent`, so that the agent in process is the one the binary builds
+/// The wiring of `tyr-agent-worker`, so that the workers in process are the ones the binary builds
 /// (`crate-layout.md` section 4).
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 #[path = "../../../tyr-agent-worker/src/wiring.rs"]
@@ -357,15 +380,139 @@ impl RandomSource for UrandomSource {
     }
 }
 
-/// The running agents of one home, to tell them when its files change under them.
+/// The running workers of one home, to tell them when its files change under them, each with the
+/// directory of the socket of its agent.
 type Agents = Arc<Mutex<Vec<(PathBuf, StateProbe)>>>;
 
-/// The real agent, serving on a scratch socket from a thread of this process.
+/// The workers of one agent, each a thread of this process: the real server over the real private
+/// socket, wired as `tyr-agent-worker` wires it. Only the fork is replaced.
+struct Workers {
+    state: PathBuf,
+    wait: Duration,
+    // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+    timings: tyr_agent_server::Timings,
+    agents: Agents,
+    dir: PathBuf,
+    threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+/// One worker thread. Either signal stops it: a thread cannot be killed.
+struct Thread(Mutex<Option<oneshot::Sender<()>>>);
+
+impl Thread {
+    fn stop(&self) {
+        let stop = self.0.lock().unwrap().take();
+        if let Some(stop) = stop {
+            // It has ended already.
+            let _ = stop.send(());
+        }
+    }
+}
+
+impl Process for Thread {
+    fn id(&self) -> u32 {
+        std::process::id()
+    }
+
+    fn kill(&self) {
+        self.stop();
+    }
+
+    fn terminate(&self) {
+        self.stop();
+    }
+}
+
+impl Workers {
+    fn run(&self, spec: WorkerSpec) -> io::Result<Started> {
+        let state = self.state.clone();
+        let wait = self.wait;
+        let timings = self.timings;
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (ended, exit) = oneshot::channel();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let keyring = Keyring::new(
+                    IdleTimeout::new(spec.settings.idle_timeout).unwrap(),
+                    Arc::new(TokioClock),
+                )
+                .with_wall_clock(Arc::new(FixedWall))
+                .with_random_source(Arc::new(UrandomSource));
+                let wiring = wiring::Wiring::confined(Ok(StateDir::at(state)), wait, &spec.profile);
+                // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
+                let server = tyr_agent_server::inherited(
+                    spec.listener,
+                    &spec.profile,
+                    keyring,
+                    wiring,
+                    timings,
+                    spec.kdf,
+                )
+                .await
+                .unwrap();
+                ready_tx.send(server.probe()).unwrap();
+                server
+                    .serve(async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+                drop(spec.lifeline);
+            });
+            // Nobody waits when the supervisor is stopping.
+            let _ = ended.send(Exit::Code(0));
+        });
+        self.threads.lock().unwrap().push(thread);
+        // Before the start returns, so that no seed is missed by a worker that read already.
+        let probe = ready_rx.recv().map_err(io::Error::other)?;
+        self.agents.lock().unwrap().push((self.dir.clone(), probe));
+        Ok(Started {
+            process: Arc::new(Thread(Mutex::new(Some(stop)))),
+            exit,
+        })
+    }
+}
+
+impl Launcher for Workers {
+    fn start(&self, spec: WorkerSpec) -> impl Future<Output = io::Result<Started>> + Send {
+        std::future::ready(self.run(spec))
+    }
+}
+
+/// Wait until every worker of the profiles that exist has answered: `profiles` asks each one.
+fn wait_for_workers(sock: &Path) {
+    loop {
+        let stream = UnixStream::connect(sock).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        for request in [
+            r#"{"id":1,"type":"hello","protocol":2}"#,
+            r#"{"id":2,"type":"profiles"}"#,
+        ] {
+            writeln!(writer, "{request}").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+        }
+        if json_of(line.as_bytes())["error"]["code"] != "internal" {
+            return;
+        }
+    }
+}
+
+/// The real supervisor with real workers, serving on a scratch socket from threads of this
+/// process.
 pub struct RealAgent {
     agents: Agents,
+    state: PathBuf,
     dir: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl RealAgent {
@@ -432,6 +579,35 @@ impl RealAgent {
         let state = home.state_dir();
         let dir = scratch();
         let sock = dir.join("agent.sock");
+        let threads = Arc::new(Mutex::new(Vec::new()));
+        let workers = Workers {
+            state: state.clone(),
+            wait,
+            timings,
+            agents: Arc::clone(&home.agents),
+            dir: dir.clone(),
+            threads: Arc::clone(&threads),
+        };
+        // What the supervisor says of a profile with no worker; the workers have `timings`.
+        let second = Duration::from_secs(1);
+        let base = Settings {
+            idle_timeout: Duration::from_mins(15),
+            sync: SyncSettings {
+                interval: second,
+                retry_min: second,
+                retry_max: second,
+            },
+            periodic_sync: false,
+            notifications: None,
+        };
+        let options = Options {
+            socket: sock.clone(),
+            state: Ok(StateRoot::at(state.clone())),
+            config: Config {
+                base,
+                profiles: BTreeMap::new(),
+            },
+        };
         let (stop, rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = thread::spawn(move || {
@@ -440,34 +616,46 @@ impl RealAgent {
                 .build()
                 .unwrap();
             runtime.block_on(async {
-                let keyring = Keyring::new(
-                    IdleTimeout::new(Duration::from_mins(15)).unwrap(),
-                    Arc::new(TokioClock),
-                )
-                .with_wall_clock(Arc::new(FixedWall))
-                .with_random_source(Arc::new(UrandomSource));
-                let wiring = wiring::Wiring::new(Ok(StateDir::at(state)), wait);
-                let server = bind(&sock, keyring, wiring, timings).await.unwrap();
-                ready_tx.send(server.probe()).unwrap();
-                server
+                let supervisor = Supervisor::start(options, workers).await.unwrap();
+                ready_tx.send(()).unwrap();
+                supervisor
                     .serve(async {
                         let _ = rx.await;
                     })
                     .await;
             });
         });
-        let probe = ready_rx.recv().unwrap();
-        home.agents.lock().unwrap().push((dir.clone(), probe));
+        ready_rx.recv().unwrap();
+        wait_for_workers(&sock);
         Self {
             agents: Arc::clone(&home.agents),
+            state,
             dir,
             stop: Some(stop),
             thread: Some(thread),
+            workers: threads,
         }
     }
 
     pub fn sock(&self) -> PathBuf {
         self.dir.join("agent.sock")
+    }
+
+    /// Wait until every worker thread has ended.
+    pub fn wait_for_no_worker(&self) {
+        for _ in 0..500 {
+            if self
+                .workers
+                .lock()
+                .unwrap()
+                .iter()
+                .all(JoinHandle::is_finished)
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("a worker still runs");
     }
 }
 
@@ -479,11 +667,21 @@ impl Drop for RealAgent {
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
-        // The probe holds the agent's state, its lock included.
+        for worker in self.workers.lock().unwrap().drain(..) {
+            worker.join().unwrap();
+        }
+        // The probes hold the workers' state.
         self.agents
             .lock()
             .unwrap()
             .retain(|(dir, _)| *dir != self.dir);
+        // Closing the lock is not yet releasing it: a child that another test forked meanwhile
+        // holds the descriptor until its `exec`, and the next agent over this home would be
+        // refused. Wait until it can be taken.
+        if self.state.join("lock").exists() {
+            // An unsafe state has no lock to wait for.
+            drop(StateRoot::at(self.state.clone()).lock(Duration::from_secs(30)));
+        }
         fs::remove_dir_all(&self.dir).ok();
     }
 }
@@ -570,9 +768,18 @@ impl StateHome {
         self.dir.join("tyr")
     }
 
-    /// The store over the state directory, for seeding and for checking.
+    /// The store of `default`, `profiles/default/`, for seeding and for checking.
     pub fn store(&self) -> StateDir {
-        StateDir::at(self.state_dir())
+        self.store_of("default")
+    }
+
+    fn store_of(&self, name: &str) -> StateDir {
+        StateDir::at(self.state_dir()).in_profiles(name)
+    }
+
+    /// The directory of the files of `default`.
+    pub fn default_dir(&self) -> PathBuf {
+        self.state_dir().join("profiles/default")
     }
 
     /// Create the state directory with mode exactly 0700 before seeding it. A test that binds a
@@ -586,9 +793,20 @@ impl StateHome {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    /// [`Self::ensure_dir`] with the directory of `default` in it.
+    pub fn ensure_default(&self) {
+        self.ensure_dir();
+        let profiles = self.state_dir().join("profiles");
+        for dir in [profiles, self.default_dir()] {
+            if !dir.exists() {
+                make_dir(&dir);
+            }
+        }
+    }
+
     /// Write `account.json` with the values of `cli-examples/auth-status.json`.
     pub fn seed_account(&self) {
-        self.ensure_dir();
+        self.ensure_default();
         self.store().save_account(&account()).unwrap();
         self.reload();
     }
@@ -599,7 +817,7 @@ impl StateHome {
         self.ensure_dir();
         let mut account = account();
         account.email = Email::parse(email).unwrap();
-        let mut store = self.store().profile(name);
+        let mut store = self.store_of(name);
         store.save_account(&account).unwrap();
         if logged_in {
             store.save_session(&session(REFRESH_SENTINEL)).unwrap();
@@ -625,7 +843,7 @@ impl StateHome {
         account.server = ServerUrl::parse(server).unwrap();
         let mut session = session(refresh_token);
         session.protected_key = protected_key.parse::<ProtectedUserKey>().unwrap();
-        self.ensure_dir();
+        self.ensure_default();
         let mut store = self.store();
         store.save_account(&account).unwrap();
         store.save_session(&session).unwrap();
@@ -657,7 +875,7 @@ impl StateHome {
             },
         };
         session.protected_key = vector.protected_key.parse::<ProtectedUserKey>().unwrap();
-        self.ensure_dir();
+        self.ensure_default();
         let mut store = self.store();
         store.save_account(&account).unwrap();
         store.save_session(&session).unwrap();
@@ -866,7 +1084,7 @@ impl StateHome {
     /// Save `view` as `vault.json`, through the store: each login as the cipher object a server
     /// would send for it (the trashed ones with a `deletedDate`).
     pub fn seed_snapshot(&self, view: &VaultView) {
-        self.ensure_dir();
+        self.ensure_default();
         let ciphers = view
             .items
             .iter()

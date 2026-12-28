@@ -120,7 +120,7 @@ impl World {
         let home = StateHome::new();
         home.seed_vector_account_on(&account, &mock.http_url());
         let view = vector_snapshot(&account);
-        home.ensure_dir();
+        home.ensure_default();
         home.store()
             .save(&Snapshot {
                 synced_at: view.synced_at,
@@ -185,7 +185,7 @@ impl World {
     }
 
     fn cache_text(&self) -> String {
-        fs::read_to_string(self.home.state_dir().join("vault.json")).unwrap()
+        fs::read_to_string(self.home.default_dir().join("vault.json")).unwrap()
     }
 
     fn cached_ids(&self) -> Vec<String> {

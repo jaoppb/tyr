@@ -298,7 +298,7 @@ fn an_unsafe_or_unreadable_state_is_exit_22() {
         home.seed_vector_account(&account);
         home.seed_snapshot(&vector_snapshot(&account));
         fs::set_permissions(
-            home.state_dir().join("vault.json"),
+            home.default_dir().join("vault.json"),
             fs::Permissions::from_mode(0o644),
         )
         .unwrap();
@@ -308,7 +308,7 @@ fn an_unsafe_or_unreadable_state_is_exit_22() {
         let home = StateHome::new();
         home.seed_vector_account(&account);
         home.seed_snapshot(&vector_snapshot(&account));
-        let file = home.state_dir().join("vault.json");
+        let file = home.default_dir().join("vault.json");
         fs::write(&file, "not json").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         home
@@ -510,7 +510,7 @@ fn request_errors_of_item_list_map_as_documented() {
 #[test]
 fn the_state_files_are_byte_identical_after_a_list() {
     let world = World::new(vectors::pbkdf2(), true);
-    let read = |name: &str| fs::read(world.home.state_dir().join(name)).unwrap();
+    let read = |name: &str| fs::read(world.home.default_dir().join(name)).unwrap();
     let before = ["account.json", "session.json", "vault.json"].map(read);
     let out = world.run(&["item", "list", "--json"]);
     assert_eq!(out.status.code(), Some(0));
@@ -626,7 +626,7 @@ fn a_cache_of_version_1_or_2_is_not_synced_exit_14_and_another_version_is_unread
         (r#"{"version":4}"#, "state_unreadable", 22),
     ] {
         let world = World::new(vectors::pbkdf2(), true);
-        let file = world.home.state_dir().join("vault.json");
+        let file = world.home.default_dir().join("vault.json");
         fs::write(&file, text).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         world.home.reload();
