@@ -7,7 +7,8 @@
 # Environment:
 #   CONTAINER_ENGINE  docker (default) or podman, taken from the host PATH
 #   TYR_BIN           the tyr binary (default: target/debug/tyr)
-#   TYR_AGENT_BIN     the tyr-agent binary (default: target/debug/tyr-agent)
+#   TYR_AGENT_BIN     the tyr-agent binary (default: target/debug/tyr-agent), with
+#                     tyr-agent-worker in its directory
 #   LIVE_RESULT       when set, a file that gets one JSON object on every exit:
 #                     image, server_version (null if unknown), outcome (pass, fail, infra) and
 #                     step (the failed step, null on pass). Nothing else goes into it.
@@ -91,7 +92,8 @@ contract_failure() {
 
 command -v "$ENGINE" > /dev/null 2>&1 \
   || infra engine "$ENGINE is not on PATH (set CONTAINER_ENGINE to docker or podman)"
-for binary in "$TYR" "$TYR_AGENT"; do
+# The agent starts the worker beside it and no other.
+for binary in "$TYR" "$TYR_AGENT" "$(dirname -- "$TYR_AGENT")/tyr-agent-worker"; do
   [[ -x $binary ]] || infra binaries "$binary is missing: run cargo build first"
 done
 [[ -r ${TYR_ACC_FAKETIME_LIB:-} ]] \
