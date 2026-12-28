@@ -1879,6 +1879,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tyr-agent-supervisor"
+version = "0.4.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tyr-ipc",
+ "tyr-state-dir",
+]
+
+[[package]]
 name = "tyr-agent-worker"
 version = "0.4.0"
 dependencies = [
