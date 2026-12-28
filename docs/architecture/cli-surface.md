@@ -185,7 +185,7 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   "synced_at": "..."}` and the human line is `logged in as <email>, 3 items, 1 folder`.
 - The CLI prompts; the agent signs in: it talks to the server, runs every KDF, writes the session
   and holds the key (`ipc-contract.md` section 6.7, D4 of #44). An absent agent is exit 11 and the
-  message names `tyr-agent` as the command to run.
+  message names `tyr agent start` as the command to run.
 - `--server` and `--email` are required on the first login. The server has no default, because
   `v0.1.0` supports vaultwarden only. Both are stored, and `TM-DISK-3` allows them as plaintext
   metadata. They are reused, so a login after `auth logout` needs neither flag.

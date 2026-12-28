@@ -192,7 +192,15 @@ impl<R: Run> Service<R> {
     /// Stop and disable the units, before their files are removed.
     pub fn disable(&self) -> io::Result<()> {
         match self.manager {
-            Manager::Systemd => check(self.systemctl(&["disable", "--now", SOCKET, SERVICE])),
+            Manager::Systemd => {
+                // Only what is there: naming a missing unit fails the whole command.
+                let mut arguments = vec!["disable", "--now"];
+                arguments.extend(self.present());
+                if arguments.len() == 2 {
+                    return Ok(());
+                }
+                check(self.systemctl(&arguments))
+            }
             Manager::Launchd => self.stop(),
         }
     }
@@ -277,6 +285,16 @@ mod tests {
         assert_eq!(
             fake.asked.borrow().last().unwrap(),
             &format!("--user stop {SOCKET} {SERVICE}")
+        );
+    }
+
+    #[test]
+    fn disable_names_the_units_that_are_there() {
+        let fake = fake();
+        service(&fake).disable().unwrap();
+        assert_eq!(
+            fake.asked.borrow().last().unwrap(),
+            &format!("--user disable --now {SOCKET} {SERVICE}")
         );
     }
 
