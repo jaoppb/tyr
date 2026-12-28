@@ -96,6 +96,12 @@ $XDG_STATE_HOME/tyr/            0700   the state directory
   `profiles` and `profiles/<name>` with `0700` exactly, at its commit (section 6.5). A sign-out
   keeps the profile, its directory and its `account.json`. No command removes a profile; to
   remove one, stop the agent and remove its directory.
+  From #240 this holds for `default` as for any name. The one agent of `v0.4.0` always reads
+  `default`, so a `session.json` with no `account.json` there is "unreadable" (section 5) to
+  every request. The supervisor looks at no other file: such a `default` is no profile, `status`
+  and `account` answer logged out and `unlock` and `sign-out` `not_logged_in`. Only a sign-in
+  reports it, and `tyr auth logout` does not remove the left `session.json`: a person deletes it.
+  A `vault.json` left alone there is not read either, and a sign-in replaces it.
 - **At most 8 profiles exist in one agent**, `default` included when it exists. The limit is
   checked by a sign-in that would create one (section 6.5).
   From #240 the supervisor keeps the profile table and the limit, starts a worker for each profile
@@ -337,7 +343,7 @@ those of the old place of `default` when it migrates (section 8.1).
 | :-- | :-- | :-- |
 | Absent | no directory or no file | not an error: no account, or logged out |
 | Unsafe | a directory (the state directory, `profiles`, the profile's own) or a file fails the rules of section 2 or 4 | `state_unsafe`, exit 22 |
-| Unreadable | corrupt JSON, another `version`, a session without an account, a file over its limit (64 KiB; `vault.json`: 64 MiB), no usable directory, a file or a directory that cannot be read or created | `state_unreadable`, exit 22 |
+| Unreadable | corrupt JSON, another `version`, a session without an account (from #240 reported by a sign-in only, section 2.1), a file over its limit (64 KiB; `vault.json`: 64 MiB), no usable directory, a file or a directory that cannot be read or created | `state_unreadable`, exit 22 |
 
 The queue gives one more result, `state_busy` (section 6), which is not a state of a file.
 

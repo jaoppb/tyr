@@ -110,7 +110,7 @@ Designed in #237 (`ipc-contract.md` section 11). The count and the table above a
 | Package or binary | Kind | Purpose | Story |
 | :-- | :-- | :-- | :-- |
 | binary `tyr-agent-worker` | binary | composition root of the agent of one profile: today's agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file. In the workspace since #238, in no release archive until #240 | #238 |
-| the library `tyr-agent-supervisor` and the package `tyr-agent-supervisor-bin` with the binary `tyr-agent-supervisor` | adapter and binary | the public socket, the `lock`, the profile table, the workers, the relay, the migration of `default`. A temporary name that no release archive ships. In the workspace since #268; `profiles`, `sign-out` with `all` and a new `sign-in` follow with #269 | #239 |
+| the library `tyr-agent-supervisor` and the package `tyr-agent-supervisor-bin` with the binary `tyr-agent-supervisor` | adapter and binary | the public socket, the `lock`, the profile table, the workers, the relay, the migration of `default`. A temporary name that no release archive ships. In the workspace since #268; `profiles`, `sign-out` with `all` and a new `sign-in` since #269 | #239 |
 | binary `tyr-agent` | binary | the supervisor under its final name; the one-agent `main`, the profile table inside an agent and the block of 8 key slots are removed. `tyr-agent-worker` ships beside it, so the release archives, `release-verify` and packages carry a third binary | #240 |
 
 ## 4. Dependency table
@@ -353,6 +353,11 @@ depends on a binary. The harness therefore includes the wiring file of the binar
 with `#[path]`, so its agent runs the four glue ports the binary runs; what `main.rs` composes
 around it is covered by `tests/e2e/` and `just acceptance`.
 The gates read `-e normal`, so none of these edges reaches them.
+
+From #269 the harness of `tyr-cli` starts the supervisor library in process instead of the one
+agent, with a launcher that runs each worker as a thread (`tyr_agent_server::inherited`, wired by
+`wiring.rs`), so `tyr-cli` also declares `tyr-agent-supervisor` and `tyr-state-dir` under
+`[dev-dependencies]`. The one agent keeps its own tests and `just acceptance` until #240.
 
 The tests of `tyr-agent-supervisor-bin` declare `tyr-identity`, `tyr-identity-domain`,
 `tyr-keyring` and `tyr-store` under `[dev-dependencies]` only, to seed a state directory as the
