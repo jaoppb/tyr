@@ -113,8 +113,8 @@ name = "tyr-agent-server"
 paths = ["crates/adapters/agent-server/**"]
 
 [[scopes]]
-name = "tyr-agent-supervisor"
-paths = ["crates/adapters/agent-supervisor/**"]
+name = "tyr-supervisor"
+paths = ["crates/adapters/supervisor/**"]
 
 [[scopes]]
 name = "tyr-cli"
@@ -127,10 +127,6 @@ paths = ["crates/bin/tyr-agent/**"]
 [[scopes]]
 name = "tyr-agent-worker"
 paths = ["crates/bin/tyr-agent-worker/**"]
-
-[[scopes]]
-name = "tyr-agent-supervisor-bin"
-paths = ["crates/bin/tyr-agent-supervisor/**"]
 
 # One allow-list per crate: `to` is the complete list of crates it may depend on.
 
@@ -269,9 +265,10 @@ from = "tyr-cli"
 to = ["tyr-config", "tyr-config-file", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-generator", "tyr-random"]
 name = "allow-dep:tyr-cli"
 
+# The last six are the tests', which seed a state directory as `tyr-store` writes it.
 [[allow-dep]]
 from = "tyr-agent"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-key-bridge", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-config-file", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
+to = ["tyr-supervisor", "tyr-config-file", "tyr-hardening", "tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-keyring", "tyr-store", "tyr-vault-domain", "tyr-vault"]
 name = "allow-dep:tyr-agent"
 
 [[allow-dep]]
@@ -280,15 +277,9 @@ to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "t
 name = "allow-dep:tyr-agent-worker"
 
 [[allow-dep]]
-from = "tyr-agent-supervisor"
+from = "tyr-supervisor"
 to = ["tyr-ipc", "tyr-state-dir"]
-name = "allow-dep:tyr-agent-supervisor"
-
-# The last four are the tests', which seed a state directory as `tyr-store` writes it.
-[[allow-dep]]
-from = "tyr-agent-supervisor-bin"
-to = ["tyr-agent-supervisor", "tyr-config-file", "tyr-hardening", "tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-keyring", "tyr-store"]
-name = "allow-dep:tyr-agent-supervisor-bin"
+name = "allow-dep:tyr-supervisor"
 
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.
 [[acyclic]]
@@ -313,7 +304,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).
 [[restrict-use]]
 name = "http-in-api-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/agent-supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["ureq::**", "rustls::**", "webpki_roots::**", "tungstenite::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
@@ -323,7 +314,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/**", "crates/bin/tyr-agent/src/**", "crates/bin/tyr-agent-worker/src/**", "crates/bin/tyr-agent-supervisor/src/main.rs", "crates/bin/tyr-agent-supervisor/src/settings.rs", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/**", "crates/bin/tyr-agent/src/main.rs", "crates/bin/tyr-agent/src/settings.rs", "crates/bin/tyr-agent-worker/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt and the launcher of the supervisor (TM-LEAK-5, TM-ACTOR-8)."
 
@@ -331,7 +322,7 @@ message = "A child process may be started only by the pinentry module of tyr-pro
 # TM-MEM-10; crate-layout.md section 6).
 [[restrict-use]]
 name = "os-memory-in-hardening-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/agent-supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["rustix::mm::**", "libc::**"]
 message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."
 
@@ -359,7 +350,7 @@ message = "No JSON is parsed beside the user key: server documents belong in tyr
 # `cli` and `pinentry` keys, is not linked into it at all (the tree gate of `just lint`).
 [[restrict-use]]
 name = "agent-table-only"
-files = ["crates/bin/tyr-agent/**", "crates/bin/tyr-agent-worker/**", "crates/bin/tyr-agent-supervisor/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
+files = ["crates/bin/tyr-agent/**", "crates/bin/tyr-agent-worker/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
 deny = ["tyr_config_file::file::**", "tyr_config::**"]
 message = "The agent reads the agent table only, through tyr_config_file::agent (TM-DISK-10); the pinentry settings never reach it."
 
@@ -368,6 +359,6 @@ message = "The agent reads the agent table only, through tyr_config_file::agent 
 # 11.1; TM-MEM-12, TM-SOCK-7).
 [[restrict-use]]
 name = "relay-reads-no-secret"
-files = ["crates/adapters/agent-supervisor/src/**", "crates/bin/tyr-agent-supervisor/src/**"]
+files = ["crates/adapters/supervisor/src/**", "crates/bin/tyr-agent/src/**"]
 deny = ["tyr_ipc::parse_request", "tyr_ipc::SecretBytes", "tyr_ipc::SecretText", "tyr_ipc::Unlock", "tyr_ipc::SignIn", "tyr_ipc::WriteRequest", "serde_json::**"]
 message = "The supervisor parses the envelope of a request only and keeps no secret (ipc-contract.md section 11.1)."

@@ -63,8 +63,8 @@ jobs:
       - name: Lint the live contract test
         run: nix develop --command just live-lint
 
-      - name: Build the tyr and tyr-agent binaries
-        run: nix develop --command cargo build --locked -p tyr-cli -p tyr-agent
+      - name: Build the tyr, tyr-agent and tyr-agent-worker binaries
+        run: nix develop --command cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
 
       # Docker comes from the runner image.
       - name: Run the live contract test on the newest and the pinned Vaultwarden

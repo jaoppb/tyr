@@ -101,6 +101,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/release/tyr
             target/${{ matrix.target }}/release/tyr-agent
+            target/${{ matrix.target }}/release/tyr-agent-worker
           if-no-files-found: error
           retention-days: 7
 
@@ -140,7 +141,7 @@ jobs:
           for dir in binaries/bin-*; do
             target=${dir#binaries/bin-}
             mkdir -p "target/$target/release"
-            install -m 0755 "$dir/tyr" "$dir/tyr-agent" "target/$target/release/"
+            install -m 0755 "$dir/tyr" "$dir/tyr-agent" "$dir/tyr-agent-worker" "target/$target/release/"
           done
           # The same for every target; this runner can run the static x86_64 build.
           just release-share x86_64-unknown-linux-musl

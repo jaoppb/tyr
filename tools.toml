@@ -103,7 +103,7 @@ file = "CHANGELOG.md"
 # the musl binaries itself (`just release-verify`).
 [release.package]
 name = "tyr"
-binaries = ["target/{target}/release/tyr", "target/{target}/release/tyr-agent"]
+binaries = ["target/{target}/release/tyr", "target/{target}/release/tyr-agent", "target/{target}/release/tyr-agent-worker"]
 # share/ is filled by `just release-share` (#61).
 extra = ["LICENSE", "README.md", "share"]
 static = false

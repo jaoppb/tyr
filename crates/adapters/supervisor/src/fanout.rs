@@ -95,13 +95,32 @@ pub async fn lock_reserved(slot: Arc<Slot>) -> bool {
     }
 }
 
-/// Lock every worker, all at once. Gives those that were killed, each with its deaths before.
-pub async fn lock_all(table: &Table) -> Vec<(String, u64)> {
+/// A worker that a `lock` killed: the place it had, and the deaths of the profile before that.
+#[derive(Clone, Copy)]
+pub struct Killed {
+    slot: u64,
+    deaths: u64,
+}
+
+/// The deaths a request to the place `slot` waits to see passed, when its worker was killed. A
+/// place given back and taken again under the same name is another one, with no death to wait for.
+fn deaths_before(killed: &[Killed], slot: u64) -> Option<u64> {
+    killed
+        .iter()
+        .find(|one| one.slot == slot)
+        .map(|one| one.deaths)
+}
+
+/// Lock every worker, all at once. Gives those that were killed.
+pub async fn lock_all(table: &Table) -> Vec<Killed> {
     let mut all = JoinSet::new();
     for slot in table.all() {
         all.spawn(async move {
             match lock_with(&slot, LOCK).await {
-                Locked::Killed(deaths) => Some((slot.name.clone(), deaths)),
+                Locked::Killed(deaths) => Some(Killed {
+                    slot: slot.id,
+                    deaths,
+                }),
                 Locked::Idle | Locked::Answered(_) => None,
             }
         });
@@ -303,10 +322,7 @@ pub async fn sign_out_all<L: Launcher>(state: &State<L>, id: Id) -> Response {
     };
     let mut asked = JoinSet::new();
     for (slot, hold) in every(state).await {
-        let died = killed
-            .iter()
-            .find(|(name, _)| *name == slot.name)
-            .map(|(_, deaths)| *deaths);
+        let died = deaths_before(&killed, slot.id);
         asked.spawn(async move {
             let answer = tokio::time::timeout(SIGN_OUT_BOUND, async {
                 if let Some(deaths) = died {
@@ -369,4 +385,16 @@ pub async fn sign_out_all<L: Launcher>(state: &State<L>, id: Id) -> Response {
     }
     let answer = SignedOutOk { signed_out: count };
     Response::ok(Some(id), Payload::SignedOut(answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_place_of_the_same_name_is_not_waited_for_as_the_killed_one() {
+        let killed = [Killed { slot: 3, deaths: 0 }];
+        assert_eq!(deaths_before(&killed, 3), Some(0));
+        assert_eq!(deaths_before(&killed, 4), None);
+    }
 }

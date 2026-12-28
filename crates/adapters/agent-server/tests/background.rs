@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::advance;
-use tyr_agent_server::{Timings, bind};
+use tyr_agent_server::Timings;
 use tyr_vault::{ConnectError, NotificationTiming, ServerFailure, Signal, SyncTiming};
 use tyr_vault_domain::SyncTime;
 
@@ -51,14 +51,14 @@ impl Agent {
 
     async fn start_with(world: Arc<World>, timings: Timings) -> Self {
         let sock = scratch().join("agent.sock");
-        let server = bounded(bind(
+        let server = bounded(common::serve_on(
             &sock,
+            "default",
             keyring(),
             Scripted::new(Arc::clone(&world)),
             timings,
         ))
-        .await
-        .unwrap();
+        .await;
         let (stop, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(server.serve(async {
             let _ = rx.await;

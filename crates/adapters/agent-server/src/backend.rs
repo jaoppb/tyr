@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tyr_identity::{DeviceIds, LocalState, ServerAccess, StateError, StateLock};
+use tyr_identity::{DeviceIds, LocalState, ServerAccess, StateError};
 use tyr_identity_domain::{AccessToken, Account, Session};
 use tyr_vault::{
     AccessTokenSource, AccountKeyCheck, CipherAnswers, CipherEditor, CipherIds, CipherReader,
@@ -20,8 +20,6 @@ pub struct StampFailure;
 pub trait Backend: Send + Sync + 'static {
     /// The account and the session on disk.
     type State: LocalState;
-    /// The `flock` on the state directory, acquired without waiting.
-    type Lock: StateLock<Guard: Send + 'static>;
     /// The server, for sign-in and token refresh.
     type Server: ServerAccess;
     /// New device identifiers.
@@ -45,14 +43,7 @@ pub trait Backend: Send + Sync + 'static {
     /// The time of a sync.
     type Clock: Clock;
 
-    /// The names of the directories of named profiles.
-    ///
-    /// # Errors
-    ///
-    /// [`StateError`] when they cannot be listed.
-    fn profile_names(&self) -> Result<Vec<String>, StateError>;
-
-    /// Create the directory of a profile that a sign-in was admitted to create.
+    /// Create the directory of a profile that a sign-in creates.
     ///
     /// # Errors
     ///
@@ -65,13 +56,6 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// [`StateError`] when the directory cannot be used.
     fn state(&self, profile: &str) -> Result<Self::State, StateError>;
-
-    /// The `flock`.
-    ///
-    /// # Errors
-    ///
-    /// [`StateError`] when the directory cannot be used.
-    fn lock(&self) -> Result<Self::Lock, StateError>;
 
     /// Remove the temporary files a killed process left.
     ///

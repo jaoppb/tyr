@@ -23,9 +23,9 @@ use tyr_ipc::{
 
 use crate::backend::Backend;
 use crate::reads::{self, Lines};
+use crate::served::Served;
 use crate::state::{DEFAULT, Entry};
-use crate::table::Table;
-use crate::usecases::{self, Limit, Reply};
+use crate::usecases::{self, Reply};
 use crate::writes;
 
 /// The capabilities this agent announces in `hello`: none; protocol 2 reset the list
@@ -62,7 +62,7 @@ async fn read_line(reader: &mut LineReader, socket: &mut OwnedReadHalf) -> io::R
     }
 }
 
-pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, table: Arc<Table<B>>) {
+pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, served: Arc<Served<B>>) {
     match stream.peer_cred() {
         Ok(cred) if peer_allowed(cred.uid(), own_uid) => {}
         Ok(_) => {
@@ -78,7 +78,7 @@ pub async fn handle<B: Backend>(stream: UnixStream, own_uid: u32, table: Arc<Tab
     }
     // A connection that ends badly only affects its peer; the agent keeps serving.
     // arch-lint: allow(no-error-swallowing)
-    if let Err(error) = converse(stream, &table).await {
+    if let Err(error) = converse(stream, &served).await {
         tracing::debug!(%error, "connection ended");
     }
 }
@@ -91,7 +91,7 @@ async fn write_closing(writer: &mut OwnedWriteHalf, response: &Response) -> io::
     writer.write_all(line.as_bytes()).await
 }
 
-async fn converse<B: Backend>(stream: UnixStream, table: &Arc<Table<B>>) -> io::Result<()> {
+async fn converse<B: Backend>(stream: UnixStream, served: &Arc<Served<B>>) -> io::Result<()> {
     let peer = Peer::of(&stream);
     let (mut read_half, mut writer) = stream.into_split();
     let mut reader = LineReader::new();
@@ -114,7 +114,7 @@ async fn converse<B: Backend>(stream: UnixStream, table: &Arc<Table<B>>) -> io::
                 ErrorCode::InvalidRequest,
                 invalid.message,
             )),
-            Ok(request) => answer(request, &mut greeted, table, &peer).await,
+            Ok(request) => answer(request, &mut greeted, served, &peer).await,
         };
         let closes = outcome.close;
         let used_key = outcome.used_key;
@@ -213,7 +213,7 @@ impl Peer {
 async fn answer<B: Backend>(
     request: Request,
     greeted: &mut bool,
-    table: &Arc<Table<B>>,
+    served: &Arc<Served<B>>,
     peer: &Peer,
 ) -> Answer<B> {
     let id = Some(request.id);
@@ -240,7 +240,7 @@ async fn answer<B: Backend>(
             "send `hello` first",
         )),
         // A worker serves its own profile only. The requests for every profile name none.
-        ref kind if misdirected(table, kind, name.as_deref()) => {
+        ref kind if misdirected(served, kind, name.as_deref()) => {
             tracing::warn!("a request for another profile");
             Answer::reply(Response::error(
                 id,
@@ -250,38 +250,24 @@ async fn answer<B: Backend>(
         }
         // A lock reads nothing and waits for nothing (`TM-MEM-14`).
         RequestKind::Lock { all: true } => {
-            lock_all(table);
+            lock_all(served);
             Answer::reply(Response::ok(id, Payload::Empty))
         }
-        RequestKind::Lock { all: false } => lock(id, table, name.as_deref()),
+        RequestKind::Lock { all: false } => lock(id, served),
         RequestKind::SignOut { all: true } => {
-            // Every key goes first, before anything is read.
-            table.lock_all();
-            repair(table).await;
-            reply(
-                id,
-                usecases::sign_out_all(table.existing(), table.above()).await,
-            )
+            // The key goes first, before anything is read.
+            served.drop_key();
+            reply(id, usecases::sign_out_all(served.existing()).await)
         }
-        RequestKind::Profiles => {
-            repair(table).await;
-            reply(
-                id,
-                usecases::profiles(table.existing(), table.above()).await,
-            )
-        }
+        RequestKind::Profiles => reply(id, usecases::profiles(served.existing()).await),
         RequestKind::Other(_) => Answer::reply(Response::error(
             id,
             ErrorCode::Unsupported,
             "this request is not implemented",
         )),
-        RequestKind::SignIn(sign_in) => {
-            repair(table).await;
-            sign_in_answer(id, table, name.as_deref(), sign_in).await
-        }
+        RequestKind::SignIn(sign_in) => sign_in_answer(id, served.entry(), sign_in).await,
         kind => {
-            repair(table).await;
-            let entry = table.lookup(name.as_deref());
+            let entry = served.entry();
             let span = entry.span();
             profile_answer(id, kind, entry, peer).instrument(span).await
         }
@@ -289,41 +275,22 @@ async fn answer<B: Backend>(
 }
 
 /// Whether a worker was asked about a profile that is not its own. No name is `default`.
-fn misdirected<B: Backend>(table: &Table<B>, kind: &RequestKind, name: Option<&str>) -> bool {
+fn misdirected<B: Backend>(served: &Served<B>, kind: &RequestKind, name: Option<&str>) -> bool {
     let every = matches!(
         kind,
         RequestKind::Lock { all: true }
             | RequestKind::SignOut { all: true }
             | RequestKind::Profiles
     );
-    table
-        .agent
-        .only
-        .as_deref()
-        // No name is the default profile.
-        // arch-lint: allow(no-silent-result-drop)
-        .is_some_and(|own| !every && name.unwrap_or(DEFAULT) != own)
-}
-
-/// Find the profiles again when the defect was above them, off the runtime.
-async fn repair<B: Backend>(table: &Arc<Table<B>>) {
-    if table.above().is_none() {
-        return;
-    }
-    let table = Arc::clone(table);
-    // The defect stays, and the request answers it.
-    // arch-lint: allow(no-error-swallowing)
-    if let Err(error) = tokio::task::spawn_blocking(move || table.repair()).await {
-        tracing::warn!(%error, "the profiles were not read");
-    }
-}
-
-/// `lock` of one profile: a named one the agent does not hold is `not_logged_in`, so that a typo
-/// never reports `locked`.
-fn lock<B: Backend>(id: Option<Id>, table: &Table<B>, name: Option<&str>) -> Answer<B> {
     // No name is the default profile.
     // arch-lint: allow(no-silent-result-drop)
-    let Some(entry) = table.held(name.unwrap_or(DEFAULT)) else {
+    !every && name.unwrap_or(DEFAULT) != served.name()
+}
+
+/// `lock` of one profile: one that does not exist is `not_logged_in`, so that a typo never reports
+/// `locked`.
+fn lock<B: Backend>(id: Option<Id>, served: &Served<B>) -> Answer<B> {
+    let Some(entry) = served.held() else {
         return reply(id, Err(usecases::not_logged_in()));
     };
     let dropped = drop_key(&entry);
@@ -334,16 +301,11 @@ fn lock<B: Backend>(id: Option<Id>, table: &Table<B>, name: Option<&str>) -> Ans
     Answer::reply(Response::ok(id, Payload::Empty))
 }
 
-/// Drop every key, and only then write a line for each profile that had one: a log that blocks
-/// delays no lock (`TM-MEM-14`).
-fn lock_all<B: Backend>(table: &Table<B>) {
-    let locked: Vec<_> = table
-        .existing()
-        .into_iter()
-        .filter(|entry| drop_key(entry))
-        .collect();
-    table.lock_all();
-    for entry in locked {
+/// Drop the key, and only then write the line: a log that blocks delays no lock (`TM-MEM-14`).
+fn lock_all<B: Backend>(served: &Served<B>) {
+    let locked = served.existing().filter(|entry| drop_key(entry));
+    served.drop_key();
+    if let Some(entry) = locked {
         log_locked(&entry);
     }
 }
@@ -363,36 +325,13 @@ fn log_locked<B>(entry: &Entry<B>) {
 
 async fn sign_in_answer<B: Backend>(
     id: Option<Id>,
-    table: &Arc<Table<B>>,
-    name: Option<&str>,
+    entry: Arc<Entry<B>>,
     request: Box<SignIn>,
 ) -> Answer<B> {
-    let ticket = match table.begin_sign_in(name) {
-        Ok(ticket) => ticket,
-        Err(error) => {
-            let body = usecases::state_error(error);
-            let span = table.lookup(name).span();
-            span.in_scope(|| usecases::log_failed("sign-in", body.code));
-            return reply(id, Err(body));
-        }
-    };
-    let entry = Arc::clone(&ticket.entry);
-    let admitting = (Arc::clone(table), Arc::clone(&entry));
-    let limit = Limit {
-        full: table.is_full_for(&entry),
-        admit: Box::new(move || admitting.0.admit(&admitting.1)),
-    };
-    // A task of its own, so that it ends when the CLI is gone. The ticket lives until then: it
-    // keeps a pending profile in the table.
+    // A task of its own, so that it ends when the CLI is gone.
     let span = entry.span();
-    let signed_in = tokio::spawn(
-        async move {
-            let answer = usecases::sign_in_request(Arc::clone(&ticket.entry), request, limit).await;
-            drop(ticket);
-            answer
-        }
-        .instrument(span.clone()),
-    );
+    let signed_in =
+        tokio::spawn(usecases::sign_in_request(entry, request).instrument(span.clone()));
     // A task that panicked has no answer of its own.
     // arch-lint: allow(no-error-swallowing, no-silent-result-drop)
     let outcome = signed_in.await.unwrap_or_else(|error| {

@@ -25,7 +25,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tyr_agent_server::Timings;
-use tyr_agent_server::{StateProbe, TokioClock, bind};
+use tyr_agent_server::{Backend, Server, StateProbe, TokioClock, inherited};
 use tyr_identity_domain::{
     Account as Stored, DeviceId, Email, KdfParams, ProtectedUserKey, RefreshToken, ServerUrl,
     Session,
@@ -46,6 +46,28 @@ pub fn scratch() -> PathBuf {
     // The umask is process-wide and another test may be binding; set the mode explicitly.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     dir
+}
+
+/// Serve `profile` on a socket at `sock`, as a worker does on the one its supervisor bound: the
+/// listener is made here, with the file of the turn at the KDF beside it.
+pub async fn serve_on<B: Backend>(
+    sock: &Path,
+    profile: &str,
+    keyring: Keyring,
+    backend: B,
+    timings: Timings,
+) -> Server<B> {
+    let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+    let kdf = fs::File::create(sock.with_extension("kdf")).unwrap();
+    inherited(listener, profile, keyring, backend, timings, kdf)
+        .await
+        .unwrap()
+}
+
+/// Remove the socket and the KDF file of [`serve_on`].
+pub fn remove_socket(sock: &Path) {
+    fs::remove_file(sock).unwrap();
+    fs::remove_file(sock.with_extension("kdf")).unwrap();
 }
 
 pub fn keyring_with(secs: u64) -> Keyring {
@@ -104,7 +126,7 @@ pub async fn start_with(keyring: Keyring) -> Running {
     let store = backend::Store::default();
     let vault = backend::Vault::default();
     let backend = backend::Nothing(Arc::clone(&store), Arc::clone(&vault));
-    let server = bind(&sock, keyring, backend, Timings::off()).await.unwrap();
+    let server = serve_on(&sock, "default", keyring, backend, Timings::off()).await;
     let probe = server.probe();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
@@ -125,11 +147,8 @@ impl Running {
     pub async fn finish(self) {
         let _ = self.stop.send(());
         self.task.await.unwrap();
-        assert!(
-            !self.sock.exists(),
-            "the socket file is removed on shutdown"
-        );
         assert!(!self.probe.holds_key(), "the key is dropped on shutdown");
+        remove_socket(&self.sock);
         fs::remove_dir(&self.dir).unwrap();
     }
 }

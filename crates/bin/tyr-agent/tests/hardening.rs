@@ -1,13 +1,18 @@
-//! The real `tyr-agent` hardens itself at start (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`,
-//! `TM-MEM-10`). The refuse-to-start messages are unit tests in `main.rs`: no hook makes the real
-//! calls fail. Synthetic values only (`TM-LEAK-7`).
+//! The real `tyr-agent` and its workers harden themselves at start (`TM-MEM-6`, `TM-MEM-7`,
+//! `TM-MEM-9`, `TM-MEM-10`): a worker holds the one key slot of its profile, the supervisor holds
+//! none. The refuse-to-start messages are unit tests in `main.rs`: no hook makes the real calls
+//! fail. Synthetic values only (`TM-LEAK-7`).
 
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+
+use tyr_identity::LocalState;
+use tyr_identity_domain::{Account, DeviceId, Email, ServerUrl};
+use tyr_store::StateDir;
 
 fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -21,12 +26,24 @@ fn scratch() -> PathBuf {
     dir
 }
 
-/// A running agent whose stderr has been read up to the `hardening:` line.
+/// An `account.json` in `profiles/<name>/`, so that the agent starts a worker for it.
+fn seed(dir: &Path, name: &str) {
+    let mut state = StateDir::at(dir.join("state").join("tyr")).in_profiles(name);
+    state.create().unwrap();
+    state
+        .save_account(&Account {
+            server: ServerUrl::parse("https://vault.example.test").unwrap(),
+            email: Email::parse("synthetic@example.test").unwrap(),
+            device_id: DeviceId::parse("0a1b2c3d-0000-4000-8000-0123456789ab").unwrap(),
+            ca_file: None,
+        })
+        .unwrap();
+}
+
+/// A running agent whose stderr has been read until every worker serves.
 struct Agent {
     child: Child,
-    /// The lines before the `hardening:` one.
-    before: Vec<String>,
-    hardening: String,
+    log: Vec<String>,
     dir: PathBuf,
     // Keeps the pipe open so that the agent never dies on a closed stderr.
     _stderr: BufReader<std::process::ChildStderr>,
@@ -34,22 +51,25 @@ struct Agent {
 
 impl Agent {
     fn start() -> Self {
-        Self::launch(Command::new(env!("CARGO_BIN_EXE_tyr-agent")))
+        Self::launch(Command::new(env!("CARGO_BIN_EXE_tyr-agent")), &["default"])
     }
 
     /// The agent with `RLIMIT_MEMLOCK` lowered to `kib` KiB, through the shell's `ulimit`.
-    fn start_limited(kib: u64) -> Self {
+    fn start_limited(kib: u64, profiles: &[&str]) -> Self {
         let mut command = Command::new("sh");
         command.args([
             "-c",
             &format!("ulimit -l {kib} && exec \"$0\""),
             env!("CARGO_BIN_EXE_tyr-agent"),
         ]);
-        Self::launch(command)
+        Self::launch(command, profiles)
     }
 
-    fn launch(mut command: Command) -> Self {
+    fn launch(mut command: Command, profiles: &[&str]) -> Self {
         let dir = scratch();
+        for profile in profiles {
+            seed(&dir, profile);
+        }
         let mut child = command
             .env("TYR_AGENT_SOCK", dir.join("agent.sock"))
             .env("XDG_STATE_HOME", dir.join("state"))
@@ -60,22 +80,20 @@ impl Agent {
             .spawn()
             .unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
-        let mut before = Vec::new();
-        let hardening = loop {
+        let mut log: Vec<String> = Vec::new();
+        let serving = |log: &[String]| log.iter().filter(|l| l.contains("serving, locked")).count();
+        let listening = |log: &[String]| log.iter().any(|l| l.contains("listening"));
+        while serving(&log) < profiles.len() || !listening(&log) {
             let mut line = String::new();
             assert!(
                 stderr.read_line(&mut line).unwrap() > 0,
-                "the agent exited before it logged its hardening"
+                "the agent exited before its workers served: {log:?}"
             );
-            if line.contains("hardening:") {
-                break line;
-            }
-            before.push(line);
-        };
+            log.push(line);
+        }
         Self {
             child,
-            before,
-            hardening,
+            log,
             dir,
             _stderr: stderr,
         }
@@ -83,6 +101,27 @@ impl Agent {
 
     fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// The `hardening:` line of the worker of `profile`, the one that speaks of the key pages.
+    fn hardening(&self, profile: &str) -> &str {
+        let name = format!("profile={profile}");
+        self.log
+            .iter()
+            .find(|l| l.contains("hardening:") && l.contains("mlock=") && l.contains(&name))
+            .unwrap_or_else(|| panic!("no hardening line: {:?}", self.log))
+    }
+
+    /// The process id of the worker of `profile`.
+    fn worker(&self, profile: &str) -> u32 {
+        let started = format!("worker started profile={profile} pid=");
+        self.log
+            .iter()
+            .find_map(|line| line.split_once(&started))
+            .map_or_else(
+                || panic!("no worker: {:?}", self.log),
+                |(_, pid)| pid.trim().parse().unwrap(),
+            )
     }
 
     #[cfg(target_os = "linux")]
@@ -131,11 +170,13 @@ mod linux {
     #[test]
     fn core_dumps_are_off() {
         let agent = Agent::start();
-        let proc = format!("/proc/{}/limits", agent.pid());
-        assert_eq!(
-            limit(Path::new(&proc), "Max core file size"),
-            ("0".to_owned(), "0".to_owned())
-        );
+        for pid in [agent.pid(), agent.worker("default")] {
+            let proc = format!("/proc/{pid}/limits");
+            assert_eq!(
+                limit(Path::new(&proc), "Max core file size"),
+                ("0".to_owned(), "0".to_owned())
+            );
+        }
     }
 
     #[test]
@@ -147,11 +188,22 @@ mod linux {
             return;
         }
         let agent = Agent::start();
-        let owner = fs::metadata(format!("/proc/{}/mem", agent.pid()))
+        for pid in [agent.pid(), agent.worker("default")] {
+            let owner = fs::metadata(format!("/proc/{pid}/mem")).unwrap().uid();
+            assert_ne!(owner, own_uid, "a non-dumpable process is owned by root");
+            assert_eq!(owner, 0);
+        }
+    }
+
+    /// `VmLck` of `pid` in KiB.
+    fn locked_kib(pid: u32) -> u64 {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmLck:"))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
             .unwrap()
-            .uid();
-        assert_ne!(owner, own_uid, "a non-dumpable process is owned by root");
-        assert_eq!(owner, 0);
     }
 
     #[test]
@@ -161,21 +213,16 @@ mod linux {
             return;
         }
         let agent = Agent::start();
+        let line = agent.hardening("default");
         assert!(
-            agent.hardening.contains(
+            line.contains(
                 "hardening: core_dumps=off inspection=denied mlock=applied dontdump=applied"
             ),
-            "{}",
-            agent.hardening
+            "{line}"
         );
-        let status = fs::read_to_string(format!("/proc/{}/status", agent.pid())).unwrap();
-        let locked_kib: u64 = status
-            .lines()
-            .find_map(|line| line.strip_prefix("VmLck:"))
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|value| value.parse().ok())
-            .unwrap();
-        assert!(locked_kib > 0, "{status}");
+        assert!(locked_kib(agent.worker("default")) > 0);
+        // The supervisor holds no key and locks no page.
+        assert_eq!(locked_kib(agent.pid()), 0);
         assert!(agent.socket().exists());
     }
 }
@@ -215,23 +262,23 @@ mod macos {
         );
 
         let agent = Agent::start();
-        let text = attach(agent.pid());
-        println!("agent: {text}");
-        assert!(
-            text.contains("attach failed"),
-            "attach was not denied: {text}"
-        );
+        for pid in [agent.pid(), agent.worker("default")] {
+            let text = attach(pid);
+            println!("agent: {text}");
+            assert!(
+                text.contains("attach failed"),
+                "attach was not denied: {text}"
+            );
+        }
     }
 
     #[test]
     fn the_start_line_reports_no_dump_exclusion() {
         let agent = Agent::start();
+        let line = agent.hardening("default");
         assert!(
-            agent
-                .hardening
-                .contains("mlock=applied dontdump=unsupported"),
-            "{}",
-            agent.hardening
+            line.contains("mlock=applied dontdump=unsupported"),
+            "{line}"
         );
     }
 }
@@ -242,16 +289,17 @@ fn is_root() -> bool {
     out.stdout == b"0\n"
 }
 
-/// The eight key slots are one block smaller than a page, so 64 KiB, the lowest default of the
-/// release targets, is enough to lock it (K4 of #208).
+/// A worker's one key slot is smaller than a page, so 64 KiB, the lowest default of the release
+/// targets, is enough to lock it in each of 8 workers, since the limit binds each process by
+/// itself.
 #[test]
-fn the_slots_are_locked_under_a_limit_of_64_kib() {
-    let agent = Agent::start_limited(64);
-    assert!(
-        agent.hardening.contains("mlock=applied"),
-        "{}",
-        agent.hardening
-    );
+fn the_slot_of_every_worker_is_locked_under_a_limit_of_64_kib() {
+    let names = ["default", "p1", "p2", "p3", "p4", "p5", "p6", "p7"];
+    let agent = Agent::start_limited(64, &names);
+    for name in names {
+        let line = agent.hardening(name);
+        assert!(line.contains("mlock=applied"), "{line}");
+    }
 }
 
 #[test]
@@ -260,18 +308,15 @@ fn with_no_memory_to_lock_it_warns_once_and_serves() {
         eprintln!("skipped: the limit does not bind root");
         return;
     }
-    let agent = Agent::start_limited(0);
-    assert!(
-        agent.hardening.contains("mlock=failed"),
-        "{}",
-        agent.hardening
-    );
+    let agent = Agent::start_limited(0, &["default"]);
+    let line = agent.hardening("default");
+    assert!(line.contains("mlock=failed"), "{line}");
     let warnings = agent
-        .before
+        .log
         .iter()
         .filter(|line| line.contains("mlock of the key pages failed"))
         .count();
-    assert_eq!(warnings, 1, "{:?}", agent.before);
+    assert_eq!(warnings, 1, "{:?}", agent.log);
     let socket = agent.dir.join("agent.sock");
     assert!(std::os::unix::net::UnixStream::connect(socket).is_ok());
 }

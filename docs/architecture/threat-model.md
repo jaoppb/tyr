@@ -138,7 +138,8 @@ refresh token stops them.
 (`TM-MEM-9`, `TM-MEM-10`); every secret type zeroizes on drop (`TM-MEM-8`); `unsafe` is forbidden
 outside `tyr-hardening` (`crate-layout.md` section 6); the crypto and TLS crates are a closed
 allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child process
-(`TM-LEAK-5`); and the crates that touch the key parse no JSON (`crate-layout.md` section 4).
+but its own workers (`TM-LEAK-5`); and the crates that touch the key parse no JSON (`crate-layout.md`
+section 4).
 
 **Accepted risks.** They are recorded, not closed.
 
@@ -151,14 +152,8 @@ allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child pro
   for days and are not on the locked pages of `TM-MEM-9`, so they can reach swap. The refresh
   token is on disk already (`TM-DISK-4`), so someone who obtains the disk gains nothing new from
   it; the access token is short-lived.
-- **Several profiles in one process (#66).** Up to 8 user keys, 8 token pairs, 8 caches and 8
-  connections live in the one process, so one compromise of the agent reaches every signed-in
-  account, not one. The profiles share no state and no key; the process is the boundary, as it is
-  for one account. A screen-lock hook that runs plain `tyr vault lock` locks `default` only: the
-  hook must say `--all`. A split into a supervisor with one process
-  per account is decided for `v0.5.0`
-  ([`agent-per-account.md`](agent-per-account.md), #233).
-  This risk ends with #240.
+- **A screen-lock hook that runs plain `tyr vault lock` locks `default` only**: with several
+  profiles the hook must say `--all`.
 - **A locked agent is on the network.** A person who locks the vault has not stopped the traffic,
   and the server keeps seeing the device. Stopping it takes `tyr auth logout`, the switches of
   the `agent` table (`cli-surface.md` section 13, #192), or stopping the agent.
@@ -168,10 +163,10 @@ allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child pro
 ### The supervisor and the workers (`v0.5.0`)
 
 Designed in #237 (`ipc-contract.md` section 11), after the decision of
-[`agent-per-account.md`](agent-per-account.md). The one process above becomes a **supervisor** on
-the public socket and one **worker** per profile. **Until #240 the one agent is what runs** and
-everything above holds as written. #238 adds the worker, #239 the supervisor, #240 makes them the
-agent.
+[`agent-per-account.md`](agent-per-account.md). From `v0.5.0` the agent is a **supervisor** on the
+public socket and one **worker** per profile: what the section above says of "the agent" and its
+one process holds of each worker, for its own account. Until `v0.4.0` one process held every
+profile.
 
 | | Supervisor (`tyr-agent`) | Worker (`tyr-agent-worker`) |
 | :-- | :-- | :-- |
@@ -235,7 +230,7 @@ holds the user key.
   zeroize the same material as lock. From `v0.4.0` the tokens in memory are zeroized then too;
   the refresh token file and the cache stay on disk, so the next agent starts locked with a
   session.
-  From #240 it binds each worker, which also exits, zeroizing, when the supervisor is gone (the
+  From `v0.5.0` it binds each worker, which also exits, zeroizing, when the supervisor is gone (the
   lifeline, `ipc-contract.md` section 11.4; on Linux `SIGKILL` at the parent's death), and the
   supervisor for the buffers it holds.
 - `TM-MEM-12` (mandatory, `v0.1.0`, widened in `v0.3.0` and `v0.4.0`): The master password crosses
@@ -257,7 +252,7 @@ holds the user key.
   the TOTP code of the second factor, the item secrets of a write (which take the place of the
   `encrypt` request when it leaves the socket), and every decrypted value an answer carries. Each is
   base64 on the wire and zeroized on both ends, the line buffers included.
-  From #240 "the agent" here is both processes: the supervisor reads each line into a zeroizing
+  From `v0.5.0` "the agent" here is both processes: the supervisor reads each line into a zeroizing
   buffer, forwards it unchanged, keeps none of it after, and parses no secret field.
 - `TM-MEM-14` (mandatory, `v0.4.0`): **Lock, the idle timeout and agent exit MUST zeroize the
   user key without waiting for a network or a disk operation**, and MUST NOT be queued behind one.
@@ -267,7 +262,7 @@ holds the user key.
   operation fails as locked. A request that was already sent to the server may still complete,
   and its outcome is reported as `cli-surface.md` says. A server that never answers can therefore
   delay a sync or a write, never a lock.
-  From #240 it binds the supervisor and the workers: the supervisor sends `lock` to every worker
+  From `v0.5.0` it binds the supervisor and the workers: the supervisor sends `lock` to every worker
   at once and waits on none to reach another, kills with `SIGKILL` one that has not answered within
   1 second (a dead process holds no key), and never takes the turn at the KDF; its exit does not
   wait for a worker.
@@ -283,14 +278,14 @@ holds the user key.
 - `TM-MEM-7` (mandatory, `v0.1.0`, Linux and macOS): The agent MUST make its process
   non-dumpable and deny debugger attach: `PR_SET_DUMPABLE` set to 0 on Linux, `PT_DENY_ATTACH`
   on macOS. If it cannot, it MUST refuse to start.
-  From #240, `TM-MEM-6` and `TM-MEM-7` bind the supervisor and every worker, each for itself.
+  From `v0.5.0`, `TM-MEM-6` and `TM-MEM-7` bind the supervisor and every worker, each for itself.
 - `TM-MEM-8` (mandatory, `v0.1.0`): Every type that holds a SECRET MUST zeroize on drop and
   MUST NOT implement `Clone`, `Debug`, `Display` or any serialization that exposes the value.
 - `TM-MEM-9` (best-effort, `v0.1.0`, Linux and macOS): The agent SHOULD `mlock` the pages that
   hold key material, against swap. On failure it MUST warn once and continue.
 - `TM-MEM-10` (best-effort, `v0.1.0`, Linux): The agent SHOULD mark the pages that hold key
   material with `MADV_DONTDUMP`. On failure it MUST warn once and continue.
-  From #240, `TM-MEM-9` and `TM-MEM-10` bind the workers only: the supervisor has no key page.
+  From `v0.5.0`, `TM-MEM-9` and `TM-MEM-10` bind the workers only: the supervisor has no key page.
 - `TM-MEM-11` (mandatory, `v0.1.0`): The CLI process handles secrets briefly. It MUST obey
   `TM-MEM-6` and `TM-MEM-8` too; it MUST disable core dumps.
 - `TM-MEM-13` (mandatory, `v0.1.0`): A release MUST be able to state which of the protections
@@ -300,21 +295,16 @@ holds the user key.
 ### Key pages
 
 "The pages that hold key material" of `TM-MEM-9` and `TM-MEM-10` are the pages of the **resident
-slot**: the `Keyring` value (it contains `Custody`, which contains the user key) inside the shared
-state of `tyr-agent-server`; with several profiles (#66) there are 8 slots, one block of
-`tyr-key-bridge` (#194, `crate-layout.md` section 4) allocated at start, and a profile is given one
-when it is loaded or when its sign-in is admitted. The block's address does not change while the
-agent runs. The agent protects it once, at start, after it binds the socket and before it serves,
-while every slot is empty (`tyr-hardening`, `protect_pages`), and nothing is ever unlocked. The
-range is the bytes of the value rounded out to whole pages, so other heap data on those pages is
-locked and excluded from dumps as well. Each failure logs one `warn` line and the agent continues;
-neither call is retried. The agent logs one `info` line when it starts, `hardening: core_dumps=off
-inspection=denied mlock=<outcome> dontdump=<outcome>`, with `applied`, `failed` or `unsupported` as
-the outcome: the run-time counterpart of the platform table in section 10.
-
-From #240 each worker protects the pages of its **one** slot, and logs its own `hardening:` line
-with `profile=<name>`; the supervisor's line has no `mlock` and no `dontdump` part, since it holds
-no key. The block of 8 slots and the paragraph on `RLIMIT_MEMLOCK` for 8 below end with #240.
+slot** of a worker: the `Keyring` value (it contains `Custody`, which contains the user key) in
+`tyr-key-bridge`'s slot, whose address does not change while the worker runs. A worker protects it
+once, at start, before it serves, while it is empty (`tyr-hardening`, `protect_pages`), and nothing
+is ever unlocked. The range is the bytes of the value rounded out to whole pages, so other heap
+data on those pages is locked and excluded from dumps as well. Each failure logs one `warn` line
+and the worker continues; neither call is retried. A worker logs one `info` line when it starts,
+`hardening: core_dumps=off inspection=denied mlock=<outcome> dontdump=<outcome>`, with
+`profile=<name>` and with `applied`, `failed` or `unsupported` as the outcome: the run-time
+counterpart of the platform table in section 10. The supervisor's line has no `mlock` and no
+`dontdump` part, since it holds no key.
 
 **Recorded limit.** Transient copies are neither locked nor marked: the stack and heap of the
 unlock worker (the master password, the master key, the stretched key and the user key on its way
@@ -328,12 +318,11 @@ those copies can stay in freed memory until it is reused. Core dumps are prevent
 process by `TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret
 allocator, no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
 
-**`RLIMIT_MEMLOCK` for the 8 slots** (#208). A slot is 160 bytes, so the block is smaller than a
-page and touches at most 2 pages: 8 KiB with pages of 4 KiB, 32 KiB with 16 KiB and 128 KiB with
-64 KiB, the last over a limit of 64 KiB, where the agent logs the warning and goes on
-(`TM-MEM-9` is best effort). Measured on `x86_64` Linux with the limit lowered to 64 KiB:
-`mlock=applied` and `VmLck` of 8 kB. A test runs the agent under 64 KiB and under 0 on `x86_64`
-Linux and on macOS; `aarch64` Linux is calculated, since no pull request job runs tests there.
+**`RLIMIT_MEMLOCK`** binds each process by itself. A slot is smaller than a page, so a worker
+locks at most 2 pages. A test runs the agent with 8 profiles under 64 KiB, and with one under 0, on
+`x86_64` Linux and on macOS; `aarch64` Linux is calculated, since no pull request job runs tests
+there. Measured on `x86_64` Linux under 64 KiB: `VmLck` of 4 KiB in each worker and 0 in the
+supervisor.
 
 ### Facts checked against the man pages
 
@@ -423,8 +412,8 @@ Linux and on macOS; `aarch64` Linux is calculated, since no pull request job run
   durations and switches only: no key of it may name a program, a file path, a host or a URL. This
   replaces the rule of #48 that `tyr-agent` never reads the file and never links the crate that
   does; the source of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent
-  starts no child process.
-  From #240 "the agent" that reads the file is the supervisor, once, at start; a worker gets the
+  starts no child process but the supervisor's workers.
+  From `v0.5.0` "the agent" that reads the file is the supervisor, once, at start; a worker gets the
   resolved settings of its profile as arguments and opens no configuration file, and "starts no
   child process" reads as `TM-LEAK-5` does.
 - `TM-DISK-11` (mandatory, `v0.3.0`, restated in `v0.4.0`): Three outcomes MUST hold whatever runs
@@ -453,7 +442,7 @@ Linux and on macOS; `aarch64` Linux is calculated, since no pull request job run
   any of these, and a login, a logout and an unlock MUST NOT wait for a request to the server that
   another operation is making. Until the last story of the move (#196) the agent takes the `lock`
   file per operation, with the bound, as a `v0.3.0` command does (`local-state.md` section 10).
-  From #240 the supervisor takes the `lock` file and holds it for its life, so "one agent owns a
+  From `v0.5.0` the supervisor takes the `lock` file and holds it for its life, so "one agent owns a
   state directory" reads "one supervisor"; a worker takes none. The queue, the commit and the
   stamp live in the worker of the profile, and the profile table in the supervisor
   (`local-state.md` section 6).
@@ -493,7 +482,7 @@ for every path the agent can end up using, including a fallback directory and an
   connect otherwise. It treats the agent as unreachable and warns on stderr naming the
   directory. Otherwise a planted socket could collect the master password sent by `unlock`, and
   from `v0.4.0` the one sent by a sign-in, its TOTP code and the item secrets of a write.
-  (From #240: `TM-SOCK-1` to `TM-SOCK-7` also cover the private sockets, `ipc-contract.md`
+  (From `v0.5.0`, `TM-SOCK-1` to `TM-SOCK-7` also cover the private sockets, `ipc-contract.md`
   section 11.2. The supervisor creates their directory, `0700`, and their files, `0600`, and
   removes a stale one only under `TM-SOCK-5`; the worker makes the peer check of `TM-SOCK-3`.)
 - `TM-SOCK-10` (mandatory, `v0.4.0`): The socket MUST carry use-case requests only: each is one
@@ -528,7 +517,7 @@ of the user, so such a process can send whatever the CLI can. With protocol vers
   service. This narrows what the socket offers; it is not a boundary against a same-user
   process, which reads the same data through the commands and the state files on disk.
 
-From #240 such a process can also connect to a worker's private socket, past the supervisor, and
+From `v0.5.0` such a process can also connect to a worker's private socket, past the supervisor, and
 ask that worker what a command can ask of its profile (section 3, accepted).
 
 `ipc-contract.md` lists the requests one by one, with these risks beside them (#192).
@@ -575,11 +564,10 @@ Three classes. Anything not classified is treated as SECRET.
 - `TM-LEAK-5` (mandatory, `v0.1.0`): Secrets MUST NOT be passed to a child process through argv
   or the environment. The only child process `tyr` starts is the configured pinentry (#46): its
   `argv` is the program and the configured arguments, its environment is inherited unchanged, and
-  the secret travels only on the pipe it answers on. `tyr-agent` starts none. Pinentry is never
-  asked to cache the password or hand it to a keyring.
-  From #240 the sentence "`tyr-agent` starts none" reads "`tyr-agent` starts `tyr-agent-worker`
-  and nothing else", found only beside it and checked before every start
-  (`ipc-contract.md` section 11.4); a worker starts none. The "MUST NOT" stands: a worker's
+  the secret travels only on the pipe it answers on. `tyr-agent` starts `tyr-agent-worker` and
+  nothing else, found only beside it and checked before every start (`ipc-contract.md` section
+  11.4); a worker starts none. Pinentry is never asked to cache the password or hand it to a
+  keyring. The "MUST NOT" stands: a worker's
   arguments (a profile name and settings) and environment (inherited unchanged) carry no secret.
 - `TM-LEAK-6` (mandatory, `v0.1.0`, widened in `v0.4.0`): A decrypted value MUST be written to
   stdout only by a command whose purpose is to print it. Nothing SECRET MUST go to stderr. From
@@ -869,8 +857,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-REL-6` | Release tags cannot be moved or deleted | mandatory | all | `v0.1.0` |
 | `TM-SSH-1` to `TM-SSH-4` | SSH agent constraints (section 11) | mandatory | Linux, macOS | `not yet` |
 
-**Rows that change with `v0.5.0`** (#237; delivered by #240, until which the rows above hold as
-written):
+**From `v0.5.0`** these rows bind two kinds of process:
 
 | ID | From `v0.5.0` |
 | :-- | :-- |
@@ -883,7 +870,7 @@ written):
 
 **No worker outlives the supervisor** (`ipc-contract.md` section 11.4): on Linux without
 exception; on macOS except a hung worker of a killed supervisor, which is a recorded limit and
-goes under **Security status** with the cells below from #240.
+goes under **Security status** with the cells below.
 
 ### Platform status
 
@@ -935,7 +922,7 @@ amended before the move as it required (#191).
   and the only one that makes a request to the server. The CLI MUST NOT open a file of the state
   directory, MUST NOT make a request, and MUST NOT link the crates that do
   (`crate-layout.md` section 5).
-  From #240 "the agent" of this rule and of the table below is the supervisor and the workers:
+  From `v0.5.0` "the agent" of this rule and of the table below is the supervisor and the workers:
   the workers open the files of their profiles and make every request to the server; the
   supervisor makes none, holds the `lock` file, moves the files of `default` at start without
   reading them and reads no state file, and reads `config.toml` (`TM-DISK-10`).

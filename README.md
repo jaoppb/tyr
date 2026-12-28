@@ -46,8 +46,9 @@ gh attestation verify tyr-<tag>-<target>.tar.gz --repo jaoppb/tyr \
 tar -xzf tyr-<tag>-<target>.tar.gz
 ```
 
-On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-agent` on your
-`PATH`. See [docs/release.md](docs/release.md) for how releases are built.
+On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr`, `tyr-agent` and
+`tyr-agent-worker` in one directory on your `PATH`; the agent does not start without the worker
+beside it. See [docs/release.md](docs/release.md) for how releases are built.
 
 The archive's `share/` holds completion scripts for bash, zsh and fish and the man pages; see
 [how to install them](docs/release.md#completions-and-man-pages). `tyr completion generate` and
@@ -57,6 +58,7 @@ The archive's `share/` holds completion scripts for bash, zsh and fish and the m
 
 `tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
 in memory only and locks itself after 15 minutes without use (`agent.idle_timeout` changes that).
+Each account has a process of its own, `tyr-agent-worker`, which `tyr-agent` starts and watches.
 It also signs in, syncs and keeps the session: every command that touches an account (`tyr auth`,
 `vault`, `item` and `folder`) needs it running, and ends with exit 11 without it.
 
@@ -76,9 +78,11 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
-Upgrade `tyr` and `tyr-agent` together and restart the agent: a `tyr` and an agent of different
-versions of the protocol end with exit 12. An upgrade from 0.3.x needs no new login and no new
-sync. See [the changelog](CHANGELOG.md) for what else changes and for the way back.
+Upgrade `tyr`, `tyr-agent` and `tyr-agent-worker` together and restart the agent: a `tyr` and an
+agent of different versions of the protocol end with exit 12. An upgrade from 0.3.x needs no new
+login and no new sync. From 0.4.x the files of the `default` account move to `profiles/default/` in
+the state directory when the new agent starts; going back is manual. See [the
+changelog](CHANGELOG.md) for what else changes and for the way back.
 
 To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
 plugin can unlock), name a pinentry program by its absolute path:

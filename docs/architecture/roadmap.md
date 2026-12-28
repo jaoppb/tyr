@@ -391,9 +391,10 @@ An item gets a parent epic and a real milestone when it is scheduled.
   scheduled live test (#20) are the alarms.
 - **bitwarden.com is not supported.** Throwaway accounts exist (`docs/live-accounts.md`), but the
   version floor and the V2 account encryption block it (section 4, #121).
-- **The agent is one process for everything.** Since `v0.4.0` the process that holds the user key
-  talks to the network, parses server answers and reads a user-edited file (`TM-DISK-9`,
-  `threat-model.md` section 3, accepted risks).
+- **The process that holds a user key is also on the network.** Since `v0.4.0` it talks to the
+  server, parses its answers and reads and writes the state (`TM-DISK-9`, `threat-model.md`
+  section 3, accepted risks). From `v0.5.0` each account has a process of its own, which is not
+  a boundary without a sandbox.
 - **The notification channel was tried narrowly.** Over TLS only against a Vaultwarden serving TLS
   itself with a private CA, not behind a reverse proxy or with a public CA; the periodic sync does
   not depend on it.

@@ -1,4 +1,4 @@
-//! The built `tyr-agent-supervisor` with the built `tyr-agent-worker` beside it
+//! The built `tyr-agent` with the built `tyr-agent-worker` beside it
 //! (`ipc-contract.md` section 11). Synthetic values only (`TM-LEAK-7`).
 
 use std::fs;
@@ -25,7 +25,7 @@ use tyr_store::StateDir;
 #[path = "../../../keyring/app/tests/support/mod.rs"]
 mod vectors;
 
-const SUPERVISOR: &str = env!("CARGO_BIN_EXE_tyr-agent-supervisor");
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_tyr-agent");
 
 /// The worker built beside the supervisor: cargo builds it with the tests of the workspace, or
 /// with `-p tyr-agent-worker` beside this package.
@@ -461,39 +461,64 @@ fn a_socket_path_whose_private_sockets_do_not_fit_stops_the_start() {
     assert!(!socket.exists());
 }
 
+/// A copy of the agent in `bin`, with a copy of the worker beside it when `with_worker`.
+fn install(home: &Home, with_worker: bool) -> (PathBuf, PathBuf) {
+    let bin = home.path("bin");
+    mkdir(&bin);
+    let supervisor = bin.join("tyr-agent");
+    let worker = bin.join("tyr-agent-worker");
+    fs::copy(SUPERVISOR, &supervisor).unwrap();
+    if with_worker {
+        fs::copy(worker_program(), &worker).unwrap();
+    }
+    (supervisor, worker)
+}
+
 #[test]
-fn a_worker_program_that_fails_the_check_is_never_started() {
+fn a_missing_or_unsafe_worker_stops_the_start_and_nothing_is_moved() {
     for unsafe_part in ["worker", "directory", "missing"] {
         let home = Home::new();
-        home.seed("work");
-        let bin = home.path("bin");
-        mkdir(&bin);
-        let supervisor = bin.join("tyr-agent-supervisor");
-        let worker = bin.join("tyr-agent-worker");
-        fs::copy(SUPERVISOR, &supervisor).unwrap();
+        // The state as `v0.4.0` left it.
+        let old = home.path("state/tyr/account.json");
+        fs::write(&old, b"{}").unwrap();
+        let (program, worker) = install(&home, unsafe_part != "missing");
         match unsafe_part {
-            "missing" => {}
-            part => {
-                fs::copy(worker_program(), &worker).unwrap();
-                if part == "worker" {
-                    chmod(&worker, 0o770);
-                } else {
-                    chmod(&bin, 0o770);
-                }
-            }
+            "worker" => chmod(&worker, 0o770),
+            "directory" => chmod(&home.path("bin"), 0o770),
+            _ => {}
         }
-        let supervisor = home.start_at(&supervisor, &home.path("a.sock"));
-        supervisor.wait_for("the worker cannot be started");
-        let mut client = supervisor.connect();
-        for _ in 0..3 {
-            let answer = client.status("work");
-            assert_eq!(answer["error"]["code"], "internal", "{answer}");
-        }
-        let log = supervisor.log();
-        assert_eq!(log.matches("cannot be started").count(), 1, "{log}");
-        assert!(supervisor.workers("work").is_empty(), "{log}");
-        chmod(&bin, 0o700);
+        let socket = home.path("a.sock");
+        let mut supervisor = home.spawn(&program, &socket);
+
+        assert_eq!(supervisor.exit().code(), Some(1), "{unsafe_part}");
+        let log = supervisor.drain();
+        assert!(log.contains("tyr-agent-worker"), "{log}");
+        assert!(!log.contains(home.path("").to_str().unwrap()), "{log}");
+        assert!(!socket.exists(), "nothing is served");
+        assert!(old.exists(), "nothing is moved");
+        assert!(!home.path("state/tyr/profiles").exists());
+        chmod(&home.path("bin"), 0o700);
     }
+}
+
+#[test]
+fn a_worker_program_that_turns_unsafe_is_never_started_again() {
+    let home = Home::new();
+    home.seed("work");
+    let (program, worker) = install(&home, true);
+    let supervisor = home.start_at(&program, &home.path("a.sock"));
+    let first = supervisor.worker("work");
+    chmod(&worker, 0o770);
+    kill_process(first, Signal::KILL).unwrap();
+    supervisor.wait_for("the worker cannot be started");
+    let mut client = supervisor.connect();
+    for _ in 0..3 {
+        let answer = client.status("work");
+        assert_eq!(answer["error"]["code"], "internal", "{answer}");
+    }
+    let log = supervisor.log();
+    assert_eq!(log.matches("cannot be started").count(), 1, "{log}");
+    assert_eq!(supervisor.workers("work"), [first], "{log}");
 }
 
 #[cfg(target_os = "linux")]
@@ -651,10 +676,30 @@ fn lock_in_time(client: &mut Client, profile: &str) -> Duration {
     took
 }
 
-/// `rounds` of a `lock`, under load, of a healthy unlocked worker and of one stopped with
-/// `SIGSTOP`. Asserts in every round that both answered in time, that the stopped worker is gone
-/// and that neither holds a key; gives how many healthy workers were killed.
-fn lock_under_load(rounds: usize) -> usize {
+/// `profiles` of healthy workers, which answers within its second or with `internal`
+/// (`ipc-contract.md` section 6.6): the time and whether the list came.
+fn list_in_time(client: &mut Client) -> (Duration, bool) {
+    let start = Instant::now();
+    let answer = client.ask(&json!({"id": 4, "type": "profiles"}));
+    let took = start.elapsed();
+    let listed = answer["ok"]["profiles"].as_array().map(Vec::len) == Some(2);
+    assert!(listed || answer["error"]["code"] == "internal", "{answer}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    (took, listed)
+}
+
+/// What the rounds of [`lock_under_load`] came to.
+struct Loaded {
+    /// The healthy workers a `lock` killed.
+    killed: usize,
+    /// The lists of healthy workers that did not come within their bound.
+    unlisted: usize,
+}
+
+/// `rounds` of `profiles` and of a `lock`, under load: the list with both workers healthy, the
+/// `lock` of a healthy unlocked worker and of one stopped with `SIGSTOP`. Asserts in every round
+/// that both locks answered in time, that the stopped worker is gone and that neither holds a key.
+fn lock_under_load(rounds: usize) -> Loaded {
     let home = Home::new();
     home.seed("work");
     home.seed("home");
@@ -671,11 +716,16 @@ fn lock_under_load(rounds: usize) -> usize {
     };
     let mut killed = 0;
     let mut slowest = Duration::ZERO;
+    let mut unlisted = 0;
+    let mut slowest_list = Duration::ZERO;
     for round in 0..rounds {
         unlock_again(&mut client, "home");
         unlock_again(&mut client, "work");
         let hung = *supervisor.workers("home").last().unwrap();
         let healthy = supervisor.workers("work").len();
+        let (took, listed) = load.during(|| list_in_time(&mut client));
+        slowest_list = slowest_list.max(took);
+        unlisted += usize::from(!listed);
         kill_process(hung, Signal::STOP).unwrap();
 
         load.during(|| {
@@ -707,23 +757,26 @@ fn lock_under_load(rounds: usize) -> usize {
     }
     println!(
         "lock under load: {killed} of {rounds} healthy workers killed, the slowest healthy lock \
-         took {slowest:?}, load average {}",
+         took {slowest:?}; {unlisted} of {rounds} lists did not come, the slowest answer to \
+         `profiles` took {slowest_list:?}; load average {}",
         fs::read_to_string("/proc/loadavg").unwrap_or_else(|_| "not read".to_owned())
     );
-    killed
+    Loaded { killed, unlisted }
 }
 
 #[test]
 fn lock_under_load_kills_no_more_than_half_of_the_healthy_workers() {
     let rounds = 20;
-    let killed = lock_under_load(rounds);
+    let Loaded { killed, unlisted } = lock_under_load(rounds);
     assert!(killed * 2 <= rounds, "{killed} of {rounds}");
+    assert!(unlisted * 2 <= rounds, "{unlisted} of {rounds}");
 }
 
 #[test]
 #[ignore = "the strict form, run by `just lock-load`"]
 fn lock_under_load_strict() {
     let rounds = 100;
-    let killed = lock_under_load(rounds);
+    let Loaded { killed, unlisted } = lock_under_load(rounds);
     assert!(killed * 20 <= rounds, "{killed} of {rounds}");
+    assert!(unlisted * 20 <= rounds, "{unlisted} of {rounds}");
 }

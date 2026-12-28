@@ -1,37 +1,28 @@
-//! `tyr-agent`: the agent composition root. Runs in the foreground, starts locked and serves the
-//! agent socket until `SIGTERM` or `SIGINT`.
+//! `tyr-agent`: the supervisor composition root (`ipc-contract.md` section 11). Runs in
+//! the foreground, starts one worker per profile and serves the agent socket until `SIGTERM` or
+//! `SIGINT`.
 
-#[path = "../../tyr-agent-worker/src/process.rs"]
 mod process;
-/// The adapters, which the package of the worker owns until #240 removes this binary.
-#[path = "../../tyr-agent-worker/src/wiring.rs"]
-mod wiring;
+mod settings;
 
-use std::collections::BTreeMap;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
-use tyr_agent_server::{ProfileSettings, Settings, SystemWallClock, Timings, TokioClock};
-use tyr_config_file::agent::{self, AgentSettings, LoadError};
-use tyr_keyring::Keyring;
-use tyr_keyring_domain::IdleTimeout;
-use tyr_store::StateDir;
-use tyr_vault::{NotificationTiming, SyncTiming};
+use tyr_config_file::agent::{self, LoadError};
+use tyr_hardening::ProgramError;
+use tyr_supervisor::{Config, Options, StateRoot, Supervisor};
 
-use crate::process::{OsRandom, WAIT_VARIABLE, wait_from};
-use crate::wiring::Wiring;
+use crate::process::Processes;
 
-/// The agent that holds the vault keys for `tyr`. Its settings are the `agent` table of
-/// `config.toml`, read once at start.
+/// The agent that holds the vault keys for `tyr`, one worker process per account. Its settings are the `agent` table of `config.toml`, read once at
+/// start.
 #[derive(Debug, Parser)]
 #[command(name = "tyr-agent", version)]
 struct Args {}
 
-/// The exit code of an unsafe or invalid configuration file, the one `tyr` uses for the same
-/// fault (`cli-surface.md` section 4).
+/// The exit code of an unsafe or invalid configuration file (`cli-surface.md` section 4).
 const CONFIG_EXIT: u8 = 16;
 
 const fn config_message(error: LoadError) -> &'static str {
@@ -44,163 +35,6 @@ const fn config_message(error: LoadError) -> &'static str {
             "the configuration file is not valid. Fix it. Its path: tyr config path"
         }
     }
-}
-
-/// Read `config.toml`, once (`TM-DISK-10`), and warn about each key that is not known.
-fn settings() -> Result<AgentSettings, LoadError> {
-    let settings = agent::load_from_env(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )?;
-    for key in &settings.unknown {
-        tracing::warn!(%key, "unknown configuration key");
-    }
-    Ok(settings)
-}
-
-/// Level from `TYR_LOG`; an invalid value gives the default and one warning.
-fn init_logging(default: LevelFilter) {
-    // An unset or non-Unicode `TYR_LOG` means the default level.
-    // arch-lint: allow(no-silent-result-drop)
-    let requested = std::env::var("TYR_LOG").ok();
-    let parsed = requested.as_deref().and_then(|v| match v {
-        "error" => Some(LevelFilter::ERROR),
-        "warn" => Some(LevelFilter::WARN),
-        "info" => Some(LevelFilter::INFO),
-        "debug" => Some(LevelFilter::DEBUG),
-        "trace" => Some(LevelFilter::TRACE),
-        _ => None,
-    });
-    // A missing or invalid value falls back to the default (and warns below).
-    // arch-lint: allow(no-silent-result-drop)
-    let level = parsed.unwrap_or(default);
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .with_max_level(level)
-        .init();
-    if requested.is_some() && parsed.is_none() {
-        tracing::warn!("TYR_LOG must be one of error, warn, info, debug, trace; using the default");
-    }
-}
-
-fn main() -> ExitCode {
-    // Before anything else: no argument parsing, logging, runtime, socket or directory yet. No
-    // flag, variable or build turns this off (`TM-MEM-6`, `TM-MEM-7`).
-    if let Err(error) = harden() {
-        return fail(error.message());
-    }
-    let Args {} = Args::parse();
-    init_logging(LevelFilter::INFO);
-    // Before the state and the socket, so that a refused file serves nothing.
-    let settings = match settings() {
-        Ok(settings) => settings,
-        Err(error) => {
-            eprintln!("tyr-agent: {}", config_message(error));
-            return ExitCode::from(CONFIG_EXIT);
-        }
-    };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => return fail(&format!("cannot start the async runtime: {error}")),
-    };
-    let code = runtime.block_on(run(settings));
-    // Exit never waits (`TM-MEM-14`): a use case can be inside a request to the server.
-    runtime.shutdown_background();
-    code
-}
-
-/// When the agent syncs and holds the channel, as the settings of one profile say.
-fn timings(settings: &AgentSettings) -> Timings {
-    Timings {
-        sync: SyncTiming {
-            interval: settings.sync.interval,
-            retry_min: settings.sync.retry_min,
-            retry_max: settings.sync.retry_max,
-        },
-        periodic: settings.periodic_sync,
-        notifications: settings.notifications.map(|channel| NotificationTiming {
-            debounce: channel.debounce,
-            min_gap: channel.min_gap,
-            retry_min: channel.retry_min,
-            retry_max: channel.retry_max,
-        }),
-    }
-}
-
-/// The settings of every profile with a table of its own, resolved once (G4). `None` when an
-/// idle timeout is out of range.
-fn profiles(settings: &AgentSettings) -> Option<BTreeMap<String, ProfileSettings>> {
-    settings
-        .profiles
-        .iter()
-        .map(|(name, own)| {
-            // Out of range is the answer of the whole start.
-            // arch-lint: allow(no-silent-result-drop)
-            let idle_timeout = IdleTimeout::new(own.idle_timeout).ok()?;
-            let own = ProfileSettings {
-                idle_timeout,
-                timings: timings(own),
-            };
-            Some((name.clone(), own))
-        })
-        .collect()
-}
-
-async fn run(settings: AgentSettings) -> ExitCode {
-    let (Ok(idle_timeout), Some(profiles)) =
-        (IdleTimeout::new(settings.idle_timeout), profiles(&settings))
-    else {
-        return fail("the idle timeout is out of range");
-    };
-    let settings = Settings {
-        timings: timings(&settings),
-        profiles,
-    };
-    let (Ok(mut sigterm), Ok(mut sigint)) = (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::interrupt()),
-    ) else {
-        return fail("cannot install the signal handlers");
-    };
-    let socket = tyr_ipc::socket_path_from_env();
-    // A directory that cannot be resolved does not stop the agent: every request that needs the
-    // state answers it.
-    let wiring = Wiring::new(
-        StateDir::from_env(),
-        wait_from(std::env::var_os(WAIT_VARIABLE).as_deref()),
-    );
-    let server = match tyr_agent_server::bind(
-        &socket,
-        Keyring::new(idle_timeout, Arc::new(TokioClock))
-            .with_wall_clock(Arc::new(SystemWallClock))
-            .with_random_source(Arc::new(OsRandom)),
-        wiring,
-        settings,
-    )
-    .await
-    {
-        Ok(server) => server,
-        Err(error) => return fail(&error.to_string()),
-    };
-    // Still locked and not yet serving: the slot that will hold the user key is protected once
-    // (`TM-MEM-9`, `TM-MEM-10`); a failure warns and the agent goes on.
-    let pages = server.with_key_memory(tyr_hardening::protect_pages);
-    log_hardening(pages);
-    tracing::info!(socket = %socket.display(), "listening, locked");
-    server
-        .serve(async {
-            tokio::select! {
-                _ = sigterm.recv() => {}
-                _ = sigint.recv() => {}
-            }
-        })
-        .await;
-    tracing::info!("stopped");
-    ExitCode::SUCCESS
 }
 
 /// A hardening step that must succeed for the agent to start.
@@ -225,23 +59,145 @@ fn harden() -> Result<(), HardenFailure> {
     tyr_hardening::deny_inspection().map_err(|_| HardenFailure::Inspection)
 }
 
-/// The start-up line and, for each page protection that failed, one warning.
-fn log_hardening(pages: tyr_hardening::PageProtection) {
-    if pages.mlock == tyr_hardening::Outcome::Failed {
-        tracing::warn!("mlock of the key pages failed; they may reach swap");
+/// Why there is no worker to start, without a path (`TM-LEAK-2`).
+const fn worker_message(error: ProgramError) -> &'static str {
+    match error {
+        ProgramError::Unusable => {
+            "cannot run tyr-agent-worker. Install it in the same directory as tyr-agent."
+        }
+        ProgramError::Unsafe => {
+            "tyr-agent-worker or its directory has unsafe ownership or permissions. Fix them."
+        }
     }
-    if pages.dont_dump == tyr_hardening::Outcome::Failed {
-        tracing::warn!("MADV_DONTDUMP of the key pages failed");
+}
+
+/// Level from `TYR_LOG`; an invalid value gives the default and one warning.
+fn init_logging() {
+    // An unset or non-Unicode `TYR_LOG` means the default level.
+    // arch-lint: allow(no-silent-result-drop)
+    let requested = std::env::var("TYR_LOG").ok();
+    let parsed = requested.as_deref().and_then(|v| match v {
+        "error" => Some(LevelFilter::ERROR),
+        "warn" => Some(LevelFilter::WARN),
+        "info" => Some(LevelFilter::INFO),
+        "debug" => Some(LevelFilter::DEBUG),
+        "trace" => Some(LevelFilter::TRACE),
+        _ => None,
+    });
+    // A missing or invalid value falls back to the default (and warns below).
+    // arch-lint: allow(no-silent-result-drop)
+    let level = parsed.unwrap_or(LevelFilter::INFO);
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(level)
+        .init();
+    if requested.is_some() && parsed.is_none() {
+        tracing::warn!("TYR_LOG must be one of error, warn, info, debug, trace; using the default");
     }
-    tracing::info!(
-        "hardening: core_dumps=off inspection=denied mlock={} dontdump={}",
-        pages.mlock.as_str(),
-        pages.dont_dump.as_str()
-    );
+}
+
+fn main() -> ExitCode {
+    // Before anything else (`TM-MEM-6`, `TM-MEM-7`): master passwords pass through this process.
+    if let Err(error) = harden() {
+        return fail(error.message());
+    }
+    let Args {} = Args::parse();
+    init_logging();
+    // Once: a worker opens no configuration file.
+    let config = match agent::load_from_env(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ) {
+        Ok(settings) => {
+            for key in &settings.unknown {
+                tracing::warn!(%key, "unknown configuration key");
+            }
+            settings::config(&settings)
+        }
+        Err(error) => {
+            report(config_message(error));
+            return ExitCode::from(CONFIG_EXIT);
+        }
+    };
+    // Resolved once, links included, so that a later upgrade moves nothing under it.
+    let directory = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        // Reported below as the program that cannot be found.
+        // arch-lint: allow(no-silent-result-drop)
+        .ok()
+        .and_then(|program| program.parent().map(std::path::Path::to_owned));
+    let Some(directory) = directory else {
+        return fail("cannot find the directory of the program");
+    };
+    // Before the lock and the move of `default`, so that an install with no worker changes
+    // nothing. The same check runs before every start of a worker.
+    if let Err(error) = process::check_worker(&directory) {
+        return fail(worker_message(error));
+    }
+    // Before the runtime, and alive as long as the process: every worker is forked on it.
+    let processes = match Processes::new(directory) {
+        Ok(processes) => processes,
+        Err(error) => return fail(&format!("cannot start the starter thread: {error}")),
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("cannot start the async runtime: {error}")),
+    };
+    let code = runtime.block_on(run(config, processes));
+    // Exit never waits (`TM-MEM-14`).
+    runtime.shutdown_background();
+    code
+}
+
+async fn run(config: Config, processes: Processes) -> ExitCode {
+    // Watched before the first worker starts, so that no end is missed.
+    let (Ok(mut sigterm), Ok(mut sigint), Ok(mut sigchld)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::child()),
+    ) else {
+        return fail("cannot install the signal handlers");
+    };
+    let reaper = processes.clone();
+    tokio::spawn(async move {
+        while sigchld.recv().await.is_some() {
+            reaper.reap();
+        }
+    });
+    tracing::info!("hardening: core_dumps=off inspection=denied");
+    let socket = tyr_ipc::socket_path_from_env();
+    let options = Options {
+        socket: socket.clone(),
+        state: StateRoot::from_env(),
+        config,
+    };
+    let supervisor = match Supervisor::start(options, processes).await {
+        Ok(supervisor) => supervisor,
+        Err(error) => return fail(&error.to_string()),
+    };
+    tracing::info!(socket = %socket.display(), "listening");
+    supervisor
+        .serve(async {
+            tokio::select! {
+                _ = sigterm.recv() => {}
+                _ = sigint.recv() => {}
+            }
+        })
+        .await;
+    tracing::info!("stopped");
+    ExitCode::SUCCESS
+}
+
+fn report(message: &str) {
+    eprintln!("tyr-agent: {message}");
 }
 
 fn fail(message: &str) -> ExitCode {
-    eprintln!("tyr-agent: {message}");
+    report(message);
     ExitCode::FAILURE
 }
 
@@ -267,6 +223,15 @@ mod tests {
             let message = config_message(error);
             assert!(message.ends_with("Its path: tyr config path"), "{message}");
             assert!(!message.contains("  "), "{message}");
+        }
+    }
+
+    #[test]
+    fn each_worker_failure_has_its_fixed_message_without_a_path() {
+        for error in [ProgramError::Unusable, ProgramError::Unsafe] {
+            let message = worker_message(error);
+            assert!(message.contains("tyr-agent-worker"), "{message}");
+            assert!(!message.contains('/'), "{message}");
         }
     }
 }

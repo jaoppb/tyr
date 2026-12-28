@@ -6,7 +6,7 @@
 
 use std::io;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,12 +14,18 @@ use std::thread::{self, ThreadId};
 
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::sync::oneshot;
-use tyr_agent_supervisor::{Exit, Launcher, Process, Started, WorkerSpec};
+use tyr_hardening::ProgramError;
+use tyr_supervisor::{Exit, Launcher, Process, Started, WorkerSpec};
 
 use crate::settings::flags;
 
 /// The file of the worker, beside the supervisor's own (D5).
 const PROGRAM: &str = "tyr-agent-worker";
+
+/// The program of the worker beside the supervisor's, when it may be started (D5).
+pub fn check_worker(directory: &Path) -> Result<PathBuf, ProgramError> {
+    tyr_hardening::check_program(&directory.join(PROGRAM))
+}
 
 enum Message {
     Start(Box<WorkerSpec>, oneshot::Sender<io::Result<Started>>),
@@ -101,8 +107,7 @@ impl Starter {
                 "a worker is started by the starter thread only",
             ));
         }
-        let program = tyr_hardening::check_program(&self.directory.join(PROGRAM))
-            .map_err(io::Error::other)?;
+        let program = check_worker(&self.directory).map_err(io::Error::other)?;
         let mut command = Command::new(program);
         // The environment is inherited as it is, and stderr with it.
         command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -225,7 +230,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
 
-    use tyr_agent_supervisor::{Settings, SyncSettings};
+    use tyr_supervisor::{Settings, SyncSettings};
 
     use super::*;
 

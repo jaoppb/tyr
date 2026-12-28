@@ -59,7 +59,8 @@
 #                             (default: 0); a login code is never reused, so the script waits for a
 #                             newer step
 #   TYR_BIN                   tyr binary (default: tyr)
-#   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent)
+#   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent), with tyr-agent-worker in its
+#                             directory
 #
 # Exit 0 when every assertion held; otherwise 1 with the failed step on stderr.
 # The jq programs are single-quoted on purpose, and the second account's variables are exported in

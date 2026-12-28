@@ -64,17 +64,16 @@ rust-fmt:
 
 # Clippy (levels from [workspace.lints]), the architecture boundaries (arch-lint.toml) and the
 # dependency tree of the CLI: `tyr-cli` must never pull in `tungstenite`, the crypto, the OTP, blob and URI-match crates, `psl`, `regex`, `url`, the keyring or the
-# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent` must never pull in `tyr-config` (cli-surface.md section 13), `tyr-prompt` (the only child process is the pinentry, TM-LEAK-5), `tyr-agent-client`, `tyr-generator`, `ring` nor `tracing-log` (the WebSocket crate logs the upgrade request, token included, to the `log` crate, which nothing installs); `tyr-agent-worker` must never pull in what `tyr-agent` must not, nor `tyr-config-file` (a worker opens no configuration file); `tyr-agent-supervisor-bin`, and so the supervisor's library, must never pull in a network, TLS or HTTP crate, `tyr-api`, `ring` or `tracing-log`, nor anything that reads a state file, holds a key or starts a pinentry (ipc-contract.md section 11); `tyr-agent-server` and `tyr-key-bridge` must never pull in an adapter that does I/O; `tyr-keyring`, and so the pure crates below it (`tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-blob`, `tyr-uri-match`), must never pull in `getrandom` nor `tyr-random` (random bytes reach `encrypt` through a port the agent wires)
+# server (crate-layout.md sections 4 and 9), nor `ring` (TM-CRYPTO-6: rustls runs on `aws-lc-rs`); `tyr-agent-worker` must never pull in `tyr-config` (cli-surface.md section 13), `tyr-prompt` (the only child process of the CLI is the pinentry, TM-LEAK-5), `tyr-agent-client`, `tyr-generator`, `ring` nor `tracing-log` (the WebSocket crate logs the upgrade request, token included, to the `log` crate, which nothing installs), nor `tyr-config-file` (a worker opens no configuration file); `tyr-agent`, and so the supervisor's library, must never pull in a network, TLS or HTTP crate, `tyr-api`, `ring` or `tracing-log`, nor anything that reads a state file, holds a key or starts a pinentry (ipc-contract.md section 11); `tyr-agent-server` and `tyr-key-bridge` must never pull in an adapter that does I/O; `tyr-keyring`, and so the pure crates below it (`tyr-keyring-domain`, `tyr-crypto`, `tyr-cipherstring`, `tyr-otp`, `tyr-blob`, `tyr-uri-match`), must never pull in `getrandom` nor `tyr-random` (random bytes reach `encrypt` through a port the agent wires)
 rust-lint:
     cargo clippy --workspace --all-targets --locked
     arch-lint check .
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|state-dir|store|cipher-json) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
-    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
     ! cargo tree -p tyr-agent-worker -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-config-file|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
-    ! cargo tree -p tyr-agent-supervisor-bin -e normal --locked --prefix none | grep -E '^(tyr-api|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys|ring|tracing-log) '
-    ! cargo tree -p tyr-agent-supervisor-bin -e normal --locked --prefix none | grep -E '^(tyr-store|tyr-identity|tyr-identity-domain|tyr-vault|tyr-vault-domain|tyr-keyring|tyr-keyring-domain|tyr-key-bridge|tyr-crypto|tyr-cipherstring|tyr-cipher-json|tyr-agent-server|tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tyr-random|getrandom) '
+    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-api|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys|ring|tracing-log) '
+    ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-store|tyr-identity|tyr-identity-domain|tyr-vault|tyr-vault-domain|tyr-keyring|tyr-keyring-domain|tyr-key-bridge|tyr-crypto|tyr-cipherstring|tyr-cipher-json|tyr-agent-server|tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tyr-random|getrandom) '
     ! cargo tree -p tyr-agent-server -e normal --locked --prefix none | grep -E '^tyr-(api|state-dir|store|cipher-json|config|config-file|prompt|agent-client|generator) '
     ! cargo tree -p tyr-key-bridge -e normal --locked --prefix none | grep -E '^(tyr-(api|state-dir|store|cipher-json|config|config-file|ipc|agent-server|random)|tokio|serde_json|getrandom) '
     ! cargo tree -p tyr-keyring -e normal --locked --prefix none | grep -E '^(getrandom|tyr-random) '
@@ -88,7 +87,7 @@ live-lint:
 # the network, so it is not part of check, check-offline, test or the hooks. The default image is
 # the Vaultwarden tag pinned in references.json
 live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
-    cargo build --locked -p tyr-cli -p tyr-agent
+    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
     tests/live/run.sh {{image}}
 
 # The CLI acceptance scenario (#39): the real tyr and tyr-agent through docs/architecture/cli-acceptance.sh
@@ -96,15 +95,15 @@ live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.sho
 # container, one seed, the driver, then the scenario). Needs docker or podman and the network, so it
 # is not part of check, check-offline, test or the hooks. CI runs it as the `CLI Acceptance` job
 acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
-    cargo build --locked -p tyr-cli -p tyr-agent
+    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
     tests/live/run.sh {{image}}
 
-# The strict form of the load test of `lock` (#269): 100 rounds on twice the cores of busy
-# processes, failing when more than 5 percent of the healthy workers were killed. It prints the
-# numbers. Not part of check, test or the hooks: it takes minutes and loads the machine
+# The strict form of the load test of `lock` and `auth list` (#269, #240): 100 rounds on twice
+# the cores of busy processes, failing when more than 5 percent of the healthy workers were killed
+# or of the lists did not come. It prints the numbers. Not part of check, test or the hooks: it takes minutes and loads the machine
 lock-load:
     cargo build --locked -p tyr-agent-worker
-    cargo nextest run --locked -p tyr-agent-supervisor-bin --test supervisor --run-ignored only --no-capture -E 'test(lock_under_load_strict)'
+    cargo nextest run --locked -p tyr-agent --test supervisor --run-ignored only --no-capture -E 'test(lock_under_load_strict)'
 
 # Build without warnings, run the Rust tests, then the end-to-end walking skeleton
 rust-test:
@@ -135,7 +134,7 @@ release_path := `printf '%s' "$PATH" | tr ':' '\n' | grep '^/nix/store' | paste 
 
 # Build the release binaries of one target (#40): the same command locally and in the Release workflow
 release-build target:
-    PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent
+    PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent -p tyr-agent-worker
 
 # Fill share/ with what the archives carry besides the binaries (#61): the completion scripts and the
 # man pages, written by the built `tyr` of `target`, which must run on this machine
@@ -174,7 +173,7 @@ release-verify target:
         fi
     done
     version=$(cargo pkgid -p tyr-cli --locked | sed 's/.*[#@]//')
-    for bin in tyr tyr-agent; do
+    for bin in tyr tyr-agent tyr-agent-worker; do
         path="target/$target/release/$bin"
         case "$target" in
             *-linux-musl)
