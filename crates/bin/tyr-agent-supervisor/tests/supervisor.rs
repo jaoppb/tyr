@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -382,63 +381,20 @@ fn a_hung_worker_is_killed_by_a_lock_and_a_new_one_serves_locked() {
     );
 }
 
-/// A process group of its own for a supervisor whose worker is stopped when it dies. A group that
-/// is left orphaned with a stopped member gets `SIGHUP`, which would end the worker for another
-/// reason, and on macOS a test that shares the group. The `sleep`, a child of the test in that
-/// group, keeps it from being orphaned.
-struct Anchor(Child);
-
-impl Anchor {
-    fn of(supervisor: &Supervisor) -> Self {
-        let group = supervisor.child.id().cast_signed();
-        let child = Command::new("sleep")
-            .arg("600")
-            .process_group(group)
-            .spawn()
-            .unwrap();
-        Self(child)
-    }
-}
-
-impl Drop for Anchor {
-    fn drop(&mut self) {
-        // arch-lint: allow(no-silent-result-drop)
-        self.0.kill().ok();
-        // arch-lint: allow(no-silent-result-drop)
-        self.0.wait().ok();
-    }
-}
-
+/// The lifeline, on Linux and macOS alike. No worker is stopped here: the `SIGHUP` that a group
+/// orphaned with a stopped member gets could end a worker whose lifeline is broken.
 #[test]
 fn no_worker_outlives_a_killed_supervisor() {
     let home = Home::new();
     home.seed("default");
     home.seed("work");
-    let socket = home.path("a.sock");
-    let mut command = home.command(Path::new(SUPERVISOR), &socket);
-    command.process_group(0);
-    let mut supervisor = Home::watch(command, &socket);
-    supervisor.wait_for("listening");
-    let _anchor = Anchor::of(&supervisor);
-    let healthy = supervisor.worker("default");
-    let hung = supervisor.worker("work");
-    kill_process(hung, Signal::STOP).unwrap();
+    let mut supervisor = home.start();
+    let workers = [supervisor.worker("default"), supervisor.worker("work")];
 
     supervisor.signal(Signal::KILL);
     supervisor.exit();
 
-    // The lifeline.
-    eventually(|| gone(healthy), || supervisor.log());
-    // The parent-death signal of Linux covers a worker that reads nothing.
-    #[cfg(target_os = "linux")]
-    eventually(|| gone(hung), || supervisor.log());
-    // macOS has none: the recorded limit (D9).
-    #[cfg(not(target_os = "linux"))]
-    {
-        std::thread::sleep(Duration::from_secs(1));
-        assert!(!gone(hung), "the limit of D9 is gone");
-        kill_process(hung, Signal::KILL).unwrap();
-    }
+    eventually(|| workers.into_iter().all(gone), || supervisor.log());
 }
 
 #[test]
@@ -544,6 +500,55 @@ fn a_worker_program_that_fails_the_check_is_never_started() {
 mod linux {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+
+    /// A process group of its own for a supervisor whose worker is stopped when it dies. A group
+    /// that is left orphaned with a stopped member gets `SIGHUP`, which would end the worker for
+    /// another reason. The `sleep`, a child of the test in that group, keeps it from being
+    /// orphaned.
+    struct Anchor(Child);
+
+    impl Anchor {
+        fn of(supervisor: &Supervisor) -> Self {
+            let group = supervisor.child.id().cast_signed();
+            let child = Command::new("sleep")
+                .arg("600")
+                .process_group(group)
+                .spawn()
+                .unwrap();
+            Self(child)
+        }
+    }
+
+    impl Drop for Anchor {
+        fn drop(&mut self) {
+            // arch-lint: allow(no-silent-result-drop)
+            self.0.kill().ok();
+            // arch-lint: allow(no-silent-result-drop)
+            self.0.wait().ok();
+        }
+    }
+
+    /// The parent-death signal covers a worker that reads nothing. macOS has none: its recorded
+    /// limit (D9) is not tested.
+    #[test]
+    fn a_stopped_worker_is_killed_when_the_supervisor_is() {
+        let home = Home::new();
+        home.seed("work");
+        let socket = home.path("a.sock");
+        let mut command = home.command(Path::new(SUPERVISOR), &socket);
+        command.process_group(0);
+        let mut supervisor = Home::watch(command, &socket);
+        supervisor.wait_for("listening");
+        let _anchor = Anchor::of(&supervisor);
+        let hung = supervisor.worker("work");
+        kill_process(hung, Signal::STOP).unwrap();
+
+        supervisor.signal(Signal::KILL);
+        supervisor.exit();
+
+        eventually(|| gone(hung), || supervisor.log());
+    }
 
     #[test]
     fn the_supervisor_is_hardened() {
