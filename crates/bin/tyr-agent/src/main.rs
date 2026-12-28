@@ -11,6 +11,7 @@ use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tyr_config_file::agent::{self, LoadError};
+use tyr_hardening::ProgramError;
 use tyr_supervisor::{Config, Options, StateRoot, Supervisor};
 
 use crate::process::Processes;
@@ -56,6 +57,18 @@ impl HardenFailure {
 fn harden() -> Result<(), HardenFailure> {
     tyr_hardening::disable_core_dumps().map_err(|_| HardenFailure::CoreDumps)?;
     tyr_hardening::deny_inspection().map_err(|_| HardenFailure::Inspection)
+}
+
+/// Why there is no worker to start, without a path (`TM-LEAK-2`).
+const fn worker_message(error: ProgramError) -> &'static str {
+    match error {
+        ProgramError::Unusable => {
+            "cannot run tyr-agent-worker. Install it in the same directory as tyr-agent."
+        }
+        ProgramError::Unsafe => {
+            "tyr-agent-worker or its directory has unsafe ownership or permissions. Fix them."
+        }
+    }
 }
 
 /// Level from `TYR_LOG`; an invalid value gives the default and one warning.
@@ -117,6 +130,11 @@ fn main() -> ExitCode {
     let Some(directory) = directory else {
         return fail("cannot find the directory of the program");
     };
+    // Before the lock and the move of `default`, so that an install with no worker changes
+    // nothing. The same check runs before every start of a worker.
+    if let Err(error) = process::check_worker(&directory) {
+        return fail(worker_message(error));
+    }
     // Before the runtime, and alive as long as the process: every worker is forked on it.
     let processes = match Processes::new(directory) {
         Ok(processes) => processes,
@@ -205,6 +223,15 @@ mod tests {
             let message = config_message(error);
             assert!(message.ends_with("Its path: tyr config path"), "{message}");
             assert!(!message.contains("  "), "{message}");
+        }
+    }
+
+    #[test]
+    fn each_worker_failure_has_its_fixed_message_without_a_path() {
+        for error in [ProgramError::Unusable, ProgramError::Unsafe] {
+            let message = worker_message(error);
+            assert!(message.contains("tyr-agent-worker"), "{message}");
+            assert!(!message.contains('/'), "{message}");
         }
     }
 }

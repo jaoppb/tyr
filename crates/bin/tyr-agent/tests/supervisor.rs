@@ -461,39 +461,64 @@ fn a_socket_path_whose_private_sockets_do_not_fit_stops_the_start() {
     assert!(!socket.exists());
 }
 
+/// A copy of the agent in `bin`, with a copy of the worker beside it when `with_worker`.
+fn install(home: &Home, with_worker: bool) -> (PathBuf, PathBuf) {
+    let bin = home.path("bin");
+    mkdir(&bin);
+    let supervisor = bin.join("tyr-agent");
+    let worker = bin.join("tyr-agent-worker");
+    fs::copy(SUPERVISOR, &supervisor).unwrap();
+    if with_worker {
+        fs::copy(worker_program(), &worker).unwrap();
+    }
+    (supervisor, worker)
+}
+
 #[test]
-fn a_worker_program_that_fails_the_check_is_never_started() {
+fn a_missing_or_unsafe_worker_stops_the_start_and_nothing_is_moved() {
     for unsafe_part in ["worker", "directory", "missing"] {
         let home = Home::new();
-        home.seed("work");
-        let bin = home.path("bin");
-        mkdir(&bin);
-        let supervisor = bin.join("tyr-agent");
-        let worker = bin.join("tyr-agent-worker");
-        fs::copy(SUPERVISOR, &supervisor).unwrap();
+        // The state as `v0.4.0` left it.
+        let old = home.path("state/tyr/account.json");
+        fs::write(&old, b"{}").unwrap();
+        let (program, worker) = install(&home, unsafe_part != "missing");
         match unsafe_part {
-            "missing" => {}
-            part => {
-                fs::copy(worker_program(), &worker).unwrap();
-                if part == "worker" {
-                    chmod(&worker, 0o770);
-                } else {
-                    chmod(&bin, 0o770);
-                }
-            }
+            "worker" => chmod(&worker, 0o770),
+            "directory" => chmod(&home.path("bin"), 0o770),
+            _ => {}
         }
-        let supervisor = home.start_at(&supervisor, &home.path("a.sock"));
-        supervisor.wait_for("the worker cannot be started");
-        let mut client = supervisor.connect();
-        for _ in 0..3 {
-            let answer = client.status("work");
-            assert_eq!(answer["error"]["code"], "internal", "{answer}");
-        }
-        let log = supervisor.log();
-        assert_eq!(log.matches("cannot be started").count(), 1, "{log}");
-        assert!(supervisor.workers("work").is_empty(), "{log}");
-        chmod(&bin, 0o700);
+        let socket = home.path("a.sock");
+        let mut supervisor = home.spawn(&program, &socket);
+
+        assert_eq!(supervisor.exit().code(), Some(1), "{unsafe_part}");
+        let log = supervisor.drain();
+        assert!(log.contains("tyr-agent-worker"), "{log}");
+        assert!(!log.contains(home.path("").to_str().unwrap()), "{log}");
+        assert!(!socket.exists(), "nothing is served");
+        assert!(old.exists(), "nothing is moved");
+        assert!(!home.path("state/tyr/profiles").exists());
+        chmod(&home.path("bin"), 0o700);
     }
+}
+
+#[test]
+fn a_worker_program_that_turns_unsafe_is_never_started_again() {
+    let home = Home::new();
+    home.seed("work");
+    let (program, worker) = install(&home, true);
+    let supervisor = home.start_at(&program, &home.path("a.sock"));
+    let first = supervisor.worker("work");
+    chmod(&worker, 0o770);
+    kill_process(first, Signal::KILL).unwrap();
+    supervisor.wait_for("the worker cannot be started");
+    let mut client = supervisor.connect();
+    for _ in 0..3 {
+        let answer = client.status("work");
+        assert_eq!(answer["error"]["code"], "internal", "{answer}");
+    }
+    let log = supervisor.log();
+    assert_eq!(log.matches("cannot be started").count(), 1, "{log}");
+    assert_eq!(supervisor.workers("work"), [first], "{log}");
 }
 
 #[cfg(target_os = "linux")]
