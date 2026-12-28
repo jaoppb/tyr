@@ -220,6 +220,8 @@ mod launchd {
     #[test]
     fn launchd_passes_its_socket_to_the_agent() {
         if std::env::var_os("TYR_TEST_LAUNCHD").is_none() {
+            // Said aloud, so that a run that did nothing does not read as one that passed.
+            eprintln!("launchd test skipped: TYR_TEST_LAUNCHD is not set");
             return;
         }
         let home = PathBuf::from(format!("/tmp/tyr-ld-{}", std::process::id()));
@@ -235,6 +237,11 @@ mod launchd {
                 out.status.code(),
                 Some(0),
                 "{args:?}: {}{}",
+                text(&out.stdout),
+                text(&out.stderr)
+            );
+            eprintln!(
+                "launchd test: {args:?}\n{}{}",
                 text(&out.stdout),
                 text(&out.stderr)
             );
