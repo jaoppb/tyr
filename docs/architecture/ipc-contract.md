@@ -1095,7 +1095,7 @@ directory that passes `TM-SOCK-1` and `TM-SOCK-6`, its file a socket owned by th
 `0600`. Anything else, two sockets included, is `tyr-agent: the socket passed to tyr-agent cannot
 be used`, exit 1, before the state `lock` and the migration. With an inherited socket the agent
 does not probe, create, replace or remove the socket file: the service manager owns it. The private
-`<socket>.d/` stays the agent's. `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` are not passed to
+`<socket>.d/` stays the agent's. `LISTEN_PID`, `LISTEN_PIDFDID`, `LISTEN_FDS` and `LISTEN_FDNAMES` are not passed to
 workers, and the descriptor is close-on-exec.
 
 From `v0.5.0` these rules hold for the supervisor, and a worker's life is section 11. The start,

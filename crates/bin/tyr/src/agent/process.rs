@@ -21,7 +21,12 @@ const SYSTEMCTL: [&str; 3] = [
 const LAUNCHCTL: [&str; 1] = ["/bin/launchctl"];
 
 /// The variables of socket activation, which a directly started agent is not given.
-const ACTIVATION: [&str; 3] = ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"];
+const ACTIVATION: [&str; 4] = [
+    "LISTEN_PID",
+    "LISTEN_PIDFDID",
+    "LISTEN_FDS",
+    "LISTEN_FDNAMES",
+];
 
 /// The service manager of this platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

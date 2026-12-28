@@ -13,7 +13,12 @@ const LAUNCHD_SOCKET: &CStr = c"Listeners";
 const FIRST: i32 = 3;
 
 /// The variables of socket activation, which no worker is given.
-pub const VARIABLES: [&str; 3] = ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"];
+pub const VARIABLES: [&str; 4] = [
+    "LISTEN_PID",
+    "LISTEN_PIDFDID",
+    "LISTEN_FDS",
+    "LISTEN_FDNAMES",
+];
 
 /// How many sockets systemd passed to this process: none when `LISTEN_PID` is not `pid`.
 fn passed(listen_pid: Option<&OsStr>, listen_fds: Option<&OsStr>, pid: u32) -> Result<usize, ()> {
