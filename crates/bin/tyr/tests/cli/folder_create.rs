@@ -182,7 +182,7 @@ impl World {
     }
 
     pub fn cache_text(&self) -> String {
-        fs::read_to_string(self.home.state_dir().join("vault.json")).unwrap()
+        fs::read_to_string(self.home.default_dir().join("vault.json")).unwrap()
     }
 
     pub fn cache(&self) -> Value {
@@ -561,7 +561,7 @@ fn a_cache_that_cannot_be_updated_after_an_accepted_write_is_exit_0_with_the_war
         vectors::pbkdf2(),
         vec![Post::DamageCache(Arc::clone(&path))],
     );
-    let cache = world.home.state_dir().join("vault.json");
+    let cache = world.home.default_dir().join("vault.json");
     *path.lock().unwrap() = Some(cache.clone());
     let out = world.create(TYPED);
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
@@ -577,12 +577,10 @@ fn a_cache_that_cannot_be_updated_after_an_accepted_write_is_exit_0_with_the_war
 
 /// Move the account the world seeded to the profile `work`, then start the agent.
 fn start_as_work(home: &StateHome) -> RealAgent {
-    let state = home.state_dir();
-    let work = state.join("profiles").join("work");
-    make_dir(&state.join("profiles"));
+    let work = home.state_dir().join("profiles").join("work");
     make_dir(&work);
     for file in ["account.json", "session.json", "vault.json"] {
-        fs::rename(state.join(file), work.join(file)).unwrap();
+        fs::rename(home.default_dir().join(file), work.join(file)).unwrap();
     }
     RealAgent::start(home)
 }
@@ -698,8 +696,8 @@ fn logout_after_a_write_leaves_no_cache_and_the_state_is_free() {
     assert_eq!(world.create(TYPED).status.code(), Some(0));
     let out = world.run_with(&["auth", "logout"], "", &[]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(!world.home.state_dir().join("vault.json").exists());
-    assert!(!world.home.state_dir().join("session.json").exists());
+    assert!(!world.home.default_dir().join("vault.json").exists());
+    assert!(!world.home.default_dir().join("session.json").exists());
     assert_eq!(world.state(), "locked");
 }
 

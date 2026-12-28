@@ -56,8 +56,9 @@ fn both_files_mean_logged_in_and_equal_the_example() {
 #[test]
 fn the_human_forms() {
     let home = StateHome::new();
-    let agent = RealAgent::start(&home);
+    // A supervisor looks for the profiles when it starts, so each look is at a new one.
     let run = |home: &StateHome| {
+        let agent = RealAgent::start(home);
         let out = tyr_state(&agent.sock(), home.path(), &["auth", "status"]);
         assert_eq!(out.status.code(), Some(0));
         String::from_utf8(out.stdout).unwrap()
@@ -92,4 +93,26 @@ fn without_an_agent_it_is_exit_11_and_an_unsafe_socket_location_warns() {
         "{text}"
     );
     fs::remove_dir(dir).unwrap();
+}
+
+/// What an agent before the supervisor left in the state directory itself is moved to
+/// `profiles/default/` when the supervisor starts (`local-state.md` section 8.1).
+#[test]
+fn the_state_of_the_old_place_is_moved_and_served() {
+    let home = StateHome::new();
+    home.seed_logged_in();
+    let moved = ["account.json", "session.json"];
+    for file in moved {
+        fs::rename(home.default_dir().join(file), home.state_dir().join(file)).unwrap();
+    }
+    fs::remove_dir_all(home.state_dir().join("profiles")).unwrap();
+
+    let agent = RealAgent::start(&home);
+    let out = tyr_state(&agent.sock(), home.path(), &["auth", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(json_of(&out.stdout), example("auth-status"));
+    for file in moved {
+        assert!(!home.state_dir().join(file).exists(), "{file}");
+        assert!(home.default_dir().join(file).exists(), "{file}");
+    }
 }

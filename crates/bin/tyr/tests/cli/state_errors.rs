@@ -5,7 +5,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::harness::{
-    REFRESH_SENTINEL, RealAgent, StateHome, assert_error, error_of, tyr_state, tyr_state_env,
+    REFRESH_SENTINEL, RealAgent, StateHome, assert_error, error_of, json_of, tyr_state,
+    tyr_state_env,
 };
 
 const UNSAFE: &str = "the tyr state directory or a file in it has unsafe ownership or permissions. Fix them, or remove the directory and log in again.";
@@ -79,7 +80,7 @@ fn an_unsafe_directory() {
     fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o755)).unwrap();
     check(&home, UNSAFE);
     // Nothing was deleted, and the mode was not repaired.
-    assert!(home.state_dir().join("session.json").exists());
+    assert!(home.default_dir().join("session.json").exists());
     assert_eq!(
         fs::metadata(home.state_dir()).unwrap().permissions().mode() & 0o777,
         0o755
@@ -91,7 +92,7 @@ fn an_unsafe_file() {
     let home = StateHome::new();
     home.seed_logged_in();
     fs::set_permissions(
-        home.state_dir().join("session.json"),
+        home.default_dir().join("session.json"),
         fs::Permissions::from_mode(0o640),
     )
     .unwrap();
@@ -117,16 +118,16 @@ fn unreadable_content() {
     ] {
         let home = StateHome::new();
         home.seed_logged_in();
-        let file = home.state_dir().join(name);
+        let file = home.default_dir().join(name);
         fs::write(&file, content).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         check(&home, UNREADABLE);
-        assert!(home.state_dir().join("session.json").exists());
+        assert!(home.default_dir().join("session.json").exists());
     }
 }
 
 fn plant_cache(home: &StateHome, content: &str) {
-    let file = home.state_dir().join("vault.json");
+    let file = home.default_dir().join("vault.json");
     fs::write(&file, content).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
 }
@@ -142,7 +143,7 @@ fn a_cache_of_an_unknown_version_is_unreadable_for_every_reader() {
         plant_cache(&home, content);
         check_commands(&home, &CACHE_READERS, UNREADABLE);
         assert_eq!(
-            fs::read_to_string(home.state_dir().join("vault.json")).unwrap(),
+            fs::read_to_string(home.default_dir().join("vault.json")).unwrap(),
             content
         );
     }
@@ -154,19 +155,53 @@ fn an_unsafe_cache_is_refused_by_every_reader() {
     home.seed_logged_in();
     plant_cache(&home, r#"{"version":3}"#);
     fs::set_permissions(
-        home.state_dir().join("vault.json"),
+        home.default_dir().join("vault.json"),
         fs::Permissions::from_mode(0o644),
     )
     .unwrap();
     check_commands(&home, &CACHE_READERS, UNSAFE);
 }
 
+/// With no `account.json`, `default` is no profile (`local-state.md` section 2.1): only a
+/// sign-in reads what is left in its directory and reports it.
 #[test]
-fn a_session_without_an_account() {
+fn a_session_without_an_account_is_no_profile_until_a_sign_in_reads_it() {
     let home = StateHome::new();
     home.seed_logged_in();
-    fs::remove_file(home.state_dir().join("account.json")).unwrap();
-    check(&home, UNREADABLE);
+    fs::remove_file(home.default_dir().join("account.json")).unwrap();
+    let session = home.default_dir().join("session.json");
+    let before = fs::read(&session).unwrap();
+    let agent = RealAgent::start(&home);
+    let run = |args: &[&str]| tyr_state(&agent.sock(), home.path(), args);
+
+    let out = run(&["auth", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(json_of(&out.stdout)["logged_in"], false);
+    let out = run(&["vault", "status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(json_of(&out.stdout)["state"], "locked");
+    // Nothing on stdin: the answer comes before a password is read.
+    let out = run(&["vault", "unlock", "--password-stdin", "--json"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_error(&out, "not_logged_in");
+    let out = run(&["auth", "logout", "--json"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+
+    let out = run(&[
+        "auth",
+        "login",
+        "--password-stdin",
+        "--server",
+        "https://vault.example.test",
+        "--email",
+        "user@example.test",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(22), "{out:?}");
+    assert_error(&out, "state_unreadable");
+    assert_eq!(fs::read(&session).unwrap(), before);
+    // The reservation is given back and its worker stopped.
+    agent.wait_for_no_worker();
 }
 
 #[test]

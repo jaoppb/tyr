@@ -3,8 +3,8 @@
 //! (`ipc-contract.md` sections 6.1 and 11.5).
 
 use tyr_ipc::{
-    AccountOk, BackgroundState, BackgroundSync, ErrorCode, HelloOk, Id, LockState,
-    NotificationState, PROTOCOL_VERSION, Payload, Response, StatusOk,
+    AccountOk, BackgroundState, BackgroundSync, ErrorBody, ErrorCode, HelloOk, Id, LockState,
+    NotificationState, Outcome, PROTOCOL_VERSION, Payload, Response, StatusOk,
 };
 use tyr_state_dir::Error;
 
@@ -48,14 +48,32 @@ pub fn other_build(id: Id) -> Response {
     )
 }
 
+/// The answer to a ninth profile, as the one agent words it.
+pub fn too_many(id: Id) -> Response {
+    let mut body = ErrorBody::new(ErrorCode::Usage, "a field was refused");
+    body.detail = Some("too_many_profiles".to_owned());
+    failed(id, body)
+}
+
+pub const fn failed(id: Id, body: ErrorBody) -> Response {
+    Response {
+        id: Some(id),
+        outcome: Outcome::Error(body),
+    }
+}
+
 pub fn state(id: Id, error: Error) -> Response {
+    failed(id, state_body(error))
+}
+
+pub fn state_body(error: Error) -> ErrorBody {
     let (code, message) = match error {
         Error::Unsafe => (ErrorCode::StateUnsafe, "the state is unsafe"),
         Error::Unreadable | Error::Io | Error::Busy => {
             (ErrorCode::StateUnreadable, "the state cannot be read")
         }
     };
-    Response::error(Some(id), code, message)
+    ErrorBody::new(code, message)
 }
 
 /// The request types of the protocol that act on one profile, besides `lock` and `sign-in`.
@@ -82,7 +100,7 @@ pub fn needs_state(kind: &str) -> bool {
     matches!(kind, "status" | "account" | "sign-in") || NEEDS_ACCOUNT.contains(&kind)
 }
 
-/// The answer for a profile that has no worker; `lock` is answered elsewhere.
+/// The answer for a profile that has no worker; `lock` and `sign-in` are answered elsewhere.
 pub fn absent(id: Id, kind: &str, settings: &Settings) -> Response {
     let payload = match kind {
         "status" => Payload::Status(StatusOk {
@@ -104,8 +122,6 @@ pub fn absent(id: Id, kind: &str, settings: &Settings) -> Response {
             email: None,
             stamp: None,
         }),
-        // A new name: the reservation is #269's.
-        "sign-in" => return internal(id),
         _ if needs_state(kind) => return not_logged_in(id),
         _ => {
             return Response::error(

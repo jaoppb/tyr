@@ -434,7 +434,7 @@ fn usage_errors_are_exit_2_and_echo_nothing_typed() {
 #[test]
 fn the_state_files_are_byte_identical_after_a_get() {
     let world = clean_world(vectors::pbkdf2());
-    let read = |name: &str| fs::read(world.home.state_dir().join(name)).unwrap();
+    let read = |name: &str| fs::read(world.home.default_dir().join(name)).unwrap();
     let before = ["account.json", "session.json", "vault.json"].map(read);
     for args in [
         &[ITEM_A_ID, "--json"][..],

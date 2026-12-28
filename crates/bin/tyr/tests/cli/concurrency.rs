@@ -180,7 +180,7 @@ impl World {
     }
 
     fn cached_folders(&self) -> Vec<String> {
-        let text = std::fs::read(self.home.state_dir().join("vault.json")).unwrap();
+        let text = std::fs::read(self.home.default_dir().join("vault.json")).unwrap();
         let cache: Value = serde_json::from_slice(&text).unwrap();
         cache["folders"]
             .as_array()
@@ -199,8 +199,8 @@ impl World {
     }
 
     fn no_session_and_no_cache(&self) {
-        assert!(!self.home.state_dir().join("vault.json").exists());
-        assert!(!self.home.state_dir().join("session.json").exists());
+        assert!(!self.home.default_dir().join("vault.json").exists());
+        assert!(!self.home.default_dir().join("session.json").exists());
     }
 }
 
@@ -388,7 +388,7 @@ fn a_rejected_session_in_the_sync_of_a_write_stops_the_background_work() {
 fn a_cache_changed_on_disk_under_a_running_agent_is_not_read() {
     let world = World::new(Duration::from_secs(30));
     let listed = world.run(&["--json", "folder", "list"]).stdout;
-    std::fs::write(world.home.state_dir().join("vault.json"), b"{}").unwrap();
+    std::fs::write(world.home.default_dir().join("vault.json"), b"{}").unwrap();
     let out = world.run(&["--json", "folder", "list"]);
     assert_eq!(out.status.code(), Some(0), "{:?}", stderr_lines(&out));
     assert_eq!(out.stdout, listed);
@@ -402,7 +402,8 @@ fn a_commit_that_finds_the_state_unsafe_enters_the_error_mode() {
     let world = World::new(Duration::from_secs(30));
     let directory = world.home.state_dir();
     let mode = |mode| std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode));
-    let cache = std::fs::read(directory.join("vault.json")).unwrap();
+    let cache_file = world.home.default_dir().join("vault.json");
+    let cache = std::fs::read(&cache_file).unwrap();
 
     // A write the server accepted stays a success, with the warning.
     world.gate.hold("write");
@@ -417,7 +418,7 @@ fn a_commit_that_finds_the_state_unsafe_enters_the_error_mode() {
         warning["warning"]["message"],
         "the change was saved, but the local cache could not be updated. Run: tyr vault sync"
     );
-    assert_eq!(std::fs::read(directory.join("vault.json")).unwrap(), cache);
+    assert_eq!(std::fs::read(&cache_file).unwrap(), cache);
     assert_error(&world.run(SYNC), "state_unsafe");
 
     mode(0o700).unwrap();

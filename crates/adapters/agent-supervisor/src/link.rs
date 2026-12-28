@@ -3,7 +3,6 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
-use std::path::Path;
 use std::time::Duration;
 
 use rustix::io::Errno;
@@ -16,6 +15,7 @@ use tyr_ipc::{
 };
 
 use crate::BUILD;
+use crate::table::Slot;
 
 /// How often a waiting request looks at a connection.
 const WATCH: Duration = Duration::from_millis(50);
@@ -65,12 +65,14 @@ pub struct Link {
     peer: Peer,
     /// The deaths of the profile when it was made: a later one makes it stale.
     pub deaths: u64,
+    /// The place it was made for: another one of the same name makes it stale.
+    pub slot: u64,
 }
 
 impl Link {
-    pub async fn open(path: &Path, deaths: u64) -> io::Result<Greeting> {
+    pub async fn open(slot: &Slot, deaths: u64) -> io::Result<Greeting> {
         let stream = loop {
-            match UnixStream::connect(path).await {
+            match UnixStream::connect(&slot.path).await {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     tokio::time::sleep(AGAIN).await;
                 }
@@ -82,6 +84,7 @@ impl Link {
             stream,
             reader: LineReader::new(),
             deaths,
+            slot: slot.id,
         };
         let hello = Request {
             id: Id::Int(0),

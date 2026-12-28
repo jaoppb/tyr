@@ -411,6 +411,19 @@ fn a_worker_of_a_new_name_is_logged_out() {
     assert!(!home.dir.join("state/tyr/profiles").exists());
 }
 
+/// The table of `local-state.md` section 5: the supervisor starts a worker for such a directory
+/// at a sign-in only, and the worker still says why it cannot be used.
+#[test]
+fn a_session_without_an_account_is_unreadable() {
+    let home = Home::new();
+    home.seed("work", "https://vault.example.test");
+    fs::remove_file(home.dir.join("state/tyr/profiles/work/account.json")).unwrap();
+    let worker = Worker::start(&home, "work");
+    let mut client = worker.connect();
+    let status = client.ask(&json!({"id": 1, "type": "status", "profile": "work"}));
+    assert_eq!(status["error"]["code"], "state_unreadable", "{status}");
+}
+
 /// The turn at the KDF is the `flock` on the `kdf` file: neither worker derives while another
 /// process holds it, and both answer what needs no derivation.
 #[test]

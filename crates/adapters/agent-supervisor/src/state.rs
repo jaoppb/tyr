@@ -10,7 +10,7 @@ use tyr_ipc::is_profile_name;
 use tyr_state_dir::{DEFAULT_PROFILE, Error, Migration, StateGuard, StateRoot};
 
 use crate::sockets::PROFILES_MAX;
-use crate::table::Table;
+use crate::table::{Hold, Reservation, Slot, Table};
 use crate::{Launcher, StartError, worker};
 
 /// A defect the supervisor holds.
@@ -174,6 +174,44 @@ impl<L: Launcher> State<L> {
             tokio::spawn(worker::run(launcher, Arc::clone(&self.table), slot));
         }
         unbound
+    }
+
+    /// The place of a `sign-in` of `name`, with a worker kept for a new one. `None` when 8 are
+    /// taken or reserved.
+    pub async fn reserve(&self, name: &str) -> io::Result<Option<Reservation>> {
+        let table = Arc::clone(&self.table);
+        let name = name.to_owned();
+        let reservation = crate::blocking(move || table.reserve(&name)).await??;
+        if let Some(Reservation {
+            slot, new: true, ..
+        }) = &reservation
+        {
+            let launcher = Arc::clone(&self.launcher);
+            tokio::spawn(worker::run(
+                launcher,
+                Arc::clone(&self.table),
+                Arc::clone(slot),
+            ));
+        }
+        Ok(reservation)
+    }
+
+    /// The place of `name` for one request, see [`Table::hold`].
+    pub async fn hold(&self, name: &str) -> io::Result<Option<(Arc<Slot>, Option<Hold>)>> {
+        match self.table.get(name) {
+            Some(slot) if !slot.reserved() => Ok(Some((slot, None))),
+            None => Ok(None),
+            Some(_) => {
+                let table = Arc::clone(&self.table);
+                let name = name.to_owned();
+                crate::blocking(move || table.hold(&name)).await
+            }
+        }
+    }
+
+    /// The defect above the profiles, or of `default`, as it was last found.
+    pub fn defect(&self) -> Option<Defect> {
+        *lock(&self.defect)
     }
 
     /// The defect that a request for `name` that needs the state answers, after the steps were run

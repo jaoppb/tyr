@@ -1462,6 +1462,12 @@ supervisor looks whether the profile's `account.json` now exists: if not, the re
 dropped and the worker stopped. The worker creates `profiles` and its own directory at its
 sign-in commit, as today.
 
+A sign-in of a new name runs to its end also when its client is gone (8.2): the supervisor keeps
+the private connection until the worker has answered, and only then looks for `account.json`. A
+request of that name in flight keeps the worker meanwhile. A `lock` of a name that is only
+reserved is sent to its worker by that name, so that it answers `not_logged_in` until its
+sign-in committed, and `ok` with the key dropped from then on.
+
 One difference from today: when two new names race for the last place, the later arrival is
 refused at once, even if the earlier one then fails. Checking at the worker's commit would need a
 second direction on the private link.

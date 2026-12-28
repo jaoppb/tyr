@@ -123,7 +123,10 @@ fn the_checks_run_in_order() {
     let agent = RealAgent::start(&home);
     let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"");
     assert_eq!(out.status.code(), Some(3));
+    // A supervisor looks for the profiles when it starts.
+    drop(agent);
     home.seed_vector_account(&vectors::pbkdf2());
+    let agent = RealAgent::start(&home);
     let out = tyr_stdin(&agent.sock(), home.path(), &args, &[], b"");
     assert_eq!(out.status.code(), Some(14));
     assert_eq!(error_of(&out), example("error-exit-14-not_synced"));

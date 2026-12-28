@@ -18,7 +18,7 @@ use tyr_state_dir::DEFAULT_PROFILE;
 
 use crate::link::{Greeting, Link, Peer};
 use crate::state::State;
-use crate::table::{Phase, Slot};
+use crate::table::{Hold, Phase, Slot};
 use crate::{Launcher, answers, fanout};
 
 /// The private connections of one client, by profile.
@@ -154,9 +154,18 @@ impl Request<'_> {
             .clone()
             // arch-lint: allow(no-silent-result-drop)
             .unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
-        // A lock reads nothing and waits for no repair.
+        // A lock reads nothing and waits for no repair and no reservation.
         if kind == "lock" {
             return Ok(Next::Answer(match table.get(&name) {
+                // Only reserved: its worker says whether it has signed in, as a pending entry of
+                // the one agent does.
+                Some(slot) if slot.reserved() && name != DEFAULT_PROFILE => {
+                    if fanout::lock_reserved(slot).await {
+                        answers::done(id)
+                    } else {
+                        answers::not_logged_in(id)
+                    }
+                }
                 Some(slot) => {
                     fanout::lock(slot).await;
                     answers::done(id)
@@ -165,20 +174,29 @@ impl Request<'_> {
                 None => answers::not_logged_in(id),
             }));
         }
-        // The requests for every profile (#269).
-        if kind == "profiles" || (kind == "sign-out" && self.route.all) {
-            return Ok(Next::Answer(match state.defect_for(&name).await {
-                Some(error) => answers::state(id, error),
-                None => answers::internal(id),
-            }));
+        if kind == "profiles" {
+            return Ok(Next::Answer(fanout::profiles(state, id).await));
+        }
+        if kind == "sign-out" && self.route.all {
+            return Ok(Next::Answer(fanout::sign_out_all(state, id).await));
         }
         if answers::needs_state(kind)
             && let Some(error) = state.defect_for(&name).await
         {
             return Ok(Next::Answer(answers::state(id, error)));
         }
-        match table.get(&name) {
-            Some(slot) => self.forward(&slot).await,
+        if kind == "sign-in" {
+            return Ok(match state.reserve(&name).await {
+                Ok(Some(reservation)) => self.forward(&reservation.slot, reservation.hold).await?,
+                Ok(None) => Next::Answer(answers::too_many(id)),
+                Err(error) => {
+                    tracing::warn!(profile = %name, %error, "cannot reserve a place");
+                    Next::Answer(answers::internal(id))
+                }
+            });
+        }
+        match state.hold(&name).await? {
+            Some((slot, hold)) => self.forward(&slot, hold).await,
             None => Ok(Next::Answer(answers::absent(
                 id,
                 kind,
@@ -187,9 +205,14 @@ impl Request<'_> {
         }
     }
 
-    /// Send the line to the worker of `slot` and its answer back.
-    async fn forward(self, slot: &Slot) -> io::Result<Next> {
+    /// Send the line to the worker of `slot` and its answer back. `hold` keeps the worker of a
+    /// reserved place until the answer ends.
+    async fn forward(self, slot: &Slot, hold: Option<Hold>) -> io::Result<Next> {
         let id = self.route.id;
+        // A sign-in runs to its end whether or not its client is still there
+        // (`ipc-contract.md` section 8.2), so the worker of a new name is waited for: stopped
+        // with the sign-in unfinished, it would lose it.
+        let finish = hold.is_some() && self.route.kind == "sign-in";
         if slot.refused() {
             return Ok(Next::Answer(answers::other_build(id)));
         }
@@ -199,14 +222,14 @@ impl Request<'_> {
         let kept = self
             .links
             .remove(&slot.name)
-            .filter(|link| link.deaths == deaths && !link.gone());
+            .filter(|link| link.slot == slot.id && link.deaths == deaths && !link.gone());
         let mut link = if let Some(link) = kept {
             link
         } else {
             // A worker that ends or cannot start before its `hello` is answered for.
             let opened = tokio::select! {
                 biased;
-                opened = Link::open(&slot.path, deaths) => opened,
+                opened = Link::open(slot, deaths) => opened,
                 _ = status.wait_for(|status| {
                     status.deaths != deaths || matches!(status.phase, Phase::Refused)
                 }) => Err(io::ErrorKind::ConnectionAborted.into()),
@@ -233,22 +256,37 @@ impl Request<'_> {
             biased;
             relayed = relay(&mut link, self.line, self.writer) => relayed,
             _ = status.wait_for(|status| status.deaths != deaths) => return Ok(Next::Close),
-            () = self.client.closed() => return Ok(Next::Close),
+            () = self.client.closed(), if !finish => return Ok(Next::Close),
         };
-        match relayed {
-            Ok(()) => {
-                self.links.insert(slot.name.clone(), link);
-                Ok(Next::Forwarded)
-            }
-            Err(error) => {
-                tracing::debug!(profile = %slot.name, %error, "a request did not finish");
-                Ok(Next::Close)
-            }
+        if let Err(error) = relayed {
+            tracing::debug!(profile = %slot.name, %error, "a request did not finish");
+            return Ok(Next::Close);
         }
+        // Before the answer ends, so that what follows it sees the place kept or given back.
+        if let Some(hold) = hold {
+            hold.release().await;
+        }
+        if let Err(error) = write_line(&mut link, self.writer).await {
+            tracing::debug!(profile = %slot.name, %error, "a request did not finish");
+            return Ok(Next::Close);
+        }
+        if !finish {
+            self.links.insert(slot.name.clone(), link);
+        }
+        Ok(Next::Forwarded)
     }
 }
 
-/// The request line out, as it is, and the answer lines back, as they are.
+/// The answer line the link holds, out as it is, and wiped.
+async fn write_line(link: &mut Link, client: &mut OwnedWriteHalf) -> io::Result<()> {
+    client.write_all(link.line()).await?;
+    client.write_all(b"\n").await?;
+    link.wipe();
+    Ok(())
+}
+
+/// The request line out, as it is, and the answer lines back, as they are, except the last,
+/// which the link still holds on return.
 async fn relay(
     link: &mut Link,
     request: &mut LineReader,
@@ -258,13 +296,9 @@ async fn relay(
     request.finish_line();
     loop {
         link.read().await?;
-        // Read before the line is wiped.
-        let ends = ends_answer(link.line());
-        client.write_all(link.line()).await?;
-        client.write_all(b"\n").await?;
-        link.wipe();
-        if ends.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))? {
+        if ends_answer(link.line()).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))? {
             return Ok(());
         }
+        write_line(link, client).await?;
     }
 }

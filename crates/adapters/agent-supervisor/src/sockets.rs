@@ -67,6 +67,11 @@ impl PrivateDir {
         Ok((listener, path))
     }
 
+    /// Remove the socket of a place that was given back.
+    pub fn release(&self, number: u8) {
+        remove(&self.socket(number));
+    }
+
     /// An open description of `kdf`, for one start of one worker.
     pub fn kdf(&self) -> io::Result<File> {
         File::open(self.path.join(KDF))

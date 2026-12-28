@@ -254,7 +254,12 @@ impl World {
     }
 
     fn state_file(&self, name: &str) -> PathBuf {
-        self.home.state_dir().join(name)
+        // A file of `default` is in its directory; a path below `profiles` is as it is.
+        if name.starts_with("profiles/") {
+            self.home.state_dir().join(name)
+        } else {
+            self.home.default_dir().join(name)
+        }
     }
 
     fn session_exists(&self) -> bool {
@@ -422,12 +427,18 @@ fn the_first_sync_uses_the_grants_access_token_without_a_refresh() {
     assert!(session.contains(REFRESH));
 }
 
+/// A file as an older `tyr` left it, mode `0600`: the worker of a new sign-in reads it.
+fn plant_leftover(path: &Path, content: &[u8]) {
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
 fn a_cache_of_version_3_left_from_before_the_login_is_replaced_by_the_first_sync() {
     let world = World::argon2id(Mode::Normal);
-    world.home.ensure_dir();
+    world.home.ensure_default();
     let old = r#"{"version":3,"synced_at":"2020-01-01T00:00:00Z","user_id":null,"folders":[],"ciphers":[{"id":"LEFTOVER-MARKER"}]}"#;
-    fs::write(world.state_file("vault.json"), old).unwrap();
+    plant_leftover(&world.state_file("vault.json"), old.as_bytes());
     let out = world.login(&["--password-stdin"], &world.password_stdin(false));
     assert_eq!(
         out.status.code(),
@@ -486,8 +497,8 @@ fn a_failed_first_sync_keeps_the_login_and_drops_the_old_cache() {
     for (sync, code) in cases {
         let world = World::argon2id_syncing(Mode::Normal, sync);
         // A cache from before the login must not survive a failed first sync.
-        world.home.ensure_dir();
-        fs::write(world.state_file("vault.json"), b"{}").unwrap();
+        world.home.ensure_default();
+        plant_leftover(&world.state_file("vault.json"), b"{}");
         let out = world.login(&["--password-stdin"], &world.password_stdin(false));
         assert_error(&out, code);
         assert_eq!(out.status.code(), Some(7), "{sync:?}");
