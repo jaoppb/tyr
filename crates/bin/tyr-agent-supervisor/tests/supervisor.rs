@@ -585,3 +585,145 @@ mod linux {
         assert_eq!(supervisor.workers("work"), [worker], "{}", supervisor.log());
     }
 }
+
+/// Twice as many busy processes as there are cores, until dropped. Each ends by itself when the
+/// test process is gone. They are stopped while a round is set up, so that the two key derivations
+/// of each do not take a quarter of a minute, and run while the locks are asked.
+struct Load(Vec<Child>);
+
+impl Load {
+    fn start() -> Self {
+        let cores = std::thread::available_parallelism().unwrap().get();
+        let spin = "while kill -0 $PPID 2>/dev/null; do i=0; \
+                    while [ $i -lt 100000 ]; do i=$((i+1)); done; done";
+        let busy = (0..2 * cores)
+            .map(|_| Command::new("sh").args(["-c", spin]).spawn().unwrap())
+            .collect();
+        let load = Self(busy);
+        load.signal(Signal::STOP);
+        load
+    }
+
+    fn signal(&self, signal: Signal) {
+        for child in &self.0 {
+            let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+            kill_process(pid, signal).unwrap();
+        }
+    }
+
+    /// Run `work` on the loaded machine.
+    fn during<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.signal(Signal::CONT);
+        // Long enough for the scheduler to have them all running.
+        std::thread::sleep(Duration::from_millis(500));
+        let done = work();
+        self.signal(Signal::STOP);
+        done
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+}
+
+/// Unlock `profile`, whose worker may still be waiting out the backoff of its last death: a
+/// request starts it.
+fn unlock_again(client: &mut Client, profile: &str) {
+    eventually(
+        || client.status(profile)["ok"]["logged_in"] == true,
+        || format!("no worker of {profile} answers"),
+    );
+    client.unlock(profile);
+}
+
+/// `lock` of one profile, which must answer `ok` within the 2 seconds the CLI waits.
+fn lock_in_time(client: &mut Client, profile: &str) -> Duration {
+    let start = Instant::now();
+    let answer = client.ask(&json!({"id": 3, "type": "lock", "profile": profile}));
+    let took = start.elapsed();
+    assert_eq!(answer["ok"], json!({}), "{answer}");
+    assert!(took < Duration::from_secs(2), "{profile}: {took:?}");
+    took
+}
+
+/// `rounds` of a `lock`, under load, of a healthy unlocked worker and of one stopped with
+/// `SIGSTOP`. Asserts in every round that both answered in time, that the stopped worker is gone
+/// and that neither holds a key; gives how many healthy workers were killed.
+fn lock_under_load(rounds: usize) -> usize {
+    let home = Home::new();
+    home.seed("work");
+    home.seed("home");
+    let supervisor = home.start();
+    supervisor.worker("work");
+    supervisor.worker("home");
+    let mut client = supervisor.connect();
+    let load = Load::start();
+    let exits = |profile: &str| {
+        supervisor
+            .log()
+            .matches(&format!("worker exited profile={profile} "))
+            .count()
+    };
+    let mut killed = 0;
+    let mut slowest = Duration::ZERO;
+    for round in 0..rounds {
+        unlock_again(&mut client, "home");
+        unlock_again(&mut client, "work");
+        let hung = *supervisor.workers("home").last().unwrap();
+        let healthy = supervisor.workers("work").len();
+        kill_process(hung, Signal::STOP).unwrap();
+
+        load.during(|| {
+            slowest = slowest.max(lock_in_time(&mut client, "work"));
+            lock_in_time(&mut client, "home");
+        });
+
+        eventually(
+            || gone(hung) && exits("home") == round + 1,
+            || supervisor.log(),
+        );
+        let was_killed = supervisor
+            .log()
+            .matches("did not lock in time and was killed profile=work")
+            .count()
+            > killed;
+        if was_killed {
+            killed += 1;
+            // Its end is seen before it is asked again.
+            eventually(|| exits("work") == killed, || supervisor.log());
+            assert!(supervisor.workers("work").len() >= healthy);
+        }
+        for profile in ["work", "home"] {
+            eventually(
+                || client.status(profile)["ok"]["state"] == "locked",
+                || supervisor.log(),
+            );
+        }
+    }
+    println!(
+        "lock under load: {killed} of {rounds} healthy workers killed, the slowest healthy lock \
+         took {slowest:?}, load average {}",
+        fs::read_to_string("/proc/loadavg").unwrap_or_else(|_| "not read".to_owned())
+    );
+    killed
+}
+
+#[test]
+fn lock_under_load_kills_no_more_than_half_of_the_healthy_workers() {
+    let rounds = 20;
+    let killed = lock_under_load(rounds);
+    assert!(killed * 2 <= rounds, "{killed} of {rounds}");
+}
+
+#[test]
+#[ignore = "the strict form, run by `just lock-load`"]
+fn lock_under_load_strict() {
+    let rounds = 100;
+    let killed = lock_under_load(rounds);
+    assert!(killed * 20 <= rounds, "{killed} of {rounds}");
+}

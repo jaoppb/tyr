@@ -99,6 +99,13 @@ acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_
     cargo build --locked -p tyr-cli -p tyr-agent
     tests/live/run.sh {{image}}
 
+# The strict form of the load test of `lock` (#269): 100 rounds on twice the cores of busy
+# processes, failing when more than 5 percent of the healthy workers were killed. It prints the
+# numbers. Not part of check, test or the hooks: it takes minutes and loads the machine
+lock-load:
+    cargo build --locked -p tyr-agent-worker
+    cargo nextest run --locked -p tyr-agent-supervisor-bin --test supervisor --run-ignored only --no-capture -E 'test(lock_under_load_strict)'
+
 # Build without warnings, run the Rust tests, then the end-to-end walking skeleton
 rust-test:
     shellcheck tests/e2e/walking-skeleton.sh
