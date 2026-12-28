@@ -486,7 +486,13 @@ async fn the_supervisor_answers_by_itself_what_the_envelope_shows() {
     }
     assert!(home.shared.lines.lock().unwrap().is_empty());
 
-    client.send(&"a".repeat(1_048_576)).await;
+    // Exactly the limit with no newline: too long, and nothing is left unread when the
+    // supervisor closes, which would fail the write on macOS.
+    client
+        .stream
+        .write_all(&vec![b'a'; 1_048_576])
+        .await
+        .unwrap();
     let answer: Value = serde_json::from_str(&client.line().await.unwrap()).unwrap();
     assert_eq!(code(&answer), "too_large");
     assert_eq!(client.line().await, None);
