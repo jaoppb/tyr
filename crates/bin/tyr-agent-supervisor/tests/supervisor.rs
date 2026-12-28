@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -144,7 +145,12 @@ impl Home {
     }
 
     fn spawn(&self, program: &Path, socket: &Path) -> Supervisor {
-        let mut child = self.command(program, socket).spawn().unwrap();
+        Self::watch(self.command(program, socket), socket)
+    }
+
+    /// Start `command` and gather the lines of its stderr.
+    fn watch(mut command: Command, socket: &Path) -> Supervisor {
+        let mut child = command.spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let log = Arc::new(Mutex::new(String::new()));
         let lines = Arc::clone(&log);
@@ -376,12 +382,44 @@ fn a_hung_worker_is_killed_by_a_lock_and_a_new_one_serves_locked() {
     );
 }
 
+/// A process group of its own for a supervisor whose worker is stopped when it dies. A group that
+/// is left orphaned with a stopped member gets `SIGHUP`, which would end the worker for another
+/// reason, and on macOS a test that shares the group. The `sleep`, a child of the test in that
+/// group, keeps it from being orphaned.
+struct Anchor(Child);
+
+impl Anchor {
+    fn of(supervisor: &Supervisor) -> Self {
+        let group = supervisor.child.id().cast_signed();
+        let child = Command::new("sleep")
+            .arg("600")
+            .process_group(group)
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+}
+
+impl Drop for Anchor {
+    fn drop(&mut self) {
+        // arch-lint: allow(no-silent-result-drop)
+        self.0.kill().ok();
+        // arch-lint: allow(no-silent-result-drop)
+        self.0.wait().ok();
+    }
+}
+
 #[test]
 fn no_worker_outlives_a_killed_supervisor() {
     let home = Home::new();
     home.seed("default");
     home.seed("work");
-    let mut supervisor = home.start();
+    let socket = home.path("a.sock");
+    let mut command = home.command(Path::new(SUPERVISOR), &socket);
+    command.process_group(0);
+    let mut supervisor = Home::watch(command, &socket);
+    supervisor.wait_for("listening");
+    let _anchor = Anchor::of(&supervisor);
     let healthy = supervisor.worker("default");
     let hung = supervisor.worker("work");
     kill_process(hung, Signal::STOP).unwrap();
