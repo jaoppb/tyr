@@ -573,11 +573,11 @@ Three classes. Anything not classified is treated as SECRET.
   `PATH`); nothing else can be started (`crate-layout.md`). Their arguments are fixed words and
   unit names and paths, their environment is inherited unchanged, and no secret is in either. The
   pinentry's `argv` is the program and the configured arguments, its environment is inherited
-  unchanged, and the secret travels only on the pipe it answers on. `tyr-agent` starts `tyr-agent-worker` and
-  nothing else, found only beside it and checked before every start (`ipc-contract.md` section
-  11.4); a worker starts none. Pinentry is never asked to cache the password or hand it to a
-  keyring. The "MUST NOT" stands: a worker's
-  arguments (a profile name and settings) and environment (inherited unchanged) carry no secret.
+  unchanged, and the secret travels only on the pipe it answers on. `tyr-agent` starts
+  `tyr-agent-worker` and nothing else, found only beside it and checked before every start
+  (`ipc-contract.md` section 11.4); a worker starts none. Pinentry is never asked to cache the
+  password or hand it to a keyring. The "MUST NOT" stands: a worker's arguments (a profile name and
+  settings) and environment (inherited unchanged) carry no secret.
 - `TM-LEAK-6` (mandatory, `v0.1.0`, widened in `v0.4.0`): A decrypted value MUST be written to
   stdout only by a command whose purpose is to print it. Nothing SECRET MUST go to stderr. From
   `v0.4.0` the agent decides what is decrypted, so the rule starts there: the answer of a

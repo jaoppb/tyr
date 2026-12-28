@@ -25,6 +25,7 @@ on:
       - .github/workflows/tag-release.yml
       - .github/actions/nix-devshell/**
       - man/**
+      - units/**
       - scripts/release-*.sh
       - tools.toml
       - flake.nix

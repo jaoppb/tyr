@@ -32,6 +32,11 @@
     { "$ref": "#/$defs/password_generate" },
     { "$ref": "#/$defs/completion_generate" },
     { "$ref": "#/$defs/man_generate" },
+    { "$ref": "#/$defs/agent_start" },
+    { "$ref": "#/$defs/agent_stop" },
+    { "$ref": "#/$defs/agent_status" },
+    { "$ref": "#/$defs/agent_install" },
+    { "$ref": "#/$defs/agent_uninstall" },
     { "$ref": "#/$defs/error" }
   ],
   "$defs": {
@@ -434,6 +439,49 @@
         "shell": {"enum": ["bash", "zsh", "fish"]},
         "script": {"type": "string", "minLength": 1}
       },
+      "additionalProperties": false
+    },
+    "agent_start": {
+      "description": "tyr agent start and restart: how the agent that answers was started.",
+      "type": "object",
+      "required": ["running", "via"],
+      "properties": {
+        "running": {"const": true},
+        "via": {"enum": ["systemd", "launchd", "direct", "already"]}
+      },
+      "additionalProperties": false
+    },
+    "agent_stop": {
+      "description": "tyr agent stop.",
+      "type": "object",
+      "required": ["running"],
+      "properties": {"running": {"const": false}},
+      "additionalProperties": false
+    },
+    "agent_status": {
+      "description": "tyr agent status. Printed with exit 11 when running is false.",
+      "type": "object",
+      "required": ["running", "version", "service_installed", "socket_listening"],
+      "properties": {
+        "running": {"type": "boolean"},
+        "version": {"type": ["string", "null"]},
+        "service_installed": {"type": "boolean"},
+        "socket_listening": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "agent_install": {
+      "description": "tyr agent install.",
+      "type": "object",
+      "required": ["installed"],
+      "properties": {"installed": {"const": true}},
+      "additionalProperties": false
+    },
+    "agent_uninstall": {
+      "description": "tyr agent uninstall.",
+      "type": "object",
+      "required": ["installed"],
+      "properties": {"installed": {"const": false}},
       "additionalProperties": false
     },
     "man_generate": {

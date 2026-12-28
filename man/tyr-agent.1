@@ -9,8 +9,19 @@ The agent runs in the foreground until
 or
 .B SIGINT
 and logs to stderr.
+.B tyr agent start
+starts it, and no other command of
 .BR tyr (1)
-never starts it: start it yourself, in its own terminal or from your session.
+does; you can also run it yourself.
+.B tyr agent install
+writes a systemd user socket and service, or a launchd agent, so that it starts at login and on
+the first connection.
+.B tyr agent stop
+ends it.
+.PP
+Started through such a socket, by the
+.B LISTEN_FDS
+rule of systemd or by launchd, it checks the socket it was passed and leaves its file alone.
 .PP
 It starts one
 .B tyr\-agent\-worker
@@ -45,6 +56,10 @@ Holds the socket when
 .B TYR_AGENT_SOCK
 is not set.
 .TP
+.B HOME
+On macOS, without the two above, the socket is in
+.IR "~/Library/Application Support/tyr/" .
+.TP
 .BR XDG_STATE_HOME ", " HOME
 Name the state directory.
 .TP
@@ -69,10 +84,13 @@ when the variable is not set.
 prints it.
 .TP
 .I $XDG_RUNTIME_DIR/tyr/agent.sock
-The socket. Without the variable, a directory of the user in the system temporary directory.
+The socket. Without the variable, on macOS
+.IR "~/Library/Application Support/tyr/agent.sock" ,
+elsewhere a directory of the user in the system temporary directory.
 .TP
 .I <socket>.d/
 The private sockets of the workers, beside the socket.
 .SH SEE ALSO
 .BR tyr (1),
+.BR tyr\-agent\-start (1),
 .BR tyr\-config (1)

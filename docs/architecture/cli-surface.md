@@ -106,10 +106,10 @@ Common to every command below: exit code 0 on success; the error exit codes in
 protocol version: the `auth`, `vault`, `item` and `folder` nouns, all of them, `vault sync`,
 `vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. No
 command but `tyr agent start` and `tyr agent restart` starts the agent. The `agent` noun works
-without one, and six other things work alone: `tyr password generate`, the `config` noun, `tyr completion generate`,
-`tyr man generate`, `--help` and `--version`. The CLI
-opens nothing in the state directory and makes no request to the server; it asks the agent
-(`ipc-contract.md` section 6) and prints the answer.
+without one, and six other things work alone: `tyr password generate`, the `config` noun, `tyr
+completion generate`, `tyr man generate`, `--help` and `--version`. The CLI opens nothing in the
+state directory and makes no request to the server; it asks the agent (`ipc-contract.md` section 6)
+and prints the answer.
 
 **Check order** for the commands that need the agent (decided here, replacing the order of
 `v0.3.0`): usage (2); then the configuration (16, [section 13](#13-the-configuration-file)); then
@@ -1384,7 +1384,7 @@ done
 
 **Service units** (`v0.5.0`). The units are shipped: `units/systemd/tyr-agent.service`,
 `units/systemd/tyr-agent.socket` and `units/launchd/io.github.jaoppb.tyr-agent.plist`, in the
-repository and in every release archive (`share/systemd/` and `share/launchd/`). They are
+repository and in every release archive (`share/tyr/units/`). They are
 templates: replace `@TYR_AGENT@` with the absolute path of `tyr-agent` and, in the plist,
 `@SOCKET@` with the socket path of the user (`ipc-contract.md` section 3). `tyr agent install`
 fills the same templates.
@@ -1747,7 +1747,7 @@ The cases the issue names:
 | Answer not understood | 7 | `tyr: the server answered something tyr does not understand. Check --server, then run: tyr auth login` |
 | Rate limited | 7 | `tyr: the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login` |
 | Rate limited, at sync | 7 | `tyr: the server is limiting requests. Wait a minute, then run: tyr vault sync` |
-| Agent upgraded while it ran (from `v0.5.0`) | 12 | `tyr: the agent was upgraded while it was running. Stop it and start it again: tyr-agent` |
+| Agent upgraded while it ran (from `v0.5.0`) | 12 | `tyr: the agent was upgraded while it was running. Run: tyr agent restart` |
 | Cancelled | 130 | `tyr: cancelled.` |
 | Input line too long | 2 | `tyr: the input line is too long.` |
 | First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
@@ -2503,8 +2503,8 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
   - **Examples:** `wrong master password for the profile work. Run the command again.`, `cannot
     reach the server of the profile work. Check the network, then run: tyr --profile work vault
     sync`, `no item matches in the profile work. Run: tyr --profile work item list`, `the agent was
-    upgraded while it was running and cannot serve the profile work. Stop it and start it again:
-    tyr-agent`.
+    upgraded while it was running and cannot serve the profile work. Run:
+    tyr agent restart`.
   - With no selector the messages are unchanged and there is no `profile` key, but for the case
     below.
 - **Signed out of `default`, signed in elsewhere** (#241). When `default` is `not_logged_in` and

@@ -101,8 +101,8 @@ Socket path rule, computed identically by the agent and the CLI:
 3. Otherwise, on macOS from `v0.5.0`, if `HOME` is set and not empty, use
    `$HOME/Library/Application Support/tyr/agent.sock`: the temporary directory is cleared, and
    launchd needs a path that stays. Only the last level, `tyr`, is created (mode `0700`).
-4. Otherwise (Linux, or macOS with no `HOME`), use `<temp dir>/tyr-<uid>/agent.sock`, where `<temp dir>` is the system temporary
-   directory (`std::env::temp_dir()`) and `<uid>` is the numeric user id.
+4. Otherwise (Linux, or macOS with no `HOME`), use `<temp dir>/tyr-<uid>/agent.sock`, where `<temp
+dir>` is the system temporary directory (`std::env::temp_dir()`) and `<uid>` is the numeric user id.
 
 An empty `XDG_RUNTIME_DIR` counts as unset, as does an empty `TYR_AGENT_SOCK` or `HOME`. A
 private socket adds 4 bytes to the path (section 11.2), and the macOS default fits `sun_path` (104

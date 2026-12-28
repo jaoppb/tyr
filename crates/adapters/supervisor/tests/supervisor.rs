@@ -1249,3 +1249,93 @@ async fn a_lock_of_a_name_that_is_only_reserved_waits_for_nothing() {
     assert_eq!(second.ask(&request("lock", "work")).await["ok"], json!({}));
     home.stop().await;
 }
+
+/// Run a supervisor with no profile on `dir`, over the socket a service manager passed.
+async fn over_a_passed_socket(
+    dir: &Path,
+    listener: std::os::unix::net::UnixListener,
+) -> Result<Supervisor<Scripts>, tyr_supervisor::StartError> {
+    let state = dir.join("state");
+    mkdir(&state);
+    let (events, _received) = mpsc::unbounded_channel();
+    Supervisor::start(
+        Options {
+            socket: dir.join("a.sock"),
+            state: Ok(StateRoot::at(state.clone())),
+            config: Config {
+                base: settings(),
+                profiles: BTreeMap::new(),
+            },
+            inherited: Some(listener),
+        },
+        Scripts {
+            shared: Arc::new(Shared {
+                state,
+                gate: Semaphore::new(0),
+                scripts: Mutex::default(),
+                lines: Mutex::default(),
+                processes: Mutex::default(),
+            }),
+            events,
+        },
+    )
+    .await
+}
+
+/// As a service manager binds it: at the path itself, mode `0600`.
+fn passed_socket(dir: &Path, mode: u32) -> std::os::unix::net::UnixListener {
+    let path = dir.join("a.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    listener
+}
+
+#[tokio::test]
+async fn a_passed_socket_is_served_and_left_in_place_at_the_end() {
+    let dir = scratch();
+    let listener = passed_socket(&dir, 0o600);
+    let supervisor = over_a_passed_socket(&dir, listener).await.unwrap();
+    let done = tokio::spawn(supervisor.serve(std::future::pending()));
+
+    let stream = UnixStream::connect(dir.join("a.sock")).await.unwrap();
+    let mut client = Client {
+        stream: BufReader::new(stream),
+    };
+    let hello = client
+        .ask(&json!({"id": 0, "type": "hello", "protocol": 2}))
+        .await;
+    assert_eq!(hello["ok"]["capabilities"], json!(["stop"]));
+    let answer = client.ask(&json!({"id": 1, "type": "stop"})).await;
+    assert_eq!(answer["ok"], json!({}));
+
+    // `stop` alone ends it, with no signal.
+    tokio::time::timeout(Duration::from_secs(5), done)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(dir.join("a.sock").exists(), "the manager owns the file");
+    assert!(!dir.join("a.sock.d").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_passed_socket_that_fails_the_checks_stops_the_start_and_touches_nothing() {
+    let dir = scratch();
+    let listener = passed_socket(&dir, 0o660);
+    let error = over_a_passed_socket(&dir, listener)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        matches!(error, tyr_supervisor::StartError::Inherited(_)),
+        "{error}"
+    );
+    assert!(dir.join("a.sock").exists());
+    assert!(!dir.join("a.sock.d").exists());
+    assert_eq!(
+        fs::read_dir(dir.join("state")).unwrap().count(),
+        0,
+        "no lock"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

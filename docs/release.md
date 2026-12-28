@@ -82,6 +82,12 @@ Every archive has a `share/` directory, laid out as under a system prefix:
 | `share/zsh/site-functions/_tyr` | zsh |
 | `share/fish/vendor_completions.d/tyr.fish` | fish |
 | `share/man/man1/*.1` | `man tyr`, `man tyr-item-get`, `man tyr-agent` |
+| `share/tyr/units/systemd/tyr-agent.{service,socket}` | systemd user units, templates |
+| `share/tyr/units/launchd/io.github.jaoppb.tyr-agent.plist` | launchd agent, template |
+
+The units are templates, kept where no service manager looks: `tyr agent install` writes them,
+filled, for one user. A package that installs them itself replaces `@TYR_AGENT@` with the path of
+`tyr-agent` (and `@SOCKET@` in the plist, which holds a per-user path, so it cannot ship filled).
 
 A package installs `tyr-agent-worker` in the same directory as `tyr-agent`, which starts no
 other copy, and copies `share/` under its prefix (`/usr`). For one user, from the unpacked archive:

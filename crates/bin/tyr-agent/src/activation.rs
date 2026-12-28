@@ -17,6 +17,8 @@ pub const VARIABLES: [&str; 3] = ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"];
 
 /// How many sockets systemd passed to this process: none when `LISTEN_PID` is not `pid`.
 fn passed(listen_pid: Option<&OsStr>, listen_fds: Option<&OsStr>, pid: u32) -> Result<usize, ()> {
+    // A value that is no number counts as none.
+    // arch-lint: allow(no-silent-result-drop)
     let number = |value: &OsStr| value.to_str().and_then(|v| v.parse::<u32>().ok());
     if listen_pid.and_then(number) != Some(pid) {
         return Ok(0);

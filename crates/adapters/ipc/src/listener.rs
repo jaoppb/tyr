@@ -304,7 +304,9 @@ mod tests {
 
     fn inherited(dir: &Path) -> (UnixListener, PathBuf) {
         let path = dir.join("agent.sock");
-        let listener = PendingSocket::listen(&path).unwrap().publish().unwrap();
+        // As a service manager does: bound at the path itself, not renamed there.
+        let listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         (listener, path)
     }
 
@@ -320,6 +322,11 @@ mod tests {
     fn a_passed_socket_that_breaks_a_rule_is_refused() {
         let dir = scratch();
         let (listener, path) = inherited(&dir);
+        assert_eq!(
+            check_inherited(&listener, &path),
+            Ok(()),
+            "before anything is broken"
+        );
         let other = dir.join("other.sock");
         assert_eq!(
             check_inherited(&listener, &other),

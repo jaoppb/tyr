@@ -86,8 +86,11 @@ impl<R: Run> Service<R> {
             }
             Manager::Launchd => {
                 let loaded = self.bootstrapped();
-                // arch-lint: allow(no-sync-io) reason="a command line program with no runtime"
-                let written = self.plist.as_ref().is_some_and(|path| path.is_file());
+                let written = self
+                    .plist
+                    .as_ref()
+                    // arch-lint: allow(no-sync-io) reason="a command line program with no runtime"
+                    .is_some_and(|path| path.is_file());
                 // `list` has a `PID` entry only while the process runs.
                 let running = loaded
                     && self

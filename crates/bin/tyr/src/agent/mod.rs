@@ -9,7 +9,6 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +21,7 @@ use crate::globals::Globals;
 use crate::output::warn;
 
 use self::manager::{Service, Units};
-use self::process::{AgentProgram, Manager, ManagerProgram};
+use self::process::{AgentProgram, Detached, Manager, ManagerProgram};
 
 /// How long a started agent has to answer, and a stopped one to stop answering.
 const WAIT: Duration = Duration::from_secs(10);
@@ -227,16 +226,14 @@ impl<W: Write> Context<'_, W> {
         units.installed.then_some((service, units))
     }
 
-    fn wait_up(&mut self, mut child: Option<&mut Child>) -> Result<bool, CliError> {
+    fn wait_up(&mut self, mut child: Option<&mut Detached>) -> Result<bool, CliError> {
         let deadline = Instant::now() + WAIT;
         loop {
             if let Probe::Up(_) = self.probe()? {
                 return Ok(true);
             }
             // A child that ended will not answer.
-            let ended = child
-                .as_mut()
-                .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))));
+            let ended = child.as_mut().is_some_and(|child| child.ended());
             if ended || Instant::now() >= deadline {
                 return Ok(matches!(self.probe()?, Probe::Up(_)));
             }
@@ -312,7 +309,7 @@ impl<W: Write> Context<'_, W> {
         Ok("direct")
     }
 
-    fn start_directly(&self) -> Result<Child, CliError> {
+    fn start_directly(&self) -> Result<Detached, CliError> {
         let program = AgentProgram::beside_self().map_err(program_error)?;
         let directory = tyr_ipc::socket_dir(&self.socket);
         tyr_ipc::ensure_socket_dir(directory).map_err(|error| {
@@ -584,6 +581,7 @@ fn check_replaceable(path: &Path, name: &str, force: bool) -> Result<(), CliErro
     let ours = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         // A link is somebody else's arrangement, whatever it points to.
+        // arch-lint: allow(no-sync-io) reason="a command line program with no runtime"
         Ok(metadata) if metadata.is_file() => {
             fs::read_to_string(path).is_ok_and(|content| units::untouched(&content))
         }
@@ -616,4 +614,60 @@ fn write_units(directory: &Path, files: &[(&str, String)]) -> io::Result<()> {
         fs::rename(&temporary, directory.join(name))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    use crate::globals::{Colors, Picker};
+    use crate::model::DefaultMatch;
+
+    use super::*;
+
+    fn globals() -> Globals {
+        Globals {
+            json: false,
+            no_prompt: false,
+            colors: Colors::NONE,
+            pinentry: None,
+            default_match: DefaultMatch::default(),
+            picker: Picker::Off,
+            profile: None,
+        }
+    }
+
+    /// A socket a service manager listens on with no agent behind it: a connection would start
+    /// the agent, so `status` must make none (`cli-surface.md` section 3.31).
+    #[test]
+    fn a_listening_activation_socket_is_not_connected_to() {
+        let dir = std::env::temp_dir().join(format!("tyr-quiet-{}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.join("agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut stderr = Vec::new();
+        let mut context = Context {
+            globals: globals(),
+            socket,
+            overridden: false,
+            stderr: &mut stderr,
+        };
+        let units = Units {
+            installed: true,
+            running: false,
+            listening: true,
+        };
+
+        assert!(matches!(context.probe_quietly(units), Ok(Probe::Down)));
+
+        assert_eq!(
+            listener.accept().map(|_| ()).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "nothing connected"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -131,7 +131,7 @@ impl AgentProgram {
     /// # Errors
     ///
     /// When it cannot be started.
-    pub fn start_detached(&self, log: File, root: bool) -> io::Result<Child> {
+    pub fn start_detached(&self, log: File, root: bool) -> io::Result<Detached> {
         let mut command = Command::new(&self.0);
         command
             .stdin(Stdio::null())
@@ -144,7 +144,18 @@ impl AgentProgram {
             command.current_dir("/");
         }
         tyr_hardening::new_session(&mut command);
-        command.spawn()
+        command.spawn().map(Detached)
+    }
+}
+
+/// An agent started by this program. It is not waited for: it outlives `tyr`.
+#[derive(Debug)]
+pub struct Detached(Child);
+
+impl Detached {
+    /// Whether it has ended already.
+    pub fn ended(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(Some(_)))
     }
 }
 
