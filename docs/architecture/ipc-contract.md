@@ -98,10 +98,15 @@ Socket path rule, computed identically by the agent and the CLI:
 1. If `TYR_AGENT_SOCK` is set and non-empty, use its value as the full socket path.
 2. Otherwise, if `XDG_RUNTIME_DIR` is set, use `$XDG_RUNTIME_DIR/tyr/agent.sock` (see the XDG Base
    Directory Specification).
-3. Otherwise, use `<temp dir>/tyr-<uid>/agent.sock`, where `<temp dir>` is the system temporary
+3. Otherwise, on macOS from `v0.5.0`, if `HOME` is set and not empty, use
+   `$HOME/Library/Application Support/tyr/agent.sock`: the temporary directory is cleared, and
+   launchd needs a path that stays. Only the last level, `tyr`, is created (mode `0700`).
+4. Otherwise (Linux, or macOS with no `HOME`), use `<temp dir>/tyr-<uid>/agent.sock`, where `<temp dir>` is the system temporary
    directory (`std::env::temp_dir()`) and `<uid>` is the numeric user id.
 
-An empty `XDG_RUNTIME_DIR` counts as unset, as does an empty `TYR_AGENT_SOCK`.
+An empty `XDG_RUNTIME_DIR` counts as unset, as does an empty `TYR_AGENT_SOCK` or `HOME`. A
+private socket adds 4 bytes to the path (section 11.2), and the macOS default fits `sun_path` (104
+bytes) for a user name of up to 32 bytes.
 
 Whichever step supplies the path, the socket's parent directory must be a real directory (not a
 symbolic link), owned by the user, with mode exactly `0700` (`TM-SOCK-1`, `TM-SOCK-6`). The agent
@@ -197,7 +202,8 @@ open.
   The CLI and the agent are therefore upgraded together, and the agent is restarted after an
   upgrade (`cli-surface.md` section 4).
 
-- **The capability list is reset.** A protocol 2 agent announces `"capabilities": []`. The names
+- **The capability list is reset.** A protocol 2 agent announced `"capabilities": []` until
+  `v0.5.0`, whose supervisor announces `["stop"]` (section 6.26). The names
   of protocol 1 (`totp`, `uri-match`, `encrypt`, `encrypt-compare`, `blob`) are retired and never
   announced again with another meaning: what they named is part of protocol 2 or gone
   ([section 6.24](#624-the-requests-of-protocol-1)). The CLI of `v0.4.0` reads no capability.
@@ -1001,6 +1007,15 @@ each with `unsupported` once the story that removes it has landed
 
 Own errors: `no_match` (a value keeps no item), `ambiguous_match` (the folder).
 
+### 6.26 `stop`
+
+Added in `v0.5.0`, announced as the capability `stop` in `hello`; the protocol stays `2`. It has no
+`profile` and no field. The supervisor answers it alone, with `ok` and an empty payload (it is not
+relayed), then exits as on `SIGTERM`: every worker gets `SIGTERM`, nothing is waited for
+(`TM-MEM-5`, `TM-MEM-14`), the public socket file is removed unless it was inherited, and the exit
+status is 0. An agent without the capability answers `unsupported`. A same-user process could
+already kill the agent (`TM-ACTOR-5`).
+
 ## 7. Error codes
 
 An error is `{"code": <string>, "message": <string>}` with, for some codes, more fields. Codes are
@@ -1042,8 +1057,9 @@ the CLI's error document, so the mapping is the identity except for the rows mar
 
 ### 8.1 Start, discovery, exit
 
-- **Start.** The agent is started explicitly, by the user or by a service unit they write. The CLI
-  never spawns it (#59; #59 adds the one exception, `tyr agent start`). At start it hardens
+- **Start.** The agent is started explicitly, by the user, by a service unit or by a connection to
+  the socket of one. The CLI spawns it for `tyr agent start` and `restart` only (`cli-surface.md`
+  section 3.31). At start it hardens
   itself, reads `config.toml` once (`TM-DISK-10`;
   `cli-surface.md` sections 4 and 13), takes the state directory (`local-state.md` section 6) and
   loads every profile it finds. Every profile starts locked; one with a session starts its
@@ -1067,6 +1083,20 @@ the CLI's error document, so the mapping is the identity except for the rows mar
   waits for a network or a disk operation (`TM-MEM-14`), so a sync or a write in flight is
   abandoned, and a write already sent may have been applied. The sessions and the caches stay on
   disk: the next agent starts with every profile locked and signed in.
+
+**Socket activation** (`v0.5.0`). systemd passes the listening socket by the `LISTEN_FDS` rule
+([`sd_listen_fds(3)`](https://www.freedesktop.org/software/systemd/man/latest/sd_listen_fds.html)):
+`LISTEN_PID` is the agent's process id, `LISTEN_FDS` the count, the first descriptor is 3. launchd
+hands it over by name through
+[`launch_activate_socket(3)`](https://keith.github.io/xcode-man-pages/launch_activate_socket.3.html)
+(the `Sockets` entry `Listeners` of the plist). The agent takes one socket and only one. It uses
+it only when it is a listening UNIX stream socket, bound to the path it computes (section 3), in a
+directory that passes `TM-SOCK-1` and `TM-SOCK-6`, its file a socket owned by the user with mode
+`0600`. Anything else, two sockets included, is `tyr-agent: the socket passed to tyr-agent cannot
+be used`, exit 1, before the state `lock` and the migration. With an inherited socket the agent
+does not probe, create, replace or remove the socket file: the service manager owns it. The private
+`<socket>.d/` stays the agent's. `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` are not passed to
+workers, and the descriptor is close-on-exec.
 
 From `v0.5.0` these rules hold for the supervisor, and a worker's life is section 11. The start,
 in order: the supervisor hardens itself, reads `config.toml` once, checks that the worker program
@@ -1496,4 +1526,5 @@ of `cli-surface.md` section 4 are the worker's, unchanged.
 | #239 | the supervisor: 11.1, 11.2, the build check of 11.3, 11.4 to 11.7, 6.6, 6.8 and 6.10 as split, the migration of `default` |
 | #240 | the supervisor became `tyr-agent`, the one-agent code was removed and `tyr-agent-worker` ships beside it |
 
-Starting and stopping commands, units and socket activation are #59's.
+Starting and stopping commands, units and socket activation are described in `cli-surface.md`
+section 3.31 and section 8.1.
