@@ -15,6 +15,7 @@ mod answers;
 mod fanout;
 mod launcher;
 mod link;
+mod relay;
 mod sockets;
 mod state;
 mod table;
@@ -168,8 +169,10 @@ impl<L: Launcher> Supervisor<L> {
             tokio::select! {
                 () = &mut shutdown => break,
                 accepted = self.listener.accept() => match accepted {
-                    // The relay comes in its own commit.
-                    Ok((stream, _)) => drop((stream, own_uid, &self.state)),
+                    Ok((stream, _)) => {
+                        let state = Arc::clone(&self.state);
+                        tokio::spawn(relay::handle(stream, own_uid, state));
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "accept failed");
                         tokio::time::sleep(Duration::from_millis(50)).await;
