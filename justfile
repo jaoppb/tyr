@@ -87,7 +87,7 @@ live-lint:
 # the network, so it is not part of check, check-offline, test or the hooks. The default image is
 # the Vaultwarden tag pinned in references.json
 live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
-    cargo build --locked -p tyr-cli -p tyr-agent
+    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
     tests/live/run.sh {{image}}
 
 # The CLI acceptance scenario (#39): the real tyr and tyr-agent through docs/architecture/cli-acceptance.sh
@@ -95,12 +95,12 @@ live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.sho
 # container, one seed, the driver, then the scenario). Needs docker or podman and the network, so it
 # is not part of check, check-offline, test or the hooks. CI runs it as the `CLI Acceptance` job
 acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
-    cargo build --locked -p tyr-cli -p tyr-agent
+    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
     tests/live/run.sh {{image}}
 
-# The strict form of the load test of `lock` (#269): 100 rounds on twice the cores of busy
-# processes, failing when more than 5 percent of the healthy workers were killed. It prints the
-# numbers. Not part of check, test or the hooks: it takes minutes and loads the machine
+# The strict form of the load test of `lock` and `auth list` (#269, #240): 100 rounds on twice
+# the cores of busy processes, failing when more than 5 percent of the healthy workers were killed
+# or of the lists did not come. It prints the numbers. Not part of check, test or the hooks: it takes minutes and loads the machine
 lock-load:
     cargo build --locked -p tyr-agent-worker
     cargo nextest run --locked -p tyr-agent --test supervisor --run-ignored only --no-capture -E 'test(lock_under_load_strict)'
@@ -134,7 +134,7 @@ release_path := `printf '%s' "$PATH" | tr ':' '\n' | grep '^/nix/store' | paste 
 
 # Build the release binaries of one target (#40): the same command locally and in the Release workflow
 release-build target:
-    PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent
+    PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent -p tyr-agent-worker
 
 # Fill share/ with what the archives carry besides the binaries (#61): the completion scripts and the
 # man pages, written by the built `tyr` of `target`, which must run on this machine
@@ -173,7 +173,7 @@ release-verify target:
         fi
     done
     version=$(cargo pkgid -p tyr-cli --locked | sed 's/.*[#@]//')
-    for bin in tyr tyr-agent; do
+    for bin in tyr tyr-agent tyr-agent-worker; do
         path="target/$target/release/$bin"
         case "$target" in
             *-linux-musl)

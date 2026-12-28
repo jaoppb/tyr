@@ -676,10 +676,30 @@ fn lock_in_time(client: &mut Client, profile: &str) -> Duration {
     took
 }
 
-/// `rounds` of a `lock`, under load, of a healthy unlocked worker and of one stopped with
-/// `SIGSTOP`. Asserts in every round that both answered in time, that the stopped worker is gone
-/// and that neither holds a key; gives how many healthy workers were killed.
-fn lock_under_load(rounds: usize) -> usize {
+/// `profiles` of healthy workers, which answers within its second or with `internal`
+/// (`ipc-contract.md` section 6.6): the time and whether the list came.
+fn list_in_time(client: &mut Client) -> (Duration, bool) {
+    let start = Instant::now();
+    let answer = client.ask(&json!({"id": 4, "type": "profiles"}));
+    let took = start.elapsed();
+    let listed = answer["ok"]["profiles"].as_array().map(Vec::len) == Some(2);
+    assert!(listed || answer["error"]["code"] == "internal", "{answer}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    (took, listed)
+}
+
+/// What the rounds of [`lock_under_load`] came to.
+struct Loaded {
+    /// The healthy workers a `lock` killed.
+    killed: usize,
+    /// The lists of healthy workers that did not come within their bound.
+    unlisted: usize,
+}
+
+/// `rounds` of `profiles` and of a `lock`, under load: the list with both workers healthy, the
+/// `lock` of a healthy unlocked worker and of one stopped with `SIGSTOP`. Asserts in every round
+/// that both locks answered in time, that the stopped worker is gone and that neither holds a key.
+fn lock_under_load(rounds: usize) -> Loaded {
     let home = Home::new();
     home.seed("work");
     home.seed("home");
@@ -696,11 +716,16 @@ fn lock_under_load(rounds: usize) -> usize {
     };
     let mut killed = 0;
     let mut slowest = Duration::ZERO;
+    let mut unlisted = 0;
+    let mut slowest_list = Duration::ZERO;
     for round in 0..rounds {
         unlock_again(&mut client, "home");
         unlock_again(&mut client, "work");
         let hung = *supervisor.workers("home").last().unwrap();
         let healthy = supervisor.workers("work").len();
+        let (took, listed) = load.during(|| list_in_time(&mut client));
+        slowest_list = slowest_list.max(took);
+        unlisted += usize::from(!listed);
         kill_process(hung, Signal::STOP).unwrap();
 
         load.during(|| {
@@ -732,23 +757,26 @@ fn lock_under_load(rounds: usize) -> usize {
     }
     println!(
         "lock under load: {killed} of {rounds} healthy workers killed, the slowest healthy lock \
-         took {slowest:?}, load average {}",
+         took {slowest:?}; {unlisted} of {rounds} lists did not come, the slowest answer to \
+         `profiles` took {slowest_list:?}; load average {}",
         fs::read_to_string("/proc/loadavg").unwrap_or_else(|_| "not read".to_owned())
     );
-    killed
+    Loaded { killed, unlisted }
 }
 
 #[test]
 fn lock_under_load_kills_no_more_than_half_of_the_healthy_workers() {
     let rounds = 20;
-    let killed = lock_under_load(rounds);
+    let Loaded { killed, unlisted } = lock_under_load(rounds);
     assert!(killed * 2 <= rounds, "{killed} of {rounds}");
+    assert!(unlisted * 2 <= rounds, "{unlisted} of {rounds}");
 }
 
 #[test]
 #[ignore = "the strict form, run by `just lock-load`"]
 fn lock_under_load_strict() {
     let rounds = 100;
-    let killed = lock_under_load(rounds);
+    let Loaded { killed, unlisted } = lock_under_load(rounds);
     assert!(killed * 20 <= rounds, "{killed} of {rounds}");
+    assert!(unlisted * 20 <= rounds, "{unlisted} of {rounds}");
 }
