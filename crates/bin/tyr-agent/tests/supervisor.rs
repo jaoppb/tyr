@@ -1,4 +1,4 @@
-//! The built `tyr-agent-supervisor` with the built `tyr-agent-worker` beside it
+//! The built `tyr-agent` with the built `tyr-agent-worker` beside it
 //! (`ipc-contract.md` section 11). Synthetic values only (`TM-LEAK-7`).
 
 use std::fs;
@@ -25,7 +25,7 @@ use tyr_store::StateDir;
 #[path = "../../../keyring/app/tests/support/mod.rs"]
 mod vectors;
 
-const SUPERVISOR: &str = env!("CARGO_BIN_EXE_tyr-agent-supervisor");
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_tyr-agent");
 
 /// The worker built beside the supervisor: cargo builds it with the tests of the workspace, or
 /// with `-p tyr-agent-worker` beside this package.
@@ -468,7 +468,7 @@ fn a_worker_program_that_fails_the_check_is_never_started() {
         home.seed("work");
         let bin = home.path("bin");
         mkdir(&bin);
-        let supervisor = bin.join("tyr-agent-supervisor");
+        let supervisor = bin.join("tyr-agent");
         let worker = bin.join("tyr-agent-worker");
         fs::copy(SUPERVISOR, &supervisor).unwrap();
         match unsafe_part {

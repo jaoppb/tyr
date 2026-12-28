@@ -196,7 +196,7 @@ jobs:
           uname -m
 
       - name: Test tyr-hardening, the agent binaries, the supervisor and tyr-state-dir
-        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent -p tyr-agent-worker -p tyr-state-dir -p tyr-supervisor -p tyr-agent-supervisor-bin --locked --no-capture --no-fail-fast
+        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent -p tyr-agent-worker -p tyr-state-dir -p tyr-supervisor --locked --no-capture --no-fail-fast
 
       - name: Lint the whole workspace
         run: nix develop --command cargo clippy --workspace --all-targets --locked -- -D warnings

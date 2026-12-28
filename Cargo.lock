@@ -1808,26 +1808,21 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 name = "tyr-agent"
 version = "0.4.0"
 dependencies = [
+ "base64ct",
  "clap",
+ "rustix",
  "serde_json",
- "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "tyr-agent-server",
- "tyr-api",
- "tyr-cipher-json",
- "tyr-cipherstring",
  "tyr-config-file",
  "tyr-hardening",
  "tyr-identity",
  "tyr-identity-domain",
  "tyr-ipc",
- "tyr-key-bridge",
  "tyr-keyring",
- "tyr-keyring-domain",
- "tyr-random",
  "tyr-store",
+ "tyr-supervisor",
  "tyr-vault",
  "tyr-vault-domain",
 ]
@@ -1876,27 +1871,6 @@ dependencies = [
  "tyr-keyring-domain",
  "tyr-vault",
  "tyr-vault-domain",
-]
-
-[[package]]
-name = "tyr-agent-supervisor-bin"
-version = "0.4.0"
-dependencies = [
- "base64ct",
- "clap",
- "rustix",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "tyr-config-file",
- "tyr-hardening",
- "tyr-identity",
- "tyr-identity-domain",
- "tyr-ipc",
- "tyr-keyring",
- "tyr-store",
- "tyr-supervisor",
 ]
 
 [[package]]
