@@ -66,6 +66,11 @@
               pkgs.check-jsonschema
               pkgs.shellcheck
               pkgs.oath-toolkit
+              # The tests of the completion scripts (#61) run them in the three shells; the
+              # plain `bash` of nixpkgs has no programmable completion.
+              pkgs.bashInteractive
+              pkgs.zsh
+              pkgs.fish
             ] ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.binutils
             ] ++ [

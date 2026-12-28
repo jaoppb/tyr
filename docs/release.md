@@ -18,11 +18,12 @@ A release is a merged version bump. Nobody pushes a tag or publishes a release b
    `aarch64-apple-darwin`. Each build job checks `TM-CRYPTO-6` (no FIPS `aws-lc-rs`, no `ring`,
    no CMake or Go), that the musl binaries are static and that `tyr` and `tyr-agent` start
    (`just release-build`, `just release-verify`).
-5. `Release Attest` packages `tyr-<tag>-<target>.tar.gz` (holding `tyr`, `tyr-agent`, `LICENSE`
-   and `README.md`) with one `.sha256` file each, attests the archives (build provenance) and
-   verifies the attestations. `Release Publish` then creates the GitHub release with the six
-   assets, at once (not a draft). A release candidate (`-rc.N`) is a pre-release and never the
-   latest.
+5. `Release Attest` fills `share/` with `just release-share` (the `tyr` it built writes the
+   completion scripts and man pages), then packages `tyr-<tag>-<target>.tar.gz` (holding `tyr`,
+   `tyr-agent`, `LICENSE`, `README.md` and `share/`) with one `.sha256` file each, attests the
+   archives (build provenance) and verifies the attestations. `Release Publish` then creates the
+   GitHub release with the six assets, at once (not a draft). A release candidate (`-rc.N`) is a
+   pre-release and never the latest.
 
 Nothing public is created unless every build, check, attestation and verification passed.
 
@@ -70,6 +71,42 @@ sha256sum -c tyr-<tag>-<target>.tar.gz.sha256
 gh attestation verify tyr-<tag>-<target>.tar.gz --repo jaoppb/tyr \
   --signer-workflow jaoppb/tyr/.github/workflows/release.yml
 ```
+
+## Completions and man pages
+
+Every archive has a `share/` directory, laid out as under a system prefix:
+
+| File | For |
+| :-- | :-- |
+| `share/bash-completion/completions/tyr` | bash, with the `bash-completion` package |
+| `share/zsh/site-functions/_tyr` | zsh |
+| `share/fish/vendor_completions.d/tyr.fish` | fish |
+| `share/man/man1/*.1` | `man tyr`, `man tyr-item-get`, `man tyr-agent` |
+
+A package copies `share/` under its prefix (`/usr`). For one user, from the unpacked archive:
+
+```sh
+mkdir -p ~/.local/share
+cp -r share/. ~/.local/share/
+```
+
+bash (with `bash-completion`) and fish then find their script, and `man` finds the pages when
+`~/.local/bin` is on the `PATH` (else set `MANPATH`). zsh needs the directory on `fpath`, before
+`compinit` in `~/.zshrc`:
+
+```sh
+fpath=(~/.local/share/zsh/site-functions $fpath)
+```
+
+A build from source has no `share/`; the binary writes the same files:
+
+```sh
+tyr completion generate fish > ~/.config/fish/completions/tyr.fish
+tyr man generate ~/.local/share/man/man1   # tyr(1) and the pages of its commands
+cp man/tyr-agent.1 ~/.local/share/man/man1/
+```
+
+The scripts follow the `tyr` that wrote them: write them again after an upgrade.
 
 ## The tag ruleset (one-time, by the maintainer)
 

@@ -104,7 +104,8 @@ file = "CHANGELOG.md"
 [release.package]
 name = "tyr"
 binaries = ["target/{target}/release/tyr", "target/{target}/release/tyr-agent"]
-extra = ["LICENSE", "README.md"]
+# share/ is filled by `just release-share` (#61).
+extra = ["LICENSE", "README.md", "share"]
 static = false
 
 # The main ruleset: merge commits only, no force-push or deletion, and the three gates required.

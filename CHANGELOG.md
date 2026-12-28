@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `tyr-agent` logs the account events of each profile at its default level: sign-in, sign-out,
   unlock and lock at `info`, and a failed sign-in, sign-out, unlock, sync or write at `warn` with
   its error code, each with `profile=<name>`.
+- `tyr completion generate <bash|zsh|fish>` prints a completion script and `tyr man generate <DIR>`
+  writes one man page per command. Release archives carry both under `share/`, with a
+  `tyr-agent(1)` page. Item, folder and profile names are not completed (#61).
 
 ### Changed
 

@@ -24,6 +24,7 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/tag-release.yml
       - .github/actions/nix-devshell/**
+      - man/**
       - scripts/release-*.sh
       - tools.toml
       - flake.nix
@@ -140,6 +141,11 @@ jobs:
             target=${dir#binaries/bin-}
             mkdir -p "target/$target/release"
             install -m 0755 "$dir/tyr" "$dir/tyr-agent" "target/$target/release/"
+          done
+          # The same for every target; this runner can run the static x86_64 build.
+          just release-share x86_64-unknown-linux-musl
+          for dir in binaries/bin-*; do
+            target=${dir#binaries/bin-}
             tools release package "$tag" "$target" dist
           done
           cd dist

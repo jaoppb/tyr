@@ -1,0 +1,66 @@
+.TH tyr-agent 1 "" "tyr" ""
+.SH NAME
+tyr\-agent \- the agent that holds the vault keys for tyr
+.SH SYNOPSIS
+\fBtyr\-agent\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+The agent runs in the foreground until
+.B SIGTERM
+or
+.B SIGINT
+and logs to stderr.
+.BR tyr (1)
+never starts it: start it yourself, in its own terminal or from your session.
+.PP
+It starts locked. It signs in, keeps the session and the cache of each profile, syncs on its own,
+and drops a key after the idle timeout. Every command of
+.BR tyr (1)
+that touches an account needs it.
+.PP
+It takes no settings on the command line. It reads the
+.B agent
+table of the configuration file once, when it starts, so restart it after a change.
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print the version.
+.SH ENVIRONMENT
+.TP
+.B TYR_AGENT_SOCK
+The path of the socket.
+.TP
+.B XDG_RUNTIME_DIR
+Holds the socket when
+.B TYR_AGENT_SOCK
+is not set.
+.TP
+.BR XDG_STATE_HOME ", " HOME
+Name the state directory.
+.TP
+.BR XDG_CONFIG_HOME ", " HOME
+Name the configuration file.
+.TP
+.B TYR_LOG
+The log level: error, warn, info (the default), debug or trace.
+.SH FILES
+.TP
+.I $XDG_STATE_HOME/tyr/
+The state directory;
+.I ~/.local/state/tyr/
+when the variable is not set.
+.TP
+.I $XDG_CONFIG_HOME/tyr/config.toml
+The configuration file;
+.I ~/.config/tyr/config.toml
+when the variable is not set.
+.B tyr config path
+prints it.
+.TP
+.I $XDG_RUNTIME_DIR/tyr/agent.sock
+The socket. Without the variable, a directory of the user in the system temporary directory.
+.SH SEE ALSO
+.BR tyr (1),
+.BR tyr\-config (1)

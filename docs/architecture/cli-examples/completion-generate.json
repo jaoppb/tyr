@@ -1,0 +1,4 @@
+{
+  "shell": "fish",
+  "script": "complete -c tyr -n \"__fish_use_subcommand\" -a \"item\"\n"
+}

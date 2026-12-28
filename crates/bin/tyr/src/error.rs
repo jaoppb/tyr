@@ -398,6 +398,8 @@ fixed! {
         / "the tyr state for {} has unsafe ownership or permissions. Fix them, or remove the state directory and log in again.";
     /// The process could not disable its core dumps (`TM-MEM-11`).
     core_dumps_on => Internal, "cannot disable core dumps";
+    /// `man generate` cannot create the directory or write a page.
+    man_unwritable => Internal, "cannot write the man pages. Check the directory and its permissions.";
     /// The state is corrupt, of another version, or has no usable directory.
     state_unreadable => StateUnreadable, "the tyr state is unreadable. Remove the state directory and log in again."
         / "the tyr state for {} is unreadable. Remove the state directory and log in again.";
