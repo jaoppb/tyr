@@ -1,5 +1,5 @@
-//! The lines of the account events at the default level, on a log of two profiles
-//! (`cli-surface.md` section 4). One test, since the subscriber is the process's.
+//! The lines of the account events at the default level, on one log of the servers of two
+//! profiles (`cli-surface.md` section 4). One test, since the subscriber is the process's.
 
 mod common;
 
@@ -11,8 +11,9 @@ use common::scripted::{Fetch, Scripted, World, bounded, paused};
 use common::{Client, keyring, scratch, vectors};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tracing::level_filters::LevelFilter;
-use tyr_agent_server::{Timings, bind};
+use tyr_agent_server::Timings;
 use tyr_vault::ServerFailure;
 
 #[derive(Clone, Default)]
@@ -70,6 +71,36 @@ async fn sign_in(client: &mut Client, profile: &str, password: &str) -> Value {
     .await
 }
 
+type Serving = (oneshot::Sender<()>, JoinHandle<()>);
+
+/// The servers of `default` and `work` over `backend`, each with a greeted client.
+async fn serve_both(backend: &Scripted) -> (Vec<Serving>, [Client; 2]) {
+    let mut servers = Vec::new();
+    let mut socks = Vec::new();
+    for name in ["default", "work"] {
+        let sock = scratch().join("agent.sock");
+        let server = bounded(common::serve_on(
+            &sock,
+            name,
+            keyring(),
+            backend.clone(),
+            Timings::off(),
+        ))
+        .await;
+        let (stop, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(server.serve(async {
+            let _ = rx.await;
+        }));
+        servers.push((stop, task));
+        socks.push(sock);
+    }
+    let clients = [
+        bounded(Client::greeted(&socks[0])).await,
+        bounded(Client::greeted(&socks[1])).await,
+    ];
+    (servers, clients)
+}
+
 #[test]
 fn every_account_event_is_one_line_of_its_profile() {
     let log = Log::default();
@@ -86,20 +117,12 @@ fn every_account_event_is_one_line_of_its_profile() {
         let default = World::named("default", true);
         let work = World::named("work", true);
         let backend = Scripted::of([("default", default), ("work", Arc::clone(&work))]);
-        let sock = scratch().join("agent.sock");
-        let server = bounded(bind(&sock, keyring(), backend, Timings::off()))
-            .await
-            .unwrap();
-        let (stop, rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(server.serve(async {
-            let _ = rx.await;
-        }));
-        let mut client = bounded(Client::greeted(&sock)).await;
+        let (servers, [mut client, mut theirs]) = serve_both(&backend).await;
         let password = vectors::pbkdf2().password;
 
         unlock(&mut client, "default", &password).await;
-        unlock(&mut client, "work", "not the password").await;
-        unlock(&mut client, "work", &password).await;
+        unlock(&mut theirs, "work", "not the password").await;
+        unlock(&mut theirs, "work", &password).await;
         assert_eq!(
             log.take(),
             [
@@ -113,25 +136,27 @@ fn every_account_event_is_one_line_of_its_profile() {
         request(&mut client, "lock", "default").await;
         request(&mut client, "lock", "default").await;
         ask(&mut client, json!({"id": 4, "type": "lock", "all": true})).await;
+        unlock(&mut theirs, "work", &password).await;
+        ask(&mut theirs, json!({"id": 4, "type": "lock", "all": true})).await;
         assert_eq!(
             log.take(),
             [
                 "INFO agent{profile=default}: locked",
+                "INFO agent{profile=work}: unlocked",
                 "INFO agent{profile=work}: locked",
             ]
         );
 
-        // A refused read and a lock of no profile say nothing, nor does a sync that works.
+        // A refused read says nothing, nor does a sync that works.
         request(&mut client, "item-list", "default").await;
-        request(&mut client, "lock", "wrok").await;
         request(&mut client, "sync", "default").await;
         assert_eq!(log.take(), Vec::<String>::new());
 
         work.plan(&[Fetch::Fail(ServerFailure::Unreachable)]);
-        request(&mut client, "sync", "work").await;
-        let stamp = request(&mut client, "status", "work").await["ok"]["stamp"].clone();
+        request(&mut theirs, "sync", "work").await;
+        let stamp = request(&mut theirs, "status", "work").await["ok"]["stamp"].clone();
         ask(
-            &mut client,
+            &mut theirs,
             json!({"id": 5, "type": "folder-create", "profile": "work", "name": "SYNTHETIC-NAME",
                 "stamp": stamp}),
         )
@@ -144,9 +169,14 @@ fn every_account_event_is_one_line_of_its_profile() {
             ]
         );
 
-        request(&mut client, "sign-out", "work").await;
-        request(&mut client, "sign-out", "work").await;
-        request(&mut client, "sync", "work").await;
+        request(&mut theirs, "sign-out", "work").await;
+        request(&mut theirs, "sign-out", "work").await;
+        request(&mut theirs, "sync", "work").await;
+        ask(
+            &mut theirs,
+            json!({"id": 6, "type": "sign-out", "all": true}),
+        )
+        .await;
         ask(
             &mut client,
             json!({"id": 6, "type": "sign-out", "all": true}),
@@ -163,9 +193,9 @@ fn every_account_event_is_one_line_of_its_profile() {
         );
 
         // The scripted server grants any hash, so it is the account key that refuses.
-        sign_in(&mut client, "work", "not the password").await;
-        sign_in(&mut client, "work", &password).await;
-        sign_in(&mut client, "work", &password).await;
+        sign_in(&mut theirs, "work", "not the password").await;
+        sign_in(&mut theirs, "work", &password).await;
+        sign_in(&mut theirs, "work", &password).await;
         assert_eq!(
             log.take(),
             [
@@ -175,9 +205,11 @@ fn every_account_event_is_one_line_of_its_profile() {
             ]
         );
 
-        drop(client);
-        let _ = stop.send(());
-        bounded(task).await.unwrap();
+        drop((client, theirs));
+        for (stop, task) in servers {
+            let _ = stop.send(());
+            bounded(task).await.unwrap();
+        }
     });
     assert!(!log.text().contains("example.test"), "{}", log.text());
 }

@@ -14,33 +14,22 @@ use tyr_cipher_json::JsonCipherReader;
 use tyr_cipherstring::CipherString;
 use tyr_identity::{LocalState, RefreshError, ServerError, StateError, refresh_session};
 use tyr_identity_domain::{AccessToken, Account, Session};
-use tyr_store::{RandomDeviceIds, StateDir, StateLocker};
+use tyr_store::{RandomDeviceIds, StateDir};
 use tyr_vault::{AccessTokenSource, AccountKeyCheck, Clock, ServerFailure, StoreError, TokenError};
 use tyr_vault_domain::SyncTime;
 
-/// The adapters of the agent over one state directory, which may be unusable: every request that
-/// needs it then answers why.
+/// The adapters of the agent over the directory of one profile, `profiles/<profile>/`, `default`
+/// included: it opens no other name (`ipc-contract.md` section 11). The state directory may be
+/// unusable: every request that needs it then answers why.
 pub struct Wiring {
     state_dir: Result<StateDir, StateError>,
     lock_wait: Duration,
-    /// The one profile this wiring reaches; `None` in the one agent, which reaches every profile.
-    own: Option<String>,
+    own: String,
 }
 
 impl Wiring {
-    /// The wiring over `state_dir`, a sync or a write waiting at most `lock_wait` for its turn.
-    #[must_use]
-    pub const fn new(state_dir: Result<StateDir, StateError>, lock_wait: Duration) -> Self {
-        Self {
-            state_dir,
-            lock_wait,
-            own: None,
-        }
-    }
-
-    /// The wiring of a worker: `profiles/<profile>/` only, `default` included. It lists no
-    /// profile, opens no other name and gives no `lock` (`ipc-contract.md` section 11).
-    #[allow(dead_code, reason = "only the worker is confined to one profile")]
+    /// The wiring of `profile` under `state_dir`, a sync or a write waiting at most `lock_wait`
+    /// for its turn.
     #[must_use]
     pub fn confined(
         state_dir: Result<StateDir, StateError>,
@@ -48,21 +37,17 @@ impl Wiring {
         profile: &str,
     ) -> Self {
         Self {
-            own: Some(profile.to_owned()),
-            ..Self::new(state_dir, lock_wait)
+            state_dir,
+            lock_wait,
+            own: profile.to_owned(),
         }
-    }
-
-    fn dir(&self) -> Result<StateDir, StateError> {
-        self.state_dir.clone()
     }
 
     fn of(&self, profile: &str) -> Result<StateDir, StateError> {
-        match &self.own {
-            None => Ok(self.dir()?.profile(profile)),
-            Some(own) if own == profile => Ok(self.dir()?.in_profiles(own)),
-            Some(_) => Err(StateError::Unreadable),
+        if self.own != profile {
+            return Err(StateError::Unreadable);
         }
+        Ok(self.state_dir.clone()?.in_profiles(profile))
     }
 }
 
@@ -141,7 +126,6 @@ impl Clock for SystemClock {
 
 impl Backend for Wiring {
     type State = StateDir;
-    type Lock = StateLocker;
     type Server = HttpServer;
     type Devices = RandomDeviceIds;
     type Tokens<S: LocalState> = Tokens<S>;
@@ -154,28 +138,12 @@ impl Backend for Wiring {
     type Snapshots = StateDir;
     type Clock = SystemClock;
 
-    fn profile_names(&self) -> Result<Vec<String>, StateError> {
-        if self.own.is_some() {
-            return Ok(Vec::new());
-        }
-        self.dir()?.profile_names()
-    }
-
     fn create_profile(&self, profile: &str) -> Result<(), StateError> {
         self.of(profile)?.create()
     }
 
     fn state(&self, profile: &str) -> Result<StateDir, StateError> {
         self.of(profile)
-    }
-
-    fn lock(&self) -> Result<StateLocker, StateError> {
-        // The supervisor of a worker holds it.
-        if self.own.is_some() {
-            return Err(StateError::Unreadable);
-        }
-        // One try, held until the agent exits.
-        Ok(StateLocker::new(self.dir()?, Duration::ZERO))
     }
 
     fn sweep(&self, profile: &str) -> Result<(), StateError> {

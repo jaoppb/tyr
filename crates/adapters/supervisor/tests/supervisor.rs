@@ -301,7 +301,20 @@ impl Home {
         Self::start_with(scripts, |_| {}).await
     }
 
+    /// [`Home::start`] with more profiles on disk than the `most` that get a worker.
+    async fn start_capped(scripts: &[(&str, Script)], most: usize) -> Self {
+        Self::build(scripts, |_| {}, most).await
+    }
+
     async fn start_with(scripts: &[(&str, Script)], prepare: impl FnOnce(&Path)) -> Self {
+        Self::build(scripts, prepare, scripts.len()).await
+    }
+
+    async fn build(
+        scripts: &[(&str, Script)],
+        prepare: impl FnOnce(&Path),
+        workers: usize,
+    ) -> Self {
         let dir = scratch();
         let state = dir.join("state");
         mkdir(&state);
@@ -349,7 +362,7 @@ impl Home {
             stop: Some(stop),
             done,
         };
-        let mut waiting = scripts.len();
+        let mut waiting = workers;
         while waiting > 0 {
             if matches!(home.event().await, Event::Started(..)) {
                 waiting -= 1;
@@ -755,6 +768,52 @@ async fn a_defect_above_the_profiles_is_answered_until_it_is_repaired() {
         json!({})
     );
     home.started("work").await;
+    home.stop().await;
+}
+
+/// The list cannot be complete and no token may be called gone, so both answer the defect.
+#[tokio::test(start_paused = true)]
+async fn a_defect_above_the_profiles_is_the_answer_of_the_list_and_of_sign_out_all() {
+    let mut profiles_dir = PathBuf::new();
+    let home = Home::start_with(&[], |state| {
+        profiles_dir = state.join("profiles");
+        fs::set_permissions(&profiles_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    })
+    .await;
+    let mut client = home.client().await;
+    for line in [profiles(), sign_out_all()] {
+        let answer = client.ask(&line).await;
+        assert_eq!(code(&answer), "state_unsafe", "{answer}");
+    }
+    fs::set_permissions(&profiles_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(client.ask(&profiles()).await["ok"]["final"], true);
+    home.stop().await;
+}
+
+/// The cap holds for what is on disk too: `default` first, then by name, at most 8.
+#[tokio::test(start_paused = true)]
+async fn more_than_eight_on_disk_leaves_the_last_names_out() {
+    let names = [
+        "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "default",
+    ];
+    let scripts = names.map(|name| (name, Script::default()));
+    let mut home = Home::start_capped(&scripts, 8).await;
+    assert!(home.account_exists("b8"));
+    let mut client = home.client().await;
+    let answer = client.ask(&profiles()).await;
+    let listed: Vec<&str> = answer["ok"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["profile"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "default"]
+    );
+    let out = client.ask(&request("sync", "b8")).await;
+    assert_eq!(code(&out), "not_logged_in", "{out}");
+    assert!(!home.starts().iter().any(|name| name == "b8"));
     home.stop().await;
 }
 
