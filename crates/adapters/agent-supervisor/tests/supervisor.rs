@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 use tyr_agent_supervisor::{
@@ -24,6 +24,10 @@ use tyr_state_dir::StateRoot;
 
 /// How the scripted workers of one profile behave.
 #[derive(Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of a scripted worker"
+)]
 struct Script {
     /// Another build than the supervisor's.
     build: Option<&'static str>,
@@ -31,10 +35,21 @@ struct Script {
     silent: bool,
     /// Cannot be started.
     broken: bool,
+    /// Answers no `lock`, and everything else.
+    deaf_to_lock: bool,
+    /// What a `sign-out` answers, in place of one session ended.
+    sign_out: Option<&'static str>,
+    /// A `sign-in` writes `account.json`, or answers `already_logged_in` when it is there.
+    signs_in: bool,
+    /// A `sign-in` waits for the gate first.
+    gated: bool,
 }
 
-#[derive(Default)]
 struct Shared {
+    /// The state directory, where a scripted `sign-in` writes.
+    state: PathBuf,
+    /// Lets one gated `sign-in` through for each permit.
+    gate: Semaphore,
     scripts: Mutex<BTreeMap<String, Script>>,
     /// Every request line but `hello`, as received, with its profile.
     lines: Mutex<Vec<(String, Vec<u8>)>>,
@@ -153,7 +168,53 @@ async fn accept(
     }
 }
 
-/// `sync` is never answered, `item-list` answers two chunks, the rest answers `{}`.
+/// A `sign-out` that is never answered.
+const SILENT: &str = "silent";
+
+/// `error` of a scripted answer.
+fn error(code: &str) -> String {
+    format!(r#""error":{{"code":"{code}","message":"m"}}"#)
+}
+
+/// The `ok` or `error` of the requests that reach every profile and of `sign-in`.
+async fn scripted(
+    kind: &str,
+    request: &Value,
+    name: &str,
+    script: &Script,
+    shared: &Shared,
+) -> String {
+    let profile = shared.state.join("profiles").join(name);
+    let exists = profile.join("account.json").exists();
+    match kind {
+        "profiles" => format!(
+            r#""ok":{{"final":true,"profiles":[{{"profile":"{name}","logged_in":true,"server":null,"email":null,"state":"locked","sync_failure":null,"sync_stopped":false,"notifications":"off"}}]}}"#
+        ),
+        "sign-out" => script
+            .sign_out
+            .map_or_else(|| r#""ok":{"signed_out":1}"#.to_owned(), str::to_owned),
+        "lock" if request["all"] != true && !exists => error("not_logged_in"),
+        "sign-in" => {
+            if script.gated {
+                shared.gate.acquire().await.unwrap().forget();
+            }
+            if !script.signs_in {
+                error("wrong_password")
+            } else if profile.join("account.json").exists() {
+                error("already_logged_in")
+            } else {
+                if !profile.exists() {
+                    mkdir(&profile);
+                }
+                fs::write(profile.join("account.json"), b"").unwrap();
+                r#""ok":{}"#.to_owned()
+            }
+        }
+        _ => r#""ok":{}"#.to_owned(),
+    }
+}
+
+/// `sync` is never answered, `item-list` answers two chunks, the rest answers as [`scripted`].
 async fn serve(
     stream: UnixStream,
     name: String,
@@ -176,11 +237,16 @@ async fn serve(
             match kind.as_str() {
                 _ if script.silent => continue,
                 "sync" => continue,
+                "lock" if script.deaf_to_lock => continue,
+                "sign-out" if script.sign_out == Some(SILENT) => continue,
                 "item-list" => format!(
                     "{{\"id\":{id},\"ok\":{{\"final\":false, \"x\":1}}}}\n\
                      {{\"id\":{id},\"ok\":{{\"final\":true}}}}"
                 ),
-                _ => format!(r#"{{"id":{id},"ok":{{}}}}"#),
+                _ => {
+                    let outcome = scripted(&kind, &request, &name, &script, &shared).await;
+                    format!(r#"{{"id":{id},{outcome}}}"#)
+                }
             }
         };
         write
@@ -240,7 +306,13 @@ impl Home {
         let state = dir.join("state");
         mkdir(&state);
         mkdir(&state.join("profiles"));
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            state: state.clone(),
+            gate: Semaphore::new(0),
+            scripts: Mutex::default(),
+            lines: Mutex::default(),
+            processes: Mutex::default(),
+        });
         for (name, script) in scripts {
             let profile = state.join("profiles").join(name);
             mkdir(&profile);
@@ -476,14 +548,6 @@ async fn the_supervisor_answers_by_itself_what_the_envelope_shows() {
     assert_eq!(code(&lock), "not_logged_in");
     let unknown = client.ask(&request("launch", "other")).await;
     assert_eq!(code(&unknown), "unsupported");
-    // #269's.
-    for later in [
-        request("sign-in", "other"),
-        json!({"id": 1, "type": "profiles"}),
-        json!({"id": 1, "type": "sign-out", "all": true}),
-    ] {
-        assert_eq!(code(&client.ask(&later).await), "internal", "{later}");
-    }
     assert!(home.shared.lines.lock().unwrap().is_empty());
 
     // Exactly the limit with no newline: too long, and nothing is left unread when the
@@ -733,7 +797,7 @@ async fn a_second_supervisor_on_the_state_directory_is_refused() {
             },
         },
         Scripts {
-            shared: Arc::default(),
+            shared: Arc::clone(&home.shared),
             events,
         },
     )
@@ -759,5 +823,368 @@ async fn the_private_files_have_their_modes() {
     client.stream.get_mut().shutdown().await.unwrap();
     let mut rest = Vec::new();
     client.stream.read_to_end(&mut rest).await.unwrap();
+    home.stop().await;
+}
+
+/// The script of a worker that signs in.
+fn signs_in() -> Script {
+    Script {
+        signs_in: true,
+        ..Script::default()
+    }
+}
+
+fn sign_out_all() -> Value {
+    json!({"id": 7, "type": "sign-out", "all": true})
+}
+
+fn profiles() -> Value {
+    json!({"id": 7, "type": "profiles"})
+}
+
+impl Home {
+    /// Give the scripted workers of a name their script.
+    fn script(&self, name: &str, script: Script) {
+        self.shared
+            .scripts
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), script);
+    }
+
+    fn account_exists(&self, name: &str) -> bool {
+        self.shared
+            .state
+            .join("profiles")
+            .join(name)
+            .join("account.json")
+            .exists()
+    }
+
+    /// Every start seen so far and not yet read.
+    fn starts(&mut self) -> Vec<String> {
+        let mut names = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            if let Event::Started(name, _) = event {
+                names.push(name);
+            }
+        }
+        names
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn profiles_gathers_the_rows_of_every_worker_by_name() {
+    let home = Home::start(&[
+        ("work", Script::default()),
+        ("default", Script::default()),
+        ("home", Script::default()),
+    ])
+    .await;
+    let mut client = home.client().await;
+    let answer = client.ask(&profiles()).await;
+    let names: Vec<&str> = answer["ok"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["profile"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["default", "home", "work"], "{answer}");
+    assert_eq!(answer["ok"]["final"], true);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_worker_fails_profiles_after_a_second_and_is_not_killed() {
+    let silent = Script {
+        silent: true,
+        ..Script::default()
+    };
+    let home = Home::start(&[("work", silent), ("default", Script::default())]).await;
+    let mut client = home.client().await;
+    let start = Instant::now();
+    assert_eq!(code(&client.ask(&profiles()).await), "internal");
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    assert_eq!(home.process("work").signalled(), [] as [i32; 0]);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_migration_is_the_row_and_the_sign_out_failure_of_default() {
+    let home = Home::start_with(&[("work", Script::default())], |state| {
+        fs::write(state.join("account.json"), b"").unwrap();
+        fs::write(state.join("profiles/default"), b"").unwrap();
+    })
+    .await;
+    let mut client = home.client().await;
+    let answer = client.ask(&profiles()).await;
+    assert_eq!(
+        answer["ok"]["profiles"][0]["error"], "state_unsafe",
+        "{answer}"
+    );
+    assert_eq!(answer["ok"]["profiles"][1]["profile"], "work");
+    assert_eq!(code(&client.ask(&sign_out_all()).await), "state_unsafe");
+    let lines = home.shared.lines.lock().unwrap().clone();
+    assert!(
+        lines
+            .iter()
+            .any(|(name, line)| name == "work" && line.windows(8).any(|w| w == b"sign-out")),
+        "the others are signed out"
+    );
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_out_all_drops_every_key_first_and_counts_the_sessions() {
+    let none = Script {
+        sign_out: Some(r#""error":{"code":"not_logged_in","message":"m"}"#),
+        ..Script::default()
+    };
+    let home = Home::start(&[
+        ("default", Script::default()),
+        ("home", none.clone()),
+        ("work", Script::default()),
+    ])
+    .await;
+    let mut client = home.client().await;
+    let answer = client.ask(&sign_out_all()).await;
+    assert_eq!(answer["ok"]["signed_out"], 2, "{answer}");
+    let kinds: Vec<String> = home
+        .shared
+        .lines
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, line)| {
+            let line: Value = serde_json::from_slice(line).unwrap();
+            line["type"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["lock", "lock", "lock", "sign-out", "sign-out", "sign-out"]
+    );
+    for name in ["default", "work"] {
+        home.script(name, none.clone());
+        home.process(name).end(Exit::Code(1));
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let answer = client.ask(&sign_out_all()).await;
+    assert_eq!(code(&answer), "not_logged_in", "{answer}");
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_out_all_answers_a_state_error_before_any_other_and_the_first_by_name() {
+    let fails = |answer| Script {
+        sign_out: Some(answer),
+        ..Script::default()
+    };
+    for (scripts, expected) in [
+        (
+            [
+                fails(r#""error":{"code":"internal","message":"a"}"#),
+                fails(r#""error":{"code":"state_unreadable","message":"b"}"#),
+                fails(r#""error":{"code":"state_unsafe","message":"c"}"#),
+            ],
+            "state_unreadable",
+        ),
+        (
+            [
+                Script::default(),
+                fails(r#""error":{"code":"state_busy","message":"a"}"#),
+                fails(r#""error":{"code":"internal","message":"b"}"#),
+            ],
+            "state_busy",
+        ),
+    ] {
+        let [a, b, c] = scripts;
+        let home = Home::start(&[("a", a), ("b", b), ("c", c)]).await;
+        let mut client = home.client().await;
+        assert_eq!(code(&client.ask(&sign_out_all()).await), expected);
+        home.stop().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_killed_by_the_lock_is_started_again_and_signed_out() {
+    let deaf = Script {
+        deaf_to_lock: true,
+        ..Script::default()
+    };
+    let mut home = Home::start(&[("work", deaf)]).await;
+    let mut client = home.client().await;
+    let first = home.process("work");
+    let start = Instant::now();
+    let answer = client.ask(&sign_out_all()).await;
+    assert_eq!(answer["ok"]["signed_out"], 1, "{answer}");
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    assert_eq!(first.signalled(), [9]);
+    assert_eq!(home.starts(), ["work"]);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_silent_for_25_seconds_fails_the_sign_out_of_its_profile() {
+    let silent = Script {
+        sign_out: Some(SILENT),
+        ..Script::default()
+    };
+    let home = Home::start(&[("work", silent)]).await;
+    let mut client = home.client().await;
+    let start = Instant::now();
+    assert_eq!(code(&client.ask(&sign_out_all()).await), "internal");
+    assert_eq!(start.elapsed(), Duration::from_secs(25));
+    home.stop().await;
+}
+
+fn sign_in(name: &str) -> Value {
+    request("sign-in", name)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reservation_with_no_account_is_dropped_and_its_worker_stopped() {
+    let mut home = Home::start(&[]).await;
+    let mut client = home.client().await;
+    for _ in 0..2 {
+        let answer = client.ask(&sign_in("work")).await;
+        assert_eq!(code(&answer), "wrong_password", "{answer}");
+        assert_eq!(home.starts(), ["work"]);
+        assert_eq!(home.process("work").signalled(), [15]);
+        assert!(!home.account_exists("work"));
+        assert_eq!(
+            code(&client.ask(&request("unlock", "work")).await),
+            "not_logged_in"
+        );
+    }
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_that_writes_the_account_keeps_the_worker() {
+    let mut home = Home::start(&[]).await;
+    home.script("work", signs_in());
+    let mut client = home.client().await;
+    assert_eq!(client.ask(&sign_in("work")).await["ok"], json!({}));
+    assert_eq!(
+        code(&client.ask(&sign_in("work")).await),
+        "already_logged_in"
+    );
+    assert_eq!(home.starts(), ["work"]);
+    assert_eq!(home.process("work").signalled(), [] as [i32; 0]);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_sign_ins_of_one_new_name_share_the_worker() {
+    let mut home = Home::start(&[]).await;
+    home.script(
+        "work",
+        Script {
+            gated: true,
+            ..signs_in()
+        },
+    );
+    let mut first = home.client().await;
+    let mut second = home.client().await;
+    first.send(&sign_in("work").to_string()).await;
+    home.asked("work").await;
+    second.send(&sign_in("work").to_string()).await;
+    home.asked("work").await;
+    home.shared.gate.add_permits(2);
+    let answers = [first.line().await.unwrap(), second.line().await.unwrap()];
+    let lost = answers
+        .iter()
+        .filter(|answer| answer.contains("already_logged_in"))
+        .count();
+    assert_eq!(lost, 1, "{answers:?}");
+    assert_eq!(home.starts(), [] as [&str; 0], "one worker");
+    assert_eq!(home.process("work").signalled(), [] as [i32; 0]);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ninth_profile_is_refused_at_once() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let scripts: Vec<(&str, Script)> = names.iter().map(|n| (*n, Script::default())).collect();
+    let mut home = Home::start(&scripts).await;
+    let mut client = home.client().await;
+    let answer = client.ask(&sign_in("work")).await;
+    assert_eq!(code(&answer), "usage", "{answer}");
+    assert_eq!(answer["error"]["detail"], "too_many_profiles");
+    assert_eq!(home.starts(), [] as [&str; 0]);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reserved_place_counts_and_comes_back_when_its_sign_in_fails() {
+    let names = ["a", "b", "c", "d", "e", "f", "g"];
+    let scripts: Vec<(&str, Script)> = names.iter().map(|n| (*n, Script::default())).collect();
+    let mut home = Home::start(&scripts).await;
+    home.script(
+        "eighth",
+        Script {
+            gated: true,
+            ..Script::default()
+        },
+    );
+    home.script("ninth", signs_in());
+    let mut first = home.client().await;
+    let mut second = home.client().await;
+    first.send(&sign_in("eighth").to_string()).await;
+    home.asked("eighth").await;
+    assert_eq!(code(&second.ask(&sign_in("ninth")).await), "usage");
+    home.shared.gate.add_permits(1);
+    assert!(first.line().await.unwrap().contains("wrong_password"));
+    assert_eq!(second.ask(&sign_in("ninth")).await["ok"], json!({}));
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_hangs_up_leaves_the_sign_in_of_a_new_name_running() {
+    let mut home = Home::start(&[]).await;
+    home.script(
+        "work",
+        Script {
+            gated: true,
+            ..signs_in()
+        },
+    );
+    let mut client = home.client().await;
+    client.send(&sign_in("work").to_string()).await;
+    home.asked("work").await;
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(home.process("work").signalled(), [] as [i32; 0]);
+    home.shared.gate.add_permits(1);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(home.account_exists("work"));
+    assert_eq!(home.process("work").signalled(), [] as [i32; 0]);
+    home.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lock_of_a_name_that_is_only_reserved_waits_for_nothing() {
+    let mut home = Home::start(&[]).await;
+    home.script(
+        "work",
+        Script {
+            gated: true,
+            ..signs_in()
+        },
+    );
+    let mut first = home.client().await;
+    first.send(&sign_in("work").to_string()).await;
+    home.asked("work").await;
+    let mut second = home.client().await;
+    let start = Instant::now();
+    assert_eq!(
+        code(&second.ask(&request("lock", "work")).await),
+        "not_logged_in"
+    );
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    home.shared.gate.add_permits(1);
+    first.line().await.unwrap();
+    assert_eq!(second.ask(&request("lock", "work")).await["ok"], json!({}));
     home.stop().await;
 }

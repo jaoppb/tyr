@@ -3,7 +3,6 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -49,7 +48,7 @@ pub async fn run<L: Launcher>(launcher: Arc<L>, table: Arc<Table>, slot: Arc<Slo
                 status.phase = Phase::Starting;
             }
         });
-        if slot.refused() || slot.stopping.load(Ordering::SeqCst) {
+        if slot.refused() || slot.stopping() {
             return;
         }
         let started_at = Instant::now();
@@ -63,7 +62,7 @@ pub async fn run<L: Launcher>(launcher: Arc<L>, table: Arc<Table>, slot: Arc<Slo
                 }
             }
         }
-        if slot.stopping.load(Ordering::SeqCst) {
+        if slot.stopping() {
             return;
         }
         let delay = backoff.after(started_at.elapsed());
@@ -99,7 +98,7 @@ async fn live<L: Launcher>(launcher: &L, table: &Table, slot: &Slot) -> io::Resu
         if status.doomed {
             process.kill();
         }
-        if slot.stopping.load(Ordering::SeqCst) || matches!(status.phase, Phase::Refused) {
+        if slot.stopping() || matches!(status.phase, Phase::Refused) {
             process.terminate();
         } else {
             status.phase = Phase::Running(Arc::clone(&process));
@@ -108,7 +107,7 @@ async fn live<L: Launcher>(launcher: &L, table: &Table, slot: &Slot) -> io::Resu
     // A dropped sender is an end that nobody can describe.
     // arch-lint: allow(no-silent-result-drop)
     let exit = exit.await.unwrap_or(Exit::Unknown);
-    if !slot.stopping.load(Ordering::SeqCst) {
+    if !slot.stopping() {
         tracing::warn!(profile = %slot.name, %exit, "worker exited");
     }
     Ok(())

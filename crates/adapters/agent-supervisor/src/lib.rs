@@ -8,8 +8,9 @@
 //! read into a zeroizing buffer, its envelope only is parsed (`tyr_ipc::parse_route`), and the same
 //! bytes are written to the worker.
 //!
-//! Not yet built (#269): a `sign-in` under a new name, `profiles` and `sign-out` with `all` answer
-//! `internal`. No release ships this crate.
+//! It answers by itself what reaches every profile: `lock` and `sign-out` with `all`, and
+//! `profiles`. A `sign-in` under a new name reserves one of the 8 places (`ipc-contract.md` section
+//! 11.6). No release ships this crate yet (#240).
 
 mod answers;
 mod fanout;
@@ -114,6 +115,10 @@ impl<L: Launcher> Supervisor<L> {
     /// is no such error.
     pub async fn start(options: Options, launcher: L) -> Result<Self, StartError> {
         let socket = options.socket;
+        // Where `account.json` is looked for when a reservation ends. With no state directory no
+        // sign-in gets that far.
+        // arch-lint: allow(no-silent-result-drop)
+        let root = options.state.as_ref().ok().cloned();
         let (held, private) = {
             let state_root = options.state;
             let path = socket.clone();
@@ -143,7 +148,7 @@ impl<L: Launcher> Supervisor<L> {
                 return Err(error.into());
             }
         };
-        let table = Arc::new(Table::new(private, options.config));
+        let table = Arc::new(Table::new(private, options.config, root));
         let state = Arc::new(State::new(held, Arc::new(launcher), Arc::clone(&table)));
         // Nothing is served when a private socket cannot be bound.
         if let Err(error) = state.load().await {
