@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Every account now runs in a process of its own. `tyr-agent` is a supervisor that starts one
+  `tyr-agent-worker` per profile; the commands, the socket and the one `tyr-agent` you start are
+  the same. A fault in one account's process leaves the others unlocked, and a `tyr vault lock`
+  never waits on one: a worker that does not answer within a second is killed and started again,
+  locked. This is not a sandbox (#66, #240).
+- `tyr-agent-worker` is a third program in every release archive. Install it in the same
+  directory as `tyr-agent`, which does not start without it. You never run it yourself.
 - `tyr-agent` logs the account events of each profile at its default level: sign-in, sign-out,
   unlock and lock at `info`, and a failed sign-in, sign-out, unlock, sync or write at `warn` with
   its error code, each with `profile=<name>`.
@@ -17,6 +24,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The files of the `default` profile move to `profiles/default/`** in the state directory, by
+  themselves, when the new agent first starts. An upgrade needs only an agent restart: no new
+  login and no new sync. **Going back to 0.4.0 is manual**: stop the agent and move
+  `account.json`, `session.json` and `vault.json` from `profiles/default/` back into the state
+  directory; a 0.4.0 agent started without that shows `default` as logged out. If an older agent
+  signed in again after the upgrade, the new one moves nothing, keeps `profiles/default/` and logs
+  a warning until you remove the old files.
+- A `default` profile whose `session.json` is left with no `account.json` shows as logged out
+  instead of failing with exit 22; only `tyr auth login` still reports it, and `tyr auth logout`
+  does not remove that file.
 - With `--profile` or `TYR_PROFILE`, errors about the account name the profile in their sentence
   (`wrong master password for the profile work.`), and the `--json` error document has a new
   `profile` key. Scripts should match `code`, not the text. With no selector, messages are

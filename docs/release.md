@@ -13,17 +13,17 @@ A release is a merged version bump. Nobody pushes a tag or publishes a release b
    (`.github/workflows/tag-release.yml`, job `Tag Release Version`). It checks the notes guard
    (`scripts/release-notes-guard.sh`), tags the commit as `github-actions[bot]` (only when the
    push changed the version; a tag is never moved) and calls the `Release` workflow.
-4. `Release` (`.github/workflows/release.yml`) builds three targets on native runners inside the
-   Nix dev shell: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (both static) and
-   `aarch64-apple-darwin`. Each build job checks `TM-CRYPTO-6` (no FIPS `aws-lc-rs`, no `ring`,
-   no CMake or Go), that the musl binaries are static and that `tyr` and `tyr-agent` start
-   (`just release-build`, `just release-verify`).
+4. `Release` (`.github/workflows/release.yml`) builds three targets on native runners inside the Nix
+   dev shell: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (both static) and
+   `aarch64-apple-darwin`. Each build job checks `TM-CRYPTO-6` (no FIPS `aws-lc-rs`, no `ring`, no
+   CMake or Go), that the musl binaries are static and that `tyr`, `tyr-agent` and
+   `tyr-agent-worker` start (`just release-build`, `just release-verify`).
 5. `Release Attest` fills `share/` with `just release-share` (the `tyr` it built writes the
    completion scripts and man pages), then packages `tyr-<tag>-<target>.tar.gz` (holding `tyr`,
-   `tyr-agent`, `LICENSE`, `README.md` and `share/`) with one `.sha256` file each, attests the
-   archives (build provenance) and verifies the attestations. `Release Publish` then creates the
-   GitHub release with the six assets, at once (not a draft). A release candidate (`-rc.N`) is a
-   pre-release and never the latest.
+   `tyr-agent`, `tyr-agent-worker`, `LICENSE`, `README.md` and `share/`) with one `.sha256`
+   file each, attests the archives (build provenance) and verifies the attestations.
+   `Release Publish` then creates the GitHub release with the six assets, at once (not a draft). A
+   release candidate (`-rc.N`) is a pre-release and never the latest.
 
 Nothing public is created unless every build, check, attestation and verification passed.
 
@@ -83,7 +83,8 @@ Every archive has a `share/` directory, laid out as under a system prefix:
 | `share/fish/vendor_completions.d/tyr.fish` | fish |
 | `share/man/man1/*.1` | `man tyr`, `man tyr-item-get`, `man tyr-agent` |
 
-A package copies `share/` under its prefix (`/usr`). For one user, from the unpacked archive:
+A package installs `tyr-agent-worker` in the same directory as `tyr-agent`, which starts no
+other copy, and copies `share/` under its prefix (`/usr`). For one user, from the unpacked archive:
 
 ```sh
 mkdir -p ~/.local/share

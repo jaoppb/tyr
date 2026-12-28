@@ -47,8 +47,8 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just issues-check` | `tools issues check`: issue structure audit |
 | `just changelog-check <base> [labels]` | The CHANGELOG.md gate CI runs on pull requests |
 | `just acceptance [image]` | The CLI acceptance scenario (`docs/architecture/cli-acceptance.sh`, #39) for both KDF accounts, with the live contract driver, against a throwaway Vaultwarden (default: the pinned `VW` tag); CI job `CLI Acceptance`; needs docker or podman, the network and a minute or two; not part of `just check` |
-| `just release-build <target>` | `cargo build --release --locked` of `tyr` and `tyr-agent` for one release target (#40) |
-| `just release-verify <target>` | The `TM-CRYPTO-6` tree checks, static linking (musl) and `--version` of both binaries, on a runner of that architecture (#40) |
+| `just release-build <target>` | `cargo build --release --locked` of `tyr`, `tyr-agent` and `tyr-agent-worker` for one release target (#40) |
+| `just release-verify <target>` | The `TM-CRYPTO-6` tree checks, static linking (musl) and `--version` of the three binaries, on a runner of that architecture (#40) |
 | `just release-share <target>` | Fills `share/` with the completion scripts and man pages the archives carry (#61), using the built `tyr` of the target |
 | `just release-notes-guard` | Lints and tests the pre-1.0 `Security status` guard of the release notes (part of `just test`) |
 | `just live-contract [image]` | The same run as `just acceptance`, kept for the drift alarm (#20); not part of `just check` |
@@ -62,9 +62,9 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 `Changelog Entry` and `CLI Acceptance`; renaming a job needs a ruleset update.
 
 The `macOS Hardening` job runs on every pull request on `macos-latest`: the tests of
-`tyr-hardening`, `tyr-agent`, `tyr-agent-worker`, `tyr-state-dir` and `tyr-supervisor`, then `cargo clippy --workspace
---all-targets --locked -- -D warnings` over the whole workspace, so a change cannot break the
-macOS build silently (#124).
+`tyr-hardening`, `tyr-agent`, `tyr-agent-worker`, `tyr-state-dir` and `tyr-supervisor`, then
+`cargo clippy --workspace --all-targets --locked -- -D warnings` over the whole workspace, so a
+change cannot break the macOS build silently (#124).
 File modes are `rustix::fs::RawMode` (`u16` on macOS), never `u32`.
 
 The `CLI Acceptance` job (#39) runs `just acceptance` on every pull request and on `main`. It is
@@ -75,11 +75,11 @@ The `Tag Release` workflow (job `Tag Release Version`) tags a merged version bum
 publishes the archives (#40). They are not required checks. `Release` also runs as a rehearsal on
 pull requests that touch its files. See `docs/release.md`; nobody tags or publishes by hand.
 
-The `Live Contract` workflow (#20) runs the real `tyr` and `tyr-agent` against a throwaway
-Vaultwarden on the newest upstream release and the pinned one, daily at 06:30 UTC, on manual
-dispatch, and on pull requests that touch its files (those runs never write an issue). Its job,
-`Vaultwarden Live Contract`, is not a required check and is not in `tools.toml`; a failure on the
-newest release is tracked in one issue, which a person closes.
+The `Live Contract` workflow (#20) runs the real `tyr`, `tyr-agent` and `tyr-agent-worker` against a
+throwaway Vaultwarden on the newest upstream release and the pinned one, daily at 06:30 UTC, on
+manual dispatch, and on pull requests that touch its files (those runs never write an issue). Its
+job, `Vaultwarden Live Contract`, is not a required check and is not in `tools.toml`; a failure on
+the newest release is tracked in one issue, which a person closes.
 
 The throwaway bitwarden.com accounts behind section 20 of the contracts (#110) are described in
 `docs/live-accounts.md`: roles, owner, recovery, rotation and the open terms question. No

@@ -12,8 +12,16 @@ and logs to stderr.
 .BR tyr (1)
 never starts it: start it yourself, in its own terminal or from your session.
 .PP
-It starts locked. It signs in, keeps the session and the cache of each profile, syncs on its own,
-and drops a key after the idle timeout. Every command of
+It starts one
+.B tyr\-agent\-worker
+process for each profile, which holds that account's key and does its work, and starts it again
+when it dies.
+.B tyr\-agent\-worker
+must be installed in the same directory, owned by you or root and writable by no one else; it is
+never run by hand.
+.PP
+Each account starts locked. It signs in, keeps the session and the cache of each profile, syncs on
+its own, and drops a key after the idle timeout. Every command of
 .BR tyr (1)
 that touches an account needs it.
 .PP
@@ -48,7 +56,8 @@ The log level: error, warn, info (the default), debug or trace.
 .SH FILES
 .TP
 .I $XDG_STATE_HOME/tyr/
-The state directory;
+The state directory, with the files of each profile under
+.IR profiles/<name>/ ;
 .I ~/.local/state/tyr/
 when the variable is not set.
 .TP
@@ -61,6 +70,9 @@ prints it.
 .TP
 .I $XDG_RUNTIME_DIR/tyr/agent.sock
 The socket. Without the variable, a directory of the user in the system temporary directory.
+.TP
+.I <socket>.d/
+The private sockets of the workers, beside the socket.
 .SH SEE ALSO
 .BR tyr (1),
 .BR tyr\-config (1)

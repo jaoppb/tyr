@@ -6,8 +6,8 @@ profiles (#66, delivered by #208) is split into one process per account.
 **Decision of the maintainer: split into a supervisor with one child process per account, after
 `v0.4.0`.** `v0.4.0` ships the one agent; the split is `v0.5.0` work (#236, under #66). This
 differs from the recommendation below, which was to keep one agent: the maintainer counts the
-containment of a memory disclosure (section 3) as worth the change. Until it is
-implemented, `threat-model.md` describes the one agent.
+containment of a memory disclosure (section 3) as worth the change. It was delivered in `v0.5.0`
+(#238, #239, #240); section 9 measures what was built.
 
 **The design** of the supervisor and the workers is #237: [`ipc-contract.md`](ipc-contract.md)
 section 11, with `threat-model.md` section 3, `local-state.md`, `crate-layout.md` and
@@ -204,3 +204,63 @@ All outside the repository and removed afterwards, with synthetic data only: a s
 accounts on a throwaway Vaultwarden, built on `tests/live/seed.py`), the supervisor skeleton, a
 script that ran each arrangement in a container and read `/proc`, and a two-profile script whose
 messages and log are section 4.
+
+## 9. What was built, measured (#240)
+
+### Method
+
+- x86_64 Linux 7.3, 16 cores. Release `x86_64-unknown-linux-musl` binaries: the published
+  `v0.4.0` archive (**one agent**) and this split, measured in the same session.
+- A throwaway Vaultwarden 1.38.0; 8 synthetic Argon2id accounts (64 MiB, 3 iterations,
+  4 lanes) with 1,000 login items each (`TM-LEAK-7`).
+- Each agent in a container as an unprivileged user, `RLIMIT_MEMLOCK` 64 KiB, default settings.
+  Every profile signed in, listed once and left unlocked. Figures read from `/proc` 60 s later and
+  again after 600 more. Then every profile was locked and all were unlocked at once while the
+  private memory was read every 2 ms.
+- The machine was **not quiet**: other projects built on it, with a load average between 1.5 and
+  8. Memory, thread and connection counts do not depend on that. CPU time and context switches are
+  the processes' own.
+
+### Memory (private, MiB, the sum over the processes)
+
+| Profiles | | 60 s | 660 s | Peak while all unlock at once |
+| :-- | :-- | --: | --: | --: |
+| 1 | one agent | 2.5 | 2.5 | 66.5 |
+| 1 | split | 2.9 | 2.9 | 67.0 |
+| 2 | one agent | 4.2 | 4.2 | 68.3 |
+| 2 | split | 5.5 | 5.5 | 69.6 |
+| 8 | one agent | 14.3 | 21.0 | 85.3 |
+| 8 | split | 20.6 | 24.8 | 89.2 |
+
+The peak is the memory at rest and one derivation of 64 MiB, at every number of profiles: **one
+derivation at a time holds across the workers**. Unlocking 8 profiles at once took 1.2 s in both.
+At 8 profiles the memory of both grew between the two readings; why was not looked at.
+
+### The rest
+
+| | 1 | 2 | 8 |
+| :-- | --: | --: | --: |
+| Processes, one agent / split | 1 / 2 | 1 / 3 | 1 / 9 |
+| Threads, one agent / split | 18 / 37 | 19 / 56 | 25 / 170 |
+| Locked memory per key-holding process (`VmLck`) | 4 KiB | 4 KiB | 4 KiB |
+| Connections to the server, both | 2 | 4 | 16 |
+| CPU time in the 600 s idle, one agent / split | 0 / 10 ms | 10 / 10 ms | 40 / 40 ms |
+| Context switches in the 600 s idle, one agent / split | 74 / 76 | 136 / 151 | 513 / 591 |
+
+The supervisor locks no memory. An extra process costs under 1 MiB, as the spike found.
+**Not measured**: the periodic sync itself (no hour passed), macOS and `aarch64`.
+
+### The 1 second bounds under load
+
+`just lock-load`: two workers, 100 rounds, 32 busy processes on 16 cores while each request is
+answered. In each round `profiles` with both workers healthy, then `lock` of a healthy unlocked
+worker and of one stopped with `SIGSTOP`.
+
+| | Result | Slowest |
+| :-- | :-- | :-- |
+| `lock` of the healthy worker (D16) | 0 of 100 killed | 29 ms |
+| `profiles` (D17) | 0 of 100 lists failed | 53 ms |
+
+The stopped worker was killed and replaced in every round, and every `lock` answered in time.
+Before the run the load average was 1.9, 2.5 and 4.4; after it 18.5, 21.4 and 16.0, which counts
+the test's own busy processes and other projects' work, so the two cannot be told apart.

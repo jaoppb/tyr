@@ -12,8 +12,8 @@ each of its requests is [section 6.24](#624-the-requests-of-protocol-1).
 
 `v0.5.0` keeps protocol `2` and splits the agent into a **supervisor** on the public socket and
 one **worker** per profile (designed in #237, [section 11](#11-the-supervisor-and-the-private-link-v050)).
-**Until #240 the one agent of `v0.4.0` is what runs**, and every "the agent" below is that one
-process. From #240 "the agent", as a CLI sees it, is the supervisor and its workers together.
+From `v0.5.0` "the agent", as a CLI sees it, is the supervisor and its workers together; until
+`v0.4.0` it was one process.
 
 In scope:
 
@@ -73,7 +73,7 @@ whatever a use case needs from the person arrives in the request.
 The split was delivered in three stories; until the last one the CLI still did what had not moved
 ([section 9](#9-the-move-story-by-story)).
 
-From `v0.5.0` (#240; until then the one agent) the agent's side of the table is two processes:
+From `v0.5.0` the agent's side of the table is two processes:
 
 | Concern | Supervisor (`tyr-agent`) | Worker (`tyr-agent-worker`, one per profile) |
 | :-- | :-- | :-- |
@@ -116,7 +116,7 @@ One agent holds every profile of the user (section 6.1, #66). A second agent on 
 selected through `TYR_AGENT_SOCK`, stays possible; it needs a state directory of its own
 (`local-state.md` section 6).
 
-From #240 the path above is the **public socket** and the supervisor is who listens on it; the CLI
+From `v0.5.0` the path above is the **public socket** and the supervisor is who listens on it; the CLI
 computes it as before and knows of no other. The supervisor also listens on one **private
 socket** per worker ([section 11.2](#112-the-private-sockets)).
 
@@ -208,11 +208,11 @@ open.
 - After `v0.4.0`, additive changes are new capabilities and ignored unknown fields, with no
   version bump. The version is bumped only for a change that would break an existing receiver.
 
-- **A new error code, from #239** (#237): `agent_version_mismatch` crosses the socket
+- **A new error code, from `v0.5.0`** (#237): `agent_version_mismatch` crosses the socket
   ([section 11.3](#113-the-private-link)). A new code is not one of the additive changes above,
   because a CLI of `v0.4.0` cannot read it: its list of codes is closed, so the answer line does
   not decode and it reports `internal` (exit 1). The version stays `2` all the same (#237): the
-  code is sent only for a profile whose worker is of another build, #239 adds it to `tyr-ipc` and
+  code is sent only for a profile whose worker is of another build, it was added to `tyr-ipc` and
   to the CLI together, and the CLI and the agent are upgraded together.
 
 ## 6. Requests and responses
@@ -259,7 +259,7 @@ on its own (M1, M4). A request acts on one profile and never disturbs another.
   not exist is answered as for a profile with no session: `not_logged_in` where the request needs
   an account, and the logged-out answer for `status` and `account`. Only `sign-in` creates one; a
   ninth is refused with `usage`, detail `too_many_profiles`.
-- From #240 the 8 are counted by the supervisor, which keeps the profile table, and a place is
+- From `v0.5.0` the 8 are counted by the supervisor, which keeps the profile table, and a place is
   reserved when a `sign-in` under a new name arrives ([section 11.6](#116-the-cap-of-8)).
 - A valid profile name is PUBLIC (`threat-model.md` section 7): it may appear in errors,
   warnings and logs. A value that is not one is never echoed.
@@ -412,7 +412,7 @@ next sign-in, and `notifications` has the values of 6.4. An absent field means *
 (an agent built before them): `tyr` shows no failure for it, and its `--json` document has the key
 with `null`. They are additive, so the protocol stays `2`.
 
-From #240 the supervisor answers `profiles`: it asks every worker at the same time and waits at
+From `v0.5.0` the supervisor answers `profiles`: it asks every worker at the same time and waits at
 most 1 second. If one has not answered, the request fails with `internal`, since the list cannot
 be complete, and the supervisor logs one `warn` line naming that profile. A worker refused for its
 build (11.3) counts as one that has not answered. The worker is not killed: only `lock` kills. No
@@ -485,7 +485,7 @@ and held, the session written; then the first sync, queued as any sync
 ([section 8.3](#83-concurrency-inside-the-agent)). The sign-in is all or nothing up to the
 session; a sign-in never waits behind a sync or a write and never answers `state_busy`.
 
-From #240 the profile limit is checked by the supervisor before the request reaches a worker
+From `v0.5.0` the profile limit is checked by the supervisor before the request reaches a worker
 (11.6), so for a new name the ninth is refused before the other steps; the rest of this order is
 the worker's.
 
@@ -523,7 +523,7 @@ device identifier are kept. No server call is made.
   has a session, so `ok` means no profile the agent holds has a token on disk.
 - A sign-out that could not delete a file leaves the disk saying "logged in": the agent answers
   `internal`, holds no key, and the command can be run again (S8).
-- From #240, `"all": true` is the supervisor's. It first drops every key, as 6.10 does. Then it
+- From `v0.5.0`, `"all": true` is the supervisor's. It first drops every key, as 6.10 does. Then it
   sends a `sign-out` to every worker **at the same time**, starting again first a worker that was
   killed, since its files must be deleted, and gathers the answers. A worker silent for 25 seconds
   counts as `internal` for its profile; that bound sits under the CLI's 30. A worker refused for
@@ -591,7 +591,7 @@ table in memory: nothing is read and nothing waits (`TM-MEM-14`).
   operation holds, never reads the state, and so works with an unsafe or unreadable state. A use
   case in flight gets `locked` at its next use of the key
   ([section 8.3](#83-concurrency-inside-the-agent)).
-- From #240 the supervisor sends `lock` to every worker concerned at the same time, each on its
+- From `v0.5.0` the supervisor sends `lock` to every worker concerned at the same time, each on its
   own connection, and waits for none before it sends to the next, for one profile as for all. **A
   worker that has not answered within 1 second is killed with `SIGKILL`**: a dead process holds no
   key. The answer is `ok` either way, and the worker is started again (11.5), locked. The bound
@@ -1032,7 +1032,7 @@ the CLI's error document, so the mapping is the identity except for the rows mar
 - The codes the CLI raises alone never cross the socket: `prompt_required`, `cancelled`,
   `agent_unavailable`, `agent_version_mismatch`, `vault_locked`, `config_unsafe`,
   `config_invalid`, `pinentry_unsafe`, `pinentry_failed`.
-- One exception from #239: `agent_version_mismatch` also crosses the socket, sent by a supervisor
+- One exception from `v0.5.0`: `agent_version_mismatch` also crosses the socket, sent by a supervisor
   for a profile whose worker is of another build (11.3). It is an added value, so the protocol
   stays `2`; the CLI reports it as it does its own (exit 12).
 - Every request can return `invalid_request`, `too_large` and `internal`. The codes of each are
@@ -1068,8 +1068,9 @@ the CLI's error document, so the mapping is the identity except for the rows mar
   abandoned, and a write already sent may have been applied. The sessions and the caches stay on
   disk: the next agent starts with every profile locked and signed in.
 
-From #240 these rules hold for the supervisor, and a worker's life is section 11. The start, in
-order: the supervisor hardens itself, reads `config.toml` once, takes the state directory, moves
+From `v0.5.0` these rules hold for the supervisor, and a worker's life is section 11. The start,
+in order: the supervisor hardens itself, reads `config.toml` once, checks that the worker program
+may be started (11.4), takes the state directory, moves
 the files of `default` if they are still in the old place (`local-state.md` section 8.1), looks
 for the profiles, removes stale private sockets and binds one for each, starts the workers, and
 serves the public socket. A connection made before a worker accepts waits in the backlog, so no
@@ -1094,16 +1095,17 @@ In the agent:
 | A sign-in | its turn at the KDF, the prelogin, the grant and the first sync |
 | A KDF run | one at a time for the whole agent; a second waits its turn |
 
-From #240 the last row holds across processes. The supervisor creates an empty file `kdf`, mode
+From `v0.5.0` the last row holds across processes. The supervisor creates an empty file `kdf`, mode
 `0600`, in the private directory of [section 11.2](#112-the-private-sockets), and opens it once per
 worker, so that each has an open file description of its own. A worker takes an exclusive `flock(2)`
 on its descriptor for the length of one derivation, on a blocking thread, holding none of its other
 locks, and releases it after. The kernel releases it when the worker dies. A `flock` that fails
 answers `internal`: no derivation runs without the turn. The supervisor is not in
 that path, and `lock`, the idle timer and exit never take it (`TM-MEM-14`). Peak memory stays that
-of one derivation; #240 measures it.
+of one derivation
+([`agent-per-account.md`](agent-per-account.md) section 9 measures it).
 
-The supervisor's own bounds, from #240:
+The supervisor's own bounds:
 
 | What | Bound |
 | :-- | :-- |
@@ -1142,7 +1144,7 @@ In the CLI, by the class each request names:
 In step with `local-state.md` section 6 (#193, S1, S7, S8, S11), which owns the mechanism: per
 profile, a queue and an account epoch. This section says what a peer observes. Profiles never
 wait for each other (M4), except at the KDF.
-From #240 each profile's queue and epoch live in its worker, so this holds between processes.
+From `v0.5.0` each profile's queue and epoch live in its worker, so this holds between processes.
 
 - **Only syncs and writes queue** (S1, S7). Per profile they run one at a time, each across its
   own requests to the server, in the order they arrived. One that has not started 45 seconds
@@ -1278,8 +1280,9 @@ Risks (`threat-model.md` section 6 mirrors them):
   must read `final`.
 - **One version on both ends** (D9): an agent left running across an upgrade serves nothing until
   it is restarted.
-- **Several profiles in one agent** (#66): one process holds up to 8 keys and 8 token pairs, and
-  one compromise of it reaches every account.
+- **Several profiles in one agent** (#66): each profile has a worker of its own, but every process
+  runs as the same user, so this is not a boundary without a sandbox (`threat-model.md` section
+  3).
 
 References:
 
@@ -1301,8 +1304,8 @@ References:
 
 Designed in #237, after the decision of [`agent-per-account.md`](agent-per-account.md) (#233).
 The **supervisor** is the process on the public socket; a **worker** is the process of one
-profile. Nothing here runs until #240: until then the one agent of `v0.4.0` serves the socket.
-[Section 11.8](#118-delivery) says which story brings what. Protocol `2` on the public socket is
+profile. It is what runs from `v0.5.0`; [section 11.8](#118-delivery) says which story brought
+what. Protocol `2` on the public socket is
 unchanged: one client connection may name different profiles, as today.
 
 ### 11.1 The relay
@@ -1367,11 +1370,14 @@ The link has one direction: a worker never asks the supervisor for anything.
 
 **The program** is the file `tyr-agent-worker` in the directory of the supervisor's own
 executable, symbolic links resolved. No `PATH` search, environment variable, configuration key or
-flag chooses it. Before every start the supervisor checks it as `TM-ACTOR-8` checks the
+flag chooses it. **The supervisor checks it once at its own start** and refuses to start, exit 1,
+when it is missing or fails the rule below, before it takes the state `lock` or moves a file: an
+install with no worker changes nothing. Before every start of a worker the supervisor checks it
+again as `TM-ACTOR-8` checks the
 pinentry: a regular executable file owned by the user or by root with no group or other write
 bit, in a directory owned by the user or by root with no group or other write bit. Otherwise it
-starts nothing, the profile answers `internal`, and one `warn` line says so. Packages install
-both binaries in one directory.
+starts nothing, the profile answers `internal`, and one `warn` line says so: a file replaced
+while the agent runs. Packages install both binaries in one directory.
 
 **Arguments**: the profile name and the resolved settings of that profile (the idle timeout, the
 sync and notification switches and timings), all PUBLIC. They are a private interface: not in any
@@ -1484,10 +1490,10 @@ of `cli-surface.md` section 4 are the worker's, unchanged.
 
 ### 11.8 Delivery
 
-| Story | Brings | What runs for a person |
-| :-- | :-- | :-- |
-| #238 | the binary `tyr-agent-worker`: one profile, `profiles/<name>/` only, an inherited listener, the lifeline and the Linux parent-death signal, the `kdf` descriptor, settings as arguments, `profile=<name>` on every line and the panic hook; no `lock`, no configuration file. Tested by starting it directly | the one agent |
-| #239 | the supervisor, a crate of its own with the binary `tyr-agent-supervisor`, which no release archive ships: 11.1, 11.2, the build check of 11.3, 11.4 to 11.7, 6.6, 6.8 and 6.10 as split, the migration of `default` | the one agent |
-| #240 | `tyr-agent-supervisor` renamed to `tyr-agent`, the one-agent code removed, `tyr-agent-worker` shipped beside it | the supervisor and its workers |
+| Story | Brought |
+| :-- | :-- |
+| #238 | the binary `tyr-agent-worker`: one profile, `profiles/<name>/` only, an inherited listener, the lifeline and the Linux parent-death signal, the `kdf` descriptor, settings as arguments, `profile=<name>` on every line and the panic hook; no `lock`, no configuration file |
+| #239 | the supervisor: 11.1, 11.2, the build check of 11.3, 11.4 to 11.7, 6.6, 6.8 and 6.10 as split, the migration of `default` |
+| #240 | the supervisor became `tyr-agent`, the one-agent code was removed and `tyr-agent-worker` ships beside it |
 
 Starting and stopping commands, units and socket activation are #59's.

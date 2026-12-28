@@ -81,37 +81,33 @@ stories of the move have landed (#194, #195, #196); section 4 says what each sto
 | `crates/adapters/config-file` | `tyr-config-file` | adapter | (new) | both | the configuration file as both binaries need it (`v0.4.0`, #191): the path rule, the `TM-DISK-10` read, the size bound, the TOML parse, and the `agent` table with its `profile.<name>.agent` overrides (their keys, types, defaults and bounds, `cli-surface.md` sections 13 and 14, #66). It knows no key of the `cli` or `pinentry` tables or of a `profile.<name>.cli` table. Context-free, no `tyr-*` dependency |
 | `crates/adapters/config` | `tyr-config` | adapter | CLI | CLI | the rest of the configuration file (`cli-surface.md` section 13): the `cli` and `pinentry` keys and the `profile.<name>.cli` overrides (#66), the view of every key for the `config` noun, format-preserving writes. From `v0.4.0` it reads through `tyr-config-file` |
 | `crates/adapters/prompt` | `tyr-prompt` | adapter | CLI | CLI | asks the person: the master password, the TOTP code, and the password, the TOTP secret and the notes of a write (`cli-surface.md` section 5), on the terminal, on stdin, not at all, or through the configured pinentry (`pinentry-protocol.md`); the only crate that starts a child process, in its `pinentry` module; also the item picker on the controlling terminal (`cli-surface.md` section 6.1). Until `v0.3.0` it implemented a port of Identity and one of Vault; from `v0.4.0` it is context-free and `tyr-cli` calls it. From `v0.5.0` (#267) it takes the check of the program from `tyr-hardening` |
-| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule, the socket safety check and, from `v0.5.0` (#267), the listening socket that the one agent and the supervisor publish (`ipc-contract.md` section 8.1); context-free. From `v0.4.0` its request and answer types are the CLI's whole model of an account, an item or a folder |
+| `crates/adapters/ipc` | `tyr-ipc` | adapter | both | both | protocol types, framing, `hello`/versioning from `ipc-contract.md`, the secret wire types and zeroizing line buffers, the duration syntax of `cli-surface.md` section 4, the socket path rule, the socket safety check and, from `v0.5.0` (#267), the listening socket that the supervisor publishes (`ipc-contract.md` section 8.1); context-free. From `v0.4.0` its request and answer types are the CLI's whole model of an account, an item or a folder |
 | `crates/adapters/hardening` | `tyr-hardening` | adapter | both | both | process hardening: core dumps off, no debugger attach, `mlock` and `MADV_DONTDUMP` of key pages (`TM-MEM-6`, `TM-MEM-7`, `TM-MEM-9`, `TM-MEM-10`, `TM-MEM-11`); from `v0.5.0` (#267) also the check of a program before it is started (`TM-ACTOR-8`), which `tyr-prompt` uses for the pinentry and the supervisor for the worker; the only crate with `unsafe`; context-free |
 | `crates/adapters/agent-client` | `tyr-agent-client` | adapter | CLI | CLI | until `v0.3.0`: implements Vault's decrypt and TOTP code ports and Identity's password-hash and key-handover ports over IPC. From `v0.4.0`: a typed client, one call per use-case request, over `tyr-ipc` only; it implements no port |
-| `crates/adapters/key-bridge` | `tyr-key-bridge` | adapter | (new) | agent | joins Vault and Identity to Keyring inside the agent (`v0.4.0`, #191): it holds the resident slots (one block of 8 `Keyring` values with the user keys, one per profile) and their idle deadlines, and implements on them the ports `tyr-agent-client` served over IPC: Vault's decrypt (blobs included), encrypt, URI match and TOTP code, Identity's password hash and key handover. Every use of the user key goes through it. No I/O, no runtime, no JSON |
-| `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | agent | serves the socket and drives the use cases: until `v0.3.0` Keyring's; from `v0.4.0` those of all three contexts, each request on a blocking thread, and the tasks of the background sync. Generic over the ports: it never depends on an adapter that does I/O |
+| `crates/adapters/key-bridge` | `tyr-key-bridge` | adapter | (new) | agent | joins Vault and Identity to Keyring inside the agent (`v0.4.0`, #191): it holds the resident slot (the `Keyring` with the user key of a worker's one profile) and its idle deadline, and implements on them the ports `tyr-agent-client` served over IPC: Vault's decrypt (blobs included), encrypt, URI match and TOTP code, Identity's password hash and key handover. Every use of the user key goes through it. No I/O, no runtime, no JSON |
+| `crates/adapters/agent-server` | `tyr-agent-server` | adapter | agent | agent | serves one profile on an inherited listener and drives the use cases: until `v0.3.0` Keyring's; from `v0.4.0` those of all three contexts, each request on a blocking thread, and the tasks of the background sync. Generic over the ports: it never depends on an adapter that does I/O |
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | CLI | composition root of the CLI: flags, prompts, requests, rendering |
-| `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | agent | composition root; from `v0.4.0` of all three contexts |
+| `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | agent | from `v0.5.0` the supervisor: flags, `config.toml`, hardening, logging, the runtime and the launcher of the worker processes. Until `v0.4.0` the one agent |
 
-Since #268 there are two more, the supervisor's two packages of the split below.
+Since `v0.5.0` there are two more, the supervisor's library and the worker.
 
 | Path | Package | Kind | Purpose |
 | :-- | :-- | :-- | :-- |
-| `crates/adapters/agent-supervisor` | `tyr-agent-supervisor` | adapter | the relay, the profile table, the life of a worker, the start and `lock` (`ipc-contract.md` section 11), generic over how a worker is started |
-| `crates/bin/tyr-agent-supervisor` | `tyr-agent-supervisor-bin` (binary `tyr-agent-supervisor`) | binary | flags, `config.toml`, hardening, logging, the runtime and the launcher of the worker processes. No release archive ships it |
+| `crates/adapters/supervisor` | `tyr-supervisor` | adapter | the relay, the profile table, the life of a worker, the start and `lock` (`ipc-contract.md` section 11), generic over how a worker is started |
+| `crates/bin/tyr-agent-worker` | `tyr-agent-worker` (binary `tyr-agent-worker`) | binary | composition root of the agent of one profile: the agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file |
 
-That is 29 crates: the two of #268, one of #220 (`tyr-uri-checksum`), and 26 before it, of which 24
-at `v0.3.0` (20 at `v0.2.0`, plus three of #131, plus `tyr-blob` of #152) and two of the agent move,
-`tyr-config-file` and `tyr-key-bridge`, each created by the story that first needs it (section 4).
+That is 29 crates: the two of `v0.5.0`, one of #220 (`tyr-uri-checksum`), and 26 before it, of which
+24 at `v0.3.0` (20 at `v0.2.0`, plus three of #131, plus `tyr-blob` of #152) and two of the agent
+move, `tyr-config-file` and `tyr-key-bridge`, each created by the story that first needs it
+(section 4).
 `tyr-ipc` holds only the protocol types and framing; the message set, framing, socket path, and
 lifecycle are `ipc-contract.md`'s.
 
 ### The split (`v0.5.0`)
 
-Designed in #237 (`ipc-contract.md` section 11). The count and the table above are today's, and
-**until #240 the one agent is what runs**. The split adds:
-
-| Package or binary | Kind | Purpose | Story |
-| :-- | :-- | :-- | :-- |
-| binary `tyr-agent-worker` | binary | composition root of the agent of one profile: today's agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file. In the workspace since #238, in no release archive until #240 | #238 |
-| the library `tyr-agent-supervisor` and the package `tyr-agent-supervisor-bin` with the binary `tyr-agent-supervisor` | adapter and binary | the public socket, the `lock`, the profile table, the workers, the relay, the migration of `default`. A temporary name that no release archive ships. In the workspace since #268; `profiles`, `sign-out` with `all` and a new `sign-in` since #269 | #239 |
-| binary `tyr-agent` | binary | the supervisor under its final name; the one-agent `main`, the profile table inside an agent and the block of 8 key slots are removed. `tyr-agent-worker` ships beside it, so the release archives, `release-verify` and packages carry a third binary | #240 |
+Designed in #237 (`ipc-contract.md` section 11) and delivered by #238, #239 and #240. `tyr-agent`
+is the supervisor; `tyr-agent-worker` is installed beside it, so the release archives,
+`release-verify` and packages carry a third binary.
 
 ## 4. Dependency table
 
@@ -151,13 +147,13 @@ records which rows were already final after #194 and what the others held until 
 | `tyr-agent-client` | `tyr-ipc` |
 | `tyr-key-bridge` | Identity, Vault, Keyring, `tyr-cipherstring` |
 | `tyr-agent-server` | `tyr-ipc`, Identity, Vault, Keyring, `tyr-key-bridge`, `tyr-cipherstring` |
-| `tyr-agent-supervisor` | `tyr-ipc`, `tyr-state-dir` |
-| `tyr-agent-supervisor-bin` | `tyr-agent-supervisor`, `tyr-config-file`, `tyr-hardening`, `tyr-ipc` |
+| `tyr-supervisor` | `tyr-ipc`, `tyr-state-dir` |
 | `tyr-cli` | `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-generator`, `tyr-random` |
-| `tyr-agent` | Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
+| `tyr-agent` | `tyr-supervisor`, `tyr-config-file`, `tyr-hardening`, `tyr-ipc` |
+| `tyr-agent-worker` | Identity, Vault, Keyring, `tyr-agent-server`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-ipc`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
-Without the two rows of the supervisor, the table has 72 edges once Identity, Vault, and Keyring are
-expanded to both crates, counted from the table itself. At `v0.3.0` it had 65. The move takes 17
+At `v0.4.0`, before the split, the table had 72 edges once Identity, Vault, and Keyring are
+expanded to both crates. At `v0.3.0` it had 65. The move takes 17
 away, all on the CLI side: `tyr-cli` loses its edges to Identity, Vault, `tyr-api`, `tyr-store`,
 `tyr-cipher-json` and `tyr-cipherstring` (8), `tyr-agent-client` those to Identity, Vault and
 `tyr-cipherstring` (5), and `tyr-prompt` those to Identity and Vault (4). It adds 23: `tyr-agent`
@@ -284,18 +280,18 @@ This is the layout of `v0.3.0`; it held until #196.
 
 ### The agent after the move (#191)
 
-- **`tyr-agent`** reads the flags and the `agent` table (through `tyr-config-file`), builds the
+- **`tyr-agent-worker`** (from `v0.5.0`; `tyr-agent` until then) builds the
   adapters (`tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random`, `tyr-key-bridge`), supplies
   the four ports that are glue between contexts (the access-token source, the account-key check,
   the clock and the sign-out cleanup, `bounded-contexts.md` section 2) and hands everything to
   `tyr-agent-server`. It hardens the process and protects the key pages as before.
-- **`tyr-agent-server`** serves the socket and owns the tasks. It keeps the profile table and, per
-  profile, an entry that a use case receives alone: it has no way to reach another profile. It
+- **`tyr-agent-server`** serves the socket and owns the tasks. It holds the entry of one profile,
+  which a use case receives: it has no way to reach another profile. It
   runs each use-case request, and each run of the background sync, on a blocking thread (section
   6), and drives the use cases of
   Identity, Vault and Keyring through the ports it is given. It is generic over those ports: it
   links no adapter that does I/O, so the CLI tests and its own tests can give it fakes.
-- **`tyr-key-bridge`** owns the resident slots and their idle deadlines. `tyr-agent-server` asks it
+- **`tyr-key-bridge`** owns the resident slot and its idle deadline. `tyr-agent-server` asks it
   for the status, to lock and whether the deadline has passed; the use cases reach the key only
   through the ports it implements. Lock takes the slot's own mutex and nothing else, and that
   mutex is never held across a network or a disk call (`TM-MEM-14`): the bridge does no I/O, so
@@ -309,27 +305,25 @@ This is the layout of `v0.3.0`; it held until #196.
   in flight and when the next one is due, and it reads no clock, waits for nothing and spawns
   nothing. A thin driver (module `background`) owns the task that waits, gives it the events and
   carries out the effects. The events and effects are listed in the module's documentation.
-- **The settings** of the `agent` table are not a port of a context: `tyr-agent` reads them once
-  and passes the values on as plain arguments.
+- **The settings** of the `agent` table are not a port of a context: `tyr-agent` reads them once,
+  through `tyr-config-file`, and passes them to each worker as plain arguments.
 
 ### The agent split (`v0.5.0`)
 
-The rows above are the layout until the stories of the split change them, each in the PR that
-changes the edges, with `arch-lint.toml` and the gates of `just lint`.
+The rows above are the layout after the split.
 
-- **The worker** (`tyr-agent-worker`, #238) wires what `tyr-agent` wires today, for one profile.
-  Its allowed edges are those of `tyr-agent` less `tyr-config-file`, `tyr-key-bridge` and
-  `tyr-crypto`; it reaches no `tyr-config` and starts no child process, which a tree gate of
-  `just lint` and its allow-list check. Its package owns the adapters both binaries share,
-  `wiring.rs` and `process.rs`, which `tyr-agent` includes with `#[path]` until #240.
-- **The supervisor** (#239, built in #268) holds no key and parses no secret field. It uses
-  `tyr-ipc`, the `agent` module of `tyr-config-file` and `tyr-hardening`, and `tyr-state-dir`
+- **The worker** (`tyr-agent-worker`) wires what the one agent wired, for one profile. It reaches no
+  `tyr-config` and no `tyr-config-file` and starts no child process, which a tree gate of
+  `just lint` and its allow-list check. Its package owns `wiring.rs`, which the CLI tests and
+  `tyr-agent-client`'s include with `#[path]`.
+- **The supervisor** (`tyr-supervisor` and `tyr-agent`) holds no key and parses no secret field. It
+  uses `tyr-ipc`, the `agent` module of `tyr-config-file` and `tyr-hardening`, and `tyr-state-dir`
   (#267), which holds the lock file, the directory checks and the migration. **Its binary links no
   network, TLS or HTTP crate and no `tyr-api`** (#237), which a tree gate of `just lint` checks on
   the binary, like the other gates: the supervisor process then contains no code of the kind the
   split is meant to contain.
-- **`tyr-agent-server`** loses the profile table and the 8 slots with #240: a worker has one
-  profile. A worker's backend has no port that lists profiles or opens another name.
+- **`tyr-agent-server`** has no profile table and no block of slots: a worker has one profile. A
+  worker's backend has no port that lists profiles or opens another name.
 
 ### Test-only edges
 
@@ -344,7 +338,7 @@ never sees them, because dev-dependencies do not reach dependants.
 The same comment on each such `use`, and the same `cargo tree` gate, apply.
 
 From #194 a real agent in process needs more than Keyring: the harness of `tyr-cli` (and
-`tests/real_agent.rs`) composes one as `tyr-agent` does, so the test-only edges grow to the
+`tests/real_agent.rs`) composes one as the worker does, so the test-only edges grow to the
 agent-side crates it wires: `tyr-agent-server`, `tyr-key-bridge`, Identity, Vault, Keyring,
 `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-random` and `tyr-cipherstring`, all under
 `[dev-dependencies]` only. A dev-dependency on the `tyr-agent` package is not allowed: nothing
@@ -354,13 +348,12 @@ with `#[path]`, so its agent runs the four glue ports the binary runs; what `mai
 around it is covered by `tests/e2e/` and `just acceptance`.
 The gates read `-e normal`, so none of these edges reaches them.
 
-From #269 the harness of `tyr-cli` starts the supervisor library in process instead of the one
-agent, with a launcher that runs each worker as a thread (`tyr_agent_server::inherited`, wired by
-`wiring.rs`), so `tyr-cli` also declares `tyr-agent-supervisor` and `tyr-state-dir` under
-`[dev-dependencies]`. The one agent keeps its own tests and `just acceptance` until #240.
+The harness of `tyr-cli` starts the supervisor library in process, with a launcher that runs each
+worker as a thread (`tyr_agent_server::inherited`, wired by `wiring.rs`), so `tyr-cli` also
+declares `tyr-supervisor` and `tyr-state-dir` under `[dev-dependencies]`.
 
-The tests of `tyr-agent-supervisor-bin` declare `tyr-identity`, `tyr-identity-domain`,
-`tyr-keyring` and `tyr-store` under `[dev-dependencies]` only, to seed a state directory as the
+The tests of `tyr-agent` declare `tyr-identity`, `tyr-identity-domain`, `tyr-keyring`, `tyr-store`,
+`tyr-vault` and `tyr-vault-domain` under `[dev-dependencies]` only, to seed a state directory as a
 worker reads it. Its allow-list names them; the tree gate of the binary reads `-e normal`.
 
 `arch-lint` cannot guard these edges. Checked in a scratch copy with `arch-lint` 0.12.0: an
@@ -396,7 +389,7 @@ Durable rules:
   configuration file and never links the crate that does", which D7 of #44 removes.
 - **A cipher object is parsed in `tyr-cipher-json` only, and no crate that touches the user key
   parses JSON.** `tyr-crypto` and Keyring are pure (section 6); `tyr-key-bridge`,
-  `tyr-agent-server` and the `tyr-agent` binary use no `serde_json`, and the first two cannot
+  `tyr-agent-server` and the `tyr-agent-worker` binary use no `serde_json`, and the first two cannot
   reach `tyr-cipher-json`, `tyr-api` or `tyr-store`. The key meets cipherstrings and plain values,
   never a server document. This replaces the rule of `v0.3.0`, "nothing on the agent side reaches
   `tyr-cipher-json`", which D2 of #44 removes: the agent now reads cipher objects, in one adapter
@@ -404,11 +397,11 @@ Durable rules:
 - **`tyr-agent-server` and `tyr-key-bridge` reach no adapter that does I/O.** Only the binary
   wires `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file` and `tyr-random`.
 - **`tyr-crypto` stays pure.** IVs and key bytes are arguments, supplied by its caller. The OS
-  random bytes come from `tyr-random`: `tyr-keyring` declares a random-source port and `tyr-agent`,
-  the composition root of the agent, wires `tyr-random` into it. The CLI gets its random bytes the
-  same way: `tyr-cli` wires `tyr-random` into `tyr-generator`. Section 6 needs no amendment for
-  binaries: `getrandom` is used in `tyr-random` (and in `tyr-store`'s device-identifier code), an
-  adapter.
+  random bytes come from `tyr-random`: `tyr-keyring` declares a random-source port and
+  `tyr-agent-worker`, the composition root of the agent of a profile, wires `tyr-random` into it.
+  The CLI gets its random bytes the same way: `tyr-cli` wires `tyr-random` into `tyr-generator`.
+  Section 6 needs no amendment for binaries: `getrandom` is used in `tyr-random` (and in
+  `tyr-store`'s device-identifier code), an adapter.
 - **Wire names are used in two places.** The names of a cipher's JSON fields are used only inside
   `tyr-api` and `tyr-cipher-json` (`bounded-contexts.md` section 5). `tyr-api` only cuts the cipher
   objects out of the `/sync` body and `tyr-store` only writes and reads them as opaque text; both
@@ -431,17 +424,17 @@ The rule of `v0.1.0` that `v0.4.0` removes: "nothing on the agent side reaches `
 | Side | Crates linked from `v0.4.0` (after #196) | Binary |
 | :-- | :-- | :-- |
 | CLI | `tyr-cli`, `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-agent-client`, `tyr-generator`, `tyr-hardening`, `tyr-ipc`, `tyr-random` | `tyr` |
-| Agent | `tyr-agent`, Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-state-dir`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent` |
+| Supervisor | `tyr-agent`, `tyr-supervisor`, `tyr-state-dir`, `tyr-config-file`, `tyr-hardening`, `tyr-ipc` | `tyr-agent` |
+| Worker | `tyr-agent-worker`, Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-state-dir`, `tyr-store`, `tyr-cipher-json`, `tyr-crypto`, `tyr-blob`, `tyr-otp`, `tyr-uri-match`, `tyr-hardening`, `tyr-ipc`, `tyr-cipherstring`, `tyr-random` | `tyr-agent-worker` |
 
 Shared by both: `tyr-ipc`, `tyr-hardening`, `tyr-random` and `tyr-config-file`. They are
 context-free and depend on no `tyr-*` crate. `tyr-cipherstring` is no longer shared: the CLI
 holds no ciphertext.
 
 **From `v0.5.0` there are three sides** (#237): the CLI, unchanged; the supervisor; and the
-worker, which links what the agent side of the table links. Until #240 the two sides above are
-what is built. The new rule is durable: **the supervisor side links no network, TLS or HTTP crate
-and no `tyr-api`**, enforced by its allow-list and by a tree gate of its binary (#239). The rules
-of the table below that bind "the agent side" bind the worker and the supervisor alike.
+worker. One rule is new and durable: **the supervisor side links no network, TLS or HTTP crate and
+no `tyr-api`**, enforced by its allow-list and by a tree gate of its binary. The rules of the table
+below that bind "the agent side" bind the worker and the supervisor alike.
 
 Until `v0.3.0` the CLI side linked Identity, Vault, `tyr-api`, `tyr-store`, `tyr-cipher-json` and
 `tyr-cipherstring` as well, and the agent side only Keyring, `tyr-agent-server`, the kernel crates
@@ -461,8 +454,8 @@ the crate in section 7.
 | CLI side never links `tyr-store`, `tyr-state-dir`, `tyr-api`, `tyr-cipher-json` | durable (D1, D2 of #44; `tyr-state-dir` since #267) | `v0.4.0`, #196 | the same |
 | CLI side never links Identity, Vault | durable (#191: the use cases run in the agent) | `v0.4.0`, #196 | the same |
 | CLI side links no HTTP client and no TLS stack | durable (`TM-DISK-9`: it makes no request) | `v0.4.0`, #196 | tree gate of `tyr-cli` (`ureq`, `rustls` and the crates under it) |
-| Agent side never links `tyr-agent-client`, `tyr-prompt`, `tyr-generator` | durable | `v0.1.0` (`tyr-generator`: `v0.3.0`) | manifests, allow-list, tree gate of `tyr-agent` |
-| Agent side never links `tyr-config` | durable. Restated by #191: the crate is now the one that knows the `cli` and `pinentry` keys; the agent reads the file through `tyr-config-file` | `v0.2.0` (#48), restated `v0.4.0` | manifests, allow-list, tree gate of `tyr-agent`; the rule `agent-table-only` of section 7 |
+| Agent side never links `tyr-agent-client`, `tyr-prompt`, `tyr-generator` | durable | `v0.1.0` (`tyr-generator`: `v0.3.0`) | manifests, allow-list, tree gates of `tyr-agent` and `tyr-agent-worker` |
+| Agent side never links `tyr-config` | durable. Restated by #191: the crate is now the one that knows the `cli` and `pinentry` keys; the agent reads the file through `tyr-config-file` | `v0.2.0` (#48), restated `v0.4.0` | manifests, allow-list, tree gates of `tyr-agent` and `tyr-agent-worker`; the rule `agent-table-only` of section 7 |
 | The crates that touch the key parse no JSON, and `tyr-agent-server` and `tyr-key-bridge` reach no adapter that does I/O | durable (#191); replaces "agent side never links `tyr-cipher-json`" | `v0.4.0`, #194 | allow-list, the rules `pure-core` and `no-json-beside-the-key` of section 7, tree gates of `tyr-agent-server` and `tyr-key-bridge` |
 | Agent side never links `tyr-cipher-json` | removed by D2 of #44; replaced by the row above | `v0.3.0` to `v0.4.0` | no longer checked |
 | Agent side never reads the configuration file | removed by D7 of #44; replaced by "never links `tyr-config`" above and by `TM-DISK-10` | `v0.2.0` to `v0.4.0` | no longer checked |
@@ -585,12 +578,11 @@ How #12 uses it:
   the file for the agent (path, `TM-DISK-10` check, parse, the typed settings or the error);
   `tyr_config_file::file` is the path rule, the checked read and the parsed document, for
   `tyr-config`. The agent-side sources may use the first only.
-- **The split (`v0.5.0`)** changes the block below in the stories. #238 added the worker's and the
-  descriptor module's exception above; #268 added the scopes and allow-lists of the supervisor's two
-  packages, the rule `relay-reads-no-secret`, and added them to the file lists of
-  `http-in-api-only`, `no-child-process` and `os-memory-in-hardening-only`. `no-child-process`
-  excepts the pinentry module of `tyr-prompt` and, since #268, the one module of the supervisor that
-  starts the worker, `crates/bin/tyr-agent-supervisor/src/process.rs` (`TM-LEAK-5`).
+- **The split (`v0.5.0`)** added the worker's and the descriptor module's exception above, the
+  scopes and allow-lists of the supervisor's two packages and of the worker, and the rule
+  `relay-reads-no-secret`. `no-child-process` excepts the pinentry module of `tyr-prompt` and the
+  one module of `tyr-agent` that starts the worker, `crates/bin/tyr-agent/src/process.rs`
+  (`TM-LEAK-5`).
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
@@ -708,8 +700,8 @@ name = "tyr-agent-server"
 paths = ["crates/adapters/agent-server/**"]
 
 [[scopes]]
-name = "tyr-agent-supervisor"
-paths = ["crates/adapters/agent-supervisor/**"]
+name = "tyr-supervisor"
+paths = ["crates/adapters/supervisor/**"]
 
 [[scopes]]
 name = "tyr-cli"
@@ -722,10 +714,6 @@ paths = ["crates/bin/tyr-agent/**"]
 [[scopes]]
 name = "tyr-agent-worker"
 paths = ["crates/bin/tyr-agent-worker/**"]
-
-[[scopes]]
-name = "tyr-agent-supervisor-bin"
-paths = ["crates/bin/tyr-agent-supervisor/**"]
 
 # One allow-list per crate: `to` is the complete list of crates it may depend on.
 
@@ -864,9 +852,10 @@ from = "tyr-cli"
 to = ["tyr-config", "tyr-config-file", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-generator", "tyr-random"]
 name = "allow-dep:tyr-cli"
 
+# The last six are the tests', which seed a state directory as `tyr-store` writes it.
 [[allow-dep]]
 from = "tyr-agent"
-to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-key-bridge", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-config-file", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
+to = ["tyr-supervisor", "tyr-config-file", "tyr-hardening", "tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-keyring", "tyr-store", "tyr-vault-domain", "tyr-vault"]
 name = "allow-dep:tyr-agent"
 
 [[allow-dep]]
@@ -875,15 +864,9 @@ to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "t
 name = "allow-dep:tyr-agent-worker"
 
 [[allow-dep]]
-from = "tyr-agent-supervisor"
+from = "tyr-supervisor"
 to = ["tyr-ipc", "tyr-state-dir"]
-name = "allow-dep:tyr-agent-supervisor"
-
-# The last four are the tests', which seed a state directory as `tyr-store` writes it.
-[[allow-dep]]
-from = "tyr-agent-supervisor-bin"
-to = ["tyr-agent-supervisor", "tyr-config-file", "tyr-hardening", "tyr-ipc", "tyr-identity-domain", "tyr-identity", "tyr-keyring", "tyr-store"]
-name = "allow-dep:tyr-agent-supervisor-bin"
+name = "allow-dep:tyr-supervisor"
 
 # Backstop: with the allow-lists above, a cycle always also fires ALD011.
 [[acyclic]]
@@ -908,7 +891,7 @@ message = "Cryptographic primitives may be imported only under crates/kernel/ (T
 # The HTTP client and its TLS stack live in `tyr-api` only (#34).
 [[restrict-use]]
 name = "http-in-api-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/agent-supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["ureq::**", "rustls::**", "webpki_roots::**", "tungstenite::**"]
 message = "The HTTP client and TLS stack may be used only in crates/adapters/api (TM-NET-1, TM-CRYPTO-6)."
 
@@ -918,7 +901,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/**", "crates/bin/tyr-agent/src/**", "crates/bin/tyr-agent-worker/src/**", "crates/bin/tyr-agent-supervisor/src/main.rs", "crates/bin/tyr-agent-supervisor/src/settings.rs", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/**", "crates/bin/tyr-agent/src/main.rs", "crates/bin/tyr-agent/src/settings.rs", "crates/bin/tyr-agent-worker/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt and the launcher of the supervisor (TM-LEAK-5, TM-ACTOR-8)."
 
@@ -926,7 +909,7 @@ message = "A child process may be started only by the pinentry module of tyr-pro
 # TM-MEM-10; crate-layout.md section 6).
 [[restrict-use]]
 name = "os-memory-in-hardening-only"
-files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/agent-supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
+files = ["crates/kernel/**", "crates/identity/**", "crates/vault/**", "crates/keyring/**", "crates/adapters/ipc/**", "crates/adapters/state-dir/**", "crates/adapters/store/**", "crates/adapters/cipher-json/**", "crates/adapters/prompt/**", "crates/adapters/api/**", "crates/adapters/agent-client/**", "crates/adapters/agent-server/**", "crates/adapters/supervisor/**", "crates/adapters/key-bridge/**", "crates/adapters/random/**", "crates/bin/**"]
 deny = ["rustix::mm::**", "libc::**"]
 message = "Memory locking, madvise and raw libc calls may be used only in crates/adapters/hardening (TM-MEM-9, TM-MEM-10)."
 
@@ -954,7 +937,7 @@ message = "No JSON is parsed beside the user key: server documents belong in tyr
 # `cli` and `pinentry` keys, is not linked into it at all (the tree gate of `just lint`).
 [[restrict-use]]
 name = "agent-table-only"
-files = ["crates/bin/tyr-agent/**", "crates/bin/tyr-agent-worker/**", "crates/bin/tyr-agent-supervisor/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
+files = ["crates/bin/tyr-agent/**", "crates/bin/tyr-agent-worker/**", "crates/adapters/agent-server/**", "crates/adapters/key-bridge/**"]
 deny = ["tyr_config_file::file::**", "tyr_config::**"]
 message = "The agent reads the agent table only, through tyr_config_file::agent (TM-DISK-10); the pinentry settings never reach it."
 
@@ -963,7 +946,7 @@ message = "The agent reads the agent table only, through tyr_config_file::agent 
 # 11.1; TM-MEM-12, TM-SOCK-7).
 [[restrict-use]]
 name = "relay-reads-no-secret"
-files = ["crates/adapters/agent-supervisor/src/**", "crates/bin/tyr-agent-supervisor/src/**"]
+files = ["crates/adapters/supervisor/src/**", "crates/bin/tyr-agent/src/**"]
 deny = ["tyr_ipc::parse_request", "tyr_ipc::SecretBytes", "tyr_ipc::SecretText", "tyr_ipc::Unlock", "tyr_ipc::SignIn", "tyr_ipc::WriteRequest", "serde_json::**"]
 message = "The supervisor parses the envelope of a request only and keeps no secret (ipc-contract.md section 11.1)."
 ```

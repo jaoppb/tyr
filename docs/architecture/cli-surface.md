@@ -1208,17 +1208,26 @@ file), and `TYR_LOG`. It reads no `TYR_PROFILE`: a request names its profile. A 
 the agent its own environment: when `XDG_CONFIG_HOME` or `HOME` differ from the person's shell the
 agent reads another configuration file than `tyr config path` prints.
 
-**What it does at start**, in this order, and what stops it. Each failure is one line on stderr,
-`tyr-agent: <message>`, with no path and no value from a file (`TM-LEAK-2`), and nothing is
-served:
+**What it does at start**, in this order, and what stops it. `tyr-agent` is a supervisor that
+starts one `tyr-agent-worker` per profile (`ipc-contract.md` section 11); a person runs
+`tyr-agent` only, and `tyr-agent-worker` is installed beside it and never run by hand. Each failure
+that stops the start is one line on stderr, `tyr-agent: <message>`, with no path and no value from
+a file (`TM-LEAK-2`), and nothing is served:
 
-| Step | Failure | Message | Exit |
+| Step | Failure | Message or what happens | Exit |
 | :-- | :-- | :-- | --: |
 | Harden the process (`TM-MEM-6`, `TM-MEM-7`) | core dumps cannot be disabled, or debugger attach cannot be denied | `cannot disable core dumps` or `cannot deny debugger attach` | 1 |
-| Read `config.toml`, once (`TM-DISK-10`, [section 13.8](#138-the-agent-and-the-file)) | the file or its directory is unsafe | `the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path` | 16 |
+| Read `config.toml`, once, for every profile (`TM-DISK-10`, [section 13.8](#138-the-agent-and-the-file)) | the file or its directory is unsafe | `the configuration file or its directory has unsafe ownership or permissions. Fix them. Its path: tyr config path` | 16 |
 | | the file is unreadable, over 64 KiB, not UTF-8 or not TOML, or a key the agent uses has the wrong type or is out of bounds | `the configuration file is not valid. Fix it. Its path: tyr config path` | 16 |
+| Check the worker program (`ipc-contract.md` section 11.4) | `tyr-agent-worker` is not beside `tyr-agent`, or cannot be run | `cannot run tyr-agent-worker. Install it in the same directory as tyr-agent.` | 1 |
+| | the file or its directory is unsafe | `tyr-agent-worker or its directory has unsafe ownership or permissions. Fix them.` | 1 |
 | Take the state directory (`local-state.md` section 6, S2 of #193) | its lock is held by another `tyr-agent`, or by a `tyr` of `v0.3.0` that is running a command | `another tyr-agent, or an older tyr command, is using the state directory. Stop it, then start tyr-agent again.` | 1 |
-| Bind the socket (`TM-SOCK-1`, `TM-SOCK-5`) | the socket directory is unsafe, or a live agent answers on the socket | as in `v0.3.0` | 1 |
+| Move the files of `default` to `profiles/default/` when they are in the old place (`local-state.md` section 8.1) | a file cannot be moved | the agent starts; `default` answers the state error and the move is retried | |
+| | files in both places | nothing moves; one `warn` line at every start | |
+| Bind the public socket (`TM-SOCK-1`, `TM-SOCK-5`) and one private socket per profile | the socket directory is unsafe, or a live agent answers on the socket | as in `v0.3.0` | 1 |
+| | the public socket path is so close to the system limit that a private one, 4 bytes longer, passes it | `the socket path is too long for the private sockets beside it; use a shorter one` | 1 |
+| Start one worker per profile | the worker program changed and fails the check | that profile answers `internal`; one `warn` line | |
+| | a worker is of another build | that profile answers exit 12 until the agent is restarted | |
 
 - Exit 16 is the number the CLI uses for the same fault (P14 of #192); no new exit number exists.
   There is no fallback to the defaults. An absent file is not an error. An unknown key of a table
@@ -1249,28 +1258,11 @@ each with `profile=<name>` and no other value of the request or the account (`TM
 - Successful syncs and writes, a pre-check that passes and a sign-in that asks for a second factor
   write nothing. A refused read, and a `lock` of a name the agent does not hold, are at `debug`.
 
-**From `v0.5.0`** (#240; until then everything above is what runs) `tyr-agent` is a supervisor
-that starts one `tyr-agent-worker` per profile (`ipc-contract.md` section 11). A person still runs
-`tyr-agent` only; `tyr-agent-worker` is installed beside it and is never run by hand. The start,
-in order:
-
-| Step | Failure | What happens |
-| :-- | :-- | :-- |
-| Harden the process | as above | exit 1 |
-| Read `config.toml`, once, for every profile | as above | exit 16 |
-| Take the state directory | as above | exit 1 |
-| Move the files of `default` to `profiles/default/` when they are in the old place (`local-state.md` section 8.1) | a file cannot be moved | the agent starts; `default` answers the state error and the move is retried |
-| | files in both places | nothing moves; one `warn` line at every start |
-| Bind the public socket, and one private socket per profile | as above | exit 1 |
-| | the public socket path is so close to the system limit that a private one, 4 bytes longer, passes it | a message that says the socket path is too long; exit 1 |
-| Start one worker per profile, after the check of the worker program | the program is missing or fails the check | the agent serves; that profile answers `internal`, one `warn` line |
-| | a worker is of another build | that profile answers exit 12 until the agent is restarted |
-
-The log gains `worker started` and `worker exited` lines (the second a `warn`, with the exit
-status or the signal), each with `profile=<name>`; every line of a worker carries `profile=<name>`.
-A worker that dies is started again at once, locked. The account event lines above are unchanged.
-A worker inherits the supervisor's environment unchanged, so the variables above reach it. The
-units below stay examples until #59.
+The log also has `worker started` and `worker exited` lines (the second a `warn`, with the exit
+status or the signal), each with `profile=<name>`, and every line of a worker carries
+`profile=<name>`. A worker that dies is started again at once, locked. A worker inherits the
+supervisor's environment unchanged, so the variables above reach it. The units below stay examples
+until #59.
 
 **Restart after an upgrade.** The CLI and the agent of `v0.4.0` speak protocol `2` and those of
 `v0.3.0` protocol `1` (`ipc-contract.md` section 5). An agent left running across an upgrade
@@ -2412,8 +2404,8 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
 
 - **A profile is one account under a name.** The account of `v0.1.0` to `v0.3.0` is the profile
   `default`; its files stay where they are, so an upgrade needs no migration and no new login
-  (`local-state.md`). A script that never names a profile behaves as before.
-  That holds until #240: from `v0.5.0` the files of `default` move to `profiles/default/` by
+  (`local-state.md`). A script that never names a profile behaves as before. From `v0.5.0` the
+  files of `default` move to `profiles/default/` by
   themselves ([section 16](#16-what-changes-in-v050-for-a-person-or-a-script)).
 - **Selection** (M2), new: the global flag `--profile <NAME>`, else the variable `TYR_PROFILE`
   when set and not empty, else `default`. There is no stored current profile and no command that
@@ -2541,14 +2533,18 @@ upgrade needs no new login and no new sync (`local-state.md`, #193). No exit num
 
 ## 16. What changes in `v0.5.0` for a person or a script
 
-Designed in #237; nothing of it is released, and it arrives with #240.
+Designed in #237, delivered by #240:
 
 - **The files of `default` move** from the state directory to `profiles/default/`. The agent does
   it at its first start: restarting it is all an upgrade needs, with no new login.
 - **A downgrade is manual**: stop the agent and move `account.json`, `session.json` and
   `vault.json` back into the state directory. A `v0.4.0` agent started without that sees `default`
   as logged out (`local-state.md` section 9).
-- **A second binary**, `tyr-agent-worker`, is installed beside `tyr-agent`. A person never runs it.
+- **A third binary**, `tyr-agent-worker`, is installed beside `tyr-agent`, which does not start
+  without it. A person never runs it.
+- **A `default` with a `session.json` and no `account.json`** shows as logged out instead of exit
+  22, except at `auth login`; `auth logout` does not remove that file (`local-state.md` section
+  2.1).
 
 Delivered by #61:
 
