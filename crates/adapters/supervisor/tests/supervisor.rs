@@ -16,11 +16,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
-use tyr_agent_supervisor::{
+use tyr_state_dir::StateRoot;
+use tyr_supervisor::{
     BUILD, Config, Exit, Launcher, Options, Process, Settings, Started, Supervisor, SyncSettings,
     WorkerSpec,
 };
-use tyr_state_dir::StateRoot;
 
 /// How the scripted workers of one profile behave.
 #[derive(Clone, Default)]
@@ -804,7 +804,7 @@ async fn a_second_supervisor_on_the_state_directory_is_refused() {
     .await;
     assert!(matches!(
         second.map(|_| ()),
-        Err(tyr_agent_supervisor::StartError::StateHeld)
+        Err(tyr_supervisor::StartError::StateHeld)
     ));
     fs::remove_dir_all(other).unwrap();
     home.stop().await;

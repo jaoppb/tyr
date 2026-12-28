@@ -10,8 +10,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
-use tyr_agent_supervisor::{Config, Options, StateRoot, Supervisor};
 use tyr_config_file::agent::{self, LoadError};
+use tyr_supervisor::{Config, Options, StateRoot, Supervisor};
 
 use crate::process::Processes;
 

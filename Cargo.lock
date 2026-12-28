@@ -1879,19 +1879,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tyr-agent-supervisor"
-version = "0.4.0"
-dependencies = [
- "rustix",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tyr-ipc",
- "tyr-state-dir",
-]
-
-[[package]]
 name = "tyr-agent-supervisor-bin"
 version = "0.4.0"
 dependencies = [
@@ -1902,7 +1889,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "tyr-agent-supervisor",
  "tyr-config-file",
  "tyr-hardening",
  "tyr-identity",
@@ -1910,6 +1896,7 @@ dependencies = [
  "tyr-ipc",
  "tyr-keyring",
  "tyr-store",
+ "tyr-supervisor",
 ]
 
 [[package]]
@@ -2012,7 +1999,6 @@ dependencies = [
  "tracing-subscriber",
  "tyr-agent-client",
  "tyr-agent-server",
- "tyr-agent-supervisor",
  "tyr-api",
  "tyr-cipher-json",
  "tyr-cipherstring",
@@ -2029,6 +2015,7 @@ dependencies = [
  "tyr-random",
  "tyr-state-dir",
  "tyr-store",
+ "tyr-supervisor",
  "tyr-uri-checksum",
  "tyr-vault",
  "tyr-vault-domain",
@@ -2217,6 +2204,19 @@ dependencies = [
  "tyr-vault",
  "tyr-vault-domain",
  "zeroize",
+]
+
+[[package]]
+name = "tyr-supervisor"
+version = "0.4.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tyr-ipc",
+ "tyr-state-dir",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@ use std::thread::{self, ThreadId};
 
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::sync::oneshot;
-use tyr_agent_supervisor::{Exit, Launcher, Process, Started, WorkerSpec};
+use tyr_supervisor::{Exit, Launcher, Process, Started, WorkerSpec};
 
 use crate::settings::flags;
 
@@ -225,7 +225,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
 
-    use tyr_agent_supervisor::{Settings, SyncSettings};
+    use tyr_supervisor::{Settings, SyncSettings};
 
     use super::*;
 

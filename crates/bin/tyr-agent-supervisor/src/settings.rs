@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use tyr_agent_supervisor::{Config, NotificationSettings, Settings, SyncSettings};
 use tyr_config_file::agent::AgentSettings;
+use tyr_supervisor::{Config, NotificationSettings, Settings, SyncSettings};
 
 fn of(settings: &AgentSettings) -> Settings {
     Settings {
