@@ -37,7 +37,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | Recipe | What it does |
 | --- | --- |
 | `just fmt` | Formatting checks (Markdown, `cargo fmt --check`) |
-| `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, Keyring, `tyr-agent-server`, `tyr-key-bridge` and `ring` out of `tyr-cli`, the CLI-side crates and `ring` out of `tyr-agent`, the I/O adapters out of `tyr-agent-server` and `tyr-key-bridge`, and `getrandom` and `tyr-random` out of `tyr-keyring`) |
+| `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, Keyring, `tyr-agent-server`, `tyr-key-bridge` and `ring` out of `tyr-cli`, the CLI-side crates and `ring` out of `tyr-agent`, the network, TLS, state-file and key crates out of `tyr-agent-supervisor`, the I/O adapters out of `tyr-agent-server` and `tyr-key-bridge`, and `getrandom` and `tyr-random` out of `tyr-keyring`) |
 | `just test` | Tests and contracts (CLI schema, examples, acceptance script, the offline tests of the upstream and live-contract watchers, Rust tests and end-to-end script) |
 | `just deny` | Dependency audit with `cargo deny` (advisories, licenses, bans, sources); needs the network |
 | `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |
@@ -61,7 +61,8 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 `Changelog Entry` and `CLI Acceptance`; renaming a job needs a ruleset update.
 
 The `macOS Hardening` job runs on every pull request on `macos-latest`: the tests of
-`tyr-hardening`, `tyr-agent`, `tyr-agent-worker` and `tyr-state-dir`, then `cargo clippy --workspace
+`tyr-hardening`, `tyr-agent`, `tyr-agent-worker`, `tyr-state-dir` and the supervisor's two
+packages (`tyr-agent-supervisor`, `tyr-agent-supervisor-bin`), then `cargo clippy --workspace
 --all-targets --locked -- -D warnings` over the whole workspace, so a change cannot break the
 macOS build silently (#124).
 File modes are `rustix::fs::RawMode` (`u16` on macOS), never `u32`.

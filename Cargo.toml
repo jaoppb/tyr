@@ -13,6 +13,7 @@ members = [
     "crates/adapters/state-dir",
     "crates/adapters/ipc",
     "crates/adapters/agent-server",
+    "crates/adapters/agent-supervisor",
     "crates/adapters/agent-client",
     "crates/adapters/key-bridge",
     "crates/identity/domain",
@@ -29,6 +30,7 @@ members = [
     "crates/keyring/app",
     "crates/bin/tyr-agent",
     "crates/bin/tyr-agent-worker",
+    "crates/bin/tyr-agent-supervisor",
     "crates/bin/tyr",
 ]
 
@@ -83,6 +85,7 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 # The workspace's own crates.
 tyr-agent-client = { path = "crates/adapters/agent-client" }
 tyr-agent-server = { path = "crates/adapters/agent-server" }
+tyr-agent-supervisor = { path = "crates/adapters/agent-supervisor" }
 tyr-api = { path = "crates/adapters/api" }
 tyr-blob = { path = "crates/kernel/blob" }
 tyr-cipher-json = { path = "crates/adapters/cipher-json" }
