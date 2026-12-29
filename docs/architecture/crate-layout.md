@@ -241,14 +241,15 @@ be changed.
   gives it back to the select when it closes, for a choice, Escape or Tab. The question before
   a log-out opens with the focus on `Cancel`, and Escape cancels it.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
-  The password is asked for then, unless it is shown, and is not shown for that. `clipboard`
-  is the one file that sets the clipboard. It clears it 30 seconds later if it still holds the
-  value, and at once for a lock, a log-out, another account, the close of the window and the end
-  of the program. Only the last copy is cleared. All of it is best effort: a clipboard manager
-  may have kept the value, a panic ends the process with no clear, and on Wayland gpui sets the
-  clipboard only from a window in front and says nothing when it does not, so a clear that did
-  not take is logged and tried again every second, for as long as the process lives. The
-  verification code has no such button yet (#290).
+  The password is asked for then, unless it is shown, and is not shown for that. `clipboard` is
+  the one file that puts a value of the vault on the clipboard: the only other write is the copy
+  of a selection in a plain field, which holds what the person typed. It clears it 30 seconds
+  later if it still holds the value, and at once for a lock, a log-out, another account, the close
+  of the window and the end of the program. Only the last copy is cleared. All of it is best
+  effort: a clipboard manager may have kept the value, a panic ends the process with no clear, and
+  on Wayland gpui sets the clipboard only from a window in front and says nothing when it does
+  not, so a clear that did not take is logged and tried again every second, for as long as the
+  process lives. The verification code has no such button yet (#290).
 - The username, the password while it is shown, the addresses and the folder of the item are
   shown texts: `TextInput::shown`, a field that nothing edits. A click selects in one, two
   select all of it, and the copy of a selection leaves the clipboard as a copied field does.
