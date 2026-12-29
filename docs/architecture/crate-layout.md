@@ -113,8 +113,10 @@ is the supervisor; `tyr-agent-worker` is installed beside it, so the release arc
 
 ### The graphical client
 
-One more crate, outside the count above. It has no issue, no milestone and no design of its own
-yet, and no release archive ships it: it is a start, built under the gates of this workspace.
+One more crate, outside the count above: the graphical client of `v0.6.0` (epic #285). Its first
+slice (#286) changes nothing of a vault. No release archive ships it: it is built from source or
+with Nix, since gpui cannot be linked for the static musl targets, and whether it stays on gpui
+and how it is packaged is the spike #291.
 
 | Path | Package | Kind | Side | Purpose |
 | :-- | :-- | :-- | :-- | :-- |
@@ -126,9 +128,9 @@ it:
 | Module | Layer | What is in it |
 | :-- | :-- | :-- |
 | `theme` | tokens | every colour and fixed size |
-| `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Icon`, `Label`, `TextInput` |
-| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Segmented`, `Select`, `TotpCode` |
-| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `SignInForm`, `UnlockForm`, `ItemForm`, `FolderForm`, `GeneratorForm` |
+| `atoms` | one control | `Button`, `Divider`, `Icon`, `Label`, `TextInput` |
+| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Select`, `TotpCode` |
+| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `SignInForm`, `UnlockForm` |
 | `templates` | a window with nothing of an account in it | `Centered`, `Full` |
 | `pages` | a template filled, and joined to the agent | `Shell`, `SignInPage`, `UnlockPage`, `VaultPage` |
 
@@ -138,12 +140,19 @@ of `tyr` does. A request blocks, so a page sends it from a background thread. No
 organism talks to the agent or knows a type of `tyr-ipc`: each draws what it is given and reports
 what the person did.
 
+What the two clients must read alike is shared, and neither keeps a copy: the name of a profile
+and the reading of `TYR_PROFILE` are `ProfileName` of `tyr-ipc`, and the check of a CA file path
+and the detail of a refusal (`Detail`, a closed list for each code) are `tyr-agent-client`'s. The
+words stay each client's own: `tyr` prints the ones it printed before, and a translation of
+either is the spike #292. In `backend`, the ID of an item and the stamp of an account are types
+of their own (`ItemId`, `AccountStamp`), so that neither is passed where the other is asked for.
+
 **Work in progress.** What reaches the agent today is `status`, `account` and `profiles`, `sign-in`
 with its second request for the code, `unlock`, `lock`, `sync` and `sign-out`, and the reads of the
 vault: `item-list`, `folder-list`, `item-get` and `item-totp` (`ipc-contract.md` sections 6.4 to
-6.16). Nothing is written: `ItemForm`, `FolderForm` and `GeneratorForm` are joined to nothing, and
-save and generate nothing. Every window says so in a `Notice`, which stays until the vault can be
-changed.
+6.16). Nothing is written: the forms that change an item or a folder and the generator are not in
+this slice (#287, #288, #289). Every window says so in a `Notice`, which stays until the vault can
+be changed.
 
 - `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
   the vault. The agent tells a client nothing by itself, so the shell asks again every 5 seconds
@@ -153,7 +162,10 @@ changed.
   it; a vault is not: with no answer it is no longer shown as open.
 - With no agent running, the window says so and offers to start one. The button runs
   `tyr agent start` with the `tyr` beside `tyr-gui`, found and checked as the pinentry is
-  (`TM-ACTOR-8`), and waits for it. The press is the consent that typing the command is, and
+  (`TM-ACTOR-8`), and waits for it. The `tyr` gets the environment of the window without the
+  variables of the loader (`LD_LIBRARY_PATH`, every `DYLD_*`): `just gui` sets a loader path for
+  the window alone, and the agent and its workers must not run with it (`TM-LEAK-5`). The press
+  is the consent that typing the command is, and
   nothing else of the window starts the agent (`cli-surface.md` section 4). Whether the service
   manager or `tyr` starts the agent, and where it logs, is that command's to decide. Why a start
   failed stays on screen through the polls that still find no agent. An agent that runs and
@@ -161,15 +173,22 @@ changed.
   the crate that starts a process (`no-child-process`, `TM-LEAK-5`).
 - The profile is `TYR_PROFILE`, as for `tyr`, until a log-in names another in its form. A name
   that is no profile name is refused by the client, as section 6.1 asks: the variable at start
-  (exit 2), the form before anything is sent. A log-in for a profile that is already logged in
-  shows that profile.
+  (exit 2), the form before anything is sent. `default` typed in the form is no name, as the
+  variable set to it is none. A log-in for a profile that is already logged in shows that
+  profile.
 - The shell asks `profiles` with every poll (section 6.6; it restarts no idle timer) and, once
   the agent knows a profile, lists them above the page: the name, the email and whether the
   profile is logged out, locked or unlocked. Choosing one makes it the profile in use. No page
-  of the profile that is left is kept, and an answer asked for before the choice is asked for
-  again. The first row of the list is the log-in of one more account: a form that stays
-  whatever the profile in use is, until its log-in or the choice of an account. A list that
-  did not come leaves the one on screen.
+  of the profile that is left is kept, nor what was copied from it, and an answer asked for
+  before the choice is asked for again. The first row of the list is the log-in of one more
+  account: a form that stays whatever the profile in use is, until its log-in or the choice of
+  an account. A list that did not come leaves the one on screen; when the agent answered for
+  the profile all the same, that is told above the page and logged. With no agent the list is
+  not asked for.
+- A profile that is unlocked is shown without its password, whichever was on screen before: the
+  keys are the agent's, and `tyr --profile` reads that profile with no password either. The
+  window asks for a master password only where the agent does, for a log-in and an unlock
+  (`threat-model.md` section 6, `TM-ACTOR-5`).
 - `SignInPage` names the server only when it was changed in the form, so that the agent keeps the
   CA file stored with it (`cli-surface.md` section 3.1, "Reuse"). The agent answers no CA file
   path (section 6.5), so the form cannot show the stored one: from the window it can be replaced,
@@ -177,6 +196,9 @@ changed.
 - `UnlockPage` gives back the account stamp of the session it was made for (section 6.9), and
   empties the field of the password as it sends it (`TM-MEM-12`).
 - On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`).
+  A lock and a log-out forget at once what the page read of the vault, the list included, and
+  take what was copied off the clipboard, whatever the agent answers and whenever it does. If
+  the agent refused, the page says so and offers to read the vault again.
 - `VaultPage` reads the vault when the person asks for something, never by a clock: every read
   restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
   vault unlocked. The items are asked for when the page follows something done in the window
@@ -184,8 +206,9 @@ changed.
   left. A sync the agent runs by itself changes the `last sync` on screen and not the list.
 - The timer of the shell reads nothing of the vault. A vault it finds unlocked from elsewhere
   gets a page that waits behind `Show the vault`. When the agent does not answer a poll, the
-  vault page is kept out of sight and comes back as it was with the answer that finds the same
-  stamp unlocked, with no read.
+  vault page is kept out of sight, with its list and without the item it showed, its notes, its
+  password and its code. It comes back with the answer that finds the same stamp unlocked, with
+  no read.
 - A vault page is for one stamp, as an unlock page is: another account under the profile gets
   another page, and nothing of the first stays on screen.
 - A folder of the sidebar and the search field narrow the items already read, by the name of the
@@ -196,23 +219,34 @@ changed.
   folder in a folder; the vault has no other record of it. The sidebar draws every level as an
   entry, also one that no folder is named after (`a/b` alone is `b` under `a`), each folder
   followed by the ones under it. An entry shows its items and those of the folders under it. A
-  name with an empty level (`a//b`) is one level, whole. No level folds yet.
+  name with an empty level (`a//b`) is one level, whole. No level folds yet (#290). The sidebar
+  is built when a list comes, and the rows of the items when the list, the place or the search
+  changes: a render builds neither.
 - An item is asked for by its ID, in the view that decrypts no password. The password is asked for
   when the eye is pressed, and the verification code likewise; both leave the page when another
   item is chosen, when the place changes and after a sync. A code is shown for the seconds it
   still holds and is not renewed, since asking for the next one by a clock would restart the idle
-  timer for as long as the item is on screen.
+  timer for as long as the item is on screen. A second press of the eye before the password came
+  takes the first one back. An item that could not be read is not left chosen, so that a narrow
+  window shows the items again.
 - The vault has three columns: the places, the items and the item. A window narrower than 900
   pixels has room for two, and the item chosen takes the place of the items, with `Back` to
   return to them. One narrower than 600 shows one column at a time, and the places are reached
   from a button that names the one the items are of. The window is at least 420 by 480.
+- Everything is reached with the keyboard. Tab stops at each control, each place and each item
+  in view; Up and Down move between the places and between the items, and Enter chooses the one
+  in focus. An open list of accounts takes the focus, on the account in use, and gives it back
+  to the select when it closes; Escape closes it. The question before a log-out opens with the
+  focus on `Cancel`, and Escape cancels it.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
   The password is asked for then, unless it is shown, and is not shown for that. `clipboard`
-  clears the clipboard 30 seconds later if it still holds the value, whatever became of the page
-  since: a lock or a log-out does not keep it there. Only the last copy is cleared by its timer.
-  On Wayland gpui sets the clipboard only from a window in front and says nothing when it does
-  not, so the clear is tried again every second until it takes. The verification code has no
-  such button yet.
+  is the one file that sets the clipboard. It clears it 30 seconds later if it still holds the
+  value, and at once for a lock, a log-out, another account, the close of the window and the end
+  of the program. Only the last copy is cleared. All of it is best effort: a clipboard manager
+  may have kept the value, a panic ends the process with no clear, and on Wayland gpui sets the
+  clipboard only from a window in front and says nothing when it does not, so a clear that did
+  not take is logged and tried again every second, for as long as the process lives. The
+  verification code has no such button yet (#290).
 - The username, the password while it is shown, the addresses and the folder of the item are
   shown texts: `TextInput::shown`, a field that nothing edits. A click selects in one, two
   select all of it, and the copy of a selection leaves the clipboard as a copied field does.
@@ -224,33 +258,44 @@ changed.
   agent could not decrypt are counted above the list (`skipped`, section 6.12); when no folder
   can be decrypted, `folder-list` is refused (section 6.16) and the items are shown with no
   folder.
-- What the page holds of a SECRET is wiped when it is dropped and has no `Clone` (`TM-MEM-8`):
-  the notes of the item, a password and a code. What gpui draws is another matter: each render
+- What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the
+  item, a password and a code. The one copy the page makes of a password is the one it hands to
+  the clipboard, wiped the same way; the views a render fills (`ItemView`, `TotpView`) are not
+  `Clone`. What gpui draws is another matter: each render
   copies the notes, and a password or a code while it is shown, into text gpui holds and does not
   wipe. The threat model has no rule yet for what a graphical client shows.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
-  fixed line for a panic, never its message (`TM-LEAK-1`).
+  fixed line for a panic, never its message (`TM-LEAK-1`). It logs to stderr at the level of
+  `TYR_LOG`, `warn` by default: where a panic was, at `debug`; a list of accounts that did not
+  come; a `tyr` that could not be run or did not start the agent, by the kind of the error and
+  with no path (`TM-LEAK-2`); an answer of the agent that was none; a clipboard that was not
+  cleared. gpui writes to the `log` crate, which nothing here reads.
 - A window that cannot open is said on stderr, with the reason gpui gives, and the process ends
   with 1: gpui only logs it, and nothing reads its log. No field exists at that point, so the
   reason holds nothing of an account.
-- The messages are the client's own, chosen by the error code and its detail: no typed value and
-  no message of the agent is shown.
-- The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7,
-  6.9, 6.18, 6.19 and 6.22), and `GeneratorForm` the options of `tyr password generate`
-  (`cli-surface.md` section 3.17). The generator is in `tyr-generator`, which this crate may not
-  depend on: where a generated value comes from is not decided.
-- `ItemForm` leaves out the match rule of a website, and its notes are one line: notes of several
-  lines are shown as not editable and come back unchanged, so they are never flattened.
+- The messages are the client's own, chosen by the error code, its detail and what was asked: no
+  typed value and no message of the agent is shown, and neither is the text of an error of the
+  connection, which can hold a path. `unsupported` is a request the agent does not know or, for
+  a log-in and an unlock, a key derivation it does not support; `not_logged_in` with
+  `account_changed` is another account under the profile, and not a log-out; an agent of
+  another version is told with `tyr agent restart`. An error under a field, or under a form,
+  goes on in the next line where the window is narrow.
+- The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7
+  and 6.9).
 - The icons are files of `crates/bin/tyr-gui/assets/icons`, taken unchanged from Lucide
   (`lucide-static` 1.96.0, <https://lucide.dev>) and compiled into the library. Their licence, ISC
   with MIT for the icons that come from Feather, is the `LICENSE` beside them. No icon, string or
   colour comes from a Bitwarden client.
 
-gpui ships no text field, so `TextInput` is the crate's own:
-a concealed one draws one mask per grapheme, gives its text to neither the clipboard nor the input
-method, and wipes its buffer on every edit (`TM-MEM-12`). What gpui keeps of a text it has drawn
-is not wiped, and neither is a value on the clipboard: the threat model has no rule for the first
-and `TM-LEAK-8` for the second.
+gpui ships no text field, so `TextInput` is the crate's own. What a field holds decides what
+leaves it. A plain one (a server, an email, the search) is copied as any text is and is read by
+the input method. A concealed one, a password, draws one mask per grapheme, gives its text to
+neither the clipboard nor the input method, and wipes its buffer on every edit (`TM-MEM-12`). The
+code of a second factor is read on the screen and is a secret all the same: the input method
+reads nothing back of it, and a copy of it leaves the clipboard as a copied value does. A shown
+text is the same, and takes no typing. A field is one line: a line break that is typed, pasted or
+composed is a space. What gpui keeps of a text it has drawn is not wiped, and neither is a value
+on the clipboard: the threat model has no rule for the first and `TM-LEAK-8` for the second.
 The example `gallery` (`just gallery`) shows every component with made-up data.
 
 It may depend on `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`, and nothing else of the
@@ -583,6 +628,10 @@ The rule of `v0.1.0` that `v0.4.0` removes: "nothing on the agent side reaches `
 Shared by both: `tyr-ipc`, `tyr-hardening`, `tyr-random` and `tyr-config-file`. They are
 context-free and depend on no `tyr-*` crate. `tyr-cipherstring` is no longer shared: the CLI
 holds no ciphertext.
+
+From `v0.6.0` the CLI side has a second binary, `tyr-gui` (#285, section 3), which links three of
+the crates of the first row: `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`. Every rule below
+on what the CLI side never links binds it too, through its own allow-list and its two tree gates.
 
 **From `v0.5.0` there are three sides** (#237): the CLI, unchanged; the supervisor; and the
 worker. One rule is new and durable: **the supervisor side links no network, TLS or HTTP crate and
