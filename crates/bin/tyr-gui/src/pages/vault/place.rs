@@ -1,6 +1,6 @@
 //! What the sidebar chose for the list, and how many columns the window has room for.
 
-use gpui::{Pixels, SharedString, px};
+use gpui::{Pixels, px};
 
 /// What the sidebar chose for the list.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -13,39 +13,15 @@ pub(in crate::pages) enum Place {
     Trash,
 }
 
-const ALL: &str = "all";
-const UNFILED: &str = "unfiled";
-const TRASH: &str = "trash";
-/// Before the name of a folder, so that no folder is taken for another entry of the sidebar.
-pub(super) const FOLDER: &str = "folder:";
-
 impl Place {
-    pub(super) fn id(&self) -> SharedString {
-        match self {
-            Self::All => ALL.into(),
-            Self::Unfiled => UNFILED.into(),
-            Self::Trash => TRASH.into(),
-            Self::Folder(name) => format!("{FOLDER}{name}").into(),
-        }
-    }
-
-    pub(super) fn of(id: &str) -> Self {
-        match id {
-            UNFILED => Self::Unfiled,
-            TRASH => Self::Trash,
-            _ => id
-                .strip_prefix(FOLDER)
-                .map_or(Self::All, |name| Self::Folder(name.to_owned())),
-        }
-    }
-
     pub(super) fn holds(&self, folder: Option<&str>) -> bool {
         match self {
             Self::All | Self::Trash => true,
             Self::Unfiled => folder.is_none(),
-            Self::Folder(name) => {
-                folder.is_some_and(|folder| levels(folder).starts_with(&levels(name)))
-            }
+            Self::Folder(name) => folder.is_some_and(|folder| {
+                let mut of_folder = levels(folder);
+                levels(name).all(|level| of_folder.next() == Some(level))
+            }),
         }
     }
 }
@@ -53,13 +29,10 @@ impl Place {
 /// The levels of the name of a folder, the first being the outermost. A `/` in the name puts a
 /// folder under another, which is how the Bitwarden clients write a folder in a folder: the
 /// vault has no other record of it. A name with an empty level (`a//b`, `/a`) is one level, whole.
-pub(super) fn levels(name: &str) -> Vec<&str> {
-    let levels: Vec<&str> = name.split('/').collect();
-    if levels.iter().any(|level| level.is_empty()) {
-        vec![name]
-    } else {
-        levels
-    }
+pub(super) fn levels(name: &str) -> impl Iterator<Item = &str> {
+    let whole = name.split('/').any(str::is_empty);
+    // Split into one part, a name is given whole.
+    name.splitn(if whole { 1 } else { usize::MAX }, '/')
 }
 
 /// How many of the three columns of the vault the window has room for.

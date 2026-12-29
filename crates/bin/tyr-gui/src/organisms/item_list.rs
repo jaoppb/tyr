@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, px, uniform_list,
+    App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::atoms::{Divider, Label, TextInput};
@@ -29,6 +29,9 @@ pub struct ItemRow {
 
 /// The list of items. It keeps no state and filters nothing: it draws `rows`, marks `selected`
 /// and reports the item a click asks for. Only the rows in view are built.
+///
+/// Tab stops at each of them, Up and Down move between them and the search field, and Enter
+/// chooses the one in focus.
 #[derive(IntoElement)]
 pub struct ItemList {
     search: Entity<TextInput>,
@@ -99,6 +102,7 @@ impl RenderOnce for ItemList {
                         let id = row.id.clone();
                         ListRow::new(ElementId::Name(row.id.clone()), row.name.clone())
                             .tall()
+                            .tab_stop()
                             .when_some(row.username.clone(), ListRow::subtitle)
                             .selected(selected.as_ref() == Some(&row.id))
                             .when_some(on_select, |row, action| {
@@ -112,6 +116,7 @@ impl RenderOnce for ItemList {
             .into_any_element()
         };
         div()
+            .key_context(crate::LIST_CONTEXT)
             .h_full()
             .map(|list| {
                 if self.fills {

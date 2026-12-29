@@ -2,7 +2,6 @@
 
 use gpui::{TestAppContext, VisualTestContext, px};
 
-use super::place::FOLDER;
 use super::*;
 use crate::backend::fake::{FakeBackend, FakeItem};
 
@@ -18,11 +17,8 @@ fn open(cx: &mut TestAppContext) -> (Arc<FakeBackend>, Entity<VaultPage>, &mut V
 }
 
 fn names(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<String> {
-    page.read_with(cx, |page, cx| {
-        page.rows(cx)
-            .into_iter()
-            .map(|row| row.name.to_string())
-            .collect()
+    page.read_with(cx, |page, _| {
+        page.rows().iter().map(|row| row.name.to_string()).collect()
     })
 }
 
@@ -73,17 +69,19 @@ fn a_folder_and_the_search_narrow_the_items_already_read_and_ask_the_agent_nothi
     assert_eq!(count(&backend, "item-list"), 1);
 }
 
-#[test]
-fn the_place_of_a_folder_is_told_apart_from_the_other_entries_of_the_sidebar() {
-    for place in [
-        Place::All,
-        Place::Unfiled,
-        Place::Trash,
-        Place::Folder("trash".to_owned()),
-        Place::Folder("Work".to_owned()),
-    ] {
-        assert_eq!(Place::of(&place.id()), place);
-    }
+#[gpui::test]
+fn a_folder_named_as_another_entry_of_the_sidebar_is_still_that_folder(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| {
+        state.folders = vec!["trash"];
+        state.items[0].folder = Some("trash");
+    });
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    go(Place::Folder("trash".to_owned()), &page, cx);
+    assert_eq!(names(&page, cx), ["example-bank"]);
+    go(Place::Trash, &page, cx);
+    assert_eq!(names(&page, cx), ["example-old"]);
 }
 
 #[gpui::test]
@@ -309,6 +307,54 @@ fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut 
 }
 
 #[gpui::test]
+fn an_item_that_could_not_be_read_is_not_left_chosen_with_no_way_back(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    choose("id-of-no-item", &page, cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.error.is_some());
+        assert!(page.chosen.is_none());
+        // A window of one column shows the items again, and not an empty third column.
+        assert!(page.columns(Layout::One).items);
+    });
+    // What an item that is shown has not is told, and the item stays.
+    choose("id-mail", &page, cx);
+    page.update(cx, VaultPage::show_code);
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert!(page.error.is_some());
+        assert!(page.item.is_some());
+    });
+}
+
+// The answers come in an order that changes with the seed: the earlier one is the last in some.
+#[gpui::test(iterations = 10)]
+fn what_was_asked_of_an_item_chosen_before_another_is_not_shown_for_the_other(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    page.update(cx, |page, cx| {
+        page.choose(&ItemId::new("id-bank"), cx);
+        page.choose(&ItemId::new("id-mail"), cx);
+    });
+    cx.run_until_parked();
+    let shown = |page: &VaultPage| page.item.as_ref().map(|item| item.name.clone());
+    assert_eq!(
+        page.read_with(cx, |page, _| shown(page)).as_deref(),
+        Some("example-mail")
+    );
+    page.update(cx, |page, cx| {
+        page.toggle_password(cx);
+        page.choose(&ItemId::new("id-bank"), cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert_eq!(shown(page).as_deref(), Some("example-bank"));
+        assert!(page.password.is_none());
+        assert!(page.texts.password.is_none());
+    });
+}
+
+#[gpui::test]
 fn a_copied_password_leaves_the_clipboard_also_when_the_page_is_gone(cx: &mut TestAppContext) {
     let (_, page, cx) = open(cx);
     choose("id-bank", &page, cx);
@@ -440,28 +486,30 @@ fn two_folders_of_one_name_are_one_entry_of_the_sidebar(cx: &mut TestAppContext)
     backend.state(|state| state.folders = vec!["Home", "Work", "Work"]);
     page.update(cx, VaultPage::sync);
     cx.run_until_parked();
-    let ids = page.read_with(cx, |page, _| {
-        let listing = page.listing.as_ref().expect("the vault was read");
-        VaultPage::sidebar(listing)
-            .into_iter()
-            .flat_map(|section| section.entries)
-            .map(|entry| entry.id.to_string())
-            .collect::<Vec<_>>()
+    let places = page.read_with(cx, |page, _| {
+        let entries = page.sections.iter().flat_map(|section| &section.entries);
+        entries.map(|entry| entry.id.clone()).collect::<Vec<_>>()
     });
     assert_eq!(
-        ids,
-        ["all", "trash", "folder:Home", "folder:Work", "unfiled"]
+        places,
+        [
+            Place::All,
+            Place::Trash,
+            Place::Folder("Home".to_owned()),
+            Place::Folder("Work".to_owned()),
+            Place::Unfiled
+        ]
     );
 }
 
 fn folders(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<(String, u16)> {
     page.read_with(cx, |page, _| {
-        let listing = page.listing.as_ref().expect("the vault was read");
-        VaultPage::sidebar(listing)
-            .into_iter()
-            .flat_map(|section| section.entries)
-            .filter(|entry| entry.id.starts_with(FOLDER))
-            .map(|entry| (entry.id.to_string(), entry.depth))
+        let entries = page.sections.iter().flat_map(|section| &section.entries);
+        entries
+            .filter_map(|entry| match &entry.id {
+                Place::Folder(name) => Some((name.clone(), entry.depth)),
+                _ => None,
+            })
             .collect()
     })
 }
@@ -476,12 +524,12 @@ fn a_slash_in_the_name_puts_a_folder_under_another_in_the_sidebar(cx: &mut TestA
     page.update(cx, VaultPage::sync);
     cx.run_until_parked();
     let expected = [
-        ("folder:a//b", 0),
-        ("folder:Home", 0),
-        ("folder:Home/Bills", 1),
-        ("folder:Work", 0),
-        ("folder:Work/Mail", 1),
-        ("folder:Work Stuff", 0),
+        ("a//b", 0),
+        ("Home", 0),
+        ("Home/Bills", 1),
+        ("Work", 0),
+        ("Work/Mail", 1),
+        ("Work Stuff", 0),
     ];
     assert_eq!(
         folders(&page, cx),

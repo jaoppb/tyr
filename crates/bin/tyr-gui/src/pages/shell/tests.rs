@@ -687,6 +687,30 @@ fn a_vault_kept_for_an_agent_that_does_not_answer_keeps_its_list_and_no_item(
 }
 
 #[gpui::test]
+fn the_places_and_the_items_are_reached_and_chosen_with_the_keyboard(cx: &mut TestAppContext) {
+    let (_, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    let names = |cx: &VisualTestContext| -> Vec<String> {
+        page.read_with(cx, |page, _| {
+            let rows = page.rows();
+            rows.iter().map(|row| row.name.to_string()).collect()
+        })
+    };
+    // The accounts, Sync, Lock and Log out, then the first of the places: all the items.
+    press("tab tab tab tab tab", cx);
+    press("down enter", cx);
+    assert_eq!(names(cx), ["example-old"], "Down did not reach the trash");
+    press("up enter", cx);
+    assert_eq!(names(cx), ["example-bank", "example-mail"]);
+    // Down the other places, through the search field, to the first item.
+    press("down down down down down enter", cx);
+    let shown = page.read_with(cx, |page, _| {
+        page.item.as_ref().map(|item| item.name.clone())
+    });
+    assert_eq!(shown.as_deref(), Some("example-bank"));
+}
+
+#[gpui::test]
 fn a_vault_unlocked_from_elsewhere_is_not_read_until_the_person_asks(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::locked(), cx);
     backend.state(|state| state.session.unlocked = true);
@@ -714,8 +738,8 @@ fn another_account_under_the_profile_gets_another_page_and_none_of_what_was_show
     wait_for_the_poll(cx);
     let other = vault(&shell, cx);
     assert_ne!(other, page);
-    assert!(other.read_with(cx, |page, cx| {
-        page.rows(cx).is_empty() && page.item.is_none() && page.password.is_none()
+    assert!(other.read_with(cx, |page, _| {
+        page.rows().is_empty() && page.item.is_none() && page.password.is_none()
     }));
 }
 

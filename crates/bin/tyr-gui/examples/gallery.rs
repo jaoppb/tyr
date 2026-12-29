@@ -318,7 +318,7 @@ impl Gallery {
             .border_1()
             .border_color(theme::BORDER)
             .child(
-                Sidebar::new(sections)
+                Sidebar::new(sections.into())
                     .selected(Some(self.filter.clone()))
                     .on_select(cx.listener(|gallery, id: &SharedString, _, cx| {
                         gallery.filter = id.clone();
@@ -377,7 +377,7 @@ impl Gallery {
     }
 }
 
-fn entry(id: &'static str, label: &'static str, icon: IconName) -> SidebarEntry {
+fn entry(id: &'static str, label: &'static str, icon: IconName) -> SidebarEntry<SharedString> {
     SidebarEntry {
         id: id.into(),
         label: label.into(),

@@ -58,8 +58,7 @@ impl ListRow {
         self
     }
 
-    /// Makes Tab stop at the row, so that Enter and Space click it. For a short list: Tab would
-    /// walk every row of a long one.
+    /// Makes Tab stop at the row, so that Enter and Space click it.
     #[must_use]
     pub const fn tab_stop(mut self) -> Self {
         self.tab_stop = true;

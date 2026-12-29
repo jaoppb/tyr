@@ -5,6 +5,8 @@
 //! So the page reads when the person asks for something and never by a clock: a window left open
 //! must not keep a vault unlocked.
 
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,6 +54,11 @@ pub struct VaultPage {
     unread: bool,
     /// The items and the folders, once the agent answered.
     listing: Option<Listing>,
+    /// The sidebar of `listing`, built when it comes and not at every frame.
+    sections: Rc<[SidebarSection<Place>]>,
+    /// The items of `listing` that the place and the search leave, kept until one of the three
+    /// changes.
+    rows: Rc<[ItemRow]>,
     /// How many lists were asked for. Only the answer to the last one is shown.
     lists: u64,
     /// How many times the chosen item changed. An answer for an earlier choice is dropped, also
@@ -86,8 +93,11 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| TextInput::new(cx).placeholder("Search"));
-        cx.subscribe(&search, |_, _, _: &TextInputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&search, |page, _, _: &TextInputEvent, cx| {
+            page.filter(cx);
+            cx.notify();
+        })
+        .detach();
         let mut page = Self {
             backend,
             profile,
@@ -102,6 +112,8 @@ impl VaultPage {
             pane: Pane::Items,
             unread: true,
             listing: None,
+            sections: Rc::new([]),
+            rows: Rc::new([]),
             lists: 0,
             choices: 0,
             chosen: None,
@@ -225,7 +237,7 @@ impl VaultPage {
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.close_item();
         self.lists += 1;
-        self.listing = None;
+        self.read(None, cx);
         clipboard::forget(cx);
     }
 
@@ -266,7 +278,7 @@ impl VaultPage {
                         if gone {
                             page.place = Place::All;
                         }
-                        page.listing = Some(listing);
+                        page.read(Some(listing), cx);
                     }
                     Err(failure) => page.failed(&failure, cx),
                 }
@@ -287,7 +299,15 @@ impl VaultPage {
             }
             self.list(cx);
         }
+        self.filter(cx);
         cx.notify();
+    }
+
+    /// Takes `listing` as what the vault holds, or nothing of it.
+    fn read(&mut self, listing: Option<Listing>, cx: &App) {
+        self.sections = listing.as_ref().map_or_else(Vec::new, Self::sidebar).into();
+        self.listing = listing;
+        self.filter(cx);
     }
 
     /// The columns a window of `layout` shows. With no room for all three, the item chosen takes
@@ -359,7 +379,14 @@ impl VaultPage {
                 }
                 match answer {
                     Ok(answer) => done(page, answer, cx),
-                    Err(failure) => page.failed(&failure, cx),
+                    Err(failure) => {
+                        // An item that never came is not left chosen: a window with no room
+                        // for the list beside it would show neither.
+                        if page.item.is_none() {
+                            page.close_item();
+                        }
+                        page.failed(&failure, cx);
+                    }
                 }
             },
         );
@@ -473,12 +500,18 @@ impl VaultPage {
         }));
     }
 
-    /// The items the sidebar and the search field leave: those of the place whose name or
-    /// username holds what was typed, whatever its case.
-    pub(super) fn rows(&self, cx: &App) -> Vec<ItemRow> {
+    /// The items the sidebar and the search field leave.
+    pub(super) fn rows(&self) -> Rc<[ItemRow]> {
+        self.rows.clone()
+    }
+
+    /// Works out the rows again: the items of the place whose name or username holds what was
+    /// typed, whatever its case. For a change of the items, of the place or of the search.
+    fn filter(&mut self, cx: &App) {
         let needle = self.search.read(cx).text().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&needle);
-        self.listing
+        self.rows = self
+            .listing
             .iter()
             .flat_map(|listing| &listing.items)
             .filter(|item| self.place.holds(item.folder.as_deref()))
@@ -488,7 +521,7 @@ impl VaultPage {
                 name: item.name.clone().into(),
                 username: item.username.clone().map(Into::into),
             })
-            .collect()
+            .collect();
     }
 
     /// What to tell of the entries that are left out of the list.
@@ -502,40 +535,39 @@ impl VaultPage {
         }
     }
 
-    fn sidebar(listing: &Listing) -> Vec<SidebarSection> {
-        let entry = |place: &Place, label: SharedString, icon| SidebarEntry {
-            id: place.id(),
-            label,
+    fn sidebar(listing: &Listing) -> Vec<SidebarSection<Place>> {
+        let entry = |place: Place, label: &'static str, icon| SidebarEntry {
+            id: place,
+            label: label.into(),
             icon: Some(icon),
             depth: 0,
         };
         // Every level is an entry, also one that no folder is named after: `a/b` alone is `b`
         // under `a`. The list tells the folder of an item by its name, so two folders of one name
         // are one entry.
-        let mut paths: Vec<Vec<&str>> = Vec::new();
+        let mut paths: BTreeSet<Vec<&str>> = BTreeSet::new();
         for name in &listing.folders {
-            let levels = levels(name);
+            let levels: Vec<&str> = levels(name).collect();
             for depth in 1..=levels.len() {
-                let path: Vec<&str> = levels.iter().take(depth).copied().collect();
-                if !paths.contains(&path) {
-                    paths.push(path);
+                if !paths.contains(&levels[..depth]) {
+                    paths.insert(levels[..depth].to_vec());
                 }
             }
         }
         // A folder is followed by the ones under it, and the ones of a level are in the order the
         // agent gives the folders: whatever the case, then by the name as written.
-        let order = |path: &[&str]| -> Vec<(String, String)> {
+        let mut paths: Vec<Vec<&str>> = paths.into_iter().collect();
+        paths.sort_by_cached_key(|path| {
             path.iter()
                 .map(|level| (level.to_lowercase(), (*level).to_owned()))
-                .collect()
-        };
-        paths.sort_by_key(|path| order(path));
-        let mut folders: Vec<SidebarEntry> = paths
+                .collect::<Vec<_>>()
+        });
+        let mut folders: Vec<SidebarEntry<Place>> = paths
             .into_iter()
             .filter_map(|path| {
                 let (label, over) = path.split_last()?;
                 Some(SidebarEntry {
-                    id: Place::Folder(path.join("/")).id(),
+                    id: Place::Folder(path.join("/")),
                     label: SharedString::new(*label),
                     icon: Some(IconName::Folder),
                     // A name of more levels than `u16` counts is drawn at the deepest.
@@ -544,13 +576,13 @@ impl VaultPage {
                 })
             })
             .collect();
-        folders.push(entry(&Place::Unfiled, "No folder".into(), IconName::Folder));
+        folders.push(entry(Place::Unfiled, "No folder", IconName::Folder));
         vec![
             SidebarSection {
                 title: None,
                 entries: vec![
-                    entry(&Place::All, "All items".into(), IconName::LayoutGrid),
-                    entry(&Place::Trash, "Trash".into(), IconName::Trash),
+                    entry(Place::All, "All items", IconName::LayoutGrid),
+                    entry(Place::Trash, "Trash", IconName::Trash),
                 ],
             },
             SidebarSection {
@@ -561,15 +593,14 @@ impl VaultPage {
     }
 
     /// What the sidebar calls the place the items are of.
-    fn place_name(&self, listing: &Listing) -> SharedString {
-        let id = self.place.id();
-        Self::sidebar(listing)
-            .into_iter()
-            .flat_map(|section| section.entries)
-            .find(|entry| entry.id == id)
+    fn place_name(&self) -> SharedString {
+        self.sections
+            .iter()
+            .flat_map(|section| &section.entries)
+            .find(|entry| entry.id == self.place)
             .map_or_else(
                 || SharedString::new_static("All items"),
-                |entry| entry.label,
+                |entry| entry.label.clone(),
             )
     }
 
@@ -654,7 +685,7 @@ impl VaultPage {
 
     /// The question before a log-out, or the three columns, or what stands in for them.
     /// The columns of the vault that `layout` has room for.
-    fn columns_of(&self, listing: &Listing, layout: Layout, cx: &Context<Self>) -> AnyElement {
+    fn columns_of(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
         let columns = self.columns(layout);
         let detail = self.item.as_ref().map_or_else(
             || {
@@ -693,17 +724,17 @@ impl VaultPage {
             .border_color(theme::BORDER)
             .when(columns.places, |body| {
                 body.child(
-                    Sidebar::new(Self::sidebar(listing))
-                        .selected(Some(self.place.id()))
+                    Sidebar::new(self.sections.clone())
+                        .selected(Some(self.place.clone()))
                         .when(layout == Layout::One, Sidebar::fills)
-                        .on_select(cx.listener(|page, id: &SharedString, _, cx| {
-                            page.go(Place::of(id), cx);
+                        .on_select(cx.listener(|page, place: &Place, _, cx| {
+                            page.go(place.clone(), cx);
                         })),
                 )
             })
             .when(columns.items, |body| {
                 body.child(
-                    ItemList::new(self.search.clone(), self.rows(cx).into())
+                    ItemList::new(self.search.clone(), self.rows())
                         .selected(
                             self.chosen
                                 .as_ref()
@@ -738,8 +769,8 @@ impl VaultPage {
                     .on_cancel(cx.listener(|page, _, _, cx| page.ask_log_out(false, cx))),
                 )
                 .into_any_element()
-        } else if let Some(listing) = &self.listing {
-            self.columns_of(listing, layout, cx)
+        } else if self.listing.is_some() {
+            self.columns_of(layout, cx)
         } else if self.unread {
             div()
                 .flex_1()
@@ -793,9 +824,9 @@ impl Render for VaultPage {
         let place = (layout == Layout::One && self.columns(layout).items)
             .then_some(self.listing.as_ref())
             .flatten()
-            .map(|listing| {
+            .map(|_| {
                 div().flex().child(
-                    Button::new("places", self.place_name(listing))
+                    Button::new("places", self.place_name())
                         .icon(IconName::Folder)
                         .on_click(cx.listener(|page, _, _, cx| page.show_places(cx))),
                 )

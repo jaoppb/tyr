@@ -39,11 +39,17 @@ unit_actions!(
     ]
 );
 
+/// The key context of a column of rows: in it Up and Down move the focus as Shift-Tab and Tab
+/// do, from one row to the next.
+pub(crate) const LIST_CONTEXT: &str = "List";
+
 /// Binds the keys of the components. Call it once, before the first window opens.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
+        KeyBinding::new("down", FocusNext, Some(LIST_CONTEXT)),
+        KeyBinding::new("up", FocusPrev, Some(LIST_CONTEXT)),
     ]);
     atoms::bind_keys(cx);
     // The clipboard of the system outlives the program, and the timer of a copy does not.
