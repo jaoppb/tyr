@@ -291,6 +291,20 @@ fn a_list_asked_for_before_the_vault_was_left_is_not_shown_after(cx: &mut TestAp
     page.read_with(cx, |page, _| assert!(page.listing.is_none()));
 }
 
+#[gpui::test]
+fn only_a_vault_that_was_left_offers_to_be_read_when_it_is_shown_again(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    page.update(cx, |page, _| {
+        page.shown_again();
+        assert!(!page.unread);
+    });
+    page.update(cx, |page, cx| {
+        page.lock(cx);
+        page.shown_again();
+        assert!(page.unread);
+    });
+}
+
 // A sync asked for before the vault was left ends before the lock in some seeds and after it in
 // others, and the lock is refused or not.
 #[gpui::test(iterations = 20)]

@@ -675,6 +675,32 @@ fn a_vault_page_comes_back_as_it_was_after_polls_the_agent_did_not_answer(cx: &m
     assert_eq!(reads(&backend), ["item-list"]);
 }
 
+#[gpui::test]
+fn a_vault_that_was_left_and_unlocked_again_from_elsewhere_offers_to_be_read(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    page.update(cx, VaultPage::lock);
+    // The agent locks, and does not answer what the shell asks right after.
+    while !backend.requests().contains(&"lock") {
+        assert!(cx.executor().tick());
+    }
+    backend.state(|state| state.down = true);
+    cx.run_until_parked();
+    assert_eq!(screen(&shell, cx), "unknown");
+    backend.state(|state| {
+        state.down = false;
+        state.session.unlocked = true;
+    });
+    wait_for_the_poll(cx);
+    assert_eq!(vault(&shell, cx), page);
+    assert_eq!(reads(&backend), ["item-list", "lock"]);
+    // The last button of the page shows the vault.
+    press("shift-tab enter", cx);
+    page.read_with(cx, |page, _| assert!(!page.rows().is_empty()));
+}
+
 fn on_clipboard(cx: &VisualTestContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }

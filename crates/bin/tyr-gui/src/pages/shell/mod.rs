@@ -381,10 +381,18 @@ impl Shell {
         }
         if let Some(screen) = next {
             self.leave_for(&screen, cx);
-            self.screen = screen;
             // A list of the accounts open over the page that went is not left over the one that
             // came: that one may not offer it, or take the focus, and Escape would not close it.
-            self.accounts = Accounts::Closed;
+            // Each poll the agent refuses makes this screen again, which is no other page: the
+            // list is the way out of it and stays open.
+            let still_unknown = matches!(
+                (&self.screen, &screen),
+                (Screen::Unknown { .. }, Screen::Unknown { .. })
+            );
+            if !still_unknown {
+                self.accounts = Accounts::Closed;
+            }
+            self.screen = screen;
         }
         self.trouble = trouble;
         cx.notify();
@@ -447,7 +455,10 @@ impl Shell {
                 true,
             ) if page.read(cx).stamp() == session.stamp.as_ref() => {
                 let page = page.clone();
-                page.update(cx, |page, cx| page.set_session(session, cx));
+                page.update(cx, |page, cx| {
+                    page.set_session(session, cx);
+                    page.shown_again();
+                });
                 Some(Screen::Vault(page))
             }
             (_, false, _) => {

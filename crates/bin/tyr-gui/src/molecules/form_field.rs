@@ -42,13 +42,7 @@ impl RenderOnce for FormField {
             .flex_col()
             .gap_1()
             .child(Label::new(self.label).muted())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(self.input)),
-            )
+            .child(self.input)
             .when_some(self.error, |field, message| {
                 field.child(Label::new(message).danger().wrapped())
             })

@@ -447,3 +447,24 @@ fn a_column_that_takes_the_place_of_the_one_in_focus_takes_the_focus(cx: &mut Te
     press("shift-tab shift-tab enter", cx);
     page.read_with(cx, |page, _| assert!(page.columns(Layout::One).places));
 }
+
+#[gpui::test]
+fn the_list_of_the_accounts_stays_open_over_a_profile_the_agent_cannot_tell_of(
+    cx: &mut TestAppContext,
+) {
+    let backend = two_accounts();
+    let unreadable = Failure::refused(ErrorCode::StateUnreadable);
+    backend.state(|state| state.other_unusable = Some(unreadable));
+    let (_, shell, cx) = open(backend, cx);
+    shell.update(cx, |shell, cx| shell.switch(&named("work"), cx));
+    cx.run_until_parked();
+    assert_eq!(screen(&shell, cx), "unknown");
+    press("tab space", cx);
+    // Each poll is refused again while the person chooses.
+    for _ in 0..2 {
+        wait_for_the_poll(cx);
+        shell.read_with(cx, |shell, _| assert!(shell.accounts == Accounts::Open));
+    }
+    press("up enter", cx);
+    assert_eq!(screen(&shell, cx), "vault");
+}

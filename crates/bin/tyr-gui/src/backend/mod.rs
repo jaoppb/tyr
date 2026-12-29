@@ -149,7 +149,7 @@ pub trait Backend: Send + Sync {
     fn session(&self, profile: Option<&ProfileName>) -> Result<Session, Failure>;
 
     /// `profiles` (section 6.6): every profile the agent knows, by name. It restarts no idle
-    /// timer. A profile whose state cannot be read is listed as logged out.
+    /// timer. A profile whose state cannot be read is listed as [`Profile::unusable`].
     ///
     /// # Errors
     ///

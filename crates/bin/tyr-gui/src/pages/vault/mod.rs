@@ -300,6 +300,14 @@ impl VaultPage {
         cx.notify();
     }
 
+    /// For a page that was kept while nothing showed it. One the person had left holds nothing
+    /// of the vault, which was unlocked again from elsewhere: it offers to read it.
+    pub(super) fn shown_again(&mut self) {
+        if self.stay == Stay::Leaving {
+            self.unread = true;
+        }
+    }
+
     /// Shows the question before a log-out, with the focus on the answer that does nothing, or
     /// takes the question away and gives the focus back to `Log out`.
     pub(super) fn ask_log_out(
