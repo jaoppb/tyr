@@ -71,6 +71,8 @@ pub struct State {
     pub list_fails: Option<Failure>,
     /// How many times `profiles` was asked, of an agent or of none.
     pub lists: usize,
+    /// What a lock is answered instead of being done, if it is not done.
+    pub lock_fails: Option<Failure>,
     /// Why the agent cannot be started, if it cannot.
     pub start_fails: Option<&'static str>,
     /// Whether the account wants the code of a second factor.
@@ -301,6 +303,9 @@ impl Backend for FakeBackend {
 
     fn lock(&self, profile: Option<&ProfileName>) -> Result<(), Failure> {
         self.ask("lock", profile, |state| {
+            if let Some(failure) = state.lock_fails.clone() {
+                return Err(failure);
+            }
             state.of(profile).unlocked = false;
             Ok(())
         })

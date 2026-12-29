@@ -45,6 +45,14 @@ enum Reveal {
     Asked,
 }
 
+/// Whether the person asked to leave the vault, with a lock or a log-out, and has asked nothing
+/// of it since.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stay {
+    Here,
+    Leaving,
+}
+
 /// A column of the vault.
 #[derive(Clone, Copy)]
 enum Column {
@@ -65,6 +73,7 @@ pub struct VaultPage {
     /// A sync is on its way. It can take minutes, and holds back neither a lock nor a log-out
     /// (`TM-MEM-14`).
     syncing: bool,
+    stay: Stay,
     pub(super) confirming_log_out: bool,
     /// The focus of `Cancel` in the question before a log-out.
     cancel: FocusHandle,
@@ -139,6 +148,7 @@ impl VaultPage {
             cancel: cx.focus_handle(),
             back: cx.focus_handle(),
             log_out: cx.focus_handle(),
+            stay: Stay::Here,
             revealing: Reveal::Rest,
             search,
             place: Place::All,
@@ -230,11 +240,17 @@ impl VaultPage {
             return;
         }
         self.syncing = true;
+        self.stay = Stay::Here;
         self.run(
             cx,
             |backend, profile| backend.sync(profile),
             |page, answer, cx| {
                 page.syncing = false;
+                // The person left meanwhile: a sync that ends after that reads nothing of the
+                // vault, and what the lock or the log-out answered stays told.
+                if page.stay == Stay::Leaving {
+                    return;
+                }
                 match answer {
                     Ok(synced) => {
                         page.close_item();
@@ -269,8 +285,9 @@ impl VaultPage {
 
     /// Forgets what was read of the vault and takes what was copied off the clipboard: the
     /// person asked to leave, whatever the agent answers and whenever it does. An answer on its
-    /// way, to a list or to something of an item, is dropped.
+    /// way, to a list, to a sync or to something of an item, is dropped.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.stay = Stay::Leaving;
         self.close_item();
         self.lists += 1;
         self.read(None, cx);
@@ -300,6 +317,7 @@ impl VaultPage {
     /// Asks for the items the sidebar chose, the trash being asked for apart.
     pub(super) fn list(&mut self, cx: &mut Context<Self>) {
         self.unread = false;
+        self.stay = Stay::Here;
         self.lists += 1;
         let asked = self.lists;
         let trash = self.place == Place::Trash;
@@ -346,6 +364,14 @@ impl VaultPage {
         }
         self.filter(cx);
         cx.notify();
+    }
+
+    /// What the page says while it shows nothing of the vault and waits for the agent.
+    pub(super) const fn waiting(&self) -> &'static str {
+        match self.stay {
+            Stay::Here => "Reading the vault…",
+            Stay::Leaving => "Leaving the vault…",
+        }
     }
 
     /// Takes `listing` as what the vault holds, or nothing of it.
@@ -921,7 +947,7 @@ impl VaultPage {
                 .flex()
                 .justify_center()
                 .pt_8()
-                .child(Label::new("Reading the vault…").muted())
+                .child(Label::new(self.waiting()).muted())
                 .into_any_element()
         }
     }

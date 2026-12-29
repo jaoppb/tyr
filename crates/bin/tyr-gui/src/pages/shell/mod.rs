@@ -276,8 +276,9 @@ impl Shell {
     fn add_account(&mut self, cx: &mut Context<Self>) {
         self.accounts = Accounts::Closed;
         if !matches!(self.screen, Screen::Adding(_)) {
-            let page = self.sign_in_page(None, &Session::default(), cx);
-            self.screen = Screen::Adding(page);
+            let form = Screen::Adding(self.sign_in_page(None, &Session::default(), cx));
+            self.leave_for(&form, cx);
+            self.screen = form;
         }
         cx.notify();
     }

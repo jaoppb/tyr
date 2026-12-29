@@ -257,6 +257,7 @@ fn leaving_the_vault_forgets_what_was_read_and_copied_before_the_agent_answers(
         page.update(cx, leave);
         assert_eq!(on_clipboard(cx), None, "after a {name}");
         page.read_with(cx, |page, _| {
+            assert_eq!(page.waiting(), "Leaving the vault…", "after a {name}");
             assert!(page.item.is_none(), "after a {name}");
             assert!(page.listing.is_none(), "after a {name}");
             assert!(page.texts.username.is_none(), "after a {name}");
@@ -290,6 +291,36 @@ fn a_list_asked_for_before_the_vault_was_left_is_not_shown_after(cx: &mut TestAp
     page.read_with(cx, |page, _| assert!(page.listing.is_none()));
 }
 
+// A sync asked for before the vault was left ends before the lock in some seeds and after it in
+// others, and the lock is refused or not.
+#[gpui::test(iterations = 20)]
+fn a_sync_that_ends_after_the_vault_was_left_reads_nothing_of_it(cx: &mut TestAppContext) {
+    for refused in [false, true] {
+        let (backend, page, cx) = open(cx);
+        if refused {
+            backend.state(|state| state.lock_fails = Some(Failure::NoAnswer));
+        }
+        let lists = count(&backend, "item-list");
+        page.update(cx, |page, cx| {
+            page.sync(cx);
+            page.lock(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(count(&backend, "item-list"), lists);
+        page.read_with(cx, |page, _| {
+            assert!(page.listing.is_none());
+            assert!(page.message.is_none());
+            // What the lock answered is still told, whatever the sync answered after it.
+            assert_eq!(page.error.is_some(), refused);
+        });
+        // A sync asked for after that is the person asking for the vault again.
+        backend.state(|state| state.lock_fails = None);
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| assert_eq!(page.listing.is_some(), refused));
+    }
+}
+
 #[gpui::test]
 fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut TestAppContext) {
     let (backend, page, cx) = open(cx);
@@ -302,6 +333,7 @@ fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut 
     });
     backend.state(|state| state.down = false);
     page.update(cx, VaultPage::list);
+    page.read_with(cx, |page, _| assert_eq!(page.waiting(), "Reading the vault…"));
     cx.run_until_parked();
     assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
 }

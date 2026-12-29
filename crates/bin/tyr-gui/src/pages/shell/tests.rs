@@ -817,6 +817,16 @@ fn what_was_copied_from_one_account_does_not_stay_on_the_clipboard_under_another
 }
 
 #[gpui::test]
+fn what_was_copied_does_not_stay_on_the_clipboard_under_the_form_of_one_more_account(
+    cx: &mut TestAppContext,
+) {
+    let (_, shell, cx) = with_a_copied_password(two_accounts(), cx);
+    shell.update(cx, Shell::add_account);
+    assert_eq!(screen(&shell, cx), "adding");
+    assert_eq!(on_clipboard(cx), None);
+}
+
+#[gpui::test]
 fn closing_the_window_takes_what_was_copied_off_the_clipboard(cx: &mut TestAppContext) {
     let (_, _shell, cx) = with_a_copied_password(FakeBackend::unlocked(), cx);
     assert!(cx.simulate_close());

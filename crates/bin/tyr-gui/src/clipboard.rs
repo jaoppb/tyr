@@ -14,7 +14,8 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// What this window put on the clipboard and has not taken off it.
 #[derive(Default)]
 struct Copies {
-    /// How many values were copied. Only the last one is cleared.
+    /// The number of the last copy, which is the only one cleared, or a number no copy has once
+    /// that one is cleared or seen to be gone: what waits to clear it then clears nothing.
     count: u64,
     /// The last value copied, until it is cleared or seen to be gone.
     held: Option<Zeroizing<String>>,
@@ -88,7 +89,11 @@ fn clear(copy: u64, value: &str, cx: &mut App) -> bool {
     }
     let still = holds(value, cx);
     if !still {
-        cx.default_global::<Copies>().held = None;
+        // The clipboard is not this window's any more: the same text copied elsewhere later is
+        // left alone by the clear that still waits for this copy.
+        let copies = cx.default_global::<Copies>();
+        copies.held = None;
+        copies.count += 1;
     }
     still
 }
@@ -140,6 +145,9 @@ mod tests {
         cx.update(forget);
         cx.write_to_clipboard(ClipboardItem::new_string("example-value-2".to_owned()));
         cx.update(forget);
+        assert_eq!(held(cx).as_deref(), Some("example-value-2"));
+        // Nor is it when the time of the copy that was cleared is over.
+        wait(HOLDS, cx);
         assert_eq!(held(cx).as_deref(), Some("example-value-2"));
     }
 

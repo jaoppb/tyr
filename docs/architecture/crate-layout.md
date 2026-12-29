@@ -195,10 +195,11 @@ be changed.
   and is dropped only by a log-in that names another server.
 - `UnlockPage` gives back the account stamp of the session it was made for (section 6.9), and
   empties the field of the password as it sends it (`TM-MEM-12`).
-- On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`).
-  A lock and a log-out forget at once what the page read of the vault, the list included, and
-  take what was copied off the clipboard, whatever the agent answers and whenever it does. If
-  the agent refused, the page says so and offers to read the vault again.
+- On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`). A
+  lock and a log-out forget at once what the page read of the vault, the list included, and take
+  what was copied off the clipboard, whatever the agent answers and whenever it does: a sync that
+  ends after that reads nothing of the vault. If the agent refused, the page says so and offers to
+  read the vault again.
 - `VaultPage` reads the vault when the person asks for something, never by a clock: every read
   restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
   vault unlocked. The items are asked for when the page follows something done in the window
@@ -251,12 +252,14 @@ be changed.
   The password is asked for then, unless it is shown, and is not shown for that. `clipboard` is
   the one file that puts a value of the vault on the clipboard: the only other write is the copy
   of a selection in a plain field, which holds what the person typed. It clears it 30 seconds
-  later if it still holds the value, and at once for a lock, a log-out, another account, the close
-  of the window and the end of the program. Only the last copy is cleared. All of it is best
-  effort: a clipboard manager may have kept the value, a panic ends the process with no clear, and
-  on Wayland gpui sets the clipboard only from a window in front and says nothing when it does
-  not, so a clear that did not take is logged and tried again every second, for as long as the
-  process lives. The verification code has no such button yet (#290).
+  later if it still holds the value, and at once for a lock, a log-out, another account, the form
+  of one more account, the close of the window and the end of the program. Only the last copy is
+  cleared, and once it is cleared or seen to be gone nothing waits to clear it: the same text
+  copied elsewhere later is left alone. All of it is best effort: a clipboard manager may have
+  kept the value, a panic ends the process with no clear, and on Wayland gpui sets the clipboard
+  only from a window in front and says nothing when it does not, so a clear that did not take is
+  logged and tried again every second, for as long as the process lives. The verification code has
+  no such button yet (#290).
 - The username, the password while it is shown, the addresses and the folder of the item are
   shown texts: `TextInput::shown`, a field that nothing edits. A click selects in one, two
   select all of it, and the copy of a selection leaves the clipboard as a copied field does.
