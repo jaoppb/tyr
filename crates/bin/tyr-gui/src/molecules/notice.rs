@@ -1,6 +1,6 @@
 //! A notice: a warning the person should read before using what is under it.
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, rgb};
+use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 use crate::atoms::{Icon, IconName};
 use crate::theme;
@@ -31,15 +31,15 @@ impl RenderOnce for Notice {
             .py_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::WARNING))
-            .bg(rgb(theme::SURFACE))
+            .border_color(theme::WARNING)
+            .bg(theme::SURFACE)
             .child(Icon::new(IconName::TriangleAlert).color(theme::WARNING))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_sm()
-                    .text_color(rgb(theme::TEXT))
+                    .text_color(theme::TEXT)
                     .child(self.text),
             )
     }

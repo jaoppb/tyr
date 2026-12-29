@@ -2,7 +2,6 @@
 
 use gpui::{
     App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px, relative,
-    rgb,
 };
 
 use crate::atoms::Label;
@@ -56,9 +55,9 @@ fn fraction_left(remaining_secs: u16, period: u16) -> f32 {
 impl RenderOnce for TotpCode {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let bar = if self.remaining_secs <= WARNING_SECS {
-            theme::DANGER_HOVER
+            theme::METER_LOW
         } else {
-            theme::ACCENT_HOVER
+            theme::METER
         };
         div()
             .w_full()
@@ -74,7 +73,7 @@ impl RenderOnce for TotpCode {
                     .child(
                         div()
                             .text_lg()
-                            .text_color(rgb(theme::TEXT))
+                            .text_color(theme::TEXT)
                             .child(grouped(&self.code)),
                     )
                     .child(Label::new(format!("{} s", self.remaining_secs)).muted()),
@@ -84,13 +83,13 @@ impl RenderOnce for TotpCode {
                     .w_full()
                     .h(px(3.0))
                     .rounded_full()
-                    .bg(rgb(theme::BORDER))
+                    .bg(theme::BORDER)
                     .child(
                         div()
                             .h_full()
                             .rounded_full()
                             .w(relative(fraction_left(self.remaining_secs, self.period)))
-                            .bg(rgb(bar)),
+                            .bg(bar),
                     ),
             )
     }

@@ -1,6 +1,6 @@
 //! A line between two parts of a region.
 
-use gpui::{App, IntoElement, RenderOnce, Styled, Window, div, px, rgb};
+use gpui::{App, IntoElement, RenderOnce, Styled, Window, div, px};
 
 use crate::theme;
 
@@ -10,6 +10,6 @@ pub struct Divider;
 
 impl RenderOnce for Divider {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().w_full().h(px(1.0)).flex_none().bg(rgb(theme::BORDER))
+        div().w_full().h(px(1.0)).flex_none().bg(theme::BORDER)
     }
 }

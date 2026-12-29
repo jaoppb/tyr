@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, TaskExt, Window, div, prelude::FluentBuilder, px, rgb,
+    Render, SharedString, Styled, TaskExt, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::atoms::{Button, ButtonVariant, Label};
@@ -506,19 +506,14 @@ impl Render for Shell {
                 .flex_col()
                 .items_start()
                 .gap_3()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(theme::TEXT))
-                        .child(why.clone()),
-                )
+                .child(div().text_sm().text_color(theme::TEXT).child(why.clone()))
                 .when_some(
                     match &self.start {
                         Start::Failed(why) => Some(why.clone()),
                         _ => None,
                     },
                     |column, why| {
-                        column.child(div().text_sm().text_color(rgb(theme::WARNING)).child(why))
+                        column.child(div().text_sm().text_color(theme::WARNING).child(why))
                     },
                 )
                 .child(
@@ -558,7 +553,7 @@ impl Render for Shell {
                             div()
                                 .w(px(360.0))
                                 .text_sm()
-                                .text_color(rgb(theme::WARNING))
+                                .text_color(theme::WARNING)
                                 .child(why),
                         )
                     })

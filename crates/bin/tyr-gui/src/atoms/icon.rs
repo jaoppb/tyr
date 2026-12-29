@@ -1,6 +1,6 @@
 //! An icon: one drawing of the Lucide set, in one colour.
 
-use gpui::{App, IntoElement, RenderOnce, Styled, Window, px, rgb, svg};
+use gpui::{App, IntoElement, RenderOnce, Styled, Window, px, svg};
 
 use crate::theme;
 
@@ -64,7 +64,7 @@ impl IconName {
 #[derive(IntoElement)]
 pub struct Icon {
     name: IconName,
-    color: u32,
+    color: theme::Rgb,
     size: f32,
 }
 
@@ -87,7 +87,7 @@ impl Icon {
 
     /// Draws it in a colour of [`crate::theme`].
     #[must_use]
-    pub const fn color(mut self, color: u32) -> Self {
+    pub const fn color(mut self, color: theme::Rgb) -> Self {
         self.color = color;
         self
     }
@@ -99,6 +99,6 @@ impl RenderOnce for Icon {
             .data(self.name.svg())
             .size(px(self.size))
             .flex_none()
-            .text_color(rgb(self.color))
+            .text_color(self.color)
     }
 }

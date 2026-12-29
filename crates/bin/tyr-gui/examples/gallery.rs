@@ -7,8 +7,7 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb,
-    size,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use gpui_platform::application;
 use tyr_gui::atoms::{
@@ -317,7 +316,7 @@ impl Gallery {
             .flex()
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(theme::BORDER)
             .child(
                 Sidebar::new(sections)
                     .selected(Some(self.filter.clone()))
@@ -409,7 +408,7 @@ impl Render for Gallery {
                 .gap_4()
                 .p_6()
                 .overflow_y_scroll()
-                .bg(rgb(theme::BACKGROUND))
+                .bg(theme::BACKGROUND)
                 .child(Notice::new(WORK_IN_PROGRESS))
                 .when(self.shows("atoms"), |gallery| gallery.child(self.atoms(cx)))
                 .when(self.shows("molecules"), |gallery| {

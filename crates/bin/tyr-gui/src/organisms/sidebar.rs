@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::atoms::{IconName, Label};
@@ -104,7 +104,7 @@ impl RenderOnce for Sidebar {
                         .w(px(WIDTH))
                         .flex_none()
                         .border_r_1()
-                        .border_color(rgb(theme::BORDER))
+                        .border_color(theme::BORDER)
                 }
             })
             .flex()

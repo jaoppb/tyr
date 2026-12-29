@@ -3,7 +3,6 @@
 
 use gpui::{
     App, ClickEvent, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
-    rgb,
 };
 
 use crate::atoms::{Button, ButtonVariant, Label};
@@ -95,15 +94,10 @@ impl RenderOnce for Confirm {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::SURFACE))
+            .border_color(theme::BORDER)
+            .bg(theme::SURFACE)
             .child(Label::new(self.title).heading())
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(theme::TEXT))
-                    .child(self.message),
-            )
+            .child(div().text_sm().text_color(theme::TEXT).child(self.message))
             .child(
                 div()
                     .flex()

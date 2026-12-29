@@ -6,8 +6,7 @@ use std::panic::Location;
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
     Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style,
-    TextAlign, TextRun, TextStyle, UnderlineStyle, Window, fill, point, px, relative, rgb, rgba,
-    size,
+    TextAlign, TextRun, TextStyle, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 
 use super::TextInput;
@@ -111,7 +110,7 @@ impl Element for TextElement {
         let style = window.text_style();
         let empty = input.editor.text().is_empty();
         let (text, color): (SharedString, Hsla) = if empty {
-            (input.placeholder.clone(), rgb(theme::TEXT_MUTED).into())
+            (input.placeholder.clone(), theme::TEXT_MUTED.into())
         } else {
             (input.editor.display(input.masked()).into(), style.color)
         };
@@ -139,7 +138,7 @@ impl Element for TextElement {
                     point(x(cursor), bounds.top()),
                     size(px(1.5), bounds.size.height),
                 ),
-                rgb(theme::FOCUS),
+                theme::FOCUS,
             );
             (None, Some(quad))
         } else {
@@ -148,7 +147,7 @@ impl Element for TextElement {
                     point(x(shown(selected.start)), bounds.top()),
                     point(x(shown(selected.end)), bounds.bottom()),
                 ),
-                rgba(theme::TEXT_SELECTION),
+                theme::TEXT_SELECTION,
             );
             (Some(quad), None)
         };

@@ -1,6 +1,6 @@
 //! A line of text in one of the type styles.
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, rgb};
+use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 use crate::theme;
 
@@ -57,10 +57,10 @@ impl RenderOnce for Label {
         // no height at all; `flex_none` keeps its height.
         let line = div().flex_none().truncate().child(self.text);
         match self.tone {
-            Tone::Body => line.text_sm().text_color(rgb(theme::TEXT)),
-            Tone::Muted => line.text_xs().text_color(rgb(theme::TEXT_MUTED)),
-            Tone::Heading => line.text_lg().text_color(rgb(theme::TEXT)),
-            Tone::Danger => line.text_xs().text_color(rgb(theme::DANGER_HOVER)),
+            Tone::Body => line.text_sm().text_color(theme::TEXT),
+            Tone::Muted => line.text_xs().text_color(theme::TEXT_MUTED),
+            Tone::Heading => line.text_lg().text_color(theme::TEXT),
+            Tone::Danger => line.text_xs().text_color(theme::DANGER_TEXT),
         }
     }
 }

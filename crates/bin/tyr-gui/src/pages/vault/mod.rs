@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Task, TaskExt, Window, div, prelude::FluentBuilder, rgb,
+    SharedString, Styled, Task, TaskExt, Window, div, prelude::FluentBuilder,
 };
 use zeroize::Zeroizing;
 
@@ -592,8 +592,8 @@ impl VaultPage {
         }
     }
 
-    fn line(text: impl Into<SharedString>, color: u32) -> impl IntoElement {
-        div().text_sm().text_color(rgb(color)).child(text.into())
+    fn line(text: impl Into<SharedString>, color: theme::Rgb) -> impl IntoElement {
+        div().text_sm().text_color(color).child(text.into())
     }
 }
 
@@ -690,7 +690,7 @@ impl VaultPage {
             .flex()
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(theme::BORDER)
             .when(columns.places, |body| {
                 body.child(
                     Sidebar::new(Self::sidebar(listing))
@@ -816,7 +816,7 @@ impl Render for VaultPage {
                 page.child(Self::line(message, theme::TEXT))
             })
             .when_some(self.error.clone(), |page, error| {
-                page.child(Self::line(error, theme::DANGER_HOVER))
+                page.child(Self::line(error, theme::DANGER_TEXT))
             })
             .children(place)
             .child(self.body(layout, cx))

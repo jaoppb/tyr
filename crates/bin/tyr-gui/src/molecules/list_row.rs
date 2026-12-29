@@ -3,7 +3,7 @@
 
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
     transparent_black,
 };
 
@@ -114,14 +114,14 @@ impl RenderOnce for ListRow {
             .cursor_pointer()
             .map(|row| {
                 if self.selected {
-                    row.bg(rgb(theme::SURFACE_SELECTED))
+                    row.bg(theme::SURFACE_SELECTED)
                 } else {
-                    row.hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
+                    row.hover(|style| style.bg(theme::SURFACE_HOVER))
                 }
             })
             .when(self.tab_stop, |row| {
                 row.tab_index(0)
-                    .focus_visible(|style| style.border_color(rgb(theme::FOCUS)))
+                    .focus_visible(|style| style.border_color(theme::FOCUS))
             })
             .children(self.icon.map(|icon| Icon::new(icon).muted()))
             .child(

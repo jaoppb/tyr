@@ -10,7 +10,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ShapedLine,
-    SharedString, Styled, UTF16Selection, Window, div, point, prelude::FluentBuilder, px, rgb,
+    SharedString, Styled, UTF16Selection, Window, div, point, prelude::FluentBuilder, px,
 };
 
 use zeroize::Zeroizing;
@@ -564,11 +564,11 @@ impl Render for TextInput {
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(border))
-                    .bg(rgb(theme::SURFACE))
+                    .border_color(border)
+                    .bg(theme::SURFACE)
             })
             .text_sm()
-            .text_color(rgb(theme::TEXT))
+            .text_color(theme::TEXT)
             .line_height(px(20.0))
             .child(TextElement { input: cx.entity() })
     }

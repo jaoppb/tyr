@@ -2,7 +2,7 @@
 
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::atoms::{Icon, IconName};
@@ -96,10 +96,25 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (fill, hover, border) = match self.variant {
-            ButtonVariant::Primary => (theme::ACCENT, theme::ACCENT_HOVER, theme::ACCENT),
-            ButtonVariant::Secondary => (theme::SURFACE, theme::SURFACE_HOVER, theme::BORDER),
-            ButtonVariant::Danger => (theme::DANGER, theme::DANGER_HOVER, theme::DANGER),
+        let (fill, hover, border, text) = match self.variant {
+            ButtonVariant::Primary => (
+                theme::ACCENT,
+                theme::ACCENT_HOVER,
+                theme::ACCENT,
+                theme::ON_FILL,
+            ),
+            ButtonVariant::Secondary => (
+                theme::SURFACE,
+                theme::SURFACE_HOVER,
+                theme::BORDER,
+                theme::TEXT,
+            ),
+            ButtonVariant::Danger => (
+                theme::DANGER,
+                theme::DANGER_HOVER,
+                theme::DANGER,
+                theme::ON_FILL,
+            ),
         };
         div()
             .id(self.id)
@@ -112,10 +127,10 @@ impl RenderOnce for Button {
             .gap_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(border))
-            .bg(rgb(fill))
+            .border_color(border)
+            .bg(fill)
             .text_sm()
-            .text_color(rgb(theme::TEXT))
+            .text_color(text)
             .children(self.icon.map(Icon::new))
             .map(|button| {
                 if self.icon_only {
@@ -131,8 +146,8 @@ impl RenderOnce for Button {
                 button
                     .tab_index(0)
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(hover)))
-                    .focus_visible(|style| style.border_color(rgb(theme::FOCUS)))
+                    .hover(|style| style.bg(hover))
+                    .focus_visible(|style| style.border_color(theme::FOCUS))
                     .when_some(self.on_click, |button, action| button.on_click(action))
             })
     }

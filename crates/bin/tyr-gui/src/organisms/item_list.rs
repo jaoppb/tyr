@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, px, rgb, uniform_list,
+    div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::atoms::{Divider, Label, TextInput};
@@ -120,7 +120,7 @@ impl RenderOnce for ItemList {
                     list.w(px(WIDTH))
                         .flex_none()
                         .border_r_1()
-                        .border_color(rgb(theme::BORDER))
+                        .border_color(theme::BORDER)
                 }
             })
             .flex()

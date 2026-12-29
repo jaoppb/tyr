@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder, rgb,
+    prelude::FluentBuilder,
 };
 
 use crate::molecules::Notice;
@@ -45,7 +45,7 @@ impl RenderOnce for Full {
             .flex_col()
             .gap_4()
             .p_6()
-            .bg(rgb(theme::BACKGROUND))
+            .bg(theme::BACKGROUND)
             .when_some(self.notice, |window, text| window.child(Notice::new(text)))
             .child(
                 div()

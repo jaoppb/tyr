@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{
     Anchor, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
-    prelude::FluentBuilder, px, rgb,
+    prelude::FluentBuilder, px,
 };
 
 use crate::atoms::{Icon, IconName};
@@ -129,17 +129,17 @@ impl RenderOnce for Select {
             .gap_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::SURFACE))
+            .border_color(theme::BORDER)
+            .bg(theme::SURFACE)
             .cursor_pointer()
-            .focus_visible(|style| style.border_color(rgb(theme::FOCUS)))
+            .focus_visible(|style| style.border_color(theme::FOCUS))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_sm()
-                    .text_color(rgb(color))
+                    .text_color(color)
                     .child(shown),
             )
             .child(Icon::new(IconName::ChevronDown).muted())
@@ -179,8 +179,8 @@ impl RenderOnce for Select {
             .overflow_y_scroll()
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::SURFACE))
+            .border_color(theme::BORDER)
+            .bg(theme::SURFACE)
             .shadow_lg()
             .children(rows)
             .when_some(self.on_toggle, |menu, action| {

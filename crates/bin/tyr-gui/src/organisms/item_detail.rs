@@ -2,7 +2,7 @@
 
 use gpui::{
     App, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::atoms::{Button, ButtonVariant, Divider, IconName, Label, TextInput};
@@ -287,7 +287,7 @@ impl RenderOnce for ItemDetail {
                         .flex()
                         .flex_col()
                         .child(Label::new("Notes").muted())
-                        .child(div().text_sm().text_color(rgb(theme::TEXT)).child(notes)),
+                        .child(div().text_sm().text_color(theme::TEXT).child(notes)),
                 )
             })
             .when(edit.is_some() || delete.is_some(), |detail| {
