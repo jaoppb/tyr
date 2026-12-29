@@ -38,6 +38,21 @@ pub struct Session {
     pub last_sync: Option<String>,
 }
 
+/// One profile the agent knows: an account, as the window lets the person choose among them.
+///
+/// The email is PRIVATE, so it has no `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Profile {
+    /// Its name, which names it in every request.
+    pub name: String,
+    /// The email of its account, kept across a log-out.
+    pub email: Option<String>,
+    /// Whether it has a session.
+    pub logged_in: bool,
+    /// Whether the agent holds its key.
+    pub unlocked: bool,
+}
+
 /// One item as a list shows it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ItemSummary {
@@ -247,6 +262,14 @@ pub trait Backend: Send + Sync {
     /// [`Failure`].
     fn session(&self, profile: Option<&str>) -> Result<Session, Failure>;
 
+    /// `profiles` (section 6.6): every profile the agent knows, by name. It restarts no idle
+    /// timer. A profile whose state cannot be read is listed as logged out.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    fn profiles(&self) -> Result<Vec<Profile>, Failure>;
+
     /// `sign-in` (section 6.7).
     ///
     /// # Errors
@@ -420,6 +443,19 @@ impl Backend for AgentBackend {
         })
     }
 
+    fn profiles(&self) -> Result<Vec<Profile>, Failure> {
+        let rows = self.connect(None)?.profiles()?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Profile {
+                name: row.profile,
+                email: row.email,
+                logged_in: row.logged_in == Some(true),
+                unlocked: row.state == Some(LockState::Unlocked),
+            })
+            .collect())
+    }
+
     fn sign_in(
         &self,
         profile: Option<&str>,
@@ -585,8 +621,8 @@ pub(crate) mod fake {
     use zeroize::Zeroizing;
 
     use super::{
-        Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, SecretBytes, Session,
-        SignIn, SignInFields, Synced,
+        Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, Profile, SecretBytes,
+        Session, SignIn, SignInFields, Synced,
     };
 
     pub const PASSWORD: &str = "example-password";
@@ -759,6 +795,29 @@ pub(crate) mod fake {
             self.ask("session", profile, |state| Ok(state.of(profile).clone()))
         }
 
+        /// A profile exists once it signed in: `default` is listed for the email it keeps. The
+        /// request names no profile, and is not among those [`FakeBackend::requests`] tells.
+        fn profiles(&self) -> Result<Vec<Profile>, Failure> {
+            self.state(|state| {
+                if state.down {
+                    return Err(Failure::NotRunning);
+                }
+                let row = |name: &str, session: &Session| Profile {
+                    name: name.to_owned(),
+                    email: session.email.clone(),
+                    logged_in: session.logged_in,
+                    unlocked: session.unlocked,
+                };
+                let default =
+                    Some(row("default", &state.session)).filter(|profile| profile.email.is_some());
+                let other = state
+                    .other
+                    .as_ref()
+                    .map(|(name, session)| row(name, session));
+                Ok(default.into_iter().chain(other).collect())
+            })
+        }
+
         fn sign_in(
             &self,
             profile: Option<&str>,
@@ -774,7 +833,7 @@ pub(crate) mod fake {
                 let Some(server) = fields
                     .server
                     .clone()
-                    .or_else(|| state.session.server.clone())
+                    .or_else(|| state.of(profile).server.clone())
                 else {
                     return Err(Failure::Refused {
                         code: ErrorCode::Usage,
@@ -791,7 +850,7 @@ pub(crate) mod fake {
                     }
                     _ => {}
                 }
-                state.session = Session {
+                *state.of(profile) = Session {
                     logged_in: true,
                     unlocked: true,
                     stamp: Some("stamp-2".to_owned()),

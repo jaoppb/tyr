@@ -637,7 +637,8 @@ mod tests {
         let (input, cx) = shown_text("alice@example.test", cx);
         cx.write_to_clipboard(ClipboardItem::new_string("pasted".to_owned()));
         cx.simulate_input("typed");
-        cx.simulate_keystrokes("backspace delete");
+        // Each from where it would take a character away.
+        cx.simulate_keystrokes("end backspace home delete");
         cx.dispatch_action(Paste);
         cx.dispatch_action(SelectAll);
         cx.dispatch_action(Cut);

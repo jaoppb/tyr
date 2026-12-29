@@ -9,7 +9,8 @@ use gpui::{
 };
 
 use crate::atoms::{Button, ButtonVariant, Label};
-use crate::backend::{Backend, Failure, Session};
+use crate::backend::{Backend, Failure, Profile, Session};
+use crate::molecules::{Choice, Select};
 use crate::pages::{LoggedIn, LoginPage, SessionChanged, UnlockPage, VaultPage};
 use crate::templates::{Centered, Full};
 use crate::theme;
@@ -35,8 +36,42 @@ enum Screen {
         startable: bool,
     },
     Login(Entity<LoginPage>),
+    /// The log-in of one more account, which the person asked for. It stays whatever the
+    /// profile in use is, until a log-in or another account is chosen.
+    Adding(Entity<LoginPage>),
     Unlock(Entity<UnlockPage>),
     Vault(Entity<VaultPage>),
+}
+
+/// Whether the list of the accounts is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Accounts {
+    Closed,
+    Open,
+}
+
+/// The width of the list of the accounts, in pixels: a name, an email and a state in one line.
+const ACCOUNTS_WIDTH: f32 = 360.0;
+
+/// What no name stands for (`ipc-contract.md` section 6.1).
+const DEFAULT: &str = "default";
+
+/// What the list of the accounts shows of `profile`.
+fn told(profile: &Profile) -> SharedString {
+    let state = match (profile.logged_in, profile.unlocked) {
+        (false, _) => "logged out",
+        (true, false) => "locked",
+        (true, true) => "unlocked",
+    };
+    let name = &profile.name;
+    profile
+        .email
+        .as_ref()
+        .map_or_else(
+            || format!("{name} · {state}"),
+            |email| format!("{name} · {email} · {state}"),
+        )
+        .into()
 }
 
 /// What became of the last press of the button that starts the agent.
@@ -53,6 +88,9 @@ enum Start {
 pub struct Shell {
     backend: Arc<dyn Backend>,
     profile: Option<String>,
+    /// The profiles the agent knows, as its last answer told them.
+    profiles: Vec<Profile>,
+    accounts: Accounts,
     screen: Screen,
     /// A question is on its way.
     asking: bool,
@@ -87,6 +125,8 @@ impl Shell {
         let mut shell = Self {
             backend,
             profile,
+            profiles: Vec::new(),
+            accounts: Accounts::Closed,
             screen: Screen::Asking,
             asking: false,
             ask_again: false,
@@ -132,12 +172,75 @@ impl Shell {
         self.asking = true;
         let backend = self.backend.clone();
         let profile = self.profile.clone();
-        let request = cx.background_spawn(async move { backend.session(profile.as_deref()) });
+        let request = cx.background_spawn(async move {
+            (backend.session(profile.as_deref()), backend.profiles())
+        });
         cx.spawn(async move |shell, cx| {
-            let answer = request.await;
-            shell.update(cx, |shell, cx| shell.answered(answer, cx))
+            let (answer, profiles) = request.await;
+            shell.update(cx, |shell, cx| {
+                // A list that did not come leaves the one on screen: the answer about the
+                // profile says what is wrong, if anything is.
+                if let Ok(profiles) = profiles
+                    && profiles != shell.profiles
+                {
+                    shell.profiles = profiles;
+                    cx.notify();
+                }
+                shell.answered(answer, cx);
+            })
         })
         .detach_and_log_err(cx);
+    }
+
+    /// The name of the profile in use.
+    fn name(&self) -> &str {
+        self.profile.as_deref().map_or(DEFAULT, |name| name)
+    }
+
+    /// Shows the profile `name`, for the person who chose it among the accounts.
+    fn switch(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.accounts = Accounts::Closed;
+        if name == self.name() && !matches!(self.screen, Screen::Adding(_)) {
+            return cx.notify();
+        }
+        self.profile = (name != DEFAULT).then(|| name.to_owned());
+        // No page of the profile that is left is kept for this one.
+        self.screen = Screen::Asking;
+        self.warning = None;
+        self.trouble = None;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Shows the log-in of one more account. The profile in use stays as it is.
+    fn add_account(&mut self, cx: &mut Context<Self>) {
+        self.accounts = Accounts::Closed;
+        if !matches!(self.screen, Screen::Adding(_)) {
+            let page = self.login_page(None, &Session::default(), cx);
+            self.screen = Screen::Adding(page);
+        }
+        cx.notify();
+    }
+
+    /// A log-in page for `profile`, whose log-in makes its profile the one in use.
+    fn login_page(
+        &self,
+        profile: Option<&str>,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> Entity<LoginPage> {
+        let backend = self.backend.clone();
+        let page = cx.new(|cx| LoginPage::new(backend, profile, session, cx));
+        cx.subscribe(&page, |shell, _, event: &LoggedIn, cx| {
+            shell.profile.clone_from(&event.profile);
+            shell.warning.clone_from(&event.warning);
+            if matches!(shell.screen, Screen::Adding(_)) {
+                shell.screen = Screen::Asking;
+            }
+            shell.refresh(cx);
+        })
+        .detach();
+        page
     }
 
     /// Starts the agent, for the button that says so. Nothing else of the window starts it: the
@@ -179,7 +282,12 @@ impl Shell {
             Ok(session) => (None, self.page_for(session, by_person, cx)),
             // A form outlives an agent that does not answer, with what was typed in it: made
             // again, it would take the rest of a password for a whole one.
-            Err(failure) if matches!(self.screen, Screen::Login(_) | Screen::Unlock(_)) => {
+            Err(failure)
+                if matches!(
+                    self.screen,
+                    Screen::Login(_) | Screen::Adding(_) | Screen::Unlock(_)
+                ) =>
+            {
                 (Some(failure.message()), None)
             }
             Err(failure) => {
@@ -221,7 +329,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Screen> {
         match (&self.screen, session.logged_in, session.unlocked) {
-            (Screen::Login(_), false, _) => None,
+            (Screen::Adding(_), _, _) | (Screen::Login(_), false, _) => None,
             (Screen::Unlock(page), true, false)
                 if page.read(cx).stamp() == session.stamp.as_deref() =>
             {
@@ -245,16 +353,12 @@ impl Shell {
                 Some(Screen::Vault(page))
             }
             (_, false, _) => {
-                let backend = self.backend.clone();
                 let profile = self.profile.clone();
-                let page = cx.new(|cx| LoginPage::new(backend, profile.as_deref(), &session, cx));
-                cx.subscribe(&page, |shell, _, event: &LoggedIn, cx| {
-                    shell.profile.clone_from(&event.profile);
-                    shell.warning.clone_from(&event.warning);
-                    shell.refresh(cx);
-                })
-                .detach();
-                Some(Screen::Login(page))
+                Some(Screen::Login(self.login_page(
+                    profile.as_deref(),
+                    &session,
+                    cx,
+                )))
             }
             (_, true, false) => {
                 let backend = self.backend.clone();
@@ -278,15 +382,73 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Whether the accounts are offered: with a page of a profile, and once the agent knows one.
+    const fn offers_accounts(&self) -> bool {
+        !self.profiles.is_empty()
+            && matches!(
+                self.screen,
+                Screen::Login(_) | Screen::Adding(_) | Screen::Unlock(_) | Screen::Vault(_)
+            )
+    }
+
+    /// The accounts the agent knows, to choose among, and the way to one more. It is drawn with
+    /// a page of a profile and once the agent knows one: before that the log-in page is the way.
+    fn accounts(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.offers_accounts() {
+            return None;
+        }
+        let adding = matches!(self.screen, Screen::Adding(_));
+        let choices = self
+            .profiles
+            .iter()
+            .map(|profile| Choice {
+                id: profile.name.clone().into(),
+                label: told(profile),
+            })
+            .collect();
+        Some(
+            div().w_full().max_w(px(ACCOUNTS_WIDTH)).child(
+                Select::new("accounts", choices, "Add an account…")
+                    .menu_width(ACCOUNTS_WIDTH)
+                    .selected((!adding).then(|| self.name().to_owned().into()))
+                    .open(self.accounts == Accounts::Open)
+                    .on_toggle(cx.listener(|shell, open: &bool, _, cx| {
+                        shell.accounts = if *open {
+                            Accounts::Open
+                        } else {
+                            Accounts::Closed
+                        };
+                        cx.notify();
+                    }))
+                    .on_select(cx.listener(|shell, picked: &Option<SharedString>, _, cx| {
+                        match picked {
+                            Some(name) => shell.switch(name, cx),
+                            None => shell.add_account(cx),
+                        }
+                    })),
+            ),
+        )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accounts = self.accounts(cx);
         let page = match &self.screen {
             Screen::Vault(page) => {
                 return crate::focus_cycle(
-                    div()
-                        .size_full()
-                        .track_focus(&self.focus)
-                        .child(Full::new().notice(WORK_IN_PROGRESS).child(page.clone())),
+                    div().size_full().track_focus(&self.focus).child(
+                        Full::new().notice(WORK_IN_PROGRESS).child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .children(accounts)
+                                .child(div().flex_1().min_h_0().child(page.clone())),
+                        ),
+                    ),
                 );
             }
             Screen::Asking => Label::new("Asking the agent…").muted().into_any_element(),
@@ -335,13 +497,14 @@ impl Render for Shell {
                         ),
                 )
                 .into_any_element(),
-            Screen::Login(page) => page.clone().into_any_element(),
+            Screen::Login(page) | Screen::Adding(page) => page.clone().into_any_element(),
             Screen::Unlock(page) => page.clone().into_any_element(),
         };
         crate::focus_cycle(
             div().size_full().track_focus(&self.focus).child(
                 Centered::new()
                     .notice(WORK_IN_PROGRESS)
+                    .children(accounts)
                     .when_some(self.trouble.clone(), |window, why| {
                         window.child(
                             div()
@@ -381,6 +544,7 @@ mod tests {
             Screen::Asking => "asking",
             Screen::Unknown { .. } => "unknown",
             Screen::Login(_) => "login",
+            Screen::Adding(_) => "adding",
             Screen::Unlock(_) => "unlock",
             Screen::Vault(_) => "vault",
         })
@@ -718,17 +882,132 @@ mod tests {
         );
     }
 
+    fn two_accounts() -> FakeBackend {
+        let backend = FakeBackend::unlocked();
+        let mut work = FakeBackend::locked().state(|state| state.session.clone());
+        work.email = Some("work@example.test".to_owned());
+        work.stamp = Some("stamp-work".to_owned());
+        backend.state(|state| state.other = Some(("work".to_owned(), work)));
+        backend
+    }
+
+    fn offered(shell: &Entity<Shell>, cx: &VisualTestContext) -> Vec<String> {
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.offers_accounts());
+            shell.profiles.iter().map(|p| told(p).to_string()).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_accounts_the_agent_knows_are_told_with_what_each_is(cx: &mut TestAppContext) {
+        let (_, shell, cx) = open(two_accounts(), cx);
+        assert_eq!(
+            offered(&shell, cx),
+            [
+                "default · user@example.test · unlocked",
+                "work · work@example.test · locked"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn before_the_agent_knows_an_account_none_is_offered(cx: &mut TestAppContext) {
+        let (_, shell, cx) = open(FakeBackend::logged_out(), cx);
+        assert_eq!(screen(&shell, cx), "login");
+        assert!(!shell.read_with(cx, |shell, _| shell.offers_accounts()));
+    }
+
+    #[gpui::test]
+    fn choosing_an_account_shows_its_page_and_names_it_in_what_is_asked_next(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = open(two_accounts(), cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        shell.update(cx, |shell, cx| shell.switch("work", cx));
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "unlock");
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        let last = backend.state(|state| state.asked.last().cloned());
+        assert_eq!(last, Some(("item-list", Some("work".to_owned()))));
+        // And back: the vault of the first account is read under no name.
+        shell.update(cx, |shell, cx| shell.switch("default", cx));
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "vault");
+        let last = backend.state(|state| state.asked.last().cloned());
+        assert_eq!(last, Some(("item-list", None)));
+    }
+
+    #[gpui::test]
+    fn the_vault_of_one_account_is_not_kept_for_another(cx: &mut TestAppContext) {
+        let backend = two_accounts();
+        backend.state(|state| {
+            if let Some((_, work)) = &mut state.other {
+                work.unlocked = true;
+            }
+        });
+        let (_, shell, cx) = open(backend, cx);
+        let first = vault(&shell, cx);
+        first.update(cx, |page, cx| page.choose("id-bank", cx));
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| shell.switch("work", cx));
+        cx.run_until_parked();
+        let second = vault(&shell, cx);
+        assert_ne!(first, second);
+        assert!(second.read_with(cx, |page, _| page.item.is_none()));
+    }
+
+    #[gpui::test]
+    fn one_more_account_is_logged_in_from_a_form_the_poll_does_not_take_away(
+        cx: &mut TestAppContext,
+    ) {
+        let backend = FakeBackend::unlocked();
+        let work = FakeBackend::logged_out_again().state(|state| state.session.clone());
+        backend.state(|state| state.other = Some(("work".to_owned(), work)));
+        let (backend, shell, cx) = open(backend, cx);
+        shell.update(cx, Shell::add_account);
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "adding");
+        wait_for_the_poll(cx);
+        assert_eq!(screen(&shell, cx), "adding");
+        // An empty form starts at the server: the profile is the field before it.
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input("work");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("https://vault.example.test");
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("user@example.test");
+        cx.simulate_keystrokes("tab");
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        let last = backend.state(|state| state.asked.last().cloned());
+        assert_eq!(last, Some(("item-list", Some("work".to_owned()))));
+    }
+
+    #[gpui::test]
+    fn an_account_chosen_instead_of_adding_one_leaves_the_form(cx: &mut TestAppContext) {
+        let (_, shell, cx) = open(two_accounts(), cx);
+        shell.update(cx, Shell::add_account);
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "adding");
+        shell.update(cx, |shell, cx| shell.switch("default", cx));
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "vault");
+    }
+
     #[gpui::test]
     fn the_keyboard_reaches_a_page_in_which_nothing_had_the_focus(cx: &mut TestAppContext) {
         let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
-        press("tab space", cx);
+        // The accounts, then `Sync`.
+        press("tab tab space", cx);
         assert!(backend.requests().contains(&"sync"));
         // The field that had the focus is gone with the unlock page.
         vault(&shell, cx).update(cx, VaultPage::lock);
         cx.run_until_parked();
         type_and_enter(PASSWORD, cx);
         assert_eq!(screen(&shell, cx), "vault");
-        press("tab tab space", cx);
+        // The accounts, `Sync`, then `Lock`.
+        press("tab tab tab space", cx);
         assert_eq!(screen(&shell, cx), "unlock");
     }
 

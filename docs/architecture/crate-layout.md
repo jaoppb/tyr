@@ -138,11 +138,11 @@ of `tyr` does. A request blocks, so a page sends it from a background thread. No
 organism talks to the agent or knows a type of `tyr-ipc`: each draws what it is given and reports
 what the person did.
 
-**Work in progress.** What reaches the agent today is `status` and `account`, `sign-in` with its
-second request for the code, `unlock`, `lock`, `sync` and `sign-out`, and the reads of the vault:
-`item-list`, `folder-list`, `item-get` and `item-totp` (`ipc-contract.md` sections 6.4 to 6.16).
-Nothing is written: `ItemForm`, `FolderForm` and `GeneratorForm` are joined to nothing, and save
-and generate nothing. Every window says so in a `Notice`, which stays until the vault can be
+**Work in progress.** What reaches the agent today is `status`, `account` and `profiles`, `sign-in`
+with its second request for the code, `unlock`, `lock`, `sync` and `sign-out`, and the reads of the
+vault: `item-list`, `folder-list`, `item-get` and `item-totp` (`ipc-contract.md` sections 6.4 to
+6.16). Nothing is written: `ItemForm`, `FolderForm` and `GeneratorForm` are joined to nothing, and
+save and generate nothing. Every window says so in a `Notice`, which stays until the vault can be
 changed.
 
 - `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
@@ -163,6 +163,13 @@ changed.
   that is no profile name is refused by the client, as section 6.1 asks: the variable at start
   (exit 2), the form before anything is sent. A log-in for a profile that is already logged in
   shows that profile.
+- The shell asks `profiles` with every poll (section 6.6; it restarts no idle timer) and, once
+  the agent knows a profile, lists them above the page: the name, the email and whether the
+  profile is logged out, locked or unlocked. Choosing one makes it the profile in use. No page
+  of the profile that is left is kept, and an answer asked for before the choice is asked for
+  again. The first row of the list is the log-in of one more account: a form that stays
+  whatever the profile in use is, until its log-in or the choice of an account. A list that
+  did not come leaves the one on screen.
 - `LoginPage` names the server only when it was changed in the form, so that the agent keeps the
   CA file stored with it (`cli-surface.md` section 3.1, "Reuse"). The agent answers no CA file
   path (section 6.5), so the form cannot show the stored one: from the window it can be replaced,

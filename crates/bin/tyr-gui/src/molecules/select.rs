@@ -38,6 +38,7 @@ pub struct Select {
     selected: Option<SharedString>,
     placeholder: SharedString,
     open: bool,
+    menu_width: f32,
     on_toggle: Option<OnToggle>,
     on_pick: Option<OnSelect>,
 }
@@ -56,6 +57,7 @@ impl Select {
             selected: None,
             placeholder: placeholder.into(),
             open: false,
+            menu_width: MENU_WIDTH,
             on_toggle: None,
             on_pick: None,
         }
@@ -65,6 +67,13 @@ impl Select {
     #[must_use]
     pub fn selected(mut self, id: Option<SharedString>) -> Self {
         self.selected = id;
+        self
+    }
+
+    /// Sets the width of the open list, in pixels, for choices longer than its own holds.
+    #[must_use]
+    pub const fn menu_width(mut self, width: f32) -> Self {
+        self.menu_width = width;
         self
     }
 
@@ -160,7 +169,7 @@ impl RenderOnce for Select {
         let menu = div()
             .id("menu")
             .occlude()
-            .w(px(MENU_WIDTH))
+            .w(px(self.menu_width))
             .max_h(px(MENU_MAX_HEIGHT))
             .mt_1()
             .p_1()

@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of a second factor), unlocks it, locks it, syncs it and logs it out, and follows what the agent
   says of the profile. It shows the vault: the items by folder and by search, the trash, one item,
   and its password and verification code when asked for. The username and the password can be
-  copied, and the clipboard is cleared 30 seconds later. A `/` in the name of a folder puts it under
+  copied, by a button or by selecting a value shown, and the clipboard is cleared 30 seconds later.
+  The accounts the agent knows are listed, to move between them and to log one more in. A narrow
+  window shows fewer columns of the vault at a time. A `/` in the name of a folder puts it under
   another in the sidebar, and a folder shows the items of the folders under it too. With no agent
   running, the window offers to start one, as `tyr agent start` does. It is work in progress, and
   its windows say so: nothing can be changed from it yet, and the forms that write an item or a

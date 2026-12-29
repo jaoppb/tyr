@@ -11,8 +11,8 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
 use tyr_gui::backend::{
-    AgentBackend, Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, SecretBytes,
-    Session, SignIn, SignInFields, Synced,
+    AgentBackend, Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, Profile,
+    SecretBytes, Session, SignIn, SignInFields, Synced,
 };
 use zeroize::Zeroizing;
 
@@ -92,6 +92,42 @@ fn the_session_is_the_status_and_the_account_of_the_profile_that_was_asked() {
         assert_eq!(request["profile"], "work");
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_profiles_are_asked_under_no_name_and_one_that_cannot_be_read_is_told_as_logged_out() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![json!({"ok": {"final": true, "profiles": [
+            {"profile": "default", "logged_in": true, "server": "https://vault.example.test",
+             "email": "user@example.test", "state": "unlocked", "sync_failure": null,
+             "sync_stopped": false, "notifications": "connected"},
+            {"profile": "old", "logged_in": false, "server": "https://vault.example.test",
+             "email": "old@example.test", "state": "locked", "sync_failure": null,
+             "sync_stopped": null, "notifications": null},
+            {"profile": "work", "logged_in": null, "server": null, "email": null,
+             "state": null, "sync_failure": null, "sync_stopped": null,
+             "notifications": null, "error": "state_unreadable"}]}})],
+    );
+    let profiles = backend(&dir).profiles();
+    let requests = agent.join().unwrap();
+    assert_eq!(requests[0]["type"], "profiles");
+    assert!(requests[0].get("profile").is_none_or(Value::is_null));
+    let told = |name: &str, email: Option<&str>, logged_in, unlocked| Profile {
+        name: name.to_owned(),
+        email: email.map(str::to_owned),
+        logged_in,
+        unlocked,
+    };
+    assert!(
+        profiles
+            == Ok(vec![
+                told("default", Some("user@example.test"), true, true),
+                told("old", Some("old@example.test"), false, false),
+                told("work", None, false, false),
+            ])
+    );
 }
 
 #[test]

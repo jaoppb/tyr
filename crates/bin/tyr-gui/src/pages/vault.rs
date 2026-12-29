@@ -1023,6 +1023,7 @@ mod tests {
         page.update(cx, VaultPage::back);
         assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
         assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+        assert_eq!(selectable(&page, cx), Vec::<String>::new());
     }
 
     #[gpui::test]
