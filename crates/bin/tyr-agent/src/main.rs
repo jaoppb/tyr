@@ -2,6 +2,7 @@
 //! the foreground, starts one worker per profile and serves the agent socket until `SIGTERM` or
 //! `SIGINT`.
 
+mod activation;
 mod process;
 mod settings;
 
@@ -104,6 +105,11 @@ fn main() -> ExitCode {
     }
     let Args {} = Args::parse();
     init_logging();
+    // First, while descriptor 3 is still what the service manager put there.
+    let inherited = match activation::inherited() {
+        Ok(inherited) => inherited,
+        Err(error) => return fail(&error.to_string()),
+    };
     // Once: a worker opens no configuration file.
     let config = match agent::load_from_env(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
@@ -147,13 +153,17 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("cannot start the async runtime: {error}")),
     };
-    let code = runtime.block_on(run(config, processes));
+    let code = runtime.block_on(run(config, processes, inherited));
     // Exit never waits (`TM-MEM-14`).
     runtime.shutdown_background();
     code
 }
 
-async fn run(config: Config, processes: Processes) -> ExitCode {
+async fn run(
+    config: Config,
+    processes: Processes,
+    inherited: Option<std::os::unix::net::UnixListener>,
+) -> ExitCode {
     // Watched before the first worker starts, so that no end is missed.
     let (Ok(mut sigterm), Ok(mut sigint), Ok(mut sigchld)) = (
         signal(SignalKind::terminate()),
@@ -174,6 +184,7 @@ async fn run(config: Config, processes: Processes) -> ExitCode {
         socket: socket.clone(),
         state: StateRoot::from_env(),
         config,
+        inherited,
     };
     let supervisor = match Supervisor::start(options, processes).await {
         Ok(supervisor) => supervisor,

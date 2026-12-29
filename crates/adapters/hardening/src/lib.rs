@@ -14,9 +14,13 @@
 //! The check of a program before it is started is here as well ([`check_program`],
 //! `TM-ACTOR-8`), so that it exists once. It needs no `unsafe`.
 //!
-//! Exactly six call sites use `unsafe`: `rustix::mm::mlock`, `rustix::mm::madvise`, on macOS
-//! `libc::ptrace(PT_DENY_ATTACH)`, and for the descriptors `BorrowedFd::borrow_raw`,
-//! `OwnedFd::from_raw_fd` and `CommandExt::pre_exec`. Each carries a `// SAFETY:` comment. The OS calls sit
+//! A new session for a detached program ([`new_session`]) and, on macOS, the sockets launchd
+//! passes ([`launchd_sockets`]) are here too.
+//!
+//! The call sites that use `unsafe` are `rustix::mm::mlock`, `rustix::mm::madvise`, on macOS
+//! `libc::ptrace(PT_DENY_ATTACH)` and `launch_activate_socket`, and for the descriptors
+//! `BorrowedFd::borrow_raw`, `OwnedFd::from_raw_fd` and `CommandExt::pre_exec` (twice). Each carries
+//! a `// SAFETY:` comment. The OS calls sit
 //! behind the private [`Os`] trait so that the sequence and the error mapping are unit-tested with
 //! a fake that fails.
 
@@ -24,6 +28,7 @@
 compile_error!("tyr-hardening supports Linux and macOS only");
 
 mod descriptors;
+mod launchd;
 mod pages;
 mod program;
 mod system;
@@ -32,7 +37,8 @@ use std::io;
 
 use thiserror::Error;
 
-pub use descriptors::{DescriptorError, adopt_descriptors, pass_descriptors};
+pub use descriptors::{DescriptorError, adopt_descriptors, new_session, pass_descriptors};
+pub use launchd::{LaunchdError, launchd_sockets};
 pub use pages::page_range;
 pub use program::{ProgramError, check_program};
 

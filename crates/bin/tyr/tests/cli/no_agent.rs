@@ -115,7 +115,7 @@ fn an_agent_of_protocol_1_receives_hello_and_nothing_else() {
         );
         assert_eq!(out.status.code(), Some(12), "{command:?}");
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("Stop it and start it again"),
+            String::from_utf8_lossy(&out.stderr).contains("Stop it, then run: tyr agent start"),
             "{command:?}"
         );
         assert_eq!(agent.join().unwrap(), (json!("hello"), String::new()));

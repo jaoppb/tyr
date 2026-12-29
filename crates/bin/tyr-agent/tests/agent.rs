@@ -604,7 +604,7 @@ fn the_reads_over_the_real_agent_answer_and_the_logs_hold_nothing_of_them() {
     wait_for_socket(&sock);
 
     let mut session = Session::open(&sock);
-    // Protocol 2 reset the capability list.
+    // Protocol 2 reset the capability list; the supervisor adds `stop`.
     let hello = session.next(|id| {
         encode_request(&Request {
             profile: None,
@@ -616,7 +616,7 @@ fn the_reads_over_the_real_agent_answer_and_the_logs_hold_nothing_of_them() {
     let Outcome::Ok(Payload::Hello(hello)) = session.answer(&hello, Expect::Hello) else {
         panic!("not a hello answer")
     };
-    assert_eq!(hello.capabilities, [] as [String; 0]);
+    assert_eq!(hello.capabilities, ["stop"]);
 
     session.unlock(&account);
 

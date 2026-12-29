@@ -40,6 +40,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, Keyring, `tyr-agent-server`, `tyr-key-bridge` and `ring` out of `tyr-cli`, the CLI-side crates and `ring` out of `tyr-agent-worker`, the network, TLS, state-file and key crates out of `tyr-agent`, the I/O adapters out of `tyr-agent-server` and `tyr-key-bridge`, and `getrandom` and `tyr-random` out of `tyr-keyring`) |
 | `just test` | Tests and contracts (CLI schema, examples, acceptance script, the offline tests of the upstream and live-contract watchers, Rust tests and end-to-end script) |
 | `just lock-load` | The strict load test of `lock` under the supervisor (#269): 100 rounds, failing above 5 percent of healthy workers killed; loads the machine for minutes; not part of `just check` |
+| `just units-lint` | Lints the service units with their placeholders filled (`systemd-analyze verify`, `plutil -lint` on macOS; part of `just test`) |
 | `just deny` | Dependency audit with `cargo deny` (advisories, licenses, bans, sources); needs the network |
 | `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |
 | `just check` | `check-offline`, `deny` and `repo-check`: the full gate |
@@ -49,7 +50,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just acceptance [image]` | The CLI acceptance scenario (`docs/architecture/cli-acceptance.sh`, #39) for both KDF accounts, with the live contract driver, against a throwaway Vaultwarden (default: the pinned `VW` tag); CI job `CLI Acceptance`; needs docker or podman, the network and a minute or two; not part of `just check` |
 | `just release-build <target>` | `cargo build --release --locked` of `tyr`, `tyr-agent` and `tyr-agent-worker` for one release target (#40) |
 | `just release-verify <target>` | The `TM-CRYPTO-6` tree checks, static linking (musl) and `--version` of the three binaries, on a runner of that architecture (#40) |
-| `just release-share <target>` | Fills `share/` with the completion scripts and man pages the archives carry (#61), using the built `tyr` of the target |
+| `just release-share <target>` | Fills `share/` with the unit templates, the completion scripts and man pages the archives carry (#61), using the built `tyr` of the target |
 | `just release-notes-guard` | Lints and tests the pre-1.0 `Security status` guard of the release notes (part of `just test`) |
 | `just live-contract [image]` | The same run as `just acceptance`, kept for the drift alarm (#20); not part of `just check` |
 
@@ -64,7 +65,8 @@ CI job names are the status check contexts and are frozen: `Markdown Lint`, `Wor
 The `macOS Hardening` job runs on every pull request on `macos-latest`: the tests of
 `tyr-hardening`, `tyr-agent`, `tyr-agent-worker`, `tyr-state-dir` and `tyr-supervisor`, then
 `cargo clippy --workspace --all-targets --locked -- -D warnings` over the whole workspace, so a
-change cannot break the macOS build silently (#124).
+change cannot break the macOS build silently (#124). It also tests `tyr-ipc`, lints the units
+and installs, uses and removes the launchd agent on the runner (#59).
 File modes are `rustix::fs::RawMode` (`u16` on macOS), never `u32`.
 
 The `CLI Acceptance` job (#39) runs `just acceptance` on every pull request and on `main`. It is

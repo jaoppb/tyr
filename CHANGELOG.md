@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `tyr agent start`, `stop`, `restart` and `status` control the agent. `start` asks the service
+  manager when a unit is installed and otherwise starts the `tyr-agent` beside `tyr`, detached.
+  No other command starts the agent (#59).
+- `tyr agent install` and `uninstall` write and remove a systemd user socket and service (Linux)
+  or a launchd agent (macOS), with socket activation and start at login. The unit templates are
+  in every release archive under `share/tyr/units/`.
+- The agent has a `stop` request, announced as a capability; the protocol stays 2.
 - Every account now runs in a process of its own. `tyr-agent` is a supervisor that starts one
   `tyr-agent-worker` per profile; the commands, the socket and the one `tyr-agent` you start are
   the same. A fault in one account's process leaves the others unlocked, and a `tyr vault lock`
@@ -24,6 +31,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **macOS: the default socket is now `~/Library/Application Support/tyr/agent.sock`**, not a
+  directory in `$TMPDIR`. **Before upgrading, stop the running agent**: a new `tyr` does not find
+  an old one (exit 11), and a new agent reports the state directory in use. `TYR_AGENT_SOCK` and
+  `XDG_RUNTIME_DIR` work as before, and Linux is unchanged.
+- The exit 11 and 12 messages name `tyr agent start` and `tyr agent restart`.
 - **The files of the `default` profile move to `profiles/default/`** in the state directory, by
   themselves, when the new agent first starts. An upgrade needs only an agent restart: no new
   login and no new sync. **Going back to 0.4.0 is manual**: stop the agent and move

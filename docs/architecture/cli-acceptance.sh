@@ -214,7 +214,7 @@ expect 11 "$TYR" vault status --json
 feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
 expect 11 "$TYR" auth login $login_args
-grep -q 'tyr-agent' "$TMP/err" || fail "message does not name tyr-agent"
+grep -q 'tyr agent start' "$TMP/err" || fail "message does not name tyr agent start"
 expect 11 "$TYR" vault sync
 
 step "1b password generate, with no account and no agent"

@@ -56,17 +56,14 @@ The archive's `share/` holds completion scripts for bash, zsh and fish and the m
 
 ## First use
 
-`tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
+Only `tyr agent start` starts the agent; no other command does. The agent holds the key
 in memory only and locks itself after 15 minutes without use (`agent.idle_timeout` changes that).
 Each account has a process of its own, `tyr-agent-worker`, which `tyr-agent` starts and watches.
 It also signs in, syncs and keeps the session: every command that touches an account (`tyr auth`,
 `vault`, `item` and `folder`) needs it running, and ends with exit 11 without it.
 
 ```sh
-# terminal 1: keep the agent running
-tyr-agent
-
-# terminal 2
+tyr agent start        # or once: tyr agent install, to start it at login
 tyr auth login --server https://vault.example.com --email you@example.com
 tyr item list
 tyr item get <item>
@@ -78,7 +75,11 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
-Upgrade `tyr`, `tyr-agent` and `tyr-agent-worker` together and restart the agent: a `tyr` and an
+`tyr agent stop` ends it and `tyr agent status` says how it is. `tyr agent install` writes a
+systemd user socket and service (Linux) or a launchd agent (macOS), with socket activation.
+
+Upgrade `tyr`, `tyr-agent` and `tyr-agent-worker` together and restart the agent (on macOS from
+0.4.x, stop the old agent first: the socket moved): a `tyr` and an
 agent of different versions of the protocol end with exit 12. An upgrade from 0.3.x needs no new
 login and no new sync. From 0.4.x the files of the `default` account move to `profiles/default/` in
 the state directory when the new agent starts; going back is manual. See [the

@@ -19,7 +19,7 @@ fmt: markdown rust-fmt
 lint: workflows rust-lint live-lint
 
 # Tests and contract checks
-test: cli-contract upstream-watch live-contract-watch release-notes-guard rust-test
+test: cli-contract units-lint upstream-watch live-contract-watch release-notes-guard rust-test
 
 # Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
@@ -47,6 +47,11 @@ cli-contract:
     check-jsonschema --check-metaschema docs/architecture/cli-input.schema.json
     check-jsonschema --schemafile docs/architecture/cli-input.schema.json docs/architecture/cli-input-examples/*.json
     shellcheck docs/architecture/cli-acceptance.sh
+
+# Lint the service units, filled as `tyr agent install` fills them (#59)
+units-lint:
+    shellcheck scripts/units-lint.sh
+    scripts/units-lint.sh target/units-lint
 
 # Lint and test the upstream drift watcher (#19) against canned API answers
 upstream-watch:
@@ -136,8 +141,8 @@ release_path := `printf '%s' "$PATH" | tr ':' '\n' | grep '^/nix/store' | paste 
 release-build target:
     PATH='{{release_path}}' cargo build --release --locked --target {{target}} -p tyr-cli -p tyr-agent -p tyr-agent-worker
 
-# Fill share/ with what the archives carry besides the binaries (#61): the completion scripts and the
-# man pages, written by the built `tyr` of `target`, which must run on this machine
+# Fill share/ with what the archives carry besides the binaries (#61, #59): the unit templates, the
+# completion scripts and the man pages, written by the built `tyr` of `target`, which must run on this machine
 release-share target:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -149,6 +154,9 @@ release-share target:
     "$tyr" completion generate fish > share/fish/vendor_completions.d/tyr.fish
     "$tyr" man generate share/man/man1
     cp man/tyr-agent.1 share/man/man1/
+    # Templates, so under no directory a service manager searches (#59).
+    mkdir -p share/tyr/units
+    cp -r units/systemd units/launchd share/tyr/units/
 
 # Verify one release target on a runner of its own architecture (#40): TM-CRYPTO-6 (no FIPS `aws-lc-rs`,
 # no `ring`, no CMake or Go on the PATH), a static ELF file for the musl targets, and each binary starts

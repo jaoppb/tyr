@@ -70,6 +70,27 @@ impl BlockingAgent {
         self.agent.on_slow(after, tell);
     }
 
+    /// As [`Agent::build`].
+    #[must_use]
+    pub fn build(&self) -> &str {
+        self.agent.build()
+    }
+
+    /// As [`Agent::can_stop`].
+    #[must_use]
+    pub const fn can_stop(&self) -> bool {
+        self.agent.can_stop()
+    }
+
+    /// As [`Agent::stop`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError`].
+    pub fn stop(&mut self) -> Result<(), RequestError> {
+        self.runtime.block_on(self.agent.stop())
+    }
+
     /// As [`Agent::item_list`].
     ///
     /// # Errors

@@ -1,0 +1,16 @@
+# The tyr agent, a systemd user unit. Replace @TYR_AGENT@ with the absolute path of tyr-agent, or
+# let `tyr agent install` do it. Documented in docs/architecture/cli-surface.md section 4.
+[Unit]
+Description=tyr agent
+Requires=tyr-agent.socket
+After=tyr-agent.socket
+
+[Service]
+ExecStart="@TYR_AGENT@"
+# @ENVIRONMENT@
+Restart=on-failure
+RestartPreventExitStatus=2 16
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

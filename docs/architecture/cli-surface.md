@@ -64,6 +64,7 @@ Nouns in `v0.1.0`:
 | `password` | A generated password or passphrase (added in `v0.3.0`, [section 3.17](#317-tyr-password-generate)) |
 | `completion` | The completion script of a shell (`v0.5.0`, [section 3.29](#329-tyr-completion-generate-shell)) |
 | `man` | The man pages (`v0.5.0`, [section 3.30](#330-tyr-man-generate-dir)) |
+| `agent` | The running agent and its service units (`v0.5.0`, [section 3.31](#331-tyr-agent)) |
 
 Naming rule for later milestones:
 
@@ -73,7 +74,8 @@ Naming rule for later milestones:
   no single-letter flags, so POSIX Utility Conventions (Base Definitions, chapter 12) apply only
   to the long-option form: `--flag value` and `--flag=value`, with `--` ending options.
 - Nouns describe what the user thinks about, not the process layout. `agent` is not a CLI noun in
-  `v0.1.0`.
+  `v0.1.0`; `v0.5.0` adds it for the one process a person has to think about, the agent they start
+  ([section 3.31](#331-tyr-agent)).
 
 Binaries: `tyr` is the CLI and `tyr-agent` is the agent (`ipc-contract.md` section 2). Command
 names are lower-case ASCII and stable once released.
@@ -102,11 +104,12 @@ Common to every command below: exit code 0 on success; the error exit codes in
 **The agent rule** (D13 of #44, `v0.4.0`). Every command that touches an account needs a running
 `tyr-agent` and fails with exit 11 when none answers and with exit 12 when it speaks another
 protocol version: the `auth`, `vault`, `item` and `folder` nouns, all of them, `vault sync`,
-`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. Six
-things work alone: `tyr password generate`, the `config` noun, `tyr completion generate`,
-`tyr man generate`, `--help` and `--version`. The CLI
-opens nothing in the state directory and makes no request to the server; it asks the agent
-(`ipc-contract.md` section 6) and prints the answer.
+`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. No
+command but `tyr agent start` and `tyr agent restart` starts the agent. The `agent` noun works
+without one, and six other things work alone: `tyr password generate`, the `config` noun, `tyr
+completion generate`, `tyr man generate`, `--help` and `--version`. The CLI opens nothing in the
+state directory and makes no request to the server; it asks the agent (`ipc-contract.md` section 6)
+and prints the answer.
 
 **Check order** for the commands that need the agent (decided here, replacing the order of
 `v0.3.0`): usage (2); then the configuration (16, [section 13](#13-the-configuration-file)); then
@@ -164,6 +167,12 @@ agent exited, or 300 seconds passed), a write command whose request was already 
 | `tyr password generate` | Print a generated password or passphrase | `--length <N>`, `--no-lowercase`, `--no-uppercase`, `--no-digits`, `--no-symbols`; `--passphrase`, `--words <N>`, `--separator <TEXT>`, `--capitalize`, `--include-digit`; `--newline`, `--no-newline` |
 | `tyr completion generate <shell>` | Print the completion script of `bash`, `zsh` or `fish` | none |
 | `tyr man generate <dir>` | Write the man pages into a directory | none |
+| `tyr agent start` | Start the agent | none ([section 3.31](#331-tyr-agent)) |
+| `tyr agent stop` | Stop the agent | none |
+| `tyr agent restart` | Stop it, then start it | none |
+| `tyr agent status` | Whether it runs, its version and its units | none |
+| `tyr agent install` | Write and enable the service units | `--force` |
+| `tyr agent uninstall` | Stop, disable and remove them | `--force` |
 | `tyr-agent` | Run the agent in the foreground | none ([section 4](#4-starting-the-agent)) |
 
 ### 3.1 `tyr auth login`
@@ -176,7 +185,7 @@ Synopsis: `tyr auth login [--server <URL>] [--email <ADDR>] [--ca-file <PATH>] [
   "synced_at": "..."}` and the human line is `logged in as <email>, 3 items, 1 folder`.
 - The CLI prompts; the agent signs in: it talks to the server, runs every KDF, writes the session
   and holds the key (`ipc-contract.md` section 6.7, D4 of #44). An absent agent is exit 11 and the
-  message names `tyr-agent` as the command to run.
+  message names `tyr agent start` as the command to run.
 - `--server` and `--email` are required on the first login. The server has no default, because
   `v0.1.0` supports vaultwarden only. Both are stored, and `TM-DISK-3` allows them as plaintext
   metadata. They are reused, so a login after `auth logout` needs neither flag.
@@ -1186,13 +1195,93 @@ Synopsis: `tyr man generate <DIR>` (`v0.5.0`, #61).
   has no page, since a person never runs it. How the archives carry the scripts and the pages is in
   [`docs/release.md`](../release.md).
 
+### 3.31 `tyr agent`
+
+Added in `v0.5.0` (#59). The noun controls the process, not an account: it takes no `--profile`,
+reads no configuration file, needs no unlock and never prompts. `tyr vault status` stays about one
+profile.
+
+**Which way the agent is managed.** The *service manager* is `systemctl --user` on Linux, run from
+the first of `/usr/bin/systemctl`, `/run/current-system/sw/bin/systemctl` and `/bin/systemctl`
+that exists, and `launchctl` on macOS, run from `/bin/launchctl`. Never `PATH`. The manager is used
+when it knows the shipped unit: `tyr-agent.service` (or `tyr-agent.socket`) is `loaded` under
+`systemctl --user`, or, on macOS, the label `io.github.jaoppb.tyr-agent` is loaded or its plist is
+in `~/Library/LaunchAgents/`. With no such program, no user manager to talk to or no unit, the
+agent is handled directly. **`TYR_AGENT_SOCK`, set and not empty, bypasses the manager**: the
+units listen on the default path, so no command of this noun asks the manager, and `start`, `stop`,
+`restart` and `status` say so on stderr.
+
+**`tyr agent start`** returns once the agent answers `hello` (within 10 seconds, else exit 11).
+It prints `agent started` on stdout, or `agent already running`, and, when it started one, one
+line on stderr saying how: `started tyr-agent through systemd`, `... through launchd`,
+`started tyr-agent directly (no service unit installed)` or `started tyr-agent directly
+(TYR_AGENT_SOCK is set)`. It never prompts and behaves the same in a script.
+
+A **direct** start runs the `tyr-agent` in the directory of `tyr` itself, symbolic links resolved,
+checked as the pinentry is (`TM-ACTOR-8`), and no other. It runs in a new session with the null
+device on stdin and stdout, and its log goes to `agent.log` in the directory of the socket, mode
+`0600`, truncated at each direct start. A failed start names that file. No argument and no added
+environment variable is passed; the environment is inherited.
+
+**`tyr agent stop`** returns once the socket no longer answers. With units, it asks the manager to
+stop the socket and the service, both left enabled, so nothing starts the agent again until
+`tyr agent start` or the next login; an agent started by hand that still answers then gets the
+`stop` request too. Without units it sends `stop` (`ipc-contract.md` section 6.26). It prints
+`agent stopped`, or `no agent is running` with exit 0. An agent without `stop` (an older one) is
+exit 12 with the advice to stop it by hand.
+
+**`tyr agent restart`** is `stop`, then `start`.
+
+**`tyr agent status`** prints four lines: `agent: running` or `stopped`, `version: <build>` or
+`none`, `service: installed` or `not installed`, `socket activation: listening` or `off`. Under
+`--json`: `{"running", "version", "service_installed", "socket_listening"}`. It exits 0 when the
+agent runs. When it is stopped it prints **the same document on stdout and exits 11**, with no
+error document. It asks the manager first and does not connect to a listening activation socket
+whose service is down, so it never starts the agent. With `TYR_AGENT_SOCK` set it asks no manager
+and reports `not installed` and `off`. An agent of another protocol version is exit 12.
+
+**`tyr agent install`** writes the units for the current user and enables socket activation and
+start at login (no flag chooses one):
+
+- Linux: `~/.config/systemd/user/tyr-agent.service` and `tyr-agent.socket`;
+- macOS: `~/Library/LaunchAgents/io.github.jaoppb.tyr-agent.plist`.
+
+The units name the `tyr-agent` beside `tyr`. When it resolves under `/nix/store`, the unit names
+the first of `~/.nix-profile/bin/tyr-agent`, `/etc/profiles/per-user/<user>/bin/tyr-agent` and
+`/run/current-system/sw/bin/tyr-agent` that resolves to the same file; with none, `install`
+refuses (exit 1), since an upgrade or a garbage collection would break the store path.
+
+`XDG_STATE_HOME` and `XDG_CONFIG_HOME`, when set and absolute, are written into the unit's
+environment and named on stderr, so that the unit's agent uses the same directories; run
+`install` again after changing one. On macOS the plist also sets `TYR_AGENT_SOCK` to the path of
+its socket, the one `install` computes.
+
+`install` then enables the units and starts them. A running agent that is not the unit's is
+stopped with `stop` first, with a line on stderr (its keys are dropped); one that has no `stop`
+makes `install` fail (exit 12).
+
+**Edited units.** Each written file carries a line with a hash of the rest of it. A file whose
+hash matches is overwritten by `install` and removed by `uninstall`; a file that was edited, or
+that `tyr` did not write, is refused by name (exit 2) unless `--force` is given.
+
+**`tyr agent uninstall`** stops the agent, disables the units and removes them. With none
+installed it says so and exits 0.
+
+`install` and `uninstall` refuse while `TYR_AGENT_SOCK` is set (exit 2), and fail when there is
+no service manager (exit 1). Under `--json`: `start` and `restart` print `{"running": true,
+"via": "systemd" | "launchd" | "direct" | "already"}`, `stop` `{"running": false}`, `install`
+`{"installed": true}` and `uninstall` `{"installed": false}`.
+
+- Exit codes: 2, 11, 12, 1. JSON: `agent_start`, `agent_stop`, `agent_status`, `agent_install`,
+  `agent_uninstall`.
+
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent`. It stays in the foreground, logs to stderr
 (level from `TYR_LOG`, default `info`), and exits on `SIGTERM` (`TM-MEM-5`: exit zeroizes like
 lock, and waits for no network or disk operation, `TM-MEM-14`). The CLI never spawns it
-(`ipc-contract.md` section 8.1, #59; #59 adds the one exception, `tyr agent start`), and `tyr` has
-no start or stop command. Every profile starts
+(`ipc-contract.md` section 8.1) except for `tyr agent start` and `restart`, which a person typed
+for that ([section 3.31](#331-tyr-agent)). Every profile starts
 locked; one that is logged in starts its background sync at once
 ([section 9](#9-network-and-cache-behaviour)).
 
@@ -1261,8 +1350,8 @@ each with `profile=<name>` and no other value of the request or the account (`TM
 The log also has `worker started` and `worker exited` lines (the second a `warn`, with the exit
 status or the signal), each with `profile=<name>`, and every line of a worker carries
 `profile=<name>`. A worker that dies is started again at once, locked. A worker inherits the
-supervisor's environment unchanged, so the variables above reach it. The units below stay examples
-until #59.
+supervisor's environment, so the variables above reach it; the `LISTEN_*` variables of socket
+activation are removed.
 
 **Restart after an upgrade.** The CLI and the agent of `v0.4.0` speak protocol `2` and those of
 `v0.3.0` protocol `1` (`ipc-contract.md` section 5). An agent left running across an upgrade
@@ -1270,14 +1359,14 @@ answers every command with exit 12 until it is stopped and started again; so doe
 an old `tyr`. Upgrade both binaries, then restart the agent:
 
 ```text
-tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent
+tyr: the agent speaks another protocol version. Stop it, then run: tyr agent start
 ```
 
-`auth login` needs the agent, so first use takes two steps: run `tyr-agent`, then
+`auth login` needs the agent, so first use takes two steps: `tyr agent start`, then
 `tyr auth login`. Exit 11 and its message are the guide:
 
 ```text
-tyr: the agent is not running. Start it with: tyr-agent
+tyr: the agent is not running. Start it with: tyr agent start
 ```
 
 **Waiting for the agent.** A script that starts `tyr-agent` and goes on at once must wait until a
@@ -1293,47 +1382,23 @@ for _ in $(seq 100); do
 done
 ```
 
-The units below are documentation examples, not shipped files. A systemd user unit, for
-`systemd.service(5)`, saved as `~/.config/systemd/user/tyr-agent.service`:
+**Service units** (`v0.5.0`). The units are shipped: `units/systemd/tyr-agent.service`,
+`units/systemd/tyr-agent.socket` and `units/launchd/io.github.jaoppb.tyr-agent.plist`, in the
+repository and in every release archive (`share/tyr/units/`). They are
+templates: replace `@TYR_AGENT@` with the absolute path of `tyr-agent` and, in the plist,
+`@SOCKET@` with the socket path of the user (`ipc-contract.md` section 3). `tyr agent install`
+fills the same templates.
 
-```ini
-[Unit]
-Description=tyr agent
+**Socket activation.** systemd or launchd creates and owns the socket, and the first connection
+starts the agent, which takes it (`ipc-contract.md` section 8.1). Login also starts it
+(`WantedBy=default.target`, `RunAtLoad`), so that the background sync runs before the first
+command. With the socket unit alone, the sync starts with that command. `Restart=on-failure`
+(`KeepAlive` on a failed exit) does not restart after `tyr agent stop`, which exits 0;
+`RestartPreventExitStatus=2 16` does not restart an agent that refused its arguments or its
+configuration.
 
-[Service]
-ExecStart=/usr/local/bin/tyr-agent
-Restart=on-failure
-RestartPreventExitStatus=2 16
-
-[Install]
-WantedBy=default.target
-```
-
-`RestartPreventExitStatus` keeps systemd from starting again an agent that refused its arguments
-or its configuration file. After an upgrade: `systemctl --user restart tyr-agent`.
-
-A launchd agent, for `launchd.plist(5)`, saved as `~/Library/LaunchAgents/example.tyr-agent.plist`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>example.tyr-agent</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/usr/local/bin/tyr-agent</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-</dict>
-</plist>
-```
-
-After an upgrade: `launchctl kickstart -k gui/$(id -u)/example.tyr-agent`.
-
-Shipped units, socket activation, and a `tyr` command that starts or stops the agent are
-non-goals ([section 11](#11-non-goals-and-follow-ups)).
+A unit's environment is not the shell's: `tyr agent install` records `XDG_STATE_HOME` and
+`XDG_CONFIG_HOME`; a hand-made unit must set what it needs.
 
 ## 5. Prompting and non-interactive use
 
@@ -1615,7 +1680,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, `item repair`, a folder selector (3.18) |
 | 9 | Ambiguous match | `ambiguous_match` | `item get`, `item totp`, `item edit`, `item delete`, a folder selector (3.18); `candidates` are item IDs, or folder IDs for a folder |
 | 10 | Input required but no prompt possible | `prompt_required` | Non-TTY without `--password-stdin`, or `--no-prompt`; on a write, an item-secret prompt flag (`--password`, `--totp`, `--notes`) with `--no-prompt` or with no prompt possible, or end of input before a wanted stdin line (3.19) |
-| 11 | Agent not answering | `agent_unavailable` | Every command that touches an account, when no agent answers (D13 of #44; section 3). The message prints `tyr-agent` as the command to run. Also an agent that stopped answering during a command, except a write already sent (21) |
+| 11 | Agent not answering | `agent_unavailable` | Every command that touches an account, when no agent answers (D13 of #44; section 3). The message prints `tyr agent start` as the command to run. Also `tyr agent status` of a stopped agent (with its document, no error), and `start` with no answer in time. Also an agent that stopped answering during a command, except a write already sent (21) |
 | 12 | Agent protocol version mismatch | `agent_version_mismatch` | The agent speaks another protocol version than `2`, typically one left running across an upgrade; also an agent that answers a request of protocol 2 with `unsupported`. The message says to restart the agent. From `v0.5.0` also an agent that answers `agent_version_mismatch` itself, since it was upgraded while it was running (`ipc-contract.md` section 11.3), with a message of its own. The capability cases of `v0.3.0` (`uri-match`, `encrypt`, `encrypt-compare`) are gone: protocol 2 has no capability |
 | 13 | Field absent on the item | `field_absent` | `item totp` with no TOTP, `--field` on an absent field |
 | 14 | Vault not synced | `not_synced` | `item list`, `folder list`, `item get`, `item totp` when logged in and `vault.json` is absent, or is of version 1 (`v0.1.0`) or 2 (`v0.2.0`; the cache of `v0.3.0` is version 3): sync again |
@@ -1682,7 +1747,7 @@ The cases the issue names:
 | Answer not understood | 7 | `tyr: the server answered something tyr does not understand. Check --server, then run: tyr auth login` |
 | Rate limited | 7 | `tyr: the server is limiting sign-in attempts. Wait a minute, then run: tyr auth login` |
 | Rate limited, at sync | 7 | `tyr: the server is limiting requests. Wait a minute, then run: tyr vault sync` |
-| Agent upgraded while it ran (from `v0.5.0`) | 12 | `tyr: the agent was upgraded while it was running. Stop it and start it again: tyr-agent` |
+| Agent upgraded while it ran (from `v0.5.0`) | 12 | `tyr: the agent was upgraded while it was running. Run: tyr agent restart` |
 | Cancelled | 130 | `tyr: cancelled.` |
 | Input line too long | 2 | `tyr: the input line is too long.` |
 | First sync failed, at login | 7 | `tyr: logged in, but the first sync failed. Run: tyr vault sync` |
@@ -1700,8 +1765,8 @@ The cases the issue names:
 | No match | 8 | `tyr: no item matches. Run: tyr item list` |
 | Ambiguous result | 9 | see [section 6](#6-item-selection-and-ambiguity) |
 | Non-TTY, no stdin flag | 10 | `tyr: a prompt is needed but not possible. Use --password-stdin or run from a terminal.` |
-| Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr-agent` |
-| Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it and start it again: tyr-agent` |
+| Agent absent | 11 | `tyr: the agent is not running. Start it with: tyr agent start` |
+| Version mismatch | 12 | `tyr: the agent speaks another protocol version. Stop it, then run: tyr agent start` |
 
 Two messages are exit 17 (no path, no argument, no value; the program is `tyr config get
 pinentry.program`):
@@ -2058,8 +2123,8 @@ Not in `v0.1.0`. Each was a follow-up for #16; what has shipped since says so:
   support, an external picker program, typo tolerance.
 - A `config` noun and a user-edited configuration file: done after `v0.1.0` (#48), [section
   13](#13-the-configuration-file).
-- Shipped systemd or launchd units, socket activation, and a `tyr` command that starts or stops
-  the agent (#59).
+- Shipped systemd or launchd units, socket activation and the `tyr agent` noun: done in `v0.5.0`
+  (#59). Not done: system-wide units and other service managers (OpenRC, runit, s6).
 - Not in `v0.4.0` (#44): a staleness warning or a sync on read; a reload of the configuration
   without a restart; events pushed from the agent to a CLI connection (`ipc-contract.md` section
   9); offline or queued writes; fetching one object on a notification; desktop notifications; a
@@ -2438,8 +2503,8 @@ Added by #66 (M1 to M11): several accounts in one agent, delivered by #208.
   - **Examples:** `wrong master password for the profile work. Run the command again.`, `cannot
     reach the server of the profile work. Check the network, then run: tyr --profile work vault
     sync`, `no item matches in the profile work. Run: tyr --profile work item list`, `the agent was
-    upgraded while it was running and cannot serve the profile work. Stop it and start it again:
-    tyr-agent`.
+    upgraded while it was running and cannot serve the profile work. Run:
+    tyr agent restart`.
   - With no selector the messages are unchanged and there is no `profile` key, but for the case
     below.
 - **Signed out of `default`, signed in elsewhere** (#241). When `default` is `not_logged_in` and
@@ -2545,6 +2610,14 @@ Designed in #237, delivered by #240:
 - **A `default` with a `session.json` and no `account.json`** shows as logged out instead of exit
   22, except at `auth login`; `auth logout` does not remove that file (`local-state.md` section
   2.1).
+
+Delivered by #59:
+
+- **A new noun, `tyr agent`** (section 3.31), and service units in the release archives. The exit
+  11 and 12 messages name it.
+- **The default socket path on macOS moves** to `~/Library/Application Support/tyr/agent.sock`
+  (`ipc-contract.md` section 3). An agent left running across the upgrade is not found (exit 11,
+  and the new agent reports the state directory in use): stop it first.
 
 Delivered by #61:
 

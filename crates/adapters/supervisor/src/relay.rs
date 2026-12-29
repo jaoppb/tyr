@@ -34,6 +34,8 @@ enum Next {
     Last(Response),
     /// Close: the worker of a request in flight died, or the client is gone (D10).
     Close,
+    /// Answer with this, then end the supervisor (6.26).
+    Stop(Response),
 }
 
 pub async fn handle<L: Launcher>(stream: UnixStream, own_uid: u32, state: Arc<State<L>>) {
@@ -123,6 +125,12 @@ async fn converse<L: Launcher>(stream: UnixStream, state: &Arc<State<L>>) -> io:
             Next::Forwarded => {}
             Next::Last(response) => return write(&mut writer, &response).await,
             Next::Close => return Ok(()),
+            Next::Stop(response) => {
+                // Written first: the exit waits for nothing. A client that is gone still stops it.
+                let written = write(&mut writer, &response).await;
+                state.stop.notify_one();
+                return written;
+            }
         }
     }
 }
@@ -142,6 +150,10 @@ impl Request<'_> {
         let id = self.route.id.clone();
         let kind = self.route.kind.as_str();
         let table = &state.table;
+        // Answered by the supervisor alone, never relayed.
+        if kind == "stop" {
+            return Ok(Next::Stop(answers::done(id)));
+        }
         if kind == "lock" && self.route.all {
             fanout::lock_all(table).await;
             return Ok(Next::Answer(answers::done(id)));

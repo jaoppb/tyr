@@ -15,7 +15,7 @@ pub fn hello(id: Id) -> Response {
     let hello = HelloOk {
         protocol: PROTOCOL_VERSION,
         build: BUILD.to_owned(),
-        capabilities: Vec::new(),
+        capabilities: vec!["stop".to_owned()],
     };
     Response::ok(Some(id), Payload::Hello(hello))
 }

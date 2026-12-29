@@ -70,6 +70,9 @@ jobs:
       - name: Run just cli-contract
         run: nix develop --command just cli-contract
 
+      - name: Run just units-lint
+        run: nix develop --command just units-lint
+
   # The audit jobs use the prebuilt tools binary and skip the Nix dev shell.
   repo-audit:
     name: Repo Audit
@@ -195,8 +198,19 @@ jobs:
           sw_vers
           uname -m
 
-      - name: Test tyr-hardening, the agent binaries, the supervisor and tyr-state-dir
-        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent -p tyr-agent-worker -p tyr-state-dir -p tyr-supervisor --locked --no-capture --no-fail-fast
+      - name: Test tyr-hardening, the agent binaries, the supervisor, tyr-ipc and tyr-state-dir
+        run: nix develop --command cargo nextest run -p tyr-hardening -p tyr-agent -p tyr-agent-worker -p tyr-state-dir -p tyr-supervisor -p tyr-ipc --locked --no-capture --no-fail-fast
+
+      - name: Lint the units
+        run: nix develop --command just units-lint
+
+      # Against the runner's own launchd (#59); gated so that it never runs on a person's machine.
+      - name: Install, activate and remove the launchd agent
+        env:
+          TYR_TEST_LAUNCHD: "1"
+        run: |
+          nix develop --command cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
+          nix develop --command cargo nextest run -p tyr-cli --locked --no-capture -E 'test(launchd)'
 
       - name: Lint the whole workspace
         run: nix develop --command cargo clippy --workspace --all-targets --locked -- -D warnings

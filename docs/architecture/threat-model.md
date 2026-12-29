@@ -485,6 +485,11 @@ for every path the agent can end up using, including a fallback directory and an
   (From `v0.5.0`, `TM-SOCK-1` to `TM-SOCK-7` also cover the private sockets, `ipc-contract.md`
   section 11.2. The supervisor creates their directory, `0700`, and their files, `0600`, and
   removes a stale one only under `TM-SOCK-5`; the worker makes the peer check of `TM-SOCK-3`.)
+- Under socket activation (`v0.5.0`) the service manager creates and owns the public socket;
+  `TM-SOCK-1`, `TM-SOCK-2`, `TM-SOCK-6` are checked on what it passed before it is used, the
+  agent never removes or replaces it, and `TM-SOCK-3` is unchanged (`ipc-contract.md` section
+  8.1). The log of a directly started agent, `agent.log` beside the socket, mode `0600`, holds
+  only what `TM-LEAK-1` and `TM-LEAK-2` let the agent log.
 - `TM-SOCK-10` (mandatory, `v0.4.0`): The socket MUST carry use-case requests only: each is one
   thing a command does, and its answer is what that command prints. No request may return the
   user key, another key, the protected user key, a token or a cipher object, and no request may
@@ -562,13 +567,17 @@ Three classes. Anything not classified is treated as SECRET.
   shell history; `tyr` cannot keep them out. A TOTP secret is an item secret under this rule: it is
   typed or piped, never an argument.
 - `TM-LEAK-5` (mandatory, `v0.1.0`): Secrets MUST NOT be passed to a child process through argv
-  or the environment. The only child process `tyr` starts is the configured pinentry (#46): its
-  `argv` is the program and the configured arguments, its environment is inherited unchanged, and
-  the secret travels only on the pipe it answers on. `tyr-agent` starts `tyr-agent-worker` and
-  nothing else, found only beside it and checked before every start (`ipc-contract.md` section
-  11.4); a worker starts none. Pinentry is never asked to cache the password or hand it to a
-  keyring. The "MUST NOT" stands: a worker's
-  arguments (a profile name and settings) and environment (inherited unchanged) carry no secret.
+  or the environment. The child processes `tyr` starts are the configured pinentry (#46) and, from
+  `v0.5.0`, for the `tyr agent` commands only, the `tyr-agent` beside it (found and checked as
+  `TM-ACTOR-8` checks the pinentry), `systemctl` and `launchctl` (from fixed absolute paths, never
+  `PATH`); nothing else can be started (`crate-layout.md`). Their arguments are fixed words and
+  unit names and paths, their environment is inherited unchanged, and no secret is in either. The
+  pinentry's `argv` is the program and the configured arguments, its environment is inherited
+  unchanged, and the secret travels only on the pipe it answers on. `tyr-agent` starts
+  `tyr-agent-worker` and nothing else, found only beside it and checked before every start
+  (`ipc-contract.md` section 11.4); a worker starts none. Pinentry is never asked to cache the
+  password or hand it to a keyring. The "MUST NOT" stands: a worker's arguments (a profile name and
+  settings) and environment (inherited unchanged) carry no secret.
 - `TM-LEAK-6` (mandatory, `v0.1.0`, widened in `v0.4.0`): A decrypted value MUST be written to
   stdout only by a command whose purpose is to print it. Nothing SECRET MUST go to stderr. From
   `v0.4.0` the agent decides what is decrypted, so the rule starts there: the answer of a

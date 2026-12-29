@@ -275,6 +275,23 @@ macro_rules! fixed {
     };
 }
 
+impl CliError {
+    /// A unit file that was edited, or that `tyr` did not write. `name` is one `tyr` defines.
+    #[must_use]
+    pub fn unit_edited(name: &str) -> Self {
+        let message = match name {
+            "tyr-agent.service" => {
+                "tyr-agent.service was edited or not written by tyr. Use --force to replace it."
+            }
+            "tyr-agent.socket" => {
+                "tyr-agent.socket was edited or not written by tyr. Use --force to replace it."
+            }
+            _ => "the property list was edited or not written by tyr. Use --force to replace it.",
+        };
+        Self::fixed(ErrorCode::Usage, message)
+    }
+}
+
 fixed! {
     /// An unexpected failure; the cause is never part of the message.
     internal => Internal, "internal error. Run tyr-agent and tyr again, then report a bug if it repeats.";
@@ -317,12 +334,34 @@ fixed! {
     /// Input is needed but no prompt is possible.
     prompt_required => PromptRequired, "a prompt is needed but not possible. Use --password-stdin or run from a terminal.";
     /// The agent does not answer.
-    agent_unavailable => AgentUnavailable, "the agent is not running. Start it with: tyr-agent";
+    agent_unavailable => AgentUnavailable, "the agent is not running. Start it with: tyr agent start";
     /// The agent speaks another protocol version.
-    agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it and start it again: tyr-agent";
+    agent_version_mismatch => AgentVersionMismatch, "the agent speaks another protocol version. Stop it, then run: tyr agent start";
     /// The agent was upgraded while it ran: a worker of another build (section 8).
-    agent_upgraded => AgentVersionMismatch, "the agent was upgraded while it was running. Stop it and start it again: tyr-agent"
-        / "the agent was upgraded while it was running and cannot serve {}. Stop it and start it again: tyr-agent";
+    agent_upgraded => AgentVersionMismatch, "the agent was upgraded while it was running. Run: tyr agent restart"
+        / "the agent was upgraded while it was running and cannot serve {}. Run: tyr agent restart";
+    /// `tyr agent start` started an agent, or tried to, and none answers.
+    agent_did_not_start => AgentUnavailable, "the agent did not answer. Run tyr-agent in a terminal to see why.";
+    /// An agent answers and has no `stop`.
+    agent_cannot_stop => AgentVersionMismatch, "this agent cannot be stopped from here. Stop it by hand, then run: tyr agent start";
+    /// The agent answers still, after it was asked to stop.
+    agent_still_running => Internal, "the agent did not stop. Stop it by hand.";
+    /// No `tyr-agent` beside `tyr`.
+    agent_missing => Internal, "cannot run tyr-agent. Install it in the same directory as tyr.";
+    /// The `tyr-agent` beside `tyr` fails the check of a program.
+    agent_unsafe => Internal, "tyr-agent or its directory has unsafe ownership or permissions. Fix them.";
+    /// The socket directory is unsafe.
+    socket_location_unsafe => Internal, "the socket directory is unsafe or cannot be created. Run: tyr vault status";
+    /// The service manager failed, or a file of an agent command could not be written.
+    manager_failed => Internal, "the command failed. Run tyr agent status, and see the log of the service manager.";
+    /// Units need a service manager and a home directory.
+    no_service_manager => Unsupported, "there is no service manager to install units for. Start the agent with: tyr agent start";
+    /// The agent is in the Nix store and no profile links it.
+    agent_in_nix_store => Unsupported, "tyr-agent is under /nix/store and no profile links it. Install tyr with nix profile, or write the unit by hand.";
+    /// A path cannot be written into a unit file.
+    unit_value => Unsupported, "a path cannot be written into a unit file.";
+    /// `install` and `uninstall` with `TYR_AGENT_SOCK` set.
+    socket_override_set => Usage, "TYR_AGENT_SOCK is set. Unset it to install or uninstall the units.";
     /// No folder matches the selector.
     no_folder_match => NoMatch, "no folder matches. Run: tyr folder list"
         / "no folder matches in {}. Run: tyr folder list";

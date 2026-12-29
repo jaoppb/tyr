@@ -124,6 +124,8 @@ pub struct State<L> {
     retry: tokio::sync::Mutex<()>,
     launcher: Arc<L>,
     pub table: Arc<Table>,
+    /// A `stop` request was answered (`ipc-contract.md` section 6.26).
+    pub stop: tokio::sync::Notify,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,6 +142,7 @@ impl<L: Launcher> State<L> {
             retry: tokio::sync::Mutex::new(()),
             launcher,
             table,
+            stop: tokio::sync::Notify::new(),
         }
     }
 
