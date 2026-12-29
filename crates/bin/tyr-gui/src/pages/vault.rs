@@ -29,7 +29,7 @@ pub(super) enum Place {
     All,
     /// The items that are in no folder.
     Unfiled,
-    /// The items of the folder with this name.
+    /// The items of the folder with this name and of the folders under it.
     Folder(String),
     Trash,
 }
@@ -64,8 +64,22 @@ impl Place {
         match self {
             Self::All | Self::Trash => true,
             Self::Unfiled => folder.is_none(),
-            Self::Folder(name) => folder == Some(name.as_str()),
+            Self::Folder(name) => {
+                folder.is_some_and(|folder| levels(folder).starts_with(&levels(name)))
+            }
         }
+    }
+}
+
+/// The levels of the name of a folder, the first being the outermost. A `/` in the name puts a
+/// folder under another, which is how the Bitwarden clients write a folder in a folder: the
+/// vault has no other record of it. A name with an empty level (`a//b`, `/a`) is one level, whole.
+fn levels(name: &str) -> Vec<&str> {
+    let levels: Vec<&str> = name.split('/').collect();
+    if levels.iter().any(|level| level.is_empty()) {
+        vec![name]
+    } else {
+        levels
     }
 }
 
@@ -273,7 +287,10 @@ impl VaultPage {
                         // A folder that a sync took away shows nothing and is nowhere to leave.
                         let gone = matches!(
                             &page.place,
-                            Place::Folder(name) if !listing.folders.contains(name)
+                            Place::Folder(name) if !listing
+                                .folders
+                                .iter()
+                                .any(|folder| Place::Folder(name.clone()).holds(Some(folder)))
                         );
                         if gone {
                             page.place = Place::All;
@@ -431,23 +448,41 @@ impl VaultPage {
             id: place.id(),
             label,
             icon: Some(icon),
+            depth: 0,
         };
-        // The list tells the folder of an item by its name, so two folders of one name are one
-        // entry.
-        let mut names: Vec<&String> = Vec::new();
+        // Every level is an entry, also one that no folder is named after: `a/b` alone is `b`
+        // under `a`. The list tells the folder of an item by its name, so two folders of one name
+        // are one entry.
+        let mut paths: Vec<Vec<&str>> = Vec::new();
         for name in &listing.folders {
-            if !names.contains(&name) {
-                names.push(name);
+            let levels = levels(name);
+            for depth in 1..=levels.len() {
+                let path: Vec<&str> = levels.iter().take(depth).copied().collect();
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
             }
         }
-        let mut folders: Vec<SidebarEntry> = names
+        // A folder is followed by the ones under it, and the ones of a level are in the order the
+        // agent gives the folders: whatever the case, then by the name as written.
+        let order = |path: &[&str]| -> Vec<(String, String)> {
+            path.iter()
+                .map(|level| (level.to_lowercase(), (*level).to_owned()))
+                .collect()
+        };
+        paths.sort_by_key(|path| order(path));
+        let mut folders: Vec<SidebarEntry> = paths
             .into_iter()
-            .map(|name| {
-                entry(
-                    &Place::Folder(name.clone()),
-                    name.clone().into(),
-                    IconName::Folder,
-                )
+            .filter_map(|path| {
+                let (label, over) = path.split_last()?;
+                Some(SidebarEntry {
+                    id: Place::Folder(path.join("/")).id(),
+                    label: SharedString::new(*label),
+                    icon: Some(IconName::Folder),
+                    // A name of more levels than `u16` counts is drawn at the deepest.
+                    // arch-lint: allow(no-silent-result-drop)
+                    depth: u16::try_from(over.len()).unwrap_or(u16::MAX),
+                })
             })
             .collect();
         folders.push(entry(&Place::Unfiled, "No folder".into(), IconName::Folder));
@@ -906,6 +941,76 @@ mod tests {
         assert_eq!(
             ids,
             ["all", "trash", "folder:Home", "folder:Work", "unfiled"]
+        );
+    }
+
+    fn folders(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<(String, u16)> {
+        page.read_with(cx, |page, _| {
+            let listing = page.listing.as_ref().expect("the vault was read");
+            VaultPage::sidebar(listing)
+                .into_iter()
+                .flat_map(|section| section.entries)
+                .filter(|entry| entry.id.starts_with(FOLDER))
+                .map(|entry| (entry.id.to_string(), entry.depth))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_slash_in_the_name_puts_a_folder_under_another_in_the_sidebar(cx: &mut TestAppContext) {
+        let (backend, page, cx) = open(cx);
+        // In the order of the agent, where `Work Stuff` comes between `Work` and `Work/Mail`.
+        backend.state(|state| {
+            state.folders = vec!["Home/Bills", "Work", "Work Stuff", "Work/Mail", "a//b"];
+        });
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        let expected = [
+            ("folder:a//b", 0),
+            ("folder:Home", 0),
+            ("folder:Home/Bills", 1),
+            ("folder:Work", 0),
+            ("folder:Work/Mail", 1),
+            ("folder:Work Stuff", 0),
+        ];
+        assert_eq!(
+            folders(&page, cx),
+            expected.map(|(id, depth)| (id.to_owned(), depth))
+        );
+    }
+
+    #[gpui::test]
+    fn a_folder_shows_its_items_and_the_items_of_the_folders_under_it(cx: &mut TestAppContext) {
+        let (backend, page, cx) = open(cx);
+        backend.state(|state| {
+            state.folders = vec!["Work", "Work/Mail", "Workshop"];
+            state.items[0].folder = Some("Work");
+            state.items[1].folder = Some("Work/Mail");
+            state.items[2].folder = Some("Workshop");
+            state.items[2].trashed = false;
+        });
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        go(Place::Folder("Work".to_owned()), &page, cx);
+        assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+        go(Place::Folder("Work/Mail".to_owned()), &page, cx);
+        assert_eq!(names(&page, cx), ["example-mail"]);
+        go(Place::Folder("Workshop".to_owned()), &page, cx);
+        assert_eq!(names(&page, cx), ["example-old"]);
+    }
+
+    #[gpui::test]
+    fn a_level_that_no_folder_is_named_after_is_kept_while_a_folder_is_under_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, page, cx) = open(cx);
+        backend.state(|state| state.folders = vec!["Work/Mail"]);
+        go(Place::Folder("Work".to_owned()), &page, cx);
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |page, _| page.place.clone()),
+            Place::Folder("Work".to_owned())
         );
     }
 

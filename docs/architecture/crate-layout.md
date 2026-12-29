@@ -179,6 +179,11 @@ model. Every window says so in a `Notice`, which stays until the vault can be ch
   folder and by what the name or the username holds, whatever its case; they are not the filters
   of `item-list`. `item-list` tells the folder of an item by its name, so two folders of one name
   are one entry of the sidebar.
+- A `/` in the name of a folder puts it under another, which is how the Bitwarden clients write a
+  folder in a folder; the vault has no other record of it. The sidebar draws every level as an
+  entry, also one that no folder is named after (`a/b` alone is `b` under `a`), each folder
+  followed by the ones under it. An entry shows its items and those of the folders under it. A
+  name with an empty level (`a//b`) is one level, whole. No level folds yet.
 - An item is asked for by its ID, in the view that decrypts no password. The password is asked for
   when the eye is pressed, and the verification code likewise; both leave the page when another
   item is chosen, when the place changes and after a sync. A code is shown for the seconds it

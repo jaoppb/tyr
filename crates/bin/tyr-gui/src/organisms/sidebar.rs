@@ -15,6 +15,10 @@ type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 /// The width of the column, in pixels.
 const WIDTH: f32 = 220.0;
+/// How far a level is drawn to the right of the one over it, in pixels.
+const INDENT: f32 = 14.0;
+/// The levels that are drawn apart: a deeper row would have no width left for its label.
+const DEEPEST_DRAWN: u16 = 6;
 
 /// One choice of the sidebar.
 #[derive(Clone)]
@@ -25,6 +29,8 @@ pub struct SidebarEntry {
     pub label: SharedString,
     /// The icon before the label, if any.
     pub icon: Option<IconName>,
+    /// How many entries it is under: 0 for one that is under none.
+    pub depth: u16,
 }
 
 /// A group of choices under an optional title.
@@ -100,12 +106,15 @@ impl RenderOnce for Sidebar {
                     .children(section.entries.into_iter().map(|entry| {
                         let on_select = on_select.clone();
                         let id = entry.id.clone();
-                        ListRow::new(ElementId::Name(entry.id.clone()), entry.label)
-                            .when_some(entry.icon, ListRow::icon)
-                            .selected(selected.as_ref() == Some(&entry.id))
-                            .when_some(on_select, |row, action| {
-                                row.on_click(move |_, window, cx| action(&id, window, cx))
-                            })
+                        let indent = INDENT * f32::from(entry.depth.min(DEEPEST_DRAWN));
+                        div().pl(px(indent)).child(
+                            ListRow::new(ElementId::Name(entry.id.clone()), entry.label)
+                                .when_some(entry.icon, ListRow::icon)
+                                .selected(selected.as_ref() == Some(&entry.id))
+                                .when_some(on_select, |row, action| {
+                                    row.on_click(move |_, window, cx| action(&id, window, cx))
+                                }),
+                        )
                     }))
             }))
     }

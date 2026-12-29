@@ -344,7 +344,14 @@ impl Gallery {
                         id: folder.id,
                         label: folder.label,
                         icon: Some(IconName::Folder),
+                        depth: 0,
                     })
+                    .chain([SidebarEntry {
+                        id: "folder-bills".into(),
+                        label: "Bills".into(),
+                        icon: Some(IconName::Folder),
+                        depth: 1,
+                    }])
                     .collect(),
             },
         ];
@@ -440,6 +447,7 @@ fn entry(id: &'static str, label: &'static str, icon: IconName) -> SidebarEntry 
         id: id.into(),
         label: label.into(),
         icon: Some(icon),
+        depth: 0,
     }
 }
 
