@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled, TaskExt,
+    ParentElement, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb,
     size,
 };
@@ -521,7 +521,7 @@ fn main() {
         .run(|cx: &mut App| {
             tyr_gui::init(cx);
             let bounds = Bounds::centered(None, size(px(1180.0), px(980.0)), cx);
-            cx.open_window(
+            let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
@@ -536,8 +536,15 @@ fn main() {
                     window.focus(&first_field, cx);
                     gallery
                 },
-            )
-            .detach_and_log_err(cx);
+            );
+            // gpui only logs why a window did not open, and nothing reads its log.
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    eprintln!("gallery: cannot open the window: {error}");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }

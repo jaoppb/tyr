@@ -196,6 +196,9 @@ model. Every window says so in a `Notice`, which stays until the vault can be ch
   wipe. The threat model has no rule yet for what a graphical client shows.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
   fixed line for a panic, never its message (`TM-LEAK-1`).
+- A window that cannot open is said on stderr, with the reason gpui gives, and the process ends
+  with 1: gpui only logs it, and nothing reads its log. No field exists at that point, so the
+  reason holds nothing of an account.
 - The messages are the client's own, chosen by the error code and its detail: no typed value and
   no message of the agent is shown.
 - The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7,

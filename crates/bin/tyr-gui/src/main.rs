@@ -5,8 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use gpui_platform::application;
 use tyr_gui::backend::{AgentBackend, profile_named};
@@ -36,7 +35,7 @@ fn main() -> ExitCode {
         .run(move |cx: &mut App| {
             tyr_gui::init(cx);
             let bounds = Bounds::centered(None, size(px(960.0), px(720.0)), cx);
-            cx.open_window(
+            let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
@@ -49,8 +48,17 @@ fn main() -> ExitCode {
                     let agent = Arc::new(AgentBackend::from_env());
                     cx.new(|cx| Shell::new(agent, profile, window, cx))
                 },
-            )
-            .detach_and_log_err(cx);
+            );
+            // gpui only logs why a window did not open, and nothing reads its log: the process
+            // would stay with no window and no word. No field exists yet, so the reason holds
+            // nothing of an account.
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    eprintln!("tyr-gui: cannot open the window: {error}");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
             cx.activate(true);
         });
     ExitCode::SUCCESS
