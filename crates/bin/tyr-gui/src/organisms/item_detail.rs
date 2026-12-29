@@ -15,6 +15,17 @@ use crate::theme;
 
 type OnClick = Handler<ClickEvent>;
 
+/// The way back from an item that took the place of the list it was chosen in. The page draws
+/// it alone while the item has not come.
+pub fn back_button(focus: Option<FocusHandle>, action: OnClick) -> impl IntoElement {
+    div().flex().child(
+        Button::new("back", "Back")
+            .icon(IconName::ChevronLeft)
+            .when_some(focus, Button::focus)
+            .wired(Some(action)),
+    )
+}
+
 /// The one-time code of an item.
 pub struct TotpView {
     /// The current code.
@@ -226,14 +237,7 @@ impl RenderOnce for ItemDetail {
             .p_4()
             .overflow_y_scroll()
             .when_some(self.on_back, |detail, action| {
-                detail.child(
-                    div().flex().child(
-                        Button::new("back", "Back")
-                            .icon(IconName::ChevronLeft)
-                            .when_some(self.back, Button::focus)
-                            .wired(Some(action)),
-                    ),
-                )
+                detail.child(back_button(self.back, action))
             })
             .child(Label::new(item.name).heading())
             .when_some(item.username, |detail, username| {

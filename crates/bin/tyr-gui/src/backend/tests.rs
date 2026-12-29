@@ -139,4 +139,9 @@ fn an_answer_that_never_came_is_not_a_refusal() {
         Failure::from(RequestError::Oversized),
         Failure::refused(ErrorCode::TooLarge)
     );
+    // The agent refused nothing: the request was not sent.
+    assert_eq!(
+        Failure::from(RequestError::Oversized).message().as_ref(),
+        "The request is too large for the agent."
+    );
 }

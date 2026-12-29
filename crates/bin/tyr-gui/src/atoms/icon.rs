@@ -25,7 +25,7 @@ pub enum IconName {
     Folder,
     /// Four squares: everything.
     LayoutGrid,
-    /// Two arrows in a circle: make another.
+    /// Two arrows in a circle: sync.
     RefreshCw,
     /// A magnifying glass: search.
     Search,

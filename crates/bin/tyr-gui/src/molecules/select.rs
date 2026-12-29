@@ -63,8 +63,8 @@ pub struct Choice {
 /// A select. It keeps no state: it draws `selected` and `open`, and reports what a click asks
 /// for. The first row of its list chooses nothing, and reads as the placeholder.
 ///
-/// With a [`SelectFocus`], in the open list Up and Down move between the rows, Enter chooses
-/// or Space chooses the one the keyboard is on, and Escape and Tab ask to close the list.
+/// With a [`SelectFocus`], in the open list Up and Down move between the rows, Enter or Space
+/// chooses the one the keyboard is on, and Escape and Tab ask to close the list.
 #[derive(IntoElement)]
 pub struct Select {
     id: ElementId,

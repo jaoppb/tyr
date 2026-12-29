@@ -273,10 +273,10 @@ be changed.
   agent could not decrypt are counted above the list (`skipped`, section 6.12); when no folder
   can be decrypted, `folder-list` is refused (section 6.16) and the items are shown with no
   folder.
-- What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the
-  item, a password and a code. The one copy the page makes of a password is the one it hands to
-  the clipboard, wiped the same way; the views a render fills (`ItemView`, `TotpView`) are not
-  `Clone`. What gpui draws is another matter: each render
+- What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the item,
+  a password and a code. The copies made of a password on its way to the clipboard, by the page
+  and by `clipboard` until the clipboard is cleared, are wiped the same way; the views a render
+  fills (`ItemView`, `TotpView`) are not `Clone`. What gpui draws is another matter: each render
   copies the notes, and a password or a code while it is shown, into text gpui holds and does not
   wipe. The threat model has no rule yet for what a graphical client shows.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
@@ -800,6 +800,10 @@ How #12 uses it:
   `relay-reads-no-secret`. `no-child-process` excepts the pinentry module of `tyr-prompt` and the
   one module of `tyr-agent` that starts the worker, `crates/bin/tyr-agent/src/process.rs`
   (`TM-LEAK-5`).
+- **`tyr-gui` (`v0.6.0`, #286)** added the scope `tyr-gui` and its allow-list (`tyr-agent-client`,
+  `tyr-hardening`, `tyr-ipc`), and the sources of the crate to the file list of
+  `no-child-process`, all but `crates/bin/tyr-gui/src/launcher.rs`: the one file of the window
+  that starts a process, `tyr agent start` for its button (`TM-LEAK-5`, `TM-ACTOR-8`).
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.

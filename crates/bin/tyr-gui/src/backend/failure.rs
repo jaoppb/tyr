@@ -188,6 +188,8 @@ const fn sentence(
         (ErrorCode::Locked, _) => "The vault is locked.",
         (ErrorCode::NotSynced, _) => "The vault was never synced. Sync it first.",
         (ErrorCode::NoMatch, _) => "This item is not in the vault any more.",
+        // Also what the client says of a request it did not send.
+        (ErrorCode::TooLarge, _) => "The request is too large for the agent.",
         (ErrorCode::FieldAbsent, _) => "This item has nothing there.",
         (ErrorCode::TotpUnsupported, _) => {
             "The one-time code of this item is of a kind tyr does not support."

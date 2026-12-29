@@ -1,18 +1,17 @@
-//! A field of a form: its label, the field, the buttons beside it and the error under it.
+//! A field of a form: its label, the field and the error under it.
 
 use gpui::{
     App, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
     prelude::FluentBuilder,
 };
 
-use crate::atoms::{Button, Label, TextInput};
+use crate::atoms::{Label, TextInput};
 
-/// A labelled text field, with optional buttons at its right and an optional error message.
+/// A labelled text field, with an optional error message.
 #[derive(IntoElement)]
 pub struct FormField {
     label: SharedString,
     input: Entity<TextInput>,
-    actions: Vec<Button>,
     error: Option<SharedString>,
 }
 
@@ -23,16 +22,8 @@ impl FormField {
         Self {
             label: label.into(),
             input,
-            actions: Vec::new(),
             error: None,
         }
-    }
-
-    /// Adds a button at the right of the field.
-    #[must_use]
-    pub fn action(mut self, button: Button) -> Self {
-        self.actions.push(button);
-        self
     }
 
     /// Sets the message shown under the field, if any.
@@ -56,8 +47,7 @@ impl RenderOnce for FormField {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(self.input))
-                    .children(self.actions),
+                    .child(div().flex_1().min_w_0().child(self.input)),
             )
             .when_some(self.error, |field, message| {
                 field.child(Label::new(message).danger().wrapped())

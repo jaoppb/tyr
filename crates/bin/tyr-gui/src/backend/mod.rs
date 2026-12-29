@@ -423,7 +423,7 @@ impl Backend for AgentBackend {
                 .iter()
                 .map(|folder| text(&folder.name))
                 .collect::<Result<_, _>>()?,
-            unreadable: skipped.items + skipped.folders,
+            unreadable: skipped.items.saturating_add(skipped.folders),
         })
     }
 

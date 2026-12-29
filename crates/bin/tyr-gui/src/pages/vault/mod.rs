@@ -25,7 +25,7 @@ use crate::clipboard;
 use crate::molecules::Cursor;
 use crate::organisms::{
     Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
-    SidebarSection, TotpView,
+    SidebarSection, TotpView, back_button,
 };
 use crate::pages::SessionChanged;
 use crate::theme;
@@ -790,7 +790,6 @@ impl VaultPage {
             )
     }
 
-    /// The question before a log-out, or the three columns, or what stands in for them.
     /// The columns of the vault that `layout` has room for.
     fn columns_of(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
         let columns = self.columns(layout);
@@ -808,14 +807,7 @@ impl VaultPage {
                     return div()
                         .flex_1()
                         .p_4()
-                        .child(
-                            div().flex().child(
-                                Button::new("back", "Back")
-                                    .icon(IconName::ChevronLeft)
-                                    .focus(self.back.clone())
-                                    .on_click(back()),
-                            ),
-                        )
+                        .child(back_button(Some(self.back.clone()), Rc::new(back())))
                         .into_any_element();
                 }
                 let hint = if self.chosen.is_some() {
@@ -883,6 +875,7 @@ impl VaultPage {
             .into_any_element()
     }
 
+    /// The question before a log-out, or the columns, or what stands in for them.
     fn body(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
         if self.confirming_log_out {
             div()
