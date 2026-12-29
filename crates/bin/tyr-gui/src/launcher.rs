@@ -78,13 +78,18 @@ pub fn start_agent_beside(own: &Path) -> Result<(), Failure> {
         })
     })?;
     let inherited = std::env::vars_os().map(|(name, _)| name);
-    let status = command(&tyr, inherited)
-        .status()
-        .map_err(|_| Failure::NotStarted(NO_PROGRAM))?;
+    let status = command(&tyr, inherited).status().map_err(|error| {
+        // The kind, and not the error: nothing of a path is written (`TM-LEAK-2`).
+        tracing::warn!(kind = ?error.kind(), "tyr could not be run to start the agent");
+        Failure::NotStarted(NO_PROGRAM)
+    })?;
     match status.code() {
         Some(0) => Ok(()),
         Some(NO_ANSWER) => Err(Failure::NotStarted(DID_NOT_ANSWER)),
-        _ => Err(Failure::NotStarted(FAILED)),
+        code => {
+            tracing::warn!(?code, "tyr did not start the agent");
+            Err(Failure::NotStarted(FAILED))
+        }
     }
 }
 

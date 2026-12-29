@@ -67,6 +67,10 @@ pub struct State {
     pub session: Session,
     /// Whether no agent answers.
     pub down: bool,
+    /// Why `profiles` gets no list from an agent that answers the rest, if it gets none.
+    pub list_fails: Option<Failure>,
+    /// How many times `profiles` was asked, of an agent or of none.
+    pub lists: usize,
     /// Why the agent cannot be started, if it cannot.
     pub start_fails: Option<&'static str>,
     /// Whether the account wants the code of a second factor.
@@ -200,8 +204,12 @@ impl Backend for FakeBackend {
     /// request names no profile, and is not among those [`FakeBackend::requests`] tells.
     fn profiles(&self) -> Result<Vec<Profile>, Failure> {
         self.state(|state| {
+            state.lists += 1;
             if state.down {
                 return Err(Failure::NotRunning);
+            }
+            if let Some(failure) = state.list_fails.clone() {
+                return Err(failure);
             }
             let row = |name: &str, session: &Session| Profile {
                 name: named(name),

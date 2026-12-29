@@ -95,7 +95,12 @@ impl Failure {
             RequestError::Timeout
             | RequestError::Closed
             | RequestError::Protocol(_)
-            | RequestError::Unconfirmed => Self::NoAnswer,
+            | RequestError::Unconfirmed => {
+                // The person is told one sentence for the four. None of them holds anything of
+                // an answer: they are fixed words of the client.
+                tracing::warn!(%error, "no usable answer from the agent");
+                Self::NoAnswer
+            }
         }
     }
 

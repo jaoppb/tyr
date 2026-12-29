@@ -59,7 +59,11 @@ pub fn forget(cx: &mut App) {
 fn clear_after(wait: Duration, copy: u64, value: Zeroizing<String>, cx: &App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
+        let mut told = false;
         while cx.update(|cx| clear(copy, &value, cx)) {
+            if !std::mem::replace(&mut told, true) {
+                tracing::warn!("the clipboard was not cleared; trying again until it is");
+            }
             cx.background_executor().timer(AGAIN).await;
         }
     })

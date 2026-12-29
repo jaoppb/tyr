@@ -6439,6 +6439,8 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
  "tyr-agent-client",
  "tyr-hardening",
  "tyr-ipc",

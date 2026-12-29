@@ -8,8 +8,36 @@ use gpui::{
     App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use gpui_platform::application;
+use tracing_subscriber::filter::LevelFilter;
 use tyr_gui::backend::{AgentBackend, PROFILE_VARIABLE, ProfileName};
 use tyr_gui::pages::Shell;
+
+/// Level from `TYR_LOG`; an invalid value gives the default and one warning. gpui writes to the
+/// `log` crate, which nothing here reads.
+fn init_logging() {
+    // An unset or non-Unicode `TYR_LOG` means the default level.
+    // arch-lint: allow(no-silent-result-drop)
+    let requested = std::env::var("TYR_LOG").ok();
+    let parsed = requested.as_deref().and_then(|v| match v {
+        "error" => Some(LevelFilter::ERROR),
+        "warn" => Some(LevelFilter::WARN),
+        "info" => Some(LevelFilter::INFO),
+        "debug" => Some(LevelFilter::DEBUG),
+        "trace" => Some(LevelFilter::TRACE),
+        _ => None,
+    });
+    // A missing or invalid value falls back to the default (and warns below).
+    // arch-lint: allow(no-silent-result-drop)
+    let level = parsed.unwrap_or(LevelFilter::WARN);
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(level)
+        .init();
+    if requested.is_some() && parsed.is_none() {
+        tracing::warn!("TYR_LOG must be one of error, warn, info, debug, trace; using the default");
+    }
+}
 
 fn main() -> ExitCode {
     // Before the window and any request, as in `tyr` (`TM-MEM-11`).
@@ -17,10 +45,14 @@ fn main() -> ExitCode {
         eprintln!("tyr-gui: cannot disable core dumps");
         return ExitCode::from(1);
     }
-    // The message of a panic can repeat what a field held: only a fixed line is printed
-    // (`TM-LEAK-1`).
-    std::panic::set_hook(Box::new(|_| {
+    init_logging();
+    // The message of a panic can repeat what a field held: only a fixed line is printed, and
+    // where the panic was is logged without what it said (`TM-LEAK-1`).
+    std::panic::set_hook(Box::new(|panic| {
         eprintln!("tyr-gui: internal error");
+        if let Some(place) = panic.location() {
+            tracing::debug!(file = place.file(), line = place.line(), "panic");
+        }
         std::process::exit(1);
     }));
     let Ok(profile) = ProfileName::from_variable(std::env::var_os(PROFILE_VARIABLE).as_deref())

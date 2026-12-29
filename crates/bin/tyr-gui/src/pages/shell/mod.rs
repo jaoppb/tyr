@@ -102,6 +102,8 @@ pub struct Shell {
     warning: Option<SharedString>,
     /// Why the last question got no answer, while a form stays on screen through it.
     trouble: Option<SharedString>,
+    /// Why the accounts were not listed by an agent that answered for the profile in use.
+    accounts_trouble: Option<SharedString>,
     start: Start,
     /// Where the focus rests when no control has it.
     focus: FocusHandle,
@@ -141,6 +143,7 @@ impl Shell {
             by_person: true,
             warning: None,
             trouble: None,
+            accounts_trouble: None,
             start: Start::NotAsked,
             focus,
         };
@@ -179,25 +182,56 @@ impl Shell {
         self.asking = true;
         let backend = self.backend.clone();
         let profile = self.profile.clone();
-        let request =
-            cx.background_spawn(
-                async move { (backend.session(profile.as_ref()), backend.profiles()) },
-            );
+        let request = cx.background_spawn(async move {
+            let answer = backend.session(profile.as_ref());
+            // With no agent there is nobody to ask for the list either.
+            let nobody = matches!(answer, Err(Failure::NotRunning));
+            let profiles = (!nobody).then(|| backend.profiles());
+            (answer, profiles)
+        });
         cx.spawn(async move |shell, cx| {
             let (answer, profiles) = request.await;
             shell.update(cx, |shell, cx| {
-                // A list that did not come leaves the one on screen: the answer about the
-                // profile says what is wrong, if anything is.
-                if let Ok(profiles) = profiles
-                    && profiles != shell.profiles
-                {
-                    shell.profiles = profiles;
-                    cx.notify();
-                }
+                shell.listed(profiles, answer.is_ok(), cx);
                 shell.answered(answer, cx);
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Takes the list of the accounts. A list that did not come leaves the one on screen. When
+    /// the agent `answered` for the profile, nothing else says that the list is not current: it
+    /// is told here.
+    fn listed(
+        &mut self,
+        profiles: Option<Result<Vec<Profile>, Failure>>,
+        answered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let trouble = match profiles {
+            Some(Ok(profiles)) => {
+                if profiles != self.profiles {
+                    self.profiles = profiles;
+                    cx.notify();
+                }
+                None
+            }
+            Some(Err(failure)) if answered => Some(failure.message()),
+            _ => None,
+        };
+        if trouble == self.accounts_trouble {
+            return;
+        }
+        if let Some(why) = &trouble {
+            tracing::warn!(%why, "the accounts were not listed");
+        }
+        self.accounts_trouble = trouble;
+        cx.notify();
+    }
+
+    /// Whether an answer the person asked for is on its way.
+    const fn is_asked_by_person(&self) -> bool {
+        self.asking && self.by_person
     }
 
     /// The name of the profile in use.
@@ -538,10 +572,13 @@ impl Render for Shell {
                                     .on_click(cx.listener(|shell, _, _, cx| shell.start(cx))),
                             )
                         })
-                        .child(
-                            Button::new("try-again", "Try again")
-                                .on_click(cx.listener(|shell, _, _, cx| shell.refresh(cx))),
-                        ),
+                        .child({
+                            let asking = self.is_asked_by_person();
+                            let label = if asking { "Asking…" } else { "Try again" };
+                            Button::new("try-again", label)
+                                .disabled(asking)
+                                .on_click(cx.listener(|shell, _, _, cx| shell.refresh(cx)))
+                        }),
                 )
                 .into_any_element(),
             Screen::SignIn(page) | Screen::Adding(page) => page.clone().into_any_element(),
@@ -552,15 +589,21 @@ impl Render for Shell {
                 Centered::new()
                     .notice(WORK_IN_PROGRESS)
                     .children(accounts)
-                    .when_some(self.trouble.clone(), |window, why| {
-                        window.child(
-                            div()
-                                .w(px(360.0))
-                                .text_sm()
-                                .text_color(theme::WARNING)
-                                .child(why),
-                        )
-                    })
+                    .children(
+                        self.trouble
+                            .clone()
+                            .or_else(|| {
+                                let why = self.accounts_trouble.as_ref()?;
+                                Some(format!("The accounts could not be listed. {why}").into())
+                            })
+                            .map(|why: SharedString| {
+                                div()
+                                    .w(px(360.0))
+                                    .text_sm()
+                                    .text_color(theme::WARNING)
+                                    .child(why)
+                            }),
+                    )
                     .child(page),
             ),
         )
