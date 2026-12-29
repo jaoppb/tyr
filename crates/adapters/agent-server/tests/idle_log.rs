@@ -13,7 +13,7 @@ use common::{Client, scratch, unlock_line, vectors};
 use serde_json::json;
 use tokio::sync::oneshot;
 use tracing::level_filters::LevelFilter;
-use tyr_agent_server::{Timings, bind};
+use tyr_agent_server::Timings;
 use tyr_keyring::{Clock, Keyring};
 use tyr_keyring_domain::IdleTimeout;
 
@@ -58,9 +58,14 @@ fn a_request_that_finds_the_timeout_passed_logs_the_lock() {
         let idle = IdleTimeout::new(Duration::from_mins(15)).unwrap();
         let sock = scratch().join("agent.sock");
         let keyring = Keyring::new(idle, Arc::clone(&clock) as Arc<dyn Clock>);
-        let server = bounded(bind(&sock, keyring, backend, Timings::off()))
-            .await
-            .unwrap();
+        let server = bounded(common::serve_on(
+            &sock,
+            "default",
+            keyring,
+            backend,
+            Timings::off(),
+        ))
+        .await;
         let (stop, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(server.serve(async {
             let _ = rx.await;

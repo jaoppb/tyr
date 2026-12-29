@@ -1,5 +1,5 @@
 //! The account requests over the socket with a backend that has no account: what a logged-out
-//! profile answers, and a name the agent does not hold (`ipc-contract.md` section 6.1).
+//! profile answers (`ipc-contract.md` section 6.1).
 
 mod common;
 
@@ -29,29 +29,12 @@ async fn a_logged_out_profile_has_no_account_and_no_stamp() {
     running.finish().await;
 }
 
+/// What `default` answers before its first sign-in. A name with no profile is the supervisor's to
+/// answer (`ipc-contract.md` section 11.5), and a worker refuses any name but its own.
 #[tokio::test]
-async fn a_name_the_agent_does_not_hold_has_no_state() {
+async fn a_default_with_no_account_locks_and_lists_nothing() {
     let running = start().await;
     let mut client = Client::greeted(&running.sock).await;
-    for line in [
-        r#"{"id":1,"type":"status","profile":"default"}"#,
-        r#"{"id":2,"type":"status","profile":"work"}"#,
-    ] {
-        let answer = client.ask(line).await;
-        assert_eq!(answer["ok"]["logged_in"], false, "{answer}");
-    }
-    let account = client
-        .ask(r#"{"id":3,"type":"account","profile":"work"}"#)
-        .await;
-    assert_eq!(account["ok"]["email"], Value::Null, "{account}");
-    let sync = client
-        .ask(r#"{"id":4,"type":"sync","profile":"work"}"#)
-        .await;
-    assert_eq!(code(&sync), "not_logged_in");
-    let lock = client
-        .ask(r#"{"id":5,"type":"lock","profile":"work"}"#)
-        .await;
-    assert_eq!(code(&lock), "not_logged_in");
     for line in [
         r#"{"id":6,"type":"lock","all":true}"#,
         r#"{"id":7,"type":"lock","all":false}"#,

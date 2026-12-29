@@ -59,7 +59,8 @@
 #                             (default: 0); a login code is never reused, so the script waits for a
 #                             newer step
 #   TYR_BIN                   tyr binary (default: tyr)
-#   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent)
+#   TYR_AGENT_BIN             tyr-agent binary (default: tyr-agent), with tyr-agent-worker in its
+#                             directory
 #
 # Exit 0 when every assertion held; otherwise 1 with the failed step on stderr.
 # The jq programs are single-quoted on purpose, and the second account's variables are exported in
@@ -213,7 +214,7 @@ expect 11 "$TYR" vault status --json
 feed "$TYR_ACC_PASSWORD" "$(oathtool --totp -b "$TYR_ACC_ACCOUNT_TOTP_SEED")"
 # shellcheck disable=SC2086
 expect 11 "$TYR" auth login $login_args
-grep -q 'tyr-agent' "$TMP/err" || fail "message does not name tyr-agent"
+grep -q 'tyr agent start' "$TMP/err" || fail "message does not name tyr agent start"
 expect 11 "$TYR" vault sync
 
 step "1b password generate, with no account and no agent"

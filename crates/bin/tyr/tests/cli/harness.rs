@@ -33,25 +33,25 @@ use tokio::sync::oneshot;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_agent_server::{StateProbe, TokioClock};
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Config;
+use tyr_supervisor::Config;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Exit;
+use tyr_supervisor::Exit;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Launcher;
+use tyr_supervisor::Launcher;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Options;
+use tyr_supervisor::Options;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Process;
+use tyr_supervisor::Process;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Settings;
+use tyr_supervisor::Settings;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Started;
+use tyr_supervisor::Started;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::Supervisor;
+use tyr_supervisor::Supervisor;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::SyncSettings;
+use tyr_supervisor::SyncSettings;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
-use tyr_agent_supervisor::WorkerSpec;
+use tyr_supervisor::WorkerSpec;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 use tyr_state_dir::StateRoot;
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
@@ -607,6 +607,7 @@ impl RealAgent {
                 base,
                 profiles: BTreeMap::new(),
             },
+            inherited: None,
         };
         let (stop, rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();

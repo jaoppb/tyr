@@ -39,28 +39,6 @@ pub struct Memory {
     files: Mutex<Result<Files, StateError>>,
 }
 
-impl Memory {
-    /// Nothing, and no file to read.
-    pub const fn empty() -> Self {
-        Self {
-            commit: Mutex::new(()),
-            files: Mutex::new(Ok(Files {
-                account: None,
-                session: None,
-                cache: Ok(None),
-            })),
-        }
-    }
-
-    /// The error mode, of a defect above the profiles.
-    pub const fn failed(error: StateError) -> Self {
-        Self {
-            commit: Mutex::new(()),
-            files: Mutex::new(Err(error)),
-        }
-    }
-}
-
 impl Default for Memory {
     fn default() -> Self {
         Self {
@@ -109,13 +87,6 @@ impl<B: Backend> Entry<B> {
 
     /// Read the files (the steps of `local-state.md` section 8.1).
     fn read_files(&self) -> Result<Files, StateError> {
-        self.agent.hold_directory().map_err(|error| match error {
-            LockError::Busy => {
-                tracing::warn!("another process owns the state directory");
-                StateError::Unreadable
-            }
-            LockError::State(error) => error,
-        })?;
         self.backend().sweep(self.name())?;
         let state = self.backend().state(self.name())?;
         let account = state.load_account()?;
@@ -145,10 +116,6 @@ impl<B: Backend> Entry<B> {
         if guard(&self.profile.memory.files).is_ok() {
             return Ok(());
         }
-        // A name the agent does not hold is never read.
-        if let Some(error) = self.above() {
-            return Err(error);
-        }
         let _commit = self.commit_lock();
         if guard(&self.profile.memory.files).is_ok() {
             return Ok(());
@@ -166,11 +133,9 @@ impl<B: Backend> Entry<B> {
             Ok(files) => {
                 let session = files.has_session();
                 self.set_known(files.account.is_some());
-                // Before anything could unlock it: a key only goes into a slot of the block.
-                if files.account.is_some() {
-                    self.ensure_slot();
-                } else if !self.is_admitted() {
-                    self.release_slot();
+                // An account that is gone leaves no key behind.
+                if files.account.is_none() {
+                    self.slot().lock();
                 }
                 *guard(&self.profile.memory.files) = Ok(files);
                 if session {
@@ -182,7 +147,6 @@ impl<B: Backend> Entry<B> {
             }
             Err(error) => {
                 self.set_known(true);
-                self.ensure_slot();
                 *guard(&self.profile.memory.files) = Err(error);
                 Err(error)
             }

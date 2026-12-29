@@ -7,7 +7,7 @@ that crate, module, and type names follow. It was written before any crate exist
 code and nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
 Crate names, paths, and dependency rules are in [crate-layout.md](crate-layout.md).
 
-Status: current through `v0.4.0`. It follows the decisions of the parent epics (#1, #2): layers
+Status: current through `v0.5.0`. It follows the decisions of the parent epics (#1, #2): layers
 are crates, a feature is organised by context, and the agent shipped in `v0.1.0` is minimal.
 Amended for `v0.4.0` (#44, designed in #191): all three contexts are hosted by the agent, and the
 CLI hosts none. The contexts themselves do not change.
@@ -41,9 +41,10 @@ crates outside the contexts. Binaries are composition roots. The terms *port*, *
         |  tyr-random  tyr-config-file          tyr-agent-server     |
         +------------------------------------------------------------+
                                   ^
-                        tyr-agent (agent process)
+                        tyr-agent-worker (one agent process per account)
                                   |
-                                  |  agent socket: use-case requests (tyr-ipc)
+                                  |  agent socket: use-case requests (tyr-ipc),
+                                  |  relayed by tyr-agent, the supervisor (no context)
                                   |
                         tyr-cli (CLI process)
         tyr-agent-client  tyr-prompt  tyr-config  tyr-generator: no context
@@ -55,7 +56,8 @@ crates outside the contexts. Binaries are composition roots. The terms *port*, *
 Until `v0.3.0` the picture had two halves: Identity and Vault with `tyr-api`, `tyr-store`,
 `tyr-prompt` and `tyr-agent-client` under `tyr-cli`, and Keyring with `tyr-agent-server` under
 `tyr-agent`. From `v0.4.0` the agent composes all three contexts and the CLI is flags, prompts
-and rendering over the protocol.
+and rendering over the protocol. From `v0.5.0` the composition is `tyr-agent-worker`'s, one
+process per account, and `tyr-agent` is the supervisor that relays to it.
 
 Rules of the map:
 
@@ -84,16 +86,17 @@ who did it until `v0.3.0`.
 | Snapshot store (Vault)             | `tyr-store`          | `vault.json`, the cache of raw ciphers, held in memory and written through (`local-state.md` section 3, `state-store.md`) | the same, in the CLI, read from the file on each command |
 | Raw cipher reading and editing (Vault) | `tyr-cipher-json` | The read view derived from the raw ciphers; the field changes of a write | the same, in the CLI |
 | Change signal (Vault)              | `tyr-api` (#198)           | The notification channel says "the vault changed" and nothing more (`TM-NET-8`) | did not exist |
-| Random source (Keyring)            | `tyr-random`         | Wired by `tyr-agent`: the IVs and item keys of an encryption | the same |
-| Access-token source (Vault)        | `tyr-agent`          | Hands Vault the token Identity holds, refreshing it through Identity's use case | `tyr-cli` |
-| Account-key check (Vault)          | `tyr-agent`          | Compares `profile.key` with the session's protected key | `tyr-cli` |
-| Clock (Vault)                      | `tyr-agent`          | The system clock: the time of the last sync, and the time the background-sync policy asks for | `tyr-cli` |
-| Sign-out cleanup (Identity)        | `tyr-agent`          | Deletes the cache through Vault's snapshot store; what else a sign-out stops, and in which order, is `local-state.md`'s (#193) | `tyr-cli` |
+| Random source (Keyring)            | `tyr-random`         | Wired by `tyr-agent-worker`: the IVs and item keys of an encryption | the same |
+| Access-token source (Vault)        | `tyr-agent-worker`   | Hands Vault the token Identity holds, refreshing it through Identity's use case | `tyr-cli` |
+| Account-key check (Vault)          | `tyr-agent-worker`   | Compares `profile.key` with the session's protected key | `tyr-cli` |
+| Clock (Vault)                      | `tyr-agent-worker`   | The system clock: the time of the last sync, and the time the background-sync policy asks for | `tyr-cli` |
+| Sign-out cleanup (Identity)        | `tyr-agent-worker`   | Deletes the cache through Vault's snapshot store; what else a sign-out stops, and in which order, is `local-state.md`'s (#193) | `tyr-cli` |
 
 The last four rows are the pattern for any cross-context need: Vault declares that it needs an
 access token, Identity owns how a token is obtained, and the composition root connects the two.
-Neither context imports the other. From `v0.4.0` that root is `tyr-agent` for all three contexts,
-so these four ports move from `tyr-cli` to `tyr-agent` (#194) and are otherwise the same.
+Neither context imports the other. From `v0.4.0` that root is the agent for all three contexts
+(`tyr-agent-worker` from `v0.5.0`), so these four ports moved from `tyr-cli` (#194) and are
+otherwise the same.
 
 Two ports go, because a use case that runs in the agent cannot ask the person: the credential
 prompt of Identity (with #194) and the item-secret input of Vault (with #196). The CLI prompts

@@ -776,7 +776,7 @@ fn named() -> Vec<(CliError, &'static str)> {
         ),
         (
             from_agent_error(Answering::Request, Code::AgentVersionMismatch, None),
-            "the agent was upgraded while it was running and cannot serve the profile work. Stop it and start it again: tyr-agent",
+            "the agent was upgraded while it was running and cannot serve the profile work. Run: tyr agent restart",
         ),
         (
             from_agent_error(Answering::Request, Code::Internal, None),
@@ -864,7 +864,7 @@ fn an_upgraded_agent_is_exit_12_with_its_own_message() {
         );
         assert_eq!(
             error.message(),
-            "the agent was upgraded while it was running. Stop it and start it again: tyr-agent"
+            "the agent was upgraded while it was running. Run: tyr agent restart"
         );
         assert_ne!(error, CliError::agent_version_mismatch());
     }

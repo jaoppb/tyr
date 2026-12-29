@@ -24,7 +24,10 @@ pub use duration::{DurationSyntaxError, parse_duration};
 pub use framing::{
     Fragment, LineBuffer, LineReader, LineTooLong, MAX_LINE_BYTES, Step, extend_line,
 };
-pub use listener::{ClaimError, PendingSocket, claim_socket_path};
+pub use listener::{
+    ClaimError, InheritedError, PendingSocket, check_inherited, claim_socket_path,
+    ensure_socket_dir,
+};
 pub use message::{
     Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, Route, SignIn, Unlock,
     encode_request, encode_sign_in, encode_unlock, is_profile_name, parse_request, parse_route,

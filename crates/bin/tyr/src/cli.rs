@@ -10,6 +10,7 @@ use tyr_agent_client::FieldName as Field;
 use crate::model::DefaultMatch;
 use crate::writes;
 
+use crate::agent::{self, Verb};
 use crate::auth::{LoginOptions, auth_list, auth_login, auth_logout, auth_status};
 use crate::completion::{Shell, completion_generate};
 use crate::config::{config_get, config_list, config_path, config_set, config_unset};
@@ -69,6 +70,37 @@ enum Command {
     Completion(CompletionArgs),
     /// The man pages.
     Man(ManArgs),
+    /// The running agent and its service units.
+    Agent(AgentArgs),
+}
+
+#[derive(Debug, Args)]
+struct AgentArgs {
+    #[command(subcommand)]
+    command: AgentCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentCommand {
+    /// Start the agent, through the service manager when its unit is installed.
+    Start,
+    /// Stop the agent, however it was started.
+    Stop,
+    /// Stop the agent, then start it.
+    Restart,
+    /// Whether the agent runs, its version and its units.
+    Status,
+    /// Write the service units for this user, enable and start them.
+    Install(ForceArgs),
+    /// Stop, disable and remove the service units.
+    Uninstall(ForceArgs),
+}
+
+#[derive(Debug, Args)]
+struct ForceArgs {
+    /// Replace or remove a unit file that was edited.
+    #[arg(long)]
+    force: bool,
 }
 
 /// The command tree of `tyr`, the source of the completion scripts and the man pages.
@@ -733,6 +765,20 @@ struct UnlockArgs {
     password_stdin: bool,
 }
 
+fn run_vault(
+    command: VaultCommand,
+    globals: Globals,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
+    match command {
+        VaultCommand::Status => vault_status(globals, stdout, stderr),
+        VaultCommand::Unlock(args) => vault_unlock(globals, args.password_stdin, stdout, stderr),
+        VaultCommand::Lock(args) => vault_lock(globals, args.all, stdout, stderr),
+        VaultCommand::Sync => vault_sync(globals, stdout, stderr),
+    }
+}
+
 fn run_config(
     command: ConfigCommand,
     globals: Globals,
@@ -838,6 +884,17 @@ fn run_item_totp(
     )
 }
 
+const fn verb_of(command: &AgentCommand) -> Verb {
+    match command {
+        AgentCommand::Start => Verb::Start,
+        AgentCommand::Stop => Verb::Stop,
+        AgentCommand::Restart => Verb::Restart,
+        AgentCommand::Status => Verb::Status,
+        AgentCommand::Install(args) => Verb::Install { force: args.force },
+        AgentCommand::Uninstall(args) => Verb::Uninstall { force: args.force },
+    }
+}
+
 /// Load the configuration file for `command`, and keep the pinentry it names in `globals`.
 /// `vault lock` and every `config` verb do their own load, or none; the generators read nothing.
 fn load_configuration(
@@ -853,6 +910,7 @@ fn load_configuration(
             | Command::Password(_)
             | Command::Completion(_)
             | Command::Man(_)
+            | Command::Agent(_)
     );
     if loads_configuration {
         let loaded = crate::config::load(globals.json, globals.colors.err, stderr)?;
@@ -899,6 +957,7 @@ const fn uses_selection(cli: &Cli) -> bool {
             Command::Password(_)
                 | Command::Completion(_)
                 | Command::Man(_)
+                | Command::Agent(_)
                 | Command::Auth(AuthArgs {
                     command: AuthCommand::List,
                 })
@@ -1164,23 +1223,19 @@ pub fn run_with(
         Command::Auth(AuthArgs {
             command: AuthCommand::Status,
         }) => auth_status(globals, stdout, stderr),
-        Command::Vault(VaultArgs {
-            command: VaultCommand::Status,
-        }) => vault_status(globals, stdout, stderr),
-        Command::Vault(VaultArgs {
-            command: VaultCommand::Unlock(args),
-        }) => vault_unlock(globals, args.password_stdin, stdout, stderr),
-        Command::Vault(VaultArgs {
-            command: VaultCommand::Lock(args),
-        }) => vault_lock(globals, args.all, stdout, stderr),
-        Command::Vault(VaultArgs {
-            command: VaultCommand::Sync,
-        }) => vault_sync(globals, stdout, stderr),
+        Command::Vault(VaultArgs { command }) => run_vault(command, globals, stdout, stderr),
         Command::Item(ItemArgs { command }) => {
             run_item(command, globals, stdout_is_terminal, stdout, stderr)
         }
         Command::Folder(FolderArgs { command }) => run_folder(command, globals, stdout, stderr),
         Command::Config(ConfigArgs { command }) => run_config(command, globals, stdout, stderr),
+        Command::Agent(AgentArgs { command }) => {
+            match agent::run(verb_of(&command), globals, stdout, stderr) {
+                // `status` of a stopped agent has an exit code and no error.
+                Ok(code) => return code,
+                Err(error) => Err(error),
+            }
+        }
     };
     match result {
         Ok(()) => 0,

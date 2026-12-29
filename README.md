@@ -11,7 +11,7 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 afford to lose. What is protected and what is not yet is in the **Security status** section of
 each release and in [the threat model](docs/architecture/threat-model.md).
 
-Version 0.4.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+Version 0.5.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
 logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
 items (list, get, the item's TOTP code) and folders, selecting an item by ID, name or URL
 (`--uri`). It creates, edits, trashes, restores and purges login items, creates, renames and
@@ -46,8 +46,9 @@ gh attestation verify tyr-<tag>-<target>.tar.gz --repo jaoppb/tyr \
 tar -xzf tyr-<tag>-<target>.tar.gz
 ```
 
-On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr` and `tyr-agent` on your
-`PATH`. See [docs/release.md](docs/release.md) for how releases are built.
+On macOS use `shasum -a 256 -c` instead of `sha256sum -c`. Put `tyr`, `tyr-agent` and
+`tyr-agent-worker` in one directory on your `PATH`; the agent does not start without the worker
+beside it. See [docs/release.md](docs/release.md) for how releases are built.
 
 The archive's `share/` holds completion scripts for bash, zsh and fish and the man pages; see
 [how to install them](docs/release.md#completions-and-man-pages). `tyr completion generate` and
@@ -55,16 +56,15 @@ The archive's `share/` holds completion scripts for bash, zsh and fish and the m
 
 ## First use
 
-`tyr` never starts the agent: you run it yourself, in its own terminal. The agent holds the key
+Start the agent with `tyr agent start`, or install its service units (below); no account command
+starts a `tyr-agent` itself. The agent holds the key
 in memory only and locks itself after 15 minutes without use (`agent.idle_timeout` changes that).
+Each account has a process of its own, `tyr-agent-worker`, which `tyr-agent` starts and watches.
 It also signs in, syncs and keeps the session: every command that touches an account (`tyr auth`,
 `vault`, `item` and `folder`) needs it running, and ends with exit 11 without it.
 
 ```sh
-# terminal 1: keep the agent running
-tyr-agent
-
-# terminal 2
+tyr agent start        # or once: tyr agent install, to start it at login
 tyr auth login --server https://vault.example.com --email you@example.com
 tyr item list
 tyr item get <item>
@@ -76,9 +76,15 @@ tyr vault lock
 unlocked and synced. After a lock, read commands ask for the master password again. Run
 `tyr --help` and see [the CLI design](docs/architecture/cli-surface.md) for every command.
 
-Upgrade `tyr` and `tyr-agent` together and restart the agent: a `tyr` and an agent of different
-versions of the protocol end with exit 12. An upgrade from 0.3.x needs no new login and no new
-sync. See [the changelog](CHANGELOG.md) for what else changes and for the way back.
+`tyr agent stop` ends it and `tyr agent status` says how it is. `tyr agent install` writes a
+systemd user socket and service (Linux) or a launchd agent (macOS), with socket activation.
+
+Upgrade `tyr`, `tyr-agent` and `tyr-agent-worker` together and restart the agent (on macOS from
+0.4.x, stop the old agent first: the socket moved): a `tyr` and an
+agent of different versions of the protocol end with exit 12. An upgrade from 0.3.x needs no new
+login and no new sync. From 0.4.x the files of the `default` account move to `profiles/default/` in
+the state directory when the new agent starts; going back is manual. See [the
+changelog](CHANGELOG.md) for what else changes and for the way back.
 
 To ask for the master password in a dialog instead of the terminal (so a launcher or an editor
 plugin can unlock), name a pinentry program by its absolute path:
@@ -117,8 +123,10 @@ The keys, their bounds and defaults are in
 [the CLI design](docs/architecture/cli-surface.md#132-keys).
 
 Known limits: the channel over TLS was tried only against a Vaultwarden that serves TLS itself with
-a private CA, not behind a reverse proxy or with a public certificate authority. See **Known
-problems** in [the changelog](CHANGELOG.md).
+a private CA, not behind a reverse proxy or with a public certificate authority. An agent that is
+slow to answer is reported as not running. `tyr agent install` and the service units were never
+tried in a real login session, after a reboot, on a real Nix install or on a Mac other than the CI
+runner. See **Known problems** in [the changelog](CHANGELOG.md).
 
 ## Several accounts
 

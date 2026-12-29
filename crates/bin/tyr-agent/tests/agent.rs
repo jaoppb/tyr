@@ -1,4 +1,5 @@
-//! The built `tyr-agent` binary.
+//! The built `tyr-agent` with the built `tyr-agent-worker` beside it, against a mock server:
+//! what a person sees of the agent, whichever of its processes does the work.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -80,9 +81,15 @@ fn configure(dir: &Path, text: &str, mode: u32) {
     fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// The directory of the state of the profile `default` (`local-state.md` section 2.1).
+fn default_dir(dir: &Path) -> StateDir {
+    StateDir::at(dir.join("xdg").join("tyr")).in_profiles("default")
+}
+
 /// Seed the account of `vector` on `server`, with a session, in the state of `dir`.
 fn seed(dir: &Path, vector: &vectors::Account, server: &str) {
-    let mut state = StateDir::at(dir.join("xdg").join("tyr"));
+    let mut state = default_dir(dir);
+    state.create().unwrap();
     state
         .save_account(&Account {
             server: ServerUrl::parse(server).unwrap(),
@@ -120,7 +127,7 @@ fn seed_cache(dir: &Path, vector: &vectors::Account, totp: &str) {
     let cipher = json!({"id": ITEM_ID, "type": 1, "name": name.unwrap().1,
         "key": vector.wrapped_item_key, "revisionDate": "2026-01-15T10:30:00Z",
         "login": {"totp": totp}});
-    let mut state = StateDir::at(dir.join("xdg").join("tyr"));
+    let mut state = default_dir(dir);
     state
         .save(&Snapshot {
             synced_at: SyncTime::EPOCH,
@@ -597,7 +604,7 @@ fn the_reads_over_the_real_agent_answer_and_the_logs_hold_nothing_of_them() {
     wait_for_socket(&sock);
 
     let mut session = Session::open(&sock);
-    // Protocol 2 reset the capability list.
+    // Protocol 2 reset the capability list; the supervisor adds `stop`.
     let hello = session.next(|id| {
         encode_request(&Request {
             profile: None,
@@ -609,7 +616,7 @@ fn the_reads_over_the_real_agent_answer_and_the_logs_hold_nothing_of_them() {
     let Outcome::Ok(Payload::Hello(hello)) = session.answer(&hello, Expect::Hello) else {
         panic!("not a hello answer")
     };
-    assert_eq!(hello.capabilities, [] as [String; 0]);
+    assert_eq!(hello.capabilities, ["stop"]);
 
     session.unlock(&account);
 
@@ -783,7 +790,7 @@ struct Seen {
 
 /// The refresh token `session.json` of `dir` holds now.
 fn stored_token(dir: &Path) -> String {
-    let state = StateDir::at(dir.join("xdg").join("tyr"));
+    let state = default_dir(dir);
     let session = state.load_session().unwrap().unwrap();
     session.refresh_token.expose_str().to_owned()
 }
@@ -863,7 +870,39 @@ fn the_start_sync_stores_the_rotated_token_before_it_uses_the_answer() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// The agent is killed after the server rotated the token and before it could store the new one.
+/// The process id of the worker of `default`, as the agent's log says it, once it does.
+fn worker_pid(log: &Mutex<String>) -> u32 {
+    let start = Instant::now();
+    loop {
+        let found = log.lock().unwrap().lines().find_map(|line| {
+            line.split_once("worker started profile=default pid=")
+                .map(|(_, pid)| pid.trim().parse().unwrap())
+        });
+        if let Some(pid) = found {
+            return pid;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no worker");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Gather the lines of the stderr of `child` as they come.
+fn gather(child: &mut Child) -> (Arc<Mutex<String>>, std::thread::JoinHandle<()>) {
+    let lines = BufReader::new(child.stderr.take().unwrap());
+    let log = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&log);
+    let reading = std::thread::spawn(move || {
+        for line in lines.lines().map_while(Result::ok) {
+            let mut log = sink.lock().unwrap();
+            log.push_str(&line);
+            log.push('\n');
+        }
+    });
+    (log, reading)
+}
+
+/// The worker, which holds the token, is killed after the server rotated it and before it could
+/// store the new one.
 #[test]
 fn a_crash_between_the_refresh_and_the_store_is_survived() {
     let account = vectors::pbkdf2();
@@ -881,24 +920,30 @@ fn a_crash_between_the_refresh_and_the_store_is_survived() {
                 .status()
                 .unwrap();
             assert!(status.success());
+            // What was stored by the time the worker is gone.
+            std::thread::sleep(Duration::from_millis(200));
         }
     });
     seed(&dir, &account, &mock.http_url());
     let sock = dir.join("agent.sock");
-    let mut first = agent(&dir, &sock, &[]);
-    victim.store(first.id(), Ordering::SeqCst);
-    assert!(!first.wait().unwrap().success());
-    assert_eq!(stored_token(&dir), "SYNTHETIC-REFRESH-TOKEN-0");
+    let mut child = command(&dir, &sock).stderr(Stdio::piped()).spawn().unwrap();
+    let (log, reading) = gather(&mut child);
+    victim.store(worker_pid(&log), Ordering::SeqCst);
 
-    let mut second = agent(&dir, &sock, &[]);
+    // The agent starts the worker again, which syncs with the token it finds.
     let start = Instant::now();
     while seen.stored.lock().unwrap().is_empty() {
         assert!(start.elapsed() < Duration::from_secs(10), "no sync");
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(
+        *seen.sent.lock().unwrap(),
+        ["SYNTHETIC-REFRESH-TOKEN-0", "SYNTHETIC-REFRESH-TOKEN-0"]
+    );
     assert_eq!(*seen.stored.lock().unwrap(), ["SYNTHETIC-ROTATED-2"]);
-    terminate(&second);
-    assert!(second.wait().unwrap().success());
+    terminate(&child);
+    assert!(child.wait().unwrap().success());
+    reading.join().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -909,7 +954,7 @@ fn a_rejected_refresh_token_stops_the_background_work_and_the_cache_stays() {
     let dir = scratch();
     seed(&dir, &account, &mock.http_url());
     seed_cache(&dir, &account, "");
-    let cache = dir.join("xdg").join("tyr").join("vault.json");
+    let cache = dir.join("xdg/tyr/profiles/default/vault.json");
     let before = fs::read(&cache).unwrap();
     let sock = dir.join("agent.sock");
     let mut child = agent(&dir, &sock, &[]);
@@ -1055,11 +1100,13 @@ fn leftover_temporary_files_are_removed_at_start() {
     let account = vectors::pbkdf2();
     let dir = scratch();
     seed(&dir, &account, "https://vault.example.test");
-    let leftover = dir.join("xdg").join("tyr").join(".vault.json.tmp.1");
+    let leftover = dir.join("xdg/tyr/profiles/default/.vault.json.tmp.1");
     fs::write(&leftover, b"x").unwrap();
     let sock = dir.join("agent.sock");
     let mut child = agent(&dir, &sock, &[]);
     wait_for_socket(&sock);
+    // The worker removes them when it reads the state, before it answers for it.
+    assert!(Session::open(&sock).full_status().logged_in);
     assert!(!leftover.exists());
     terminate(&child);
     assert!(child.wait().unwrap().success());
@@ -1095,11 +1142,12 @@ fn each_line_about_a_profile_names_it() {
     };
     let server = format!("http://127.0.0.1:{port}");
     seed(&dir, &account, &server);
-    let root = StateDir::at(dir.join("xdg").join("tyr"));
-    let mut work = root.profile("work");
-    work.save_account(&root.load_account().unwrap().unwrap())
+    let default = default_dir(&dir);
+    let mut work = StateDir::at(dir.join("xdg").join("tyr")).in_profiles("work");
+    work.create().unwrap();
+    work.save_account(&default.load_account().unwrap().unwrap())
         .unwrap();
-    work.save_session(&root.load_session().unwrap().unwrap())
+    work.save_session(&default.load_session().unwrap().unwrap())
         .unwrap();
     let mut child = command(&dir, &sock)
         .env("TYR_LOG", "debug")
@@ -1144,19 +1192,22 @@ fn each_line_about_a_profile_names_it() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A state directory of one account, as `v0.3.0` left it, is the `default` profile: its files stay
-/// where and as they were, and no `profiles` directory appears.
+/// A state directory of one account, as `v0.4.0` left it, is the `default` profile: its files
+/// move to `profiles/default/` as they were (`local-state.md` section 8.1).
 #[test]
-fn a_state_of_one_account_is_served_as_default_and_left_as_it_was() {
+fn a_state_of_one_account_is_moved_and_served_as_default() {
     let dir = scratch();
     let sock = dir.join("agent.sock");
     let account = vectors::pbkdf2();
     seed(&dir, &account, "https://vault.example.test");
     let state = dir.join("xdg").join("tyr");
-    let before = [
-        fs::read(state.join("account.json")).unwrap(),
-        fs::read(state.join("session.json")).unwrap(),
-    ];
+    let moved = state.join("profiles").join("default");
+    let before = ["account.json", "session.json"].map(|name| {
+        let bytes = fs::read(moved.join(name)).unwrap();
+        fs::rename(moved.join(name), state.join(name)).unwrap();
+        bytes
+    });
+    fs::remove_dir_all(state.join("profiles")).unwrap();
     configure(
         &dir,
         "[agent.sync]\nenabled = false\n[agent.notifications]\nenabled = false\n",
@@ -1169,12 +1220,9 @@ fn a_state_of_one_account_is_served_as_default_and_left_as_it_was() {
     session.unlock(&account);
     terminate(&child);
     assert!(child.wait().unwrap().success());
-    let after = [
-        fs::read(state.join("account.json")).unwrap(),
-        fs::read(state.join("session.json")).unwrap(),
-    ];
+    let after = ["account.json", "session.json"].map(|name| fs::read(moved.join(name)).unwrap());
     assert_eq!(before, after);
-    assert!(!state.join("profiles").exists());
+    assert!(!state.join("account.json").exists() && !state.join("session.json").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 

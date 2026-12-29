@@ -7,6 +7,6 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # The load tests of `lock` (#269) fill the machine with busy processes: they run alone, so that no
 # other test meets their load. The strict one (`just lock-load`) takes many rounds.
 [[profile.default.overrides]]
-filter = "package(tyr-agent-supervisor-bin) & test(lock_under_load)"
+filter = "package(tyr-agent) & test(lock_under_load)"
 threads-required = "num-test-threads"
 slow-timeout = { period = "60s", terminate-after = 30 }

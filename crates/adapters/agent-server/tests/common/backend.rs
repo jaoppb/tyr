@@ -7,8 +7,7 @@ use std::time::Duration;
 use tyr_agent_server::{Backend, StampFailure};
 use tyr_cipherstring::CipherString;
 use tyr_identity::{
-    DeviceIds, Endpoint, GrantOutcome, LocalState, LockError, ServerAccess, ServerError,
-    StateError, StateLock,
+    DeviceIds, Endpoint, GrantOutcome, LocalState, ServerAccess, ServerError, StateError,
 };
 use tyr_identity_domain::{
     AccessToken, Account, CaFile, DeviceId, Email, Kdf, MasterPasswordHash, RefreshToken, Session,
@@ -58,15 +57,6 @@ impl LocalState for Held {
     }
     fn delete_session(&mut self) -> Result<(), StateError> {
         Err(StateError::Io)
-    }
-}
-
-pub struct Free;
-
-impl StateLock for Free {
-    type Guard = ();
-    fn acquire(&self) -> Result<(), LockError> {
-        Ok(())
     }
 }
 
@@ -226,7 +216,6 @@ impl Clock for Empty {
 
 impl Backend for Nothing {
     type State = Held;
-    type Lock = Free;
     type Server = NoServer;
     type Devices = Empty;
     type Tokens<S: LocalState> = Empty;
@@ -239,17 +228,11 @@ impl Backend for Nothing {
     type Snapshots = Cached;
     type Clock = Empty;
 
-    fn profile_names(&self) -> Result<Vec<String>, StateError> {
-        Ok(Vec::new())
-    }
     fn create_profile(&self, _: &str) -> Result<(), StateError> {
         Ok(())
     }
     fn state(&self, _: &str) -> Result<Held, StateError> {
         Ok(Held(Arc::clone(&self.0)))
-    }
-    fn lock(&self) -> Result<Free, StateError> {
-        Ok(Free)
     }
     fn sweep(&self, _: &str) -> Result<(), StateError> {
         Ok(())

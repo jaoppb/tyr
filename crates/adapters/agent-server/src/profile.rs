@@ -105,15 +105,10 @@ impl Stamp {
     }
 }
 
-/// The slot of the user key and the idle deadline, and which slot of the block it is.
-pub struct HeldSlot {
-    pub slot: SlotRef,
-    pub index: Option<usize>,
-}
-
 /// The state of one profile.
 pub struct Profile {
-    slot: Mutex<HeldSlot>,
+    /// The slot of the user key and the idle deadline.
+    slot: SlotRef,
     stamp: Mutex<Stamp>,
     /// The copy of the state and the commit lock.
     pub memory: Memory,
@@ -131,10 +126,10 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Profile {
-    /// The state over `slot`, which is not one of the block.
+    /// The state over `slot`.
     pub fn new(slot: SlotRef, memory: Memory) -> Self {
         Self {
-            slot: Mutex::new(HeldSlot { slot, index: None }),
+            slot,
             stamp: Mutex::default(),
             memory,
             refresh: Refresh::default(),
@@ -142,9 +137,9 @@ impl Profile {
         }
     }
 
-    /// The slot, locked. Never held across a use of the keyring that waits.
-    pub fn slot(&self) -> MutexGuard<'_, HeldSlot> {
-        guard(&self.slot)
+    /// The slot.
+    pub fn slot(&self) -> SlotRef {
+        SlotRef::clone(&self.slot)
     }
 
     /// The stamp, locked. Never held across a network call.

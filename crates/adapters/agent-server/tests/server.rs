@@ -2,16 +2,9 @@
 
 mod common;
 
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
-
-use common::{Client, HELLO, keyring, scratch, start};
+use common::{Client, HELLO, start};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::oneshot;
-use tyr_agent_server::Timings;
-use tyr_agent_server::{StartError, bind};
 use tyr_ipc::MAX_LINE_BYTES;
 
 #[tokio::test]
@@ -134,107 +127,5 @@ async fn two_connections_are_served_at_once() {
     assert!(b.next().await.unwrap()["ok"].is_object());
     assert!(a.next().await.unwrap()["ok"].is_object());
     drop((a, b));
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn the_socket_is_0600_in_a_0700_directory() {
-    let running = start().await;
-    let mode = |p: &Path| fs::symlink_metadata(p).unwrap().mode() & 0o7777;
-    assert_eq!(mode(&running.sock), 0o600);
-    assert_eq!(mode(&running.dir), 0o700);
-    running.finish().await;
-}
-
-#[tokio::test]
-async fn a_missing_directory_is_created_with_mode_0700() {
-    let base = scratch();
-    let sock = base.join("tyr").join("agent.sock");
-    let server = bind(
-        &sock,
-        keyring(),
-        common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
-        Timings::off(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        fs::metadata(base.join("tyr")).unwrap().mode() & 0o7777,
-        0o700
-    );
-    let (stop, rx) = oneshot::channel::<()>();
-    let task = tokio::spawn(server.serve(async {
-        let _ = rx.await;
-    }));
-    let _ = stop.send(());
-    task.await.unwrap();
-    fs::remove_dir(base.join("tyr")).unwrap();
-    fs::remove_dir(base).unwrap();
-}
-
-#[tokio::test]
-async fn a_directory_with_a_looser_mode_is_refused() {
-    let dir = scratch();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let result = bind(
-        &dir.join("agent.sock"),
-        keyring(),
-        common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
-        Timings::off(),
-    )
-    .await;
-    assert!(matches!(result, Err(StartError::Unsafe(_))));
-    fs::remove_dir(dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_stale_socket_file_is_replaced() {
-    let dir = scratch();
-    let sock = dir.join("agent.sock");
-    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
-    assert!(sock.exists(), "the dead socket file is left behind");
-    let server = bind(
-        &sock,
-        keyring(),
-        common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
-        Timings::off(),
-    )
-    .await
-    .unwrap();
-    drop(server);
-    fs::remove_file(&sock).unwrap();
-    fs::remove_dir(dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_file_that_is_not_a_socket_is_refused() {
-    let dir = scratch();
-    let sock = dir.join("agent.sock");
-    fs::write(&sock, b"").unwrap();
-    assert!(matches!(
-        bind(
-            &sock,
-            keyring(),
-            common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
-            Timings::off()
-        )
-        .await,
-        Err(StartError::Unsafe(_))
-    ));
-    fs::remove_file(sock).unwrap();
-    fs::remove_dir(dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_second_server_on_a_live_socket_refuses() {
-    let running = start().await;
-    let second = bind(
-        &running.sock,
-        keyring(),
-        common::backend::Nothing(std::sync::Arc::default(), std::sync::Arc::default()),
-        Timings::off(),
-    )
-    .await;
-    assert!(matches!(second, Err(StartError::AlreadyRunning(_))));
     running.finish().await;
 }

@@ -3,7 +3,6 @@
 //! end whether or not its CLI is still there (section 8.2). Nothing of a request is logged above
 //! debug, and no secret at any level (`TM-LEAK-1`, `TM-LEAK-2`).
 
-use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, MutexGuard};
@@ -497,22 +496,10 @@ pub fn run_sync<B: Backend>(entry: &Arc<Entry<B>>, epoch: u64) -> SyncAnswer {
     })
 }
 
-/// The limit of 8 profiles, as the table knows it. A use case asks, and reaches no other profile.
-pub struct Limit {
-    /// The sign-in would create a ninth profile.
-    pub full: bool,
-    /// Step 3 of the commit: admit the profile; `false` when 8 exist already.
-    pub admit: Box<dyn Fn() -> bool + Send>,
-}
-
 /// `sign-in`: the check, or the sign-in with its first sync (`ipc-contract.md` section 6.7).
-pub async fn sign_in_request<B: Backend>(
-    entry: Arc<Entry<B>>,
-    request: Box<SignIn>,
-    limit: Limit,
-) -> Reply {
+pub async fn sign_in_request<B: Backend>(entry: Arc<Entry<B>>, request: Box<SignIn>) -> Reply {
     let worker = Arc::clone(&entry);
-    let signed_in = blocking(move || run_sign_in(&worker, &request, &limit)).await;
+    let signed_in = blocking(move || run_sign_in(&worker, &request)).await;
     entry.rearm();
     let stamp = match signed_in? {
         Committed::Answer(payload) => return Ok(payload),
@@ -561,14 +548,9 @@ enum Committed {
 fn run_sign_in<B: Backend>(
     entry: &Arc<Entry<B>>,
     request: &SignIn,
-    limit: &Limit,
 ) -> Result<Committed, ErrorBody> {
     let parsed = request_of(request)?;
     loaded(entry)?;
-    // A profile that does not exist has no session, so the order of the contract holds.
-    if limit.full {
-        return Err(usage(TOO_MANY));
-    }
     let backend = entry.backend();
     let mut state = View::held(entry);
     let mut server = backend.server();
@@ -579,11 +561,6 @@ fn run_sign_in<B: Backend>(
     let password = password_of(password);
     let code = request.totp_code.as_ref().map(code_of).transpose()?;
     let mut keys = ProfileKeys(Arc::clone(entry));
-    let admitting = Admitting {
-        entry,
-        admit: &limit.admit,
-        refused: Cell::new(false),
-    };
     let outcome = sign_in(
         parsed,
         &password,
@@ -592,13 +569,10 @@ fn run_sign_in<B: Backend>(
         &mut server,
         &mut keys,
         &mut backend.devices(),
-        &admitting,
+        &Creating(entry),
     )
     .map_err(|error| {
         tracing::debug!(%error, "sign-in failed");
-        if admitting.refused.get() {
-            return usage(TOO_MANY);
-        }
         if matches!(error, SignInError::State(_)) {
             entry.profile.stamp().end();
             entry
@@ -630,34 +604,23 @@ fn run_sign_in<B: Backend>(
     Ok(Committed::SignedIn { stamp })
 }
 
-const TOO_MANY: &str = "too_many_profiles";
+/// The commit lock of a sign-in, under which a profile that does not exist yet gets its
+/// directory (6.5, step 3).
+struct Creating<'a, B>(&'a Entry<B>);
 
-/// The commit lock of a sign-in, with the admission of a new profile taken under it (6.5).
-struct Admitting<'a, B> {
-    entry: &'a Entry<B>,
-    admit: &'a (dyn Fn() -> bool + Send),
-    refused: Cell<bool>,
-}
-
-impl<'a, B: Backend> StateLock for Admitting<'a, B> {
+impl<'a, B: Backend> StateLock for Creating<'a, B> {
     type Guard = MutexGuard<'a, ()>;
 
     fn acquire(&self) -> Result<Self::Guard, LockError> {
-        let guard = self.entry.commit_lock();
-        if !(self.admit)() {
-            self.refused.set(true);
-            return Err(LockError::Busy);
-        }
-        // A new profile has its directories from its admission on (6.5, step 3).
-        if !self.entry.is_known() {
-            self.entry.backend().create_profile(self.entry.name())?;
+        let guard = self.0.commit_lock();
+        if !self.0.is_known() {
+            self.0.backend().create_profile(self.0.name())?;
         }
         Ok(guard)
     }
 }
 
-/// The key custody of a sign-in: the slot is looked up at each use, since the admission gives the
-/// profile its slot after the derivation.
+/// The key custody of a sign-in.
 struct ProfileKeys<B>(Arc<Entry<B>>);
 
 impl<B: Backend> ProfileKeys<B> {
@@ -691,10 +654,6 @@ impl<B: Backend> KeyCustody for ProfileKeys<B> {
     }
 
     fn install(&mut self, key: Self::Derived) -> Result<(), CustodyError> {
-        // A key only goes into a slot of the block, which is the memory that was protected.
-        if !self.0.has_slot() {
-            return Err(CustodyError::Failed);
-        }
         self.keys().install(key)
     }
 
@@ -831,52 +790,21 @@ pub fn sign_out_profile<B: Backend>(entry: &Arc<Entry<B>>) -> Result<(), ErrorBo
     })
 }
 
-/// `sign-out` with `all`, once every key was dropped: every profile that has a session, in the
-/// order of the names, each under its own commit lock. A failure does not stop the others. A
-/// profile that cannot be used, or the defect `above` them, is answered with its state error, so
-/// that a success means no profile the agent holds has a token on disk.
-pub async fn sign_out_all<B: Backend>(
-    entries: Vec<Arc<Entry<B>>>,
-    above: Option<StateError>,
-) -> Reply {
+/// `sign-out` with `all`, once the key was dropped: the session of the profile, when it has one.
+pub async fn sign_out_all<B: Backend>(entry: Option<Arc<Entry<B>>>) -> Reply {
+    let Some(entry) = entry else {
+        return Err(not_logged_in());
+    };
     blocking(move || {
-        let mut signed_out = 0_u64;
-        let mut failures: Vec<ErrorBody> = above.map(state_error).into_iter().collect();
-        // A defect above the profiles is no profile's: its line names none.
-        if let Some(body) = failures.first() {
-            log_failed("sign-out", body.code);
-        }
-        for entry in entries {
-            entry.span().in_scope(|| match sign_out_profile(&entry) {
-                Ok(()) => signed_out += 1,
-                Err(body) if body.code == ErrorCode::NotLoggedIn => {}
-                Err(body) => {
+        let outcome = entry.span().in_scope(|| {
+            sign_out_profile(&entry).inspect_err(|body| {
+                if body.code != ErrorCode::NotLoggedIn {
                     log_failed("sign-out", body.code);
-                    failures.push(body);
                 }
-            });
-            entry.rearm();
-        }
-        // A state error first: it is what says that a token may be left.
-        // None of them is a state error: the first is the answer.
-        // arch-lint: allow(no-silent-result-drop)
-        let worst = failures
-            .iter()
-            .position(|body| {
-                matches!(
-                    body.code,
-                    ErrorCode::StateUnsafe | ErrorCode::StateUnreadable
-                )
             })
-            // arch-lint: allow(no-silent-result-drop)
-            .unwrap_or_default();
-        if !failures.is_empty() {
-            return Err(failures.swap_remove(worst));
-        }
-        if signed_out == 0 {
-            return Err(not_logged_in());
-        }
-        Ok(Payload::SignedOut(SignedOutOk { signed_out }))
+        });
+        entry.rearm();
+        outcome.map(|()| Payload::SignedOut(SignedOutOk { signed_out: 1 }))
     })
     .await
 }
@@ -928,18 +856,15 @@ fn row<B: Backend>(entry: &Arc<Entry<B>>) -> Result<Option<ProfileRow>, ErrorBod
     Ok(Some(row))
 }
 
-/// `profiles` (`ipc-contract.md` section 6.6): every profile that exists, by name. A defect above
-/// them is the answer, since the list cannot be complete; the defect of one is its row.
-pub async fn profiles<B: Backend>(entries: Vec<Arc<Entry<B>>>, above: Option<StateError>) -> Reply {
+/// `profiles` (`ipc-contract.md` section 6.6): the row of the profile, none when it does not
+/// exist. The defect of its state is in the row.
+pub async fn profiles<B: Backend>(entry: Option<Arc<Entry<B>>>) -> Reply {
     blocking(move || {
-        if let Some(error) = above {
-            return Err(state_error(error));
-        }
         let mut rows = Vec::new();
-        for entry in entries {
-            if let Some(row) = entry.span().in_scope(|| row(&entry))? {
-                rows.push(row);
-            }
+        if let Some(entry) = entry
+            && let Some(row) = entry.span().in_scope(|| row(&entry))?
+        {
+            rows.push(row);
         }
         Ok(Payload::Profiles(ProfilesOk {
             last: true,

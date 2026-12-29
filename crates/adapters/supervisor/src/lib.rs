@@ -31,7 +31,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::net::UnixListener;
-use tyr_ipc::{ClaimError, PendingSocket, claim_socket_path, current_uid};
+use tyr_ipc::{
+    ClaimError, InheritedError, PendingSocket, check_inherited, claim_socket_path, current_uid,
+};
 
 pub use tyr_state_dir::{Error as StateDirError, StateRoot};
 
@@ -74,6 +76,9 @@ pub struct Options {
     pub state: Result<StateRoot, StateDirError>,
     /// The settings of the profiles.
     pub config: Config,
+    /// The public socket a service manager passed, already listening at `socket`. The supervisor
+    /// checks it and then neither creates, replaces nor removes the file (8.1).
+    pub inherited: Option<std::os::unix::net::UnixListener>,
 }
 
 /// Why the supervisor could not start.
@@ -85,6 +90,9 @@ pub enum StartError {
          start tyr-agent again."
     )]
     StateHeld,
+    /// The socket the service manager passed cannot be served.
+    #[error(transparent)]
+    Inherited(#[from] InheritedError),
     /// The public socket cannot be taken.
     #[error(transparent)]
     Socket(#[from] ClaimError),
@@ -102,6 +110,7 @@ pub struct Supervisor<L> {
     state: Arc<State<L>>,
     listener: UnixListener,
     socket: PathBuf,
+    inherited: bool,
 }
 
 impl<L: Launcher> Supervisor<L> {
@@ -119,13 +128,28 @@ impl<L: Launcher> Supervisor<L> {
         // sign-in gets that far.
         // arch-lint: allow(no-silent-result-drop)
         let root = options.state.as_ref().ok().cloned();
+        // Before the lock and the move of `default`, so that a bad socket changes nothing.
+        let passed = match options.inherited {
+            Some(listener) => {
+                let path = socket.clone();
+                Some(
+                    blocking(move || check_inherited(&listener, &path).map(|()| listener))
+                        .await??,
+                )
+            }
+            None => None,
+        };
+        let inherited = passed.is_some();
         let (held, private) = {
             let state_root = options.state;
             let path = socket.clone();
             blocking(move || {
                 let held = state::Held::take(state_root)?;
                 // Before the private files are touched: a live supervisor on this socket owns them.
-                claim_socket_path(&path)?;
+                // A passed socket is this process's own: a probe would talk to itself.
+                if !inherited {
+                    claim_socket_path(&path)?;
+                }
                 let private = PrivateDir::beside(&path)?;
                 Ok::<_, StartError>((held, private))
             })
@@ -133,18 +157,26 @@ impl<L: Launcher> Supervisor<L> {
         };
         // Listening already, so that a second supervisor refuses before it removes anything.
         let listener = {
-            let path = socket.clone();
-            let listener =
+            let listener = if let Some(listener) = passed {
+                listener
+            } else {
+                let path = socket.clone();
                 blocking(move || PendingSocket::listen(&path).and_then(PendingSocket::publish))
-                    .await??;
+                    .await??
+            };
             listener.set_nonblocking(true)?;
             UnixListener::from_std(listener)?
+        };
+        let remove_public = |socket: &std::path::Path| {
+            if !inherited {
+                sockets::remove(socket);
+            }
         };
         let prepared = blocking(move || private.prepare().map(|()| private)).await?;
         let private = match prepared {
             Ok(private) => private,
             Err(error) => {
-                sockets::remove(&socket);
+                remove_public(&socket);
                 return Err(error.into());
             }
         };
@@ -153,7 +185,7 @@ impl<L: Launcher> Supervisor<L> {
         // Nothing is served when a private socket cannot be bound.
         if let Err(error) = state.load().await {
             table.stop();
-            sockets::remove(&socket);
+            remove_public(&socket);
             table.private.remove();
             return Err(error.into());
         }
@@ -162,6 +194,7 @@ impl<L: Launcher> Supervisor<L> {
             state,
             listener,
             socket,
+            inherited,
         })
     }
 
@@ -173,6 +206,7 @@ impl<L: Launcher> Supervisor<L> {
         loop {
             tokio::select! {
                 () = &mut shutdown => break,
+                () = self.state.stop.notified() => break,
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         let state = Arc::clone(&self.state);
@@ -186,7 +220,10 @@ impl<L: Launcher> Supervisor<L> {
             }
         }
         self.table.stop();
-        sockets::remove(&self.socket);
+        // The service manager owns a socket it passed.
+        if !self.inherited {
+            sockets::remove(&self.socket);
+        }
         self.table.private.remove();
     }
 }

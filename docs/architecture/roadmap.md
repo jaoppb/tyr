@@ -7,7 +7,7 @@ user can do when it ships, not a date: the roadmap is ordered, not scheduled, an
 a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
 `bitwarden/sdk-internal`.
 
-Status: current through `v0.4.0` (section 6). The milestones are
+Status: current through `v0.5.0` (section 7). The milestones are
 declared in `tools.toml` (`[github.milestones]`) and applied with `tools repo sync`. Each later
 milestone is refined when it starts; until then its epic holds only scope and non-goals.
 
@@ -317,10 +317,57 @@ Epic: #236. Scope:
 - Two fixes: the refused TLS handshakes with a private CA (#230), and a command that misses an
   agent that has just started (#231).
 
+Everything in that scope shipped and nothing moved out. Filed during the milestone and left in
+`Backlog`: worker sockets without a path (#259), the crate boundaries after the split (#263), the
+message for an agent that is slow to answer (#265), tests of the peer check, the answer size limit
+and the channel edge cases (#266), and completion of item and folder names (#270).
+
+What shipped:
+
+- `tyr-agent` is a supervisor that starts one `tyr-agent-worker` per profile, behind the same
+  socket and protocol `2`. The files of `default` moved to `profiles/default/`.
+- Errors name the account (#241) and the agent logs the account events of each profile (#242).
+- `tyr agent start`, `stop`, `restart`, `status`, `install` and `uninstall`, systemd and launchd
+  units with socket activation, and a `stop` request (#59). Apart from `tyr agent`, no command
+  starts the agent. On macOS the default socket path moved.
+- `tyr completion generate` and `tyr man generate`, with both in the release archives (#61).
+- The two fixes (#230, #231).
+
 Non-goals: the SSH agent (`v0.6.0`), a sandbox around the agent's processes, and bitwarden.com.
 
-First step: the pin bump, then the design of the supervisor in the documents, before its code. #59
-is refined with that design, since both decide how the agent starts.
+The work started with the pin bump (#251), then the design of the supervisor in the documents
+(#237), before its code.
+
+### Issues
+
+| Issue | Kind | Title | Blocked by |
+| :-- | :-- | :-- | :-- |
+| #251 | task | Bump the pins, re-verify the contracts | none |
+| #237 | task | Design the supervisor with one agent process per account | #233, #200, #251 |
+| #238 | story | `tyr-agent-worker`, the agent of one profile | #237 |
+| #239 | story | The supervisor that relays requests to one worker per profile | #238 |
+| #267 | task | Move the state directory, socket and program checks out | none |
+| #268 | story | The supervisor: its relay and the life of its workers | #267 |
+| #269 | story | The requests for every profile in the supervisor | #268 |
+| #240 | story | Run one agent process per account | #239, #269 |
+| #241 | story | Name the account in CLI errors about one profile | none |
+| #242 | story | Log the account events of each profile | none |
+| #230 | fix | No refused TLS handshake with a private CA | none |
+| #231 | fix | A command that misses an agent that has just started | none |
+| #257 | fix | A passphrase shape test that failed on hyphenated words | none |
+| #61 | story | Shell completions and man pages | none |
+| #59 | story | Service units, socket activation, start and stop commands | #237, #240, #61 |
+| #252 | task | Close out the milestone | #230, #231, #240, #241, #242, #257, #59, #61 |
+
+### Dependency graph
+
+```text
+#251 pin bump, #233, #200 -> #237 supervisor design
+#237 -> #238 worker -> #239 supervisor (#267 -> #268 -> #269)
+#239, #269 -> #240 one process per account
+#237, #240, #61 -> #59 units, start and stop
+#230, #231, #240, #241, #242, #257, #59, #61 -> #252 close-out
+```
 
 ## 8. `v0.6.0`: SSH agent
 
@@ -391,9 +438,12 @@ An item gets a parent epic and a real milestone when it is scheduled.
   scheduled live test (#20) are the alarms.
 - **bitwarden.com is not supported.** Throwaway accounts exist (`docs/live-accounts.md`), but the
   version floor and the V2 account encryption block it (section 4, #121).
-- **The agent is one process for everything.** Since `v0.4.0` the process that holds the user key
-  talks to the network, parses server answers and reads a user-edited file (`TM-DISK-9`,
-  `threat-model.md` section 3, accepted risks).
+- **The process that holds a user key is also on the network.** Since `v0.4.0` it talks to the
+  server, parses its answers and reads and writes the state (`TM-DISK-9`, `threat-model.md`
+  section 3, accepted risks). From `v0.5.0` each account has a process of its own, which is not
+  a boundary without a sandbox.
+- **The service units were tried narrowly.** Not in a real login session, after a reboot, on a
+  real Nix install or on a Mac other than the CI runner.
 - **The notification channel was tried narrowly.** Over TLS only against a Vaultwarden serving TLS
   itself with a private CA, not behind a reverse proxy or with a public CA; the periodic sync does
   not depend on it.

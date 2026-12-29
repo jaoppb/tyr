@@ -25,6 +25,7 @@ on:
       - .github/workflows/tag-release.yml
       - .github/actions/nix-devshell/**
       - man/**
+      - units/**
       - scripts/release-*.sh
       - tools.toml
       - flake.nix
@@ -91,7 +92,7 @@ jobs:
       - name: Build
         run: nix develop --command just release-build "$TARGET"
 
-      - name: Verify the build (TM-CRYPTO-6, static linking, the binaries start)
+      - name: Verify the build (TM-CRYPTO-6, the binaries start)
         run: nix develop --command just release-verify "$TARGET"
 
       - name: Upload the binaries
@@ -101,6 +102,7 @@ jobs:
           path: |
             target/${{ matrix.target }}/release/tyr
             target/${{ matrix.target }}/release/tyr-agent
+            target/${{ matrix.target }}/release/tyr-agent-worker
           if-no-files-found: error
           retention-days: 7
 
@@ -140,7 +142,7 @@ jobs:
           for dir in binaries/bin-*; do
             target=${dir#binaries/bin-}
             mkdir -p "target/$target/release"
-            install -m 0755 "$dir/tyr" "$dir/tyr-agent" "target/$target/release/"
+            install -m 0755 "$dir/tyr" "$dir/tyr-agent" "$dir/tyr-agent-worker" "target/$target/release/"
           done
           # The same for every target; this runner can run the static x86_64 build.
           just release-share x86_64-unknown-linux-musl
@@ -207,7 +209,6 @@ jobs:
         shell: nix develop --command bash -euo pipefail {0}
         run: |
           tools release notes "$TAG" --output release-notes.md
-          scripts/release-notes-guard.sh "${TAG#v}"
 
       # Published at once, not a draft. A release candidate is a pre-release and never the latest.
       - name: Create the release

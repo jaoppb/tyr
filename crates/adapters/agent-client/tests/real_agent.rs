@@ -8,7 +8,7 @@
 #[path = "../../../keyring/app/tests/support/mod.rs"]
 mod vectors;
 
-/// The wiring of `tyr-agent`, so that the agent in process is the one the binary builds
+/// The wiring of `tyr-agent-worker`, so that the agent in process is the one the binary builds
 /// (`crate-layout.md` section 4).
 // arch-lint: allow(allow-dep) reason="test-only edges; tyr-cli is kept clear of them by the cargo tree gate"
 #[path = "../../../bin/tyr-agent-worker/src/wiring.rs"]
@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tyr_agent_client::{Agent, LockState, RequestError, SecretBytes, SignInFields};
 use tyr_ipc::ErrorCode;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
-use tyr_agent_server::{TokioClock, bind};
+use tyr_agent_server::{TokioClock, inherited};
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
 use tyr_keyring::Keyring;
 // arch-lint: allow(allow-dep) reason="dev-dependency for the real-agent test; tyr-cli is kept clear of it by the cargo tree gate"
@@ -77,10 +77,16 @@ async fn start(account: &Account) -> Running {
         IdleTimeout::new(Duration::from_mins(15)).unwrap(),
         Arc::new(TokioClock),
     );
-    let wiring = wiring::Wiring::new(Ok(StateDir::at(dir.join("state"))), LOCK_WAIT);
+    let wiring =
+        wiring::Wiring::confined(Ok(StateDir::at(dir.join("state"))), LOCK_WAIT, "default");
     // arch-lint: allow(allow-dep) reason="test-only edge"
     let off = tyr_agent_server::Timings::off();
-    let server = bind(&sock, keyring, wiring, off).await.unwrap();
+    // The listener and the file of the turn at the KDF are what a supervisor gives a worker.
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let kdf = fs::File::create(dir.join("kdf")).unwrap();
+    let server = inherited(listener, "default", keyring, wiring, off, kdf)
+        .await
+        .unwrap();
     let (stop, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(server.serve(async {
         let _ = rx.await;
@@ -103,7 +109,8 @@ impl Running {
 
 /// Write the account of `account` with a session in the state of the agent over `dir`.
 fn seed(dir: &std::path::Path, account: &Account) {
-    let mut state = StateDir::at(dir.join("state"));
+    let mut state = StateDir::at(dir.join("state")).in_profiles("default");
+    state.create().unwrap();
     state
         .save_account(&Stored {
             server: ServerUrl::parse("https://vault.example.test").unwrap(),

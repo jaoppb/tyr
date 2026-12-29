@@ -78,7 +78,8 @@ ownership rules above. A compromised pinentry binary is out of scope (`TM-ACTOR-
 - `tyr` sets no timeout. A person who wants one puts `--timeout <seconds>` in `pinentry.args`.
 - After the answer `tyr` sends `BYE`, closes the pipes and waits for the child. On every error
   path the child is killed and waited for: no zombie and no orphan is left behind.
-- The only child process `tyr` starts is the configured pinentry. `tyr-agent` never starts one.
+- The configured pinentry is the only child process a prompt starts. `tyr-agent` never starts a
+  pinentry. The other child processes of `tyr` are listed by `TM-LEAK-5`.
 
 ## 5. The conversation
 

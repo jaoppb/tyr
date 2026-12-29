@@ -15,8 +15,7 @@ use tokio::sync::oneshot;
 use tyr_agent_server::{Backend, StampFailure};
 use tyr_cipherstring::CipherString;
 use tyr_identity::{
-    DeviceIds, Endpoint, GrantOutcome, LocalState, LockError, ServerAccess, ServerError,
-    StateError, StateLock,
+    DeviceIds, Endpoint, GrantOutcome, LocalState, ServerAccess, ServerError, StateError,
 };
 use tyr_identity_domain::{
     AccessToken, Account, CaFile, DeviceId, Email, Kdf, KdfParams, MasterPasswordHash,
@@ -153,15 +152,6 @@ impl LocalState for State {
     }
     fn delete_session(&mut self) -> Result<(), StateError> {
         *self.0.session.lock().unwrap() = false;
-        Ok(())
-    }
-}
-
-pub struct Lock;
-
-impl StateLock for Lock {
-    type Guard = ();
-    fn acquire(&self) -> Result<(), LockError> {
         Ok(())
     }
 }
@@ -378,11 +368,10 @@ impl NotificationConnection for Open {
 }
 
 /// The backend over the worlds of the profiles.
+#[derive(Clone)]
 pub struct Scripted {
     /// By profile name; `default` is one of them.
     pub worlds: BTreeMap<String, Arc<World>>,
-    /// `profiles` cannot be used.
-    pub profiles_unsafe: Arc<AtomicBool>,
 }
 
 impl Scripted {
@@ -397,7 +386,6 @@ impl Scripted {
                 .into_iter()
                 .map(|(name, world)| (name.to_owned(), world))
                 .collect(),
-            profiles_unsafe: Arc::default(),
         }
     }
 
@@ -418,7 +406,6 @@ impl Scripted {
 
 impl Backend for Scripted {
     type State = State;
-    type Lock = Lock;
     type Server = Server;
     type Devices = Devices;
     type Tokens<S: LocalState> = Tokens;
@@ -431,17 +418,6 @@ impl Backend for Scripted {
     type Snapshots = Cache;
     type Clock = Wall;
 
-    fn profile_names(&self) -> Result<Vec<String>, StateError> {
-        if self.profiles_unsafe.load(Ordering::SeqCst) {
-            return Err(StateError::Unsafe);
-        }
-        Ok(self
-            .worlds
-            .iter()
-            .filter(|(name, world)| *name != "default" && *world.account.lock().unwrap())
-            .map(|(name, _)| name.clone())
-            .collect())
-    }
     fn create_profile(&self, _: &str) -> Result<(), StateError> {
         Ok(())
     }
@@ -449,9 +425,6 @@ impl Backend for Scripted {
         let world = self.world(profile);
         world.check()?;
         Ok(State(world))
-    }
-    fn lock(&self) -> Result<Lock, StateError> {
-        Ok(Lock)
     }
     fn sweep(&self, _: &str) -> Result<(), StateError> {
         Ok(())
