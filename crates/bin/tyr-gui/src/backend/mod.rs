@@ -311,8 +311,11 @@ impl Backend for AgentBackend {
             .into_iter()
             // A row whose name is none answers outside the contract, and names no account.
             .filter_map(|row| {
+                let Ok(name) = ProfileName::new(&row.profile) else {
+                    return None;
+                };
                 Some(Profile {
-                    name: ProfileName::new(&row.profile).ok()?,
+                    name,
                     email: row.email,
                     logged_in: row.logged_in == Some(true),
                     unlocked: row.state == Some(LockState::Unlocked),

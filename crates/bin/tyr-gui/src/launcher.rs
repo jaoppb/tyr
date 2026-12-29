@@ -3,6 +3,7 @@
 //! is that command's to decide (`cli-surface.md` section 4): the window has no rule of its own
 //! for it. No type here takes a program path from outside.
 
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -39,9 +40,35 @@ pub fn start_agent() -> Result<(), Failure> {
     start_agent_beside(&own)
 }
 
+/// Whether the variable `name` tells the loader which libraries a program gets.
+fn is_of_the_loader(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name == "LD_LIBRARY_PATH" || name.starts_with("DYLD_"))
+}
+
+/// `tyr agent start` with the program `tyr`, in an environment that has the variables `inherited`.
+///
+/// A window may run with a loader path of its own: `just gui` gives it the directories of the
+/// graphics libraries. The agent and its worker hold the keys and need none of those: what they
+/// load is not chosen by a path that was set for a window.
+fn command(tyr: &Path, inherited: impl IntoIterator<Item = OsString>) -> Command {
+    let mut command = Command::new(tyr);
+    command
+        .args(["agent", "start"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    for name in inherited {
+        if is_of_the_loader(&name) {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 /// The `tyr` is checked as the pinentry is (`TM-ACTOR-8`). Its arguments are two fixed words and
-/// its environment is inherited unchanged. It writes one line on stderr, which says how the agent
-/// was started and is left where the window writes its own.
+/// its environment is the one of the window without the variables of the loader. It writes one
+/// line on stderr, which says how the agent was started and is left where the window writes its
+/// own.
 pub fn start_agent_beside(own: &Path) -> Result<(), Failure> {
     let directory = own.parent().ok_or(Failure::NotStarted(NO_PROGRAM))?;
     let tyr = tyr_hardening::check_program(&directory.join(TYR)).map_err(|error| {
@@ -50,10 +77,8 @@ pub fn start_agent_beside(own: &Path) -> Result<(), Failure> {
             ProgramError::Unusable => NO_PROGRAM,
         })
     })?;
-    let status = Command::new(tyr)
-        .args(["agent", "start"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+    let inherited = std::env::vars_os().map(|(name, _)| name);
+    let status = command(&tyr, inherited)
         .status()
         .map_err(|_| Failure::NotStarted(NO_PROGRAM))?;
     match status.code() {
@@ -91,6 +116,25 @@ mod tests {
             "agent start\n"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_agent_is_started_without_the_loader_path_the_window_runs_with() {
+        let inherited = [
+            "HOME",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "WAYLAND_DISPLAY",
+        ];
+        let command = command(Path::new("tyr"), inherited.map(OsString::from));
+        let changed: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            changed,
+            [
+                (OsStr::new("DYLD_INSERT_LIBRARIES"), None),
+                (OsStr::new("LD_LIBRARY_PATH"), None)
+            ]
+        );
     }
 
     #[test]

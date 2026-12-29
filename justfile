@@ -110,14 +110,31 @@ acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_
 # name: where the loader of the dev shell does not find it (a host that is not NixOS),
 # `TYR_GUI_HOST_LIBRARY_PATH` names its directory, `/usr/lib` on Arch. The window starts the agent
 # with the `tyr` beside it, which starts the `tyr-agent` beside itself: the three are built first
-gui:
-    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
-    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}${TYR_GUI_HOST_LIBRARY_PATH:+:$TYR_GUI_HOST_LIBRARY_PATH}" cargo run --locked -p tyr-gui
+gui: && (_gui-run "target/debug/tyr-gui")
+    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker -p tyr-gui
 
 # The components of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`,
 # `molecules`, `vault` or `forms`, or nothing for all of them
-gallery part="":
-    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}${TYR_GUI_HOST_LIBRARY_PATH:+:$TYR_GUI_HOST_LIBRARY_PATH}" cargo run --locked -p tyr-gui --example gallery -- {{part}}
+gallery part="": && (_gui-run "target/debug/examples/gallery" part)
+    cargo build --locked -p tyr-gui --example gallery
+
+# Runs a built program of `tyr-gui` with the loader path of the window. Only that process gets
+# it: `cargo`, `rustc` and the build scripts ran before, without it. The two lists of directories
+# are joined with no empty entry, which the loader reads as the working directory
+_gui-run program *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    IFS=: read -ra entries <<< "${TYR_GUI_LIBRARY_PATH:-}:${TYR_GUI_HOST_LIBRARY_PATH:-}"
+    path=""
+    for entry in "${entries[@]}"; do
+        if [ -n "$entry" ]; then path="${path:+$path:}$entry"; fi
+    done
+    if [ -n "$path" ]; then
+        export LD_LIBRARY_PATH="$path"
+    else
+        unset LD_LIBRARY_PATH
+    fi
+    exec '{{program}}' {{args}}
 
 # The strict form of the load test of `lock` and `auth list` (#269, #240): 100 rounds on twice
 # the cores of busy processes, failing when more than 5 percent of the healthy workers were killed
