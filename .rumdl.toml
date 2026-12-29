@@ -7,3 +7,7 @@ exclude = ["target", ".direnv", "result"]
 line-length = 100
 code-blocks = false
 tables = false
+
+# The body of the release issue: GitHub shows a wrapped line as a break, and the issue has no title heading.
+[per-file-ignores]
+".github/release-issue.md" = ["MD013", "MD041"]

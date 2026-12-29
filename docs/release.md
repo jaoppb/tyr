@@ -14,17 +14,19 @@ A release is a merged version bump. Nobody pushes a tag or publishes a release b
    `Tag Release` (before the tag) and `tools release notes` check it.
 3. Open the bump PR with `tools release bump <version> --issue <n>` and merge it.
 4. The merge changes `Cargo.toml` on `main`, which starts the `Tag Release` workflow
-   (`.github/workflows/tag-release.yml`, job `Tag Release Version`). It runs `tools release changelog check`, tags the commit as `github-actions[bot]` (only when the
-   push changed the version; a tag is never moved) and calls the `Release` workflow.
+   (`.github/workflows/tag-release.yml`, job `Tag Release Version`). It runs
+   `tools release changelog check`, tags the commit as `github-actions[bot]` (only when the push
+   changed the version; a tag is never moved) and calls the `Release` workflow.
 5. `Release` (`.github/workflows/release.yml`) builds three targets on native runners inside the Nix
    dev shell: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (both static) and
    `aarch64-apple-darwin`. Each build job checks `TM-CRYPTO-6` (no FIPS `aws-lc-rs`, no `ring`, no
-   CMake or Go) and that `tyr`, `tyr-agent` and
-   `tyr-agent-worker` start (`just release-build`, `just release-verify`).
+   CMake or Go) and that
+   `tyr`, `tyr-agent` and `tyr-agent-worker` start (`just release-build`, `just release-verify`).
 6. `Release Attest` fills `share/` with `just release-share` (the `tyr` it built writes the
    completion scripts and man pages), then packages `tyr-<tag>-<target>.tar.gz` (holding `tyr`,
    `tyr-agent`, `tyr-agent-worker`, `LICENSE`, `README.md` and `share/`) with one `.sha256`
-   file each (packaging fails if a musl binary is not static), attests the archives (build provenance) and verifies the attestations.
+   file each (packaging fails if a musl binary is not static), attests the archives (build
+   provenance) and verifies the attestations.
    `Release Publish` then creates the GitHub release with the six assets, at once (not a draft). A
    release candidate (`-rc.N`) is a pre-release and never the latest.
 
