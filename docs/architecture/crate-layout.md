@@ -238,12 +238,15 @@ be changed.
   the last, and Enter or Space chooses the row they are on. That row is brought into view when the
   keyboard comes to the list and for each key the list answers, also one of a list too long to be
   built whole: the list answers the keys, not its rows (`molecules::Cursor`). A column that takes
-  the place of the one in focus takes the focus too: the items, the places, or `Back` once the
-  item it is drawn with has come. An open list of accounts takes the focus, on the account in use,
-  and gives it back to the select when it closes, for a choice, Escape or Tab; a press on the
-  select or outside the list closes it as well. The question before a log-out opens with the focus
-  on `Cancel`, and Escape cancels it. A value shown of an item is no stop of Tab: selecting it
-  takes the pointer, and the username and the password have their buttons.
+  the place of the one a choice was made in takes the focus too: the items, the places, or `Back`,
+  which is drawn as soon as an item is chosen and before it has come. The focus is moved with the
+  choice: gpui draws no frame for a focus given when one is found lost. An open list of accounts
+  takes the focus, on the account in use, and gives it back to the select when it closes, for a
+  choice, Escape or Tab; a press on the select or outside the list closes it as well, and so does
+  another page that takes the place of the one it was open over. The question before a log-out
+  opens with the focus on `Cancel`, Escape cancels it, and a question that is cancelled gives the
+  focus back to `Log out`. A value shown of an item is no stop of Tab: selecting it takes the
+  pointer, and the username and the password have their buttons.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
   The password is asked for then, unless it is shown, and is not shown for that. `clipboard` is
   the one file that puts a value of the vault on the clipboard: the only other write is the copy

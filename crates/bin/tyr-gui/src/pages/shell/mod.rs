@@ -122,19 +122,8 @@ impl Shell {
         // The control that has the focus can go away with its page, and Tab is heard only where
         // the focus is.
         window.focus(&focus, cx);
-        cx.on_focus_lost(window, |shell, window, cx| {
-            // A column of the vault that took the place of the one in focus takes the focus too.
-            let taken = match &shell.screen {
-                Screen::Vault(page) => page
-                    .clone()
-                    .update(cx, |page, cx| page.take_focus(window, cx)),
-                _ => false,
-            };
-            if !taken {
-                window.focus(&shell.focus, cx);
-            }
-        })
-        .detach();
+        cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
+            .detach();
         // While the window is still there to set the clipboard, which on Wayland a window that
         // is gone cannot.
         window.on_window_should_close(cx, |_, cx| {
@@ -389,6 +378,9 @@ impl Shell {
         if let Some(screen) = next {
             self.leave_for(&screen, cx);
             self.screen = screen;
+            // A list of the accounts open over the page that went is not left over the one that
+            // came: that one may not offer it, or take the focus, and Escape would not close it.
+            self.accounts = Accounts::Closed;
         }
         self.trouble = trouble;
         cx.notify();
@@ -550,11 +542,6 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A list left open by a page that went away would come back open, with the focus
-        // somewhere else.
-        if !self.offers_accounts() {
-            self.accounts = Accounts::Closed;
-        }
         let accounts = self.accounts(cx);
         let page = match &self.screen {
             Screen::Vault(page) => {

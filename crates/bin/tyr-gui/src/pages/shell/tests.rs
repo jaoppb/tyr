@@ -548,7 +548,19 @@ fn a_list_of_the_accounts_left_open_is_closed_when_its_page_goes_away(cx: &mut T
     backend.state(|state| state.down = false);
     wait_for_the_poll(cx);
     assert_eq!(screen(&shell, cx), "vault");
-    shell.read_with(cx, |shell, _| assert!(shell.accounts == Accounts::Closed));
+    let is_open =
+        |cx: &VisualTestContext| shell.read_with(cx, |shell, _| shell.accounts == Accounts::Open);
+    assert!(!is_open(cx));
+    // A page that offers the accounts too, and takes the focus for its own field.
+    press("tab space", cx);
+    assert!(is_open(cx));
+    backend.state(|state| state.session.unlocked = false);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "unlock");
+    assert!(
+        !is_open(cx),
+        "the list stayed open over the page that took the focus"
+    );
 }
 
 #[gpui::test]
@@ -571,7 +583,9 @@ fn the_question_before_a_log_out_is_answered_with_the_keyboard(cx: &mut TestAppC
             "{keys} logged out"
         );
     }
-    ask(cx);
+    // A question that is cancelled gives the focus back to `Log out`, which asks it again.
+    press("enter", cx);
+    assert!(asking(cx), "the focus did not go back to Log out");
     press("tab enter", cx);
     assert!(backend.requests().contains(&"sign-out"));
 }
@@ -966,15 +980,24 @@ fn a_row_clicked_is_where_the_keyboard_goes_on_from(cx: &mut TestAppContext) {
     press("tab tab tab tab tab tab tab", cx);
     let first = cx.debug_bounds("cursor").expect("the row of the cursor");
     let fourth = first.center() + point(px(0.0), first.size.height * 3.0);
+    // The focus is elsewhere and the wheel moved the list by ten rows. The click that brings
+    // the focus to the list chooses the row under it: the list does not go back to the row of
+    // the cursor under the pointer.
+    press("shift-tab", cx);
+    cx.simulate_event(ScrollEvent {
+        position: first.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), first.size.height * -10.0)),
+        ..ScrollEvent::default()
+    });
     cx.simulate_click(fourth, Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(shown(cx).as_deref(), Some("item-003"));
+    assert_eq!(shown(cx).as_deref(), Some("item-013"));
     // The pointer is in use: no row is drawn as the one of the keyboard.
     assert_eq!(cx.debug_bounds("cursor"), None);
     press("down", cx);
     assert!(cx.debug_bounds("cursor").is_some());
     press("enter", cx);
-    assert_eq!(shown(cx).as_deref(), Some("item-004"));
+    assert_eq!(shown(cx).as_deref(), Some("item-014"));
     // The places: the trash is the row under the first, with the gap between two rows.
     press("shift-tab shift-tab", cx);
     let first = cx.debug_bounds("cursor").expect("the row of the cursor");
@@ -1024,7 +1047,17 @@ fn a_column_that_takes_the_place_of_the_one_in_focus_takes_the_focus(cx: &mut Te
     assert_eq!(shown(cx).as_deref(), Some("example-bank"));
     press("enter", cx);
     assert_eq!(shown(cx), None, "Back did not have the focus");
-    // The items are back, and the focus is on them.
+    // The items are back with the focus, and the row of the keyboard is drawn.
+    assert!(cx.debug_bounds("cursor").is_some());
+    // There and back again: each step leaves the keys somewhere that is drawn.
+    press("enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("example-bank"));
+    press("enter", cx);
+    assert_eq!(
+        shown(cx),
+        None,
+        "Back did not have the focus the second time"
+    );
     press("down enter", cx);
     assert_eq!(shown(cx).as_deref(), Some("example-mail"));
     press("enter", cx);
@@ -1032,10 +1065,10 @@ fn a_column_that_takes_the_place_of_the_one_in_focus_takes_the_focus(cx: &mut Te
     cx.simulate_resize(size(px(500.0), px(800.0)));
     cx.run_until_parked();
     press("shift-tab shift-tab enter", cx);
-    page.read_with(cx, |page, _| {
-        assert!(page.columns(Layout::One).places);
-    });
-    press("down enter", cx);
+    page.read_with(cx, |page, _| assert!(page.columns(Layout::One).places));
+    press("enter enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("example-bank"));
+    press("enter shift-tab shift-tab enter down enter", cx);
     page.read_with(cx, |page, _| assert_eq!(page.place, Place::Trash));
     press("enter", cx);
     assert_eq!(shown(cx).as_deref(), Some("example-old"));
@@ -1047,39 +1080,6 @@ fn a_column_that_takes_the_place_of_the_one_in_focus_takes_the_focus(cx: &mut Te
     });
     press("shift-tab shift-tab enter", cx);
     page.read_with(cx, |page, _| assert!(page.columns(Layout::One).places));
-}
-
-#[gpui::test]
-fn back_takes_the_focus_also_when_its_item_came_before_the_focus_was_lost(cx: &mut TestAppContext) {
-    let (_, shell, cx) = open(FakeBackend::unlocked(), cx);
-    let page = vault(&shell, cx);
-    cx.simulate_resize(size(px(700.0), px(800.0)));
-    page.update(cx, |page, cx| page.choose(&ItemId::new("id-bank"), cx));
-    cx.run_until_parked();
-    let taken = page.update_in(cx, VaultPage::take_focus);
-    assert!(
-        !taken,
-        "the focus was given to a button that may not be drawn yet"
-    );
-    cx.run_until_parked();
-    press("enter", cx);
-    page.read_with(cx, |page, _| {
-        assert!(page.item.is_none(), "Back did not have the focus");
-    });
-}
-
-#[gpui::test]
-fn the_focus_is_not_left_on_a_list_that_is_not_drawn(cx: &mut TestAppContext) {
-    let (backend, shell, cx) = open(FakeBackend::locked(), cx);
-    backend.state(|state| state.session.unlocked = true);
-    wait_for_the_poll(cx);
-    // The vault was unlocked elsewhere, and the button that shows it goes away with a read
-    // that fails: the accounts, Sync, Lock and Log out are before it, and before the next one.
-    backend.state(|state| state.down = true);
-    press("tab tab tab tab tab enter", cx);
-    backend.state(|state| state.down = false);
-    press("tab tab tab tab tab enter", cx);
-    vault(&shell, cx).read_with(cx, |page, _| assert!(!page.rows().is_empty()));
 }
 
 #[gpui::test]

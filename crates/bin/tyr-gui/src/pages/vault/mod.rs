@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement,
-    ParentElement, Render, ScrollStrategy, SharedString, Styled, Task, TaskExt, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Styled, Task, TaskExt,
+    Window, div, prelude::FluentBuilder,
 };
 use zeroize::Zeroizing;
 
@@ -45,13 +45,12 @@ enum Reveal {
     Asked,
 }
 
-/// Whether `Back` takes the focus when the item it is drawn with has come.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum BackFocus {
-    #[default]
-    Rest,
-    /// The item took the place of the list that had the focus.
-    Owed,
+/// A column of the vault.
+#[derive(Clone, Copy)]
+enum Column {
+    Places,
+    Items,
+    Item,
 }
 
 /// The vault page.
@@ -69,8 +68,9 @@ pub struct VaultPage {
     pub(super) confirming_log_out: bool,
     /// The focus of `Cancel` in the question before a log-out.
     cancel: FocusHandle,
+    /// The focus of `Log out`, which takes it back when the question is cancelled, and of `Back`.
+    log_out: FocusHandle,
     back: FocusHandle,
-    to_back: BackFocus,
     revealing: Reveal,
     search: Entity<TextInput>,
     pub(super) place: Place,
@@ -138,7 +138,7 @@ impl VaultPage {
             confirming_log_out: false,
             cancel: cx.focus_handle(),
             back: cx.focus_handle(),
-            to_back: BackFocus::Rest,
+            log_out: cx.focus_handle(),
             revealing: Reveal::Rest,
             search,
             place: Place::All,
@@ -284,7 +284,7 @@ impl VaultPage {
     }
 
     /// Shows the question before a log-out, with the focus on the answer that does nothing, or
-    /// takes the question away.
+    /// takes the question away and gives the focus back to `Log out`.
     pub(super) fn ask_log_out(
         &mut self,
         asking: bool,
@@ -292,9 +292,8 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) {
         self.confirming_log_out = asking;
-        if asking {
-            window.focus(&self.cancel, cx);
-        }
+        let handle = if asking { &self.cancel } else { &self.log_out };
+        window.focus(handle, cx);
         cx.notify();
     }
 
@@ -379,24 +378,28 @@ impl VaultPage {
         }
     }
 
-    /// Puts the focus on the column that took the place of the one that had it, and says
-    /// whether one took it. `Back` takes it later, when the item it is drawn with has come.
-    pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // With no list read, no column is drawn to take it.
-        if self.listing.is_none() {
-            return false;
-        }
+    /// Gives the focus to the column that took the place of `left`, where a choice was just
+    /// made. With room for `left` beside the others nothing took its place, and the focus stays.
+    ///
+    /// The focus is moved with the choice and not when it is found lost: gpui draws no frame
+    /// for a focus given by what listens for a lost one, and the keys would go nowhere.
+    fn follow(&self, left: Column, window: &mut Window, cx: &mut App) {
         let columns = self.columns(Layout::of(window.viewport_size().width));
-        if columns.items {
+        let still_drawn = match left {
+            Column::Places => columns.places,
+            Column::Items => columns.items,
+            Column::Item => columns.item,
+        };
+        if still_drawn {
+            return;
+        }
+        if columns.item {
+            window.focus(&self.back, cx);
+        } else if columns.items {
             self.items.focus(window, cx);
-        } else if columns.item {
-            self.to_back = BackFocus::Owed;
-            cx.notify();
-            return false;
         } else {
             self.places.focus(window, cx);
         }
-        true
     }
 
     /// Shows the places in a window of one column. Choosing one shows the items again.
@@ -754,6 +757,7 @@ impl VaultPage {
             .child(
                 Button::new("log-out", "Log out")
                     .variant(ButtonVariant::Danger)
+                    .focus(self.log_out.clone())
                     .on_click(
                         cx.listener(|page, _, window, cx| page.ask_log_out(true, window, cx)),
                     ),
@@ -764,8 +768,30 @@ impl VaultPage {
     /// The columns of the vault that `layout` has room for.
     fn columns_of(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
         let columns = self.columns(layout);
+        let back = || {
+            cx.listener(|page, _: &ClickEvent, window, cx| {
+                page.back(cx);
+                page.follow(Column::Item, window, cx);
+            })
+        };
         let detail = self.item.as_ref().map_or_else(
             || {
+                if self.chosen.is_some() && layout != Layout::Three {
+                    // The item has not come, and took the place of the list: the way back to
+                    // the list is there before it.
+                    return div()
+                        .flex_1()
+                        .p_4()
+                        .child(
+                            div().flex().child(
+                                Button::new("back", "Back")
+                                    .icon(IconName::ChevronLeft)
+                                    .focus(self.back.clone())
+                                    .on_click(back()),
+                            ),
+                        )
+                        .into_any_element();
+                }
                 let hint = if self.chosen.is_some() {
                     ""
                 } else {
@@ -783,9 +809,7 @@ impl VaultPage {
                 ItemDetail::new(self.view(item))
                     .selectable(self.texts.clone())
                     .when(layout != Layout::Three, |detail| {
-                        detail
-                            .back_focus(self.back.clone())
-                            .on_back(cx.listener(|page, _, _, cx| page.back(cx)))
+                        detail.back_focus(self.back.clone()).on_back(back())
                     })
                     .on_copy_username(cx.listener(|page, _, _, cx| page.copy_username(cx)))
                     .on_copy_password(cx.listener(|page, _, _, cx| page.copy_password(cx)))
@@ -807,8 +831,9 @@ impl VaultPage {
                         .cursor(self.places.clone())
                         .selected(Some(self.place.clone()))
                         .when(layout == Layout::One, Sidebar::fills)
-                        .on_select(cx.listener(|page, place: &Place, _, cx| {
+                        .on_select(cx.listener(|page, place: &Place, window, cx| {
                             page.go(place.clone(), cx);
+                            page.follow(Column::Places, window, cx);
                         })),
                 )
             })
@@ -822,8 +847,9 @@ impl VaultPage {
                                 .map(|id| SharedString::new(id.as_str())),
                         )
                         .when(layout != Layout::Three, ItemList::fills)
-                        .on_select(cx.listener(|page, id: &SharedString, _, cx| {
+                        .on_select(cx.listener(|page, id: &SharedString, window, cx| {
                             page.choose(&ItemId::new(id.as_ref()), cx);
+                            page.follow(Column::Items, window, cx);
                         })),
                 )
             })
@@ -904,9 +930,6 @@ impl VaultPage {
 impl Render for VaultPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::of(window.viewport_size().width);
-        if self.item.is_some() && std::mem::take(&mut self.to_back) == BackFocus::Owed {
-            window.focus(&self.back, cx);
-        }
         // In one column the places are a page of their own, reached from the name of the one
         // the items are of.
         let place = (layout == Layout::One && self.columns(layout).items)
@@ -916,7 +939,10 @@ impl Render for VaultPage {
                 div().flex().child(
                     Button::new("places", self.place_name())
                         .icon(IconName::Folder)
-                        .on_click(cx.listener(|page, _, _, cx| page.show_places(cx))),
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.show_places(cx);
+                            page.follow(Column::Items, window, cx);
+                        })),
                 )
             });
         div()
