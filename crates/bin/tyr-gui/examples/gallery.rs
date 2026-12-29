@@ -1,7 +1,6 @@
 //! A window with every component of `tyr_gui`, to look at them and try them with no agent:
-//! `just gallery`, or `just gallery atoms`, `molecules`, `vault`, `forms` or `editing` for one
-//! part. Nothing here is real: the items are made up, and the forms sign nobody in and save
-//! nothing.
+//! `just gallery`, or `just gallery atoms`, `molecules`, `vault` or `forms` for one part. Nothing
+//! here is real: the items are made up, and the forms sign nobody in.
 
 use std::rc::Rc;
 
@@ -13,25 +12,22 @@ use gpui::{
 };
 use gpui_platform::application;
 use tyr_gui::atoms::{
-    Button, ButtonVariant, Checkbox, Divider, Icon, IconName, Label, TextInput, TextInputEvent,
+    Button, ButtonVariant, Divider, Icon, IconName, Label, TextInput, TextInputEvent,
 };
 use tyr_gui::molecules::{
-    Choice, FieldRow, FormField, ListRow, Notice, SearchField, Segmented, Select, TotpCode,
+    Choice, FieldRow, FormField, ListRow, Notice, SearchField, Select, TotpCode,
 };
 use tyr_gui::organisms::{
-    Confirm, FolderForm, FolderFormEvent, GenerateRequested, GeneratorForm, GeneratorOptions,
-    ItemDetail, ItemForm, ItemFormEvent, ItemList, ItemRow, ItemView, LoginForm, LoginSubmitted,
-    Selectable, Sidebar, SidebarEntry, SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
+    Confirm, ItemDetail, ItemList, ItemRow, ItemView, LoginForm, LoginSubmitted, Selectable,
+    Sidebar, SidebarEntry, SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
 };
 use tyr_gui::theme;
-use zeroize::Zeroizing;
 
 /// What the gallery says of itself.
 const WORK_IN_PROGRESS: &str = "Work in progress: the gallery reaches no agent. Nothing typed \
      here is sent or saved, and every value shown is made up.";
 
-const ICONS: [IconName; 15] = [
-    IconName::Check,
+const ICONS: [IconName; 13] = [
     IconName::ChevronDown,
     IconName::ChevronLeft,
     IconName::Copy,
@@ -40,7 +36,6 @@ const ICONS: [IconName; 15] = [
     IconName::Folder,
     IconName::LayoutGrid,
     IconName::Pencil,
-    IconName::Plus,
     IconName::RefreshCw,
     IconName::Search,
     IconName::Trash,
@@ -54,15 +49,10 @@ struct Gallery {
     search: Entity<TextInput>,
     login: Entity<LoginForm>,
     unlock: Entity<UnlockForm>,
-    item_form: Entity<ItemForm>,
-    folder_form: Entity<FolderForm>,
-    generator: Entity<GeneratorForm>,
     choice: Option<SharedString>,
     choice_open: bool,
-    segment: SharedString,
     answer: SharedString,
     items: Vec<ItemRow>,
-    checked: bool,
     clicks: usize,
     filter: SharedString,
     item: Option<SharedString>,
@@ -102,44 +92,6 @@ impl Gallery {
             });
         })
         .detach();
-        let item_form = cx.new(|cx| {
-            let mut form = ItemForm::new(cx);
-            form.set_folders(folders(), cx);
-            form
-        });
-        cx.subscribe(&item_form, |_, form, event: &ItemFormEvent, cx| {
-            form.update(cx, |form, cx| match event {
-                ItemFormEvent::GenerateRequested => {
-                    form.set_password("example-generated-value", cx);
-                }
-                ItemFormEvent::Submitted => {
-                    form.set_error(Some("The gallery saves nothing.".into()), cx);
-                }
-                ItemFormEvent::Cancelled => form.set_error(None, cx),
-            });
-        })
-        .detach();
-        let folder_form = cx.new(|cx| FolderForm::rename("Work", cx));
-        cx.subscribe(&folder_form, |_, form, event: &FolderFormEvent, cx| {
-            let message = (*event == FolderFormEvent::Submitted)
-                .then(|| "A folder with this name exists.".into());
-            form.update(cx, |form, cx| form.set_error(message, cx));
-        })
-        .detach();
-        let generator = cx.new(GeneratorForm::new);
-        cx.subscribe(&generator, |_, form, _: &GenerateRequested, cx| {
-            form.update(cx, |form, cx| match form.options(cx) {
-                Ok(options) => {
-                    form.set_error(None, cx);
-                    form.set_value(Some(made_up(&options)), cx);
-                }
-                Err(message) => {
-                    form.set_error(Some(message), cx);
-                    form.set_value(None, cx);
-                }
-            });
-        })
-        .detach();
         let items = (1..=200)
             .map(|number| ItemRow {
                 id: format!("item-{number}").into(),
@@ -153,15 +105,10 @@ impl Gallery {
             search,
             login,
             unlock,
-            item_form,
-            folder_form,
-            generator,
             choice: Some("folder-work".into()),
             choice_open: false,
-            segment: "password".into(),
             answer: "Not answered yet".into(),
             items,
-            checked: true,
             clicks: 0,
             filter: "all".into(),
             item: Some("item-1".into()),
@@ -198,7 +145,7 @@ impl Gallery {
                     .child(Button::new("secondary", "Secondary"))
                     .child(Button::new("danger", "Danger").variant(ButtonVariant::Danger))
                     .child(Button::new("disabled", "Disabled").disabled(true))
-                    .child(Button::new("with-icon", "With an icon").icon(IconName::Plus))
+                    .child(Button::new("with-icon", "With an icon").icon(IconName::RefreshCw))
                     .child(Button::icon_only("icon-only", IconName::Pencil, "Edit"))
                     .child(Label::new(format!("Primary clicked {} times", self.clicks)).muted()),
             )
@@ -207,14 +154,6 @@ impl Gallery {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .child(
-                        Checkbox::new("checkbox", "Include digits", self.checked).on_toggle(
-                            cx.listener(|gallery, checked: &bool, _, cx| {
-                                gallery.checked = *checked;
-                                cx.notify();
-                            }),
-                        ),
-                    )
                     .child(Label::new("Body text"))
                     .child(Label::new("Muted text").muted())
                     .child(Label::new("An error message").danger()),
@@ -274,13 +213,6 @@ impl Gallery {
                                             cx.notify();
                                         },
                                     )),
-                            )
-                            .child(
-                                Segmented::new("gallery-segmented", kinds(), self.segment.clone())
-                                    .on_select(cx.listener(|gallery, id: &SharedString, _, cx| {
-                                        gallery.segment = id.clone();
-                                        cx.notify();
-                                    })),
                             ),
                     )
                     .child(
@@ -421,7 +353,7 @@ impl Gallery {
             }))
     }
 
-    fn editing(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn confirm(&self, cx: &Context<Self>) -> impl IntoElement {
         let answered = |answer: &'static str| {
             cx.listener(move |gallery, _, _, cx| {
                 gallery.answer = answer.into();
@@ -430,28 +362,19 @@ impl Gallery {
         };
         div()
             .flex()
-            .items_start()
-            .gap_6()
-            .child(self.item_form.clone())
+            .flex_col()
+            .gap_3()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(self.folder_form.clone())
-                    .child(
-                        Confirm::new(
-                            "Delete this item?",
-                            "example-001 moves to the trash, where it can be restored.",
-                            "Delete",
-                        )
-                        .danger()
-                        .on_confirm(answered("Answered: delete"))
-                        .on_cancel(answered("Answered: cancel")),
-                    )
-                    .child(Label::new(self.answer.clone()).muted()),
+                Confirm::new(
+                    "Log out?",
+                    "The vault of user@example.test is removed from this device.",
+                    "Log out",
+                )
+                .danger()
+                .on_confirm(answered("Answered: log out"))
+                .on_cancel(answered("Answered: cancel")),
             )
-            .child(self.generator.clone())
+            .child(Label::new(self.answer.clone()).muted())
     }
 }
 
@@ -473,27 +396,6 @@ fn choice(id: &'static str, label: &'static str) -> Choice {
 
 fn folders() -> Vec<Choice> {
     vec![choice("folder-work", "Work"), choice("folder-home", "Home")]
-}
-
-fn kinds() -> Vec<Choice> {
-    vec![
-        choice("password", "Password"),
-        choice("passphrase", "Passphrase"),
-    ]
-}
-
-/// A value with the shape the options ask for. It is not random: the gallery generates nothing.
-fn made_up(options: &GeneratorOptions) -> Zeroizing<String> {
-    Zeroizing::new(match options {
-        GeneratorOptions::Password { length, .. } => "example-generated-value-"
-            .chars()
-            .cycle()
-            .take(usize::from(*length))
-            .collect(),
-        GeneratorOptions::Passphrase {
-            words, separator, ..
-        } => vec!["example"; usize::from(*words)].join(separator),
-    })
 }
 
 impl Render for Gallery {
@@ -526,11 +428,9 @@ impl Render for Gallery {
                             .flex()
                             .gap_6()
                             .child(self.login.clone())
-                            .child(self.unlock.clone()),
+                            .child(self.unlock.clone())
+                            .child(self.confirm(cx)),
                     )
-                })
-                .when(self.shows("editing"), |gallery| {
-                    gallery.child(self.editing(cx))
                 }),
         )
     }
