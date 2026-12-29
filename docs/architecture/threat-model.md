@@ -590,13 +590,13 @@ Three classes. Anything not classified is treated as SECRET.
   payloads. The same rule is #15's for its vectors.
 - `TM-LEAK-8` (mandatory, `not yet`): The clipboard can be read by every program of the session,
   and a clipboard manager may keep what passes through it. `tyr-gui` MUST put a decrypted value
-  on the clipboard only for a button a person presses for that one value, and MUST clear the
-  clipboard 30 seconds later if it still holds that value. What was copied elsewhere since MUST
-  be left alone. The clear is best effort: on Wayland a window that is not in front cannot set
-  the clipboard, so it is cleared when the window is next in front, and a value that a clipboard
-  manager kept is not reached. The copied value is a plain string in gpui and in the display
-  server, which `TM-MEM-8` does not reach. `tyr` and the agent MUST NOT touch the clipboard
-  (#62).
+  on the clipboard only when a person asks for that value: the button of the value, or a copy of
+  what the person selected in a value that is shown. It MUST clear the clipboard 30 seconds
+  later if it still holds what was copied. What was copied elsewhere since MUST be left alone.
+  The clear is best effort: on Wayland a window that is not in front cannot set the clipboard,
+  so it is cleared when the window is next in front, and a value that a clipboard manager kept
+  is not reached. The copied value is a plain string in gpui and in the display server, which
+  `TM-MEM-8` does not reach. `tyr` and the agent MUST NOT touch the clipboard (#62).
 
 ## 8. Crypto crates
 
@@ -860,7 +860,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-LEAK-5` | No secret to child processes through argv or environment; a closed list of child processes | mandatory | all | `v0.1.0`, widened `v0.5.0` |
 | `TM-LEAK-6` | Decrypted values only on stdout of printing commands; from `v0.4.0` an answer carries only what its command prints | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-LEAK-7` | Synthetic fixtures only | mandatory | all | `v0.1.0` |
-| `TM-LEAK-8` | `tyr-gui`, which no release ships: a value goes to the clipboard only for its button and is cleared 30 seconds later, best effort | mandatory | Linux, macOS | `not yet` |
+| `TM-LEAK-8` | `tyr-gui`, which no release ships: a value goes to the clipboard only when a person copies it and is cleared 30 seconds later, best effort | mandatory | Linux, macOS | `not yet` |
 | `TM-NET-1` | HTTPS with full validation | mandatory | all | `v0.1.0` |
 | `TM-NET-2` | Plain HTTP for loopback only | mandatory | all | `v0.1.0` |
 | `TM-NET-3` | No option to skip validation | mandatory | all | `v0.1.0` |

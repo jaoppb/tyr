@@ -10,11 +10,12 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ShapedLine,
-    SharedString, Styled, UTF16Selection, Window, div, point, px, rgb,
+    SharedString, Styled, UTF16Selection, Window, div, point, prelude::FluentBuilder, px, rgb,
 };
 
 use zeroize::Zeroizing;
 
+use crate::clipboard;
 use crate::theme;
 use edit::Editor;
 use element::TextElement;
@@ -91,11 +92,15 @@ pub enum TextInputEvent {
 ///
 /// A concealed field draws one mask per grapheme, gives its text to neither the clipboard nor the
 /// input method, and wipes its buffer on every edit and when it is dropped.
+///
+/// A shown text ([`TextInput::shown`]) is a value that is read: it can be selected and its
+/// selection copied, and nothing edits it.
 pub struct TextInput {
     focus_handle: FocusHandle,
     editor: Editor,
     placeholder: SharedString,
     concealed: bool,
+    shown: bool,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
@@ -113,11 +118,28 @@ impl TextInput {
             editor: Editor::new(),
             placeholder: SharedString::default(),
             concealed: false,
+            shown: false,
             last_layout: None,
             last_bounds: None,
             scroll: px(0.0),
             selecting: false,
         }
+    }
+
+    /// `text` as a value that is read and not edited, drawn as a line of text with no box. A
+    /// click selects in it, two select all of it, and the selection is copied as a field of an
+    /// item is: it leaves the clipboard by itself (`TM-LEAK-8`). Tab does not stop at it.
+    #[must_use]
+    pub fn shown(text: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.focus_handle = cx.focus_handle();
+        input.shown = true;
+        input
+            .editor
+            .replace(None, &Zeroizing::new(text.replace(['\r', '\n'], " ")));
+        // The line starts at the start of the text, not where an edit would go on.
+        input.editor.move_to(0);
+        input
     }
 
     /// Sets what an empty field shows.
@@ -183,13 +205,13 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.delete_backward() {
+        if !self.shown && self.editor.delete_backward() {
             self.edited(window, cx);
         }
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.delete_forward() {
+        if !self.shown && self.editor.delete_forward() {
             self.edited(window, cx);
         }
     }
@@ -244,6 +266,9 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -258,13 +283,17 @@ impl TextInput {
         if self.concealed || self.editor.selected().is_empty() {
             return;
         }
+        if self.shown {
+            let selected = Zeroizing::new(self.editor.selected_text().to_owned());
+            return clipboard::copy(selected, cx);
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(
             self.editor.selected_text().to_owned(),
         ));
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.concealed || self.editor.selected().is_empty() {
+        if self.shown || self.concealed || self.editor.selected().is_empty() {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -283,7 +312,10 @@ impl TextInput {
         self.selecting = true;
         window.focus(&self.focus_handle, cx);
         let offset = self.offset_at(event.position);
-        if event.modifiers.shift {
+        if self.shown && event.click_count > 1 {
+            self.selecting = false;
+            self.editor.select_all();
+        } else if event.modifiers.shift {
             self.editor.select_to(offset);
         } else {
             self.editor.move_to(offset);
@@ -494,15 +526,18 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .h(px(theme::CONTROL_HEIGHT))
             .w_full()
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(border))
-            .bg(rgb(theme::SURFACE))
+            .when(!self.shown, |field| {
+                field
+                    .h(px(theme::CONTROL_HEIGHT))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(border))
+                    .bg(rgb(theme::SURFACE))
+            })
             .text_sm()
             .text_color(rgb(theme::TEXT))
             .line_height(px(20.0))
@@ -583,6 +618,58 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(events.try_recv().ok(), Some(TextInputEvent::Submitted));
         assert_eq!(text(&input, cx), "a");
+    }
+
+    fn shown_text<'a>(
+        text: &'static str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<TextInput>, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        let (input, cx) = cx.add_window_view(|_, cx| TextInput::shown(text, cx));
+        input.update_in(cx, |input, window, cx| {
+            window.focus(&input.focus_handle, cx);
+        });
+        (input, cx)
+    }
+
+    #[gpui::test]
+    fn a_shown_text_is_selected_and_copied_and_nothing_edits_it(cx: &mut TestAppContext) {
+        let (input, cx) = shown_text("alice@example.test", cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("pasted".to_owned()));
+        cx.simulate_input("typed");
+        cx.simulate_keystrokes("backspace delete");
+        cx.dispatch_action(Paste);
+        cx.dispatch_action(SelectAll);
+        cx.dispatch_action(Cut);
+        assert_eq!(text(&input, cx), "alice@example.test");
+        assert_eq!(clipboard(cx).as_deref(), Some("pasted"));
+        cx.dispatch_action(CopySelection);
+        assert_eq!(clipboard(cx).as_deref(), Some("alice@example.test"));
+    }
+
+    #[gpui::test]
+    fn what_is_copied_from_a_shown_text_leaves_the_clipboard_by_itself(cx: &mut TestAppContext) {
+        let (_, cx) = shown_text("alice@example.test", cx);
+        cx.simulate_keystrokes("shift-right shift-right");
+        cx.dispatch_action(CopySelection);
+        assert_eq!(clipboard(cx).as_deref(), Some("al"));
+        cx.executor().advance_clock(clipboard::HOLDS);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), None);
+    }
+
+    #[gpui::test]
+    fn two_clicks_on_a_shown_text_select_all_of_it(cx: &mut TestAppContext) {
+        let (input, cx) = shown_text("alice@example.test", cx);
+        input.update_in(cx, |input, window, cx| {
+            let click = MouseDownEvent {
+                click_count: 2,
+                ..MouseDownEvent::default()
+            };
+            input.on_mouse_down(&click, window, cx);
+        });
+        cx.dispatch_action(CopySelection);
+        assert_eq!(clipboard(cx).as_deref(), Some("alice@example.test"));
     }
 
     #[gpui::test]

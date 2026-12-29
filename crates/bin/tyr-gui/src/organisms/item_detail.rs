@@ -1,11 +1,11 @@
 //! The right column of the vault: one item, read.
 
 use gpui::{
-    App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
+    App, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
 };
 
-use crate::atoms::{Button, ButtonVariant, Divider, IconName, Label};
+use crate::atoms::{Button, ButtonVariant, Divider, IconName, Label, TextInput};
 use crate::molecules::{FieldRow, TotpCode};
 use crate::theme;
 
@@ -45,11 +45,26 @@ pub struct ItemView {
     pub notes: Option<SharedString>,
 }
 
+/// The values of an item as shown texts, which can be selected and copied. Each stands for the
+/// value of the same name of the [`ItemView`] it is drawn with.
+#[derive(Clone, Default)]
+pub struct Selectable {
+    /// The username.
+    pub username: Option<Entity<TextInput>>,
+    /// The password, while it is shown.
+    pub password: Option<Entity<TextInput>>,
+    /// The addresses, in the order of the view.
+    pub uris: Vec<Entity<TextInput>>,
+    /// The name of the folder.
+    pub folder: Option<Entity<TextInput>>,
+}
+
 /// One item. It keeps no state and asks for nothing: the buttons report what the person wants.
 /// `Back`, the copy buttons, `Edit` and `Delete` are drawn only when they run something.
 #[derive(IntoElement)]
 pub struct ItemDetail {
     item: ItemView,
+    selectable: Selectable,
     on_back: Option<OnClick>,
     on_copy_username: Option<OnClick>,
     on_copy_password: Option<OnClick>,
@@ -65,6 +80,12 @@ impl ItemDetail {
     pub const fn new(item: ItemView) -> Self {
         Self {
             item,
+            selectable: Selectable {
+                username: None,
+                password: None,
+                uris: Vec::new(),
+                folder: None,
+            },
             on_back: None,
             on_copy_username: None,
             on_copy_password: None,
@@ -73,6 +94,13 @@ impl ItemDetail {
             on_edit: None,
             on_delete: None,
         }
+    }
+
+    /// Draws the values `texts` holds as texts that can be selected.
+    #[must_use]
+    pub fn selectable(mut self, texts: Selectable) -> Self {
+        self.selectable = texts;
+        self
     }
 
     /// Sets what `Back` runs: for a window in which the item took the place of the list.
@@ -169,6 +197,8 @@ fn copied(
 impl RenderOnce for ItemDetail {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let item = self.item;
+        let texts = self.selectable;
+        let mut uris = texts.uris.into_iter();
         let password = item.has_password.then(|| {
             let revealed = item.password.is_some();
             let toggle = if revealed {
@@ -178,7 +208,7 @@ impl RenderOnce for ItemDetail {
             };
             let row = item.password.map_or_else(
                 || FieldRow::new("Password", "").concealed(true),
-                |password| FieldRow::new("Password", password),
+                |password| FieldRow::new("Password", password).selectable(texts.password),
             );
             copied(
                 row.action(wired(toggle, self.on_toggle_password)),
@@ -235,7 +265,7 @@ impl RenderOnce for ItemDetail {
             .child(Label::new(item.name).heading())
             .when_some(item.username, |detail, username| {
                 detail.child(copied(
-                    FieldRow::new("Username", username),
+                    FieldRow::new("Username", username).selectable(texts.username),
                     "copy-username",
                     "Copy the username",
                     self.on_copy_username,
@@ -246,10 +276,10 @@ impl RenderOnce for ItemDetail {
             .children(
                 item.uris
                     .into_iter()
-                    .map(|uri| FieldRow::new("Website", uri)),
+                    .map(|uri| FieldRow::new("Website", uri).selectable(uris.next())),
             )
             .when_some(item.folder, |detail, folder| {
-                detail.child(FieldRow::new("Folder", folder))
+                detail.child(FieldRow::new("Folder", folder).selectable(texts.folder))
             })
             .when_some(item.notes, |detail, notes| {
                 detail.child(

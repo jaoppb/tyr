@@ -173,16 +173,26 @@ impl Element for TextElement {
         let Some(line) = prepaint.line.take() else {
             return;
         };
-        let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        let (focus_handle, shown) = {
+            let input = self.input.read(cx);
+            (input.focus_handle.clone(), input.shown)
+        };
+        let focused = focus_handle.is_focused(window);
+        // A shown text takes no typing: it has no input handler, and so no cursor either.
+        if !shown {
+            window.handle_input(
+                &focus_handle,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
+        }
         let origin = point(bounds.left() - prepaint.scroll, bounds.top());
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if let Some(selection) = prepaint.selection.take() {
+            // The selection of a shown text goes with the focus: only one value reads as selected.
+            if let Some(selection) = prepaint.selection.take()
+                && (focused || !shown)
+            {
                 window.paint_quad(selection);
             }
             // A line that cannot be painted leaves the field blank for this frame, with no cursor
@@ -193,7 +203,8 @@ impl Element for TextElement {
             {
                 return;
             }
-            if focus_handle.is_focused(window)
+            if focused
+                && !shown
                 && let Some(cursor) = prepaint.cursor.take()
             {
                 window.paint_quad(cursor);

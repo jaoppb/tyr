@@ -21,7 +21,7 @@ use tyr_gui::molecules::{
 use tyr_gui::organisms::{
     Confirm, FolderForm, FolderFormEvent, GenerateRequested, GeneratorForm, GeneratorOptions,
     ItemDetail, ItemForm, ItemFormEvent, ItemList, ItemRow, ItemView, LoginForm, LoginSubmitted,
-    Sidebar, SidebarEntry, SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
+    Selectable, Sidebar, SidebarEntry, SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
 };
 use tyr_gui::theme;
 use zeroize::Zeroizing;
@@ -30,9 +30,11 @@ use zeroize::Zeroizing;
 const WORK_IN_PROGRESS: &str = "Work in progress: the gallery reaches no agent. Nothing typed \
      here is sent or saved, and every value shown is made up.";
 
-const ICONS: [IconName; 13] = [
+const ICONS: [IconName; 15] = [
     IconName::Check,
     IconName::ChevronDown,
+    IconName::ChevronLeft,
+    IconName::Copy,
     IconName::Eye,
     IconName::EyeOff,
     IconName::Folder,
@@ -65,6 +67,8 @@ struct Gallery {
     filter: SharedString,
     item: Option<SharedString>,
     revealed: bool,
+    website: Entity<TextInput>,
+    folder: Entity<TextInput>,
     only: Option<String>,
 }
 
@@ -162,6 +166,8 @@ impl Gallery {
             filter: "all".into(),
             item: Some("item-1".into()),
             revealed: false,
+            website: cx.new(|cx| TextInput::shown("https://example.test/login", cx)),
+            folder: cx.new(|cx| TextInput::shown("Work", cx)),
             only,
         }
     }
@@ -399,6 +405,11 @@ impl Gallery {
             )
             .children(detail.map(|item| {
                 ItemDetail::new(item)
+                    .selectable(Selectable {
+                        uris: vec![self.website.clone()],
+                        folder: Some(self.folder.clone()),
+                        ..Selectable::default()
+                    })
                     .on_toggle_password(cx.listener(|gallery, _, _, cx| {
                         gallery.revealed = !gallery.revealed;
                         cx.notify();

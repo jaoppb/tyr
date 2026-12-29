@@ -18,8 +18,8 @@ use crate::atoms::{Button, ButtonVariant, IconName, Label, TextInput, TextInputE
 use crate::backend::{Backend, Code, ErrorCode, Failure, Item, Listing, Session};
 use crate::clipboard;
 use crate::organisms::{
-    Confirm, ItemDetail, ItemList, ItemRow, ItemView, Sidebar, SidebarEntry, SidebarSection,
-    TotpView,
+    Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
+    SidebarSection, TotpView,
 };
 use crate::pages::SessionChanged;
 use crate::theme;
@@ -160,6 +160,8 @@ pub struct VaultPage {
     pub(super) item: Option<Item>,
     /// Its password, while the person has it shown.
     pub(super) password: Option<Zeroizing<String>>,
+    /// What is shown of the item as texts that can be selected.
+    texts: Selectable,
     /// Its one-time code, while it holds.
     pub(super) code: Option<Code>,
     countdown: Option<Task<()>>,
@@ -202,6 +204,7 @@ impl VaultPage {
             chosen: None,
             item: None,
             password: None,
+            texts: Selectable::default(),
             code: None,
             countdown: None,
         };
@@ -407,6 +410,7 @@ impl VaultPage {
         self.choices += 1;
         self.chosen = None;
         self.item = None;
+        self.texts = Selectable::default();
         self.password = None;
         self.code = None;
         self.countdown = None;
@@ -446,19 +450,32 @@ impl VaultPage {
         self.of_chosen(
             cx,
             |backend, profile, id| backend.item(profile, id),
-            |page, item, _| page.item = Some(item),
+            |page, item, cx| {
+                let mut text = |value: &str| cx.new(|cx| TextInput::shown(value, cx));
+                page.texts = Selectable {
+                    username: item.username.as_deref().map(&mut text),
+                    password: None,
+                    uris: item.uris.iter().map(|uri| text(uri)).collect(),
+                    folder: item.folder.as_deref().map(&mut text),
+                };
+                page.item = Some(item);
+            },
         );
     }
 
     /// Asks for the password of the chosen item, or takes it off the screen.
     pub(super) fn toggle_password(&mut self, cx: &mut Context<Self>) {
         if self.password.take().is_some() {
+            self.texts.password = None;
             return cx.notify();
         }
         self.of_chosen(
             cx,
             |backend, profile, id| backend.password(profile, id),
-            |page, password, _| page.password = Some(password),
+            |page, password, cx| {
+                page.texts.password = Some(cx.new(|cx| TextInput::shown(&password, cx)));
+                page.password = Some(password);
+            },
         );
     }
 
@@ -734,6 +751,7 @@ impl VaultPage {
             },
             |item| {
                 ItemDetail::new(self.view(item))
+                    .selectable(self.texts.clone())
                     .when(layout != Layout::Three, |detail| {
                         detail.on_back(cx.listener(|page, _, _, cx| page.back(cx)))
                     })
@@ -1018,6 +1036,42 @@ mod tests {
         assert_eq!(drawn(Layout::Two, &page, cx), [true, true, false]);
         go(Place::Trash, &page, cx);
         assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
+    }
+
+    fn selectable(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<String> {
+        page.read_with(cx, |page, cx| {
+            let texts = &page.texts;
+            texts
+                .username
+                .iter()
+                .chain(&texts.password)
+                .chain(&texts.uris)
+                .chain(&texts.folder)
+                .map(|text| text.read(cx).text().to_owned())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_values_of_the_item_can_be_selected_and_the_password_only_while_it_is_shown(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        let shown = selectable(&page, cx);
+        assert!(shown.contains(&"alice".to_owned()), "{shown:?}");
+        assert!(!shown.contains(&"example-value-1".to_owned()));
+        page.update(cx, VaultPage::toggle_password);
+        cx.run_until_parked();
+        assert!(selectable(&page, cx).contains(&"example-value-1".to_owned()));
+        page.update(cx, VaultPage::toggle_password);
+        assert!(!selectable(&page, cx).contains(&"example-value-1".to_owned()));
+        page.update(cx, VaultPage::toggle_password);
+        cx.run_until_parked();
+        choose("id-mail", &page, cx);
+        let shown = selectable(&page, cx);
+        assert!(!shown.contains(&"alice".to_owned()), "{shown:?}");
+        assert!(!shown.contains(&"example-value-1".to_owned()));
     }
 
     fn on_clipboard(cx: &VisualTestContext) -> Option<String> {

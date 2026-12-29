@@ -206,6 +206,11 @@ changed.
   On Wayland gpui sets the clipboard only from a window in front and says nothing when it does
   not, so the clear is tried again every second until it takes. The verification code has no
   such button yet.
+- The username, the password while it is shown, the addresses and the folder of the item are
+  shown texts: `TextInput::shown`, a field that nothing edits. A click selects in one, two
+  select all of it, and the copy of a selection leaves the clipboard as a copied field does.
+  A shown text takes no typing and no input method, and Tab does not stop at it. The name and
+  the notes are plain text: a shown text is one line, and the notes wrap.
 - Only the answer to the last list asked for is shown, and an answer for an item is dropped once
   the choice changed, also when the same item was chosen again since.
 - A value that is not UTF-8 is a damaged item and is not shown altered (section 6.2). Entries the

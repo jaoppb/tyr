@@ -13,7 +13,7 @@ mod unlock_form;
 pub use confirm::Confirm;
 pub use folder_form::{FolderForm, FolderFormEvent};
 pub use generator_form::{GenerateRequested, GeneratorForm, GeneratorOptions};
-pub use item_detail::{ItemDetail, ItemView, TotpView};
+pub use item_detail::{ItemDetail, ItemView, Selectable, TotpView};
 pub use item_form::{ItemDraft, ItemForm, ItemFormEvent};
 pub use item_list::{ItemList, ItemRow};
 pub use login_form::{LoginForm, LoginSubmitted};
