@@ -9,7 +9,8 @@ set that checks them. It was first written before any crate existed; the rule se
 into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`,
 or `vaultwarden`.
 
-Status: current through `v0.4.0`. `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
+Status: current through `v0.5.0` (the split of the agent, section 3, and `tyr agent`, section 7).
+`v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
 (`tyr-blob`) and one edge (`tyr-keyring` to it); the sections below carry the result. The contexts
@@ -89,14 +90,15 @@ stories of the move have landed (#194, #195, #196); section 4 says what each sto
 | `crates/bin/tyr` | `tyr-cli` (binary `tyr`) | binary | CLI | CLI | composition root of the CLI: flags, prompts, requests, rendering |
 | `crates/bin/tyr-agent` | `tyr-agent` (binary `tyr-agent`) | binary | agent | agent | from `v0.5.0` the supervisor: flags, `config.toml`, hardening, logging, the runtime and the launcher of the worker processes. Until `v0.4.0` the one agent |
 
-Since `v0.5.0` there are two more, the supervisor's library and the worker.
+Since `v0.5.0` there are two more, the supervisor's library and the worker, besides
+`tyr-state-dir` in the table above (#267).
 
 | Path | Package | Kind | Purpose |
 | :-- | :-- | :-- | :-- |
 | `crates/adapters/supervisor` | `tyr-supervisor` | adapter | the relay, the profile table, the life of a worker, the start and `lock` (`ipc-contract.md` section 11), generic over how a worker is started |
 | `crates/bin/tyr-agent-worker` | `tyr-agent-worker` (binary `tyr-agent-worker`) | binary | composition root of the agent of one profile: the agent wiring for `profiles/<name>/` only, on an inherited listener, with no `lock` and no configuration file |
 
-That is 29 crates: the two of `v0.5.0`, one of #220 (`tyr-uri-checksum`), and 26 before it, of which
+That is 30 crates: the three of `v0.5.0`, one of #220 (`tyr-uri-checksum`), and 26 before it, of which
 24 at `v0.3.0` (20 at `v0.2.0`, plus three of #131, plus `tyr-blob` of #152) and two of the agent
 move, `tyr-config-file` and `tyr-key-bridge`, each created by the story that first needs it
 (section 4).
@@ -249,8 +251,8 @@ This is the layout of `v0.3.0`; it held until #196.
   too long. `tyr-prompt` implements it beside Identity's credential-prompt port and reuses its
   terminal, line-stdin and pinentry code (the dialog texts are `pinentry-protocol.md` section 5.3).
   This is the allowed edge `tyr-prompt` to Vault (`tyr-vault-domain`, `tyr-vault`) of `v0.3.0`.
-  `tyr-prompt` stays the only crate that starts a child process, and the `no-child-process` and
-  `http-in-api-only` rules are unchanged.
+  `tyr-prompt` stayed the only crate that started a child process until `v0.5.0` (section 7 names
+  the other two places), and the `no-child-process` and `http-in-api-only` rules were unchanged.
 - **From `v0.4.0` both prompt ports go.** A use case that runs in the agent cannot ask the person:
   the CLI prompts first and the value arrives in the request. Identity's credential-prompt port
   goes with #194 and Vault's item-secret input port with #196; the use cases take the values as
@@ -379,7 +381,8 @@ Durable rules:
   request and sees no cipher object; it links no HTTP client and no TLS stack. This is what
   `TM-DISK-9` asks of it.
 - **Nothing on the agent side reaches `tyr-agent-client`, `tyr-prompt` or `tyr-generator`.** The
-  agent is not a client of itself, asks nobody and starts no child process (`TM-LEAK-5`), and
+  agent is not a client of itself, asks nobody and starts no child process but the supervisor's
+  workers (`TM-LEAK-5`), and
   generates nothing for the user: `--generate` runs in the CLI and the value arrives in the
   request.
 - **Nothing on the agent side reaches `tyr-config`.** The crate that knows the `cli` and

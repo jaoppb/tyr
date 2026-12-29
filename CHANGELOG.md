@@ -6,11 +6,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security status
+
+`tyr` is pre-1.0 and has had no security audit. The threat model is
+[docs/architecture/threat-model.md](docs/architecture/threat-model.md).
+
+Protections not delivered yet (`TM-REL-3`):
+
+- `TM-DISK-8`: OS keyring for the refresh token (best-effort, Linux and macOS). The refresh token
+  stays in a state file only the user can read.
+- `TM-SSH-1` to `TM-SSH-4`: SSH agent constraints (mandatory, Linux and macOS), due in `v0.6.0`.
+  There is no SSH agent yet.
+
+Protections absent or best-effort per platform (`TM-MEM-13`):
+
+| Protection | Linux | macOS |
+| :-- | :-- | :-- |
+| `TM-MEM-9` `mlock` on key pages | best-effort: can fail under `RLIMIT_MEMLOCK` | best-effort: can fail under `RLIMIT_MEMLOCK` |
+| `TM-MEM-10` `MADV_DONTDUMP` on key pages | best-effort: `madvise` can fail | absent: macOS has no `MADV_DONTDUMP` |
+
+On macOS a hung `tyr-agent-worker` can outlive a `tyr-agent` that was killed, with its user key.
+
+Other platforms are not supported: they do not build. The `info` line each `tyr-agent-worker` logs
+at start states the outcome of `TM-MEM-9` and `TM-MEM-10` on the running system.
+
+Each account now runs in a process of its own, which is not a security boundary: every process
+runs as your user and there is no sandbox. The process that holds a user key also talks to the
+server, parses its answers and stays on the network while the vault is locked. `tyr-agent` itself
+passes master passwords and decrypted answers through its memory.
+
+### Upgrading from 0.4.x
+
+1. Stop the running agent **before** you replace the programs. On macOS this is required: the
+   default socket moved, so a new `tyr` does not find an old agent (exit 11), and a new agent
+   reports the state directory in use.
+2. Install `tyr`, `tyr-agent` and `tyr-agent-worker` together, the last two in the same
+   directory: `tyr-agent` does not start without the worker.
+3. Start the new agent with `tyr agent start`, or `tyr agent install` to have it started at login.
+4. No new login and no new sync are needed. At its first start the new agent moves the files of
+   the `default` profile to `profiles/default/` in the state directory.
+5. Check what matches the text of error messages: with `--profile` or `TYR_PROFILE` it changed.
+   Match `code` instead.
+
+**Going back to 0.4.x is manual.** Stop the agent (`tyr agent uninstall` first, if you installed
+the units). Move `account.json`, `session.json` and `vault.json` from `profiles/default/` back into
+the state directory, then start the old agent. An agent of 0.4.x started without that shows
+`default` as logged out. If an older agent signed in again after the upgrade, the new one moves
+nothing, keeps `profiles/default/` and logs a warning until you remove the old files.
+
+### Known problems
+
+- Notifications over TLS were tried only against a Vaultwarden that serves TLS itself with a
+  private CA, not behind a reverse proxy or with a public certificate authority. If the channel
+  cannot connect, `tyr vault status` shows `unavailable` and the periodic sync goes on.
+- An agent that is slow to answer is reported as not running (exit 11). It was seen once, on a
+  heavily loaded machine; the cause is not proven. Run the command again (#265).
+- `tyr agent install` and the service units were never tried in a real login session, after a
+  reboot, on a real Nix install or on a Mac other than the CI runner.
+
 ### Added
 
 - `tyr agent start`, `stop`, `restart` and `status` control the agent. `start` asks the service
   manager when a unit is installed and otherwise starts the `tyr-agent` beside `tyr`, detached.
-  No other command starts the agent (#59).
+  Apart from `tyr agent`, no command starts it; with the units installed the service manager also
+  does, at login or at a command's first connection (#59).
 - `tyr agent install` and `uninstall` write and remove a systemd user socket and service (Linux)
   or a launchd agent (macOS), with socket activation and start at login. The unit templates are
   in every release archive under `share/tyr/units/`.
@@ -32,17 +91,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **macOS: the default socket is now `~/Library/Application Support/tyr/agent.sock`**, not a
-  directory in `$TMPDIR`. **Before upgrading, stop the running agent**: a new `tyr` does not find
-  an old one (exit 11), and a new agent reports the state directory in use. `TYR_AGENT_SOCK` and
-  `XDG_RUNTIME_DIR` work as before, and Linux is unchanged.
+  directory in `$TMPDIR`. `TYR_AGENT_SOCK` and `XDG_RUNTIME_DIR` work as before, and Linux is
+  unchanged.
 - The exit 11 and 12 messages name `tyr agent start` and `tyr agent restart`.
 - **The files of the `default` profile move to `profiles/default/`** in the state directory, by
-  themselves, when the new agent first starts. An upgrade needs only an agent restart: no new
-  login and no new sync. **Going back to 0.4.0 is manual**: stop the agent and move
-  `account.json`, `session.json` and `vault.json` from `profiles/default/` back into the state
-  directory; a 0.4.0 agent started without that shows `default` as logged out. If an older agent
-  signed in again after the upgrade, the new one moves nothing, keeps `profiles/default/` and logs
-  a warning until you remove the old files.
+  themselves, when the new agent first starts. See **Upgrading from 0.4.x** above.
+- A `tyr-agent-worker` of another build than the running `tyr-agent`, as after an upgrade under a
+  running agent, is exit 12: `the agent was upgraded while it was running. Run: tyr agent
+  restart`.
 - A `default` profile whose `session.json` is left with no `account.json` shows as logged out
   instead of failing with exit 22; only `tyr auth login` still reports it, and `tyr auth logout`
   does not remove that file.

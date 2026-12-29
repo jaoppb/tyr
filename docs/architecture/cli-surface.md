@@ -9,7 +9,7 @@ prompted for, and the scripted acceptance scenario. It contains no code; example
 values only (`TM-LEAK-7`), and nothing is copied from `bitwarden/clients`, `vaultwarden`,
 `bitwarden/sdk-internal`, or `rbw`.
 
-Status: current through `v0.4.0` (#44, designed in #192 and #66): the
+Status: current through `v0.5.0` (section 16). Since `v0.4.0` (#44, designed in #192 and #66) the
 agent runs the use cases and the CLI prompts and prints. What a person or a script notices of that
 is [section 15](#15-what-changes-in-v040-for-a-person-or-a-script). The JSON output is a
 compatibility contract since `v0.1.0` ([section 7](#7-output)).
@@ -1405,7 +1405,7 @@ A unit's environment is not the shell's: `tyr agent install` records `XDG_STATE_
 - By default `tyr` prompts on the controlling terminal with echo off. Prompt text goes to the
   terminal, never to stdout, so `tyr item get x --field password | cmd` can still prompt. This
   follows the prompting guidance of the Command Line Interface Guidelines (<https://clig.dev>).
-- **Who asks.** Only the CLI prompts. The agent asks nobody and starts no child process
+- **Who asks.** Only the CLI prompts. The agent asks nobody and starts no child process to ask
   (`TM-LEAK-5`): the CLI asks first and the value travels in the request, base64 and zeroized on
   both ends (`ipc-contract.md` section 6.2). A dialogue that takes several requests (a login with
   a second factor, an unlock retry, a write) keeps nothing in the agent between them

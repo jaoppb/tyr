@@ -11,7 +11,7 @@ Successor to [jaoppb/rbw](https://github.com/jaoppb/rbw).
 afford to lose. What is protected and what is not yet is in the **Security status** section of
 each release and in [the threat model](docs/architecture/threat-model.md).
 
-Version 0.4.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
+Version 0.5.0 works against [Vaultwarden](https://github.com/dani-garcia/vaultwarden) only. It
 logs in with email, master password and a TOTP second factor, syncs the vault, and reads login
 items (list, get, the item's TOTP code) and folders, selecting an item by ID, name or URL
 (`--uri`). It creates, edits, trashes, restores and purges login items, creates, renames and
@@ -56,7 +56,8 @@ The archive's `share/` holds completion scripts for bash, zsh and fish and the m
 
 ## First use
 
-Only `tyr agent start` starts the agent; no other command does. The agent holds the key
+Start the agent with `tyr agent start`, or install its service units (below); no account command
+starts a `tyr-agent` itself. The agent holds the key
 in memory only and locks itself after 15 minutes without use (`agent.idle_timeout` changes that).
 Each account has a process of its own, `tyr-agent-worker`, which `tyr-agent` starts and watches.
 It also signs in, syncs and keeps the session: every command that touches an account (`tyr auth`,
@@ -122,8 +123,10 @@ The keys, their bounds and defaults are in
 [the CLI design](docs/architecture/cli-surface.md#132-keys).
 
 Known limits: the channel over TLS was tried only against a Vaultwarden that serves TLS itself with
-a private CA, not behind a reverse proxy or with a public certificate authority. See **Known
-problems** in [the changelog](CHANGELOG.md).
+a private CA, not behind a reverse proxy or with a public certificate authority. An agent that is
+slow to answer is reported as not running. `tyr agent install` and the service units were never
+tried in a real login session, after a reboot, on a real Nix install or on a Mac other than the CI
+runner. See **Known problems** in [the changelog](CHANGELOG.md).
 
 ## Several accounts
 
