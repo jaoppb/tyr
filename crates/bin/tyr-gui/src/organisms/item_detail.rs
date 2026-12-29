@@ -46,10 +46,12 @@ pub struct ItemView {
 }
 
 /// One item. It keeps no state and asks for nothing: the buttons report what the person wants.
-/// `Edit` and `Delete` are drawn only when they run something.
+/// The copy buttons, `Edit` and `Delete` are drawn only when they run something.
 #[derive(IntoElement)]
 pub struct ItemDetail {
     item: ItemView,
+    on_copy_username: Option<OnClick>,
+    on_copy_password: Option<OnClick>,
     on_toggle_password: Option<OnClick>,
     on_show_totp: Option<OnClick>,
     on_edit: Option<OnClick>,
@@ -62,11 +64,33 @@ impl ItemDetail {
     pub const fn new(item: ItemView) -> Self {
         Self {
             item,
+            on_copy_username: None,
+            on_copy_password: None,
             on_toggle_password: None,
             on_show_totp: None,
             on_edit: None,
             on_delete: None,
         }
+    }
+
+    /// Sets what the button that copies the username runs.
+    #[must_use]
+    pub fn on_copy_username(
+        mut self,
+        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_copy_username = Some(Box::new(action));
+        self
+    }
+
+    /// Sets what the button that copies the password runs. The password need not be shown.
+    #[must_use]
+    pub fn on_copy_password(
+        mut self,
+        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_copy_password = Some(Box::new(action));
+        self
     }
 
     /// Sets what the eye beside the password runs: show it, or hide it again.
@@ -117,6 +141,19 @@ fn wired(button: Button, action: Option<OnClick>) -> Button {
     }
 }
 
+/// `row` with a button that copies its value, when copying runs something.
+fn copied(
+    row: FieldRow,
+    id: &'static str,
+    label: &'static str,
+    action: Option<OnClick>,
+) -> FieldRow {
+    match action {
+        Some(action) => row.action(Button::icon_only(id, IconName::Copy, label).on_click(action)),
+        None => row,
+    }
+}
+
 impl RenderOnce for ItemDetail {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let item = self.item;
@@ -127,12 +164,16 @@ impl RenderOnce for ItemDetail {
             } else {
                 Button::icon_only("toggle-password", IconName::Eye, "Show the password")
             };
-            item.password
-                .map_or_else(
-                    || FieldRow::new("Password", "").concealed(true),
-                    |password| FieldRow::new("Password", password),
-                )
-                .action(wired(toggle, self.on_toggle_password))
+            let row = item.password.map_or_else(
+                || FieldRow::new("Password", "").concealed(true),
+                |password| FieldRow::new("Password", password),
+            );
+            copied(
+                row.action(wired(toggle, self.on_toggle_password)),
+                "copy-password",
+                "Copy the password",
+                self.on_copy_password,
+            )
         });
         let totp = match item.totp {
             Some(totp) => {
@@ -172,7 +213,12 @@ impl RenderOnce for ItemDetail {
             .overflow_y_scroll()
             .child(Label::new(item.name).heading())
             .when_some(item.username, |detail, username| {
-                detail.child(FieldRow::new("Username", username))
+                detail.child(copied(
+                    FieldRow::new("Username", username),
+                    "copy-username",
+                    "Copy the username",
+                    self.on_copy_username,
+                ))
             })
             .children(password)
             .children(totp)

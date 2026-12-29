@@ -142,8 +142,8 @@ what the person did.
 second request for the code, `unlock`, `lock`, `sync` and `sign-out`, and the reads of the vault:
 `item-list`, `folder-list`, `item-get` and `item-totp` (`ipc-contract.md` sections 6.4 to 6.16).
 Nothing is written: `ItemForm`, `FolderForm` and `GeneratorForm` are joined to nothing, and save
-and generate nothing. Nothing is copied either: the clipboard is out of the scope of the threat
-model. Every window says so in a `Notice`, which stays until the vault can be changed.
+and generate nothing. Every window says so in a `Notice`, which stays until the vault can be
+changed.
 
 - `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
   the vault. The agent tells a client nothing by itself, so the shell asks again every 5 seconds
@@ -195,6 +195,13 @@ model. Every window says so in a `Notice`, which stays until the vault can be ch
   item is chosen, when the place changes and after a sync. A code is shown for the seconds it
   still holds and is not renewed, since asking for the next one by a clock would restart the idle
   timer for as long as the item is on screen.
+- The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
+  The password is asked for then, unless it is shown, and is not shown for that. `clipboard`
+  clears the clipboard 30 seconds later if it still holds the value, whatever became of the page
+  since: a lock or a log-out does not keep it there. Only the last copy is cleared by its timer.
+  On Wayland gpui sets the clipboard only from a window in front and says nothing when it does
+  not, so the clear is tried again every second until it takes. The verification code has no
+  such button yet.
 - Only the answer to the last list asked for is shown, and an answer for an item is dropped once
   the choice changed, also when the same item was chosen again since.
 - A value that is not UTF-8 is a damaged item and is not shown altered (section 6.2). Entries the
@@ -226,7 +233,8 @@ model. Every window says so in a `Notice`, which stays until the vault can be ch
 gpui ships no text field, so `TextInput` is the crate's own:
 a concealed one draws one mask per grapheme, gives its text to neither the clipboard nor the input
 method, and wipes its buffer on every edit (`TM-MEM-12`). What gpui keeps of a text it has drawn
-is not wiped, and no component offers to copy a field of an item: both wait for the threat model.
+is not wiped, and neither is a value on the clipboard: the threat model has no rule for the first
+and `TM-LEAK-8` for the second.
 The example `gallery` (`just gallery`) shows every component with made-up data.
 
 It may depend on `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`, and nothing else of the

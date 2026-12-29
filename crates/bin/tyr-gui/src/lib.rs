@@ -19,6 +19,7 @@ macro_rules! unit_actions {
 
 pub mod atoms;
 pub mod backend;
+mod clipboard;
 mod launcher;
 pub mod molecules;
 pub mod organisms;

@@ -20,7 +20,7 @@ const POLL: Duration = Duration::from_secs(5);
 
 /// What every window says until the vault can be changed from it.
 const WORK_IN_PROGRESS: &str = "Work in progress: the vault can be read here. Nothing in it \
-     can be changed or copied from this window yet.";
+     can be changed from this window yet.";
 
 enum Screen {
     /// The first answer of the agent has not come.

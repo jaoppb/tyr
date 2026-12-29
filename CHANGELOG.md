@@ -11,11 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `tyr-gui`, a graphical client built on gpui, starts: its window logs a profile in (with the code
   of a second factor), unlocks it, locks it, syncs it and logs it out, and follows what the agent
   says of the profile. It shows the vault: the items by folder and by search, the trash, one item,
-  and its password and verification code when asked for. A `/` in the name of a folder puts it under
+  and its password and verification code when asked for. The username and the password can be
+  copied, and the clipboard is cleared 30 seconds later. A `/` in the name of a folder puts it under
   another in the sidebar, and a folder shows the items of the folders under it too. With no agent
   running, the window offers to start one, as `tyr agent start` does. It is work in progress, and
-  its windows say so: nothing can be changed or copied from it yet, and the forms that write an item
-  or a folder and set the generator are built but connected to nothing. `just gallery` shows every
+  its windows say so: nothing can be changed from it yet, and the forms that write an item or a
+  folder and set the generator are built but connected to nothing. `just gallery` shows every
   component with made-up data. It reaches an account only through the agent, as `tyr` does, and no
   release archive ships it.
 

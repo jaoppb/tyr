@@ -1,4 +1,4 @@
-//! One field of an item as it is read: its name, its value and an action beside it.
+//! One field of an item as it is read: its name, its value and the actions beside it.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
@@ -7,13 +7,13 @@ use crate::atoms::{Button, Label};
 /// What a concealed value shows. Its length is fixed, so it says nothing of the value's.
 const CONCEALED: &str = "••••••••";
 
-/// A named value, with an optional button at its right.
+/// A named value, with the buttons at its right.
 #[derive(IntoElement)]
 pub struct FieldRow {
     label: SharedString,
     value: SharedString,
     concealed: bool,
-    action: Option<Button>,
+    actions: Vec<Button>,
 }
 
 impl FieldRow {
@@ -24,7 +24,7 @@ impl FieldRow {
             label: label.into(),
             value: value.into(),
             concealed: false,
-            action: None,
+            actions: Vec::new(),
         }
     }
 
@@ -35,10 +35,10 @@ impl FieldRow {
         self
     }
 
-    /// Sets the button at the right of the value.
+    /// Adds a button at the right of the value, after those already there.
     #[must_use]
     pub fn action(mut self, button: Button) -> Self {
-        self.action = Some(button);
+        self.actions.push(button);
         self
     }
 }
@@ -64,6 +64,6 @@ impl RenderOnce for FieldRow {
                     .child(Label::new(self.label).muted())
                     .child(Label::new(value)),
             )
-            .children(self.action)
+            .children(self.actions)
     }
 }

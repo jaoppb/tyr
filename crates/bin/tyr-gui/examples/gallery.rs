@@ -403,6 +403,8 @@ impl Gallery {
                         gallery.revealed = !gallery.revealed;
                         cx.notify();
                     }))
+                    .on_copy_username(|_, _, _| {})
+                    .on_copy_password(|_, _, _| {})
                     .on_edit(|_, _, _| {})
                     .on_delete(|_, _, _| {})
             }))

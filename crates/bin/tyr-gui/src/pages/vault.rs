@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::atoms::{Button, ButtonVariant, IconName, Label, TextInput, TextInputEvent};
 use crate::backend::{Backend, Code, ErrorCode, Failure, Item, Listing, Session};
+use crate::clipboard;
 use crate::organisms::{
     Confirm, ItemDetail, ItemList, ItemRow, ItemView, Sidebar, SidebarEntry, SidebarSection,
     TotpView,
@@ -378,6 +379,42 @@ impl VaultPage {
         );
     }
 
+    /// Puts the username of the chosen item on the clipboard. The agent is asked nothing.
+    pub(super) fn copy_username(&mut self, cx: &mut Context<Self>) {
+        let username = self.item.as_ref().and_then(|item| item.username.clone());
+        if let Some(username) = username {
+            self.error = None;
+            self.copied("Username", Zeroizing::new(username), cx);
+        }
+    }
+
+    /// Puts the password of the chosen item on the clipboard, asking for it unless it is shown.
+    /// It is not shown for that.
+    pub(super) fn copy_password(&mut self, cx: &mut Context<Self>) {
+        if let Some(password) = self.password.clone() {
+            self.error = None;
+            return self.copied("Password", password, cx);
+        }
+        self.of_chosen(
+            cx,
+            |backend, profile, id| backend.password(profile, id),
+            |page, password, cx| page.copied("Password", password, cx),
+        );
+    }
+
+    fn copied(&mut self, what: &str, value: Zeroizing<String>, cx: &mut Context<Self>) {
+        clipboard::copy(value, cx);
+        self.message = Some(
+            format!(
+                "{what} copied. The clipboard is cleared after {} seconds, or when this window \
+                 is next in front.",
+                clipboard::HOLDS.as_secs()
+            )
+            .into(),
+        );
+        cx.notify();
+    }
+
     /// Asks for the one-time code of the chosen item.
     pub(super) fn show_code(&mut self, cx: &mut Context<Self>) {
         self.of_chosen(
@@ -618,6 +655,8 @@ impl VaultPage {
                 },
                 |item| {
                     ItemDetail::new(self.view(item))
+                        .on_copy_username(cx.listener(|page, _, _, cx| page.copy_username(cx)))
+                        .on_copy_password(cx.listener(|page, _, _, cx| page.copy_password(cx)))
                         .on_toggle_password(cx.listener(|page, _, _, cx| page.toggle_password(cx)))
                         .on_show_totp(cx.listener(|page, _, _, cx| page.show_code(cx)))
                         .into_any_element()
@@ -811,6 +850,79 @@ mod tests {
         );
         page.update(cx, VaultPage::toggle_password);
         assert!(page.read_with(cx, |page, _| page.password.is_none()));
+    }
+
+    fn on_clipboard(cx: &VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn the_username_is_copied_from_what_is_shown_and_the_agent_is_asked_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        let asked = backend.requests().len();
+        page.update(cx, VaultPage::copy_username);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx).as_deref(), Some("alice"));
+        assert_eq!(backend.requests().len(), asked);
+        assert!(page.read_with(cx, |page, _| page.message.is_some()));
+    }
+
+    #[gpui::test]
+    fn the_password_is_copied_without_being_shown_and_leaves_the_clipboard_by_itself(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, VaultPage::copy_password);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+        assert_eq!(count(&backend, "item-get password"), 1);
+        assert!(page.read_with(cx, |page, _| page.password.is_none()));
+        cx.executor().advance_clock(clipboard::HOLDS);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_password_that_is_shown_is_copied_without_asking_for_it_again(cx: &mut TestAppContext) {
+        let (backend, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, VaultPage::toggle_password);
+        cx.run_until_parked();
+        page.update(cx, VaultPage::copy_password);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+        assert_eq!(count(&backend, "item-get password"), 1);
+    }
+
+    #[gpui::test]
+    fn a_password_asked_for_one_item_is_not_copied_once_another_is_chosen(cx: &mut TestAppContext) {
+        let (_, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, |page, cx| {
+            page.copy_password(cx);
+            page.choose("id-mail", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_copied_password_leaves_the_clipboard_also_when_the_page_is_gone(cx: &mut TestAppContext) {
+        let (_, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, VaultPage::copy_password);
+        cx.run_until_parked();
+        cx.update(|window, _| window.remove_window());
+        drop(page);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+        cx.executor().advance_clock(clipboard::HOLDS);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx), None);
     }
 
     #[gpui::test]
