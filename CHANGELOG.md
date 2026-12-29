@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `tyr completion generate <bash|zsh|fish>` prints a completion script and `tyr man generate <DIR>`
   writes one man page per command. Release archives carry both under `share/`, with a
   `tyr-agent(1)` page. Item, folder and profile names are not completed (#61).
+- `tyr-gui`, a graphical client built on gpui, starts as a skeleton: a window that says whether an
+  agent answers on the socket. It reaches an account only through the agent, as `tyr` does, and no
+  release archive ships it.
 
 ### Changed
 

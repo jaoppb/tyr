@@ -71,6 +71,8 @@ rust-lint:
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|state-dir|store|cipher-json) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys) '
     ! cargo tree -p tyr-cli -e normal --locked --prefix none | grep -E '^(psl|regex|regex-automata|regex-syntax|url) '
+    ! cargo tree -p tyr-gui -e normal --locked --prefix none | grep -E '^tyr-(blob|crypto|otp|uri-match|keyring|keyring-domain|agent-server|key-bridge|identity|identity-domain|vault|vault-domain|api|state-dir|store|cipher-json) '
+    ! cargo tree -p tyr-gui -e normal --locked --prefix none | grep -E '^(ring|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys) '
     ! cargo tree -p tyr-agent -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
     ! cargo tree -p tyr-agent-worker -e normal --locked --prefix none | grep -E '^(tyr-config|tyr-config-file|tyr-prompt|tyr-agent-client|tyr-generator|tracing-log|ring) '
     ! cargo tree -p tyr-agent-supervisor-bin -e normal --locked --prefix none | grep -E '^(tyr-api|ureq|rustls|rustls-webpki|webpki-roots|tungstenite|aws-lc-rs|aws-lc-sys|ring|tracing-log) '
@@ -98,6 +100,11 @@ live-contract image=`jq -r '"vaultwarden/server:" + (.references[] | select(.sho
 acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_name == "VW") | .tag)' docs/architecture/bitwarden-contracts/references.json`:
     cargo build --locked -p tyr-cli -p tyr-agent
     tests/live/run.sh {{image}}
+
+# The window of `tyr-gui`. gpui opens Wayland and Vulkan at run time, so the dev shell's copies go
+# on the loader path of this one process
+gui:
+    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui
 
 # The strict form of the load test of `lock` (#269): 100 rounds on twice the cores of busy
 # processes, failing when more than 5 percent of the healthy workers were killed. It prints the

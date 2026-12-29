@@ -113,6 +113,22 @@ Designed in #237 (`ipc-contract.md` section 11). The count and the table above a
 | the library `tyr-agent-supervisor` and the package `tyr-agent-supervisor-bin` with the binary `tyr-agent-supervisor` | adapter and binary | the public socket, the `lock`, the profile table, the workers, the relay, the migration of `default`. A temporary name that no release archive ships. In the workspace since #268; `profiles`, `sign-out` with `all` and a new `sign-in` since #269 | #239 |
 | binary `tyr-agent` | binary | the supervisor under its final name; the one-agent `main`, the profile table inside an agent and the block of 8 key slots are removed. `tyr-agent-worker` ships beside it, so the release archives, `release-verify` and packages carry a third binary | #240 |
 
+### The graphical client
+
+One more crate, outside the count above. It has no issue, no milestone and no design of its own
+yet, and no release archive ships it: it is a skeleton that proves the toolkit builds under the
+gates of this workspace.
+
+| Path | Package | Kind | Side | Purpose |
+| :-- | :-- | :-- | :-- | :-- |
+| `crates/bin/tyr-gui` | `tyr-gui` (binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that says whether an agent answers on the socket. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
+
+It may depend on `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`, and nothing else of the
+workspace. Two tree gates of `just lint` keep the agent-side crates and the TLS stack out of it, as
+they do for `tyr-cli`. `gpui` and `gpui_platform` are linked by this crate only. gpui links the
+system's graphics libraries, so the crate cannot be built for the static musl targets of the
+release (`docs/release.md`).
+
 ## 4. Dependency table
 
 Anything not listed is forbidden. In the table, "Identity", "Vault", and "Keyring" each mean both
@@ -716,6 +732,10 @@ name = "tyr-cli"
 paths = ["crates/bin/tyr/**"]
 
 [[scopes]]
+name = "tyr-gui"
+paths = ["crates/bin/tyr-gui/**"]
+
+[[scopes]]
 name = "tyr-agent"
 paths = ["crates/bin/tyr-agent/**"]
 
@@ -865,6 +885,11 @@ to = ["tyr-config", "tyr-config-file", "tyr-prompt", "tyr-ipc", "tyr-agent-clien
 name = "allow-dep:tyr-cli"
 
 [[allow-dep]]
+from = "tyr-gui"
+to = ["tyr-agent-client", "tyr-hardening", "tyr-ipc"]
+name = "allow-dep:tyr-gui"
+
+[[allow-dep]]
 from = "tyr-agent"
 to = ["tyr-identity-domain", "tyr-identity", "tyr-vault-domain", "tyr-vault", "tyr-keyring-domain", "tyr-keyring", "tyr-agent-server", "tyr-key-bridge", "tyr-api", "tyr-store", "tyr-cipher-json", "tyr-config-file", "tyr-ipc", "tyr-crypto", "tyr-hardening", "tyr-cipherstring", "tyr-random"]
 name = "allow-dep:tyr-agent"
@@ -918,7 +943,7 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 # crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/**", "crates/bin/tyr-agent/src/**", "crates/bin/tyr-agent-worker/src/**", "crates/bin/tyr-agent-supervisor/src/main.rs", "crates/bin/tyr-agent-supervisor/src/settings.rs", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/**", "crates/bin/tyr-gui/src/**", "crates/bin/tyr-agent/src/**", "crates/bin/tyr-agent-worker/src/**", "crates/bin/tyr-agent-supervisor/src/main.rs", "crates/bin/tyr-agent-supervisor/src/settings.rs", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/agent-supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
 message = "A child process may be started only by the pinentry module of tyr-prompt and the launcher of the supervisor (TM-LEAK-5, TM-ACTOR-8)."
 

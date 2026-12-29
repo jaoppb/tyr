@@ -9,7 +9,15 @@ all-features = true
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+    # 2026-12-28: all four are reached only through gpui 0.3.0, which `tyr-gui` alone links. Each
+    # is flagged as no longer maintained, none for a vulnerability, and none has a release to move
+    # to. Remove an entry when a gpui release drops the crate.
+    { id = "RUSTSEC-2026-0192", reason = "2026-12-28: ttf-parser, through fontdb and cosmic-text, the text system of gpui 0.3.0" },
+    { id = "RUSTSEC-2026-0370", reason = "2026-12-28: zvariant 5, through accesskit_unix, the accessibility bridge of gpui 0.3.0" },
+    { id = "RUSTSEC-2026-0371", reason = "2026-12-28: zbus_names 4, through accesskit_unix, the accessibility bridge of gpui 0.3.0" },
+    { id = "RUSTSEC-2026-0372", reason = "2026-12-28: zvariant_derive 5, through accesskit_unix, the accessibility bridge of gpui 0.3.0" },
+]
 
 [licenses]
 # Permissive licenses plus file-level MPL-2.0. Anything else (GPL, AGPL, ...) fails.
@@ -39,6 +47,19 @@ crate = "webpki-roots"
 [[licenses.exceptions]]
 allow = ["Zlib"]
 crate = "foldhash"
+
+# `slotmap` (reached through `fontdb` and `cosmic-text`, the text system of gpui, which `tyr-gui`
+# alone links) is Zlib licensed too. It is allowed for this one crate only.
+[[licenses.exceptions]]
+allow = ["Zlib"]
+crate = "slotmap"
+
+# `tiny-keccak` (reached through the compile-time seed of `ahash`, which `zed-xim` of gpui turns
+# on) is CC0-1.0: a public-domain dedication, not on the list above. It is allowed for this one
+# crate only.
+[[licenses.exceptions]]
+allow = ["CC0-1.0"]
+crate = "tiny-keccak"
 
 [bans]
 multiple-versions = "warn"

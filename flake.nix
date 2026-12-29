@@ -73,6 +73,12 @@
               pkgs.fish
             ] ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.binutils
+              # What gpui links on Linux; its build scripts find them through pkg-config.
+              pkgs.pkg-config
+              pkgs.fontconfig
+              pkgs.wayland
+              pkgs.libxkbcommon
+              pkgs.libxcb
             ] ++ [
               (pkgs.python3.withPackages (ps: [ ps.cryptography ps.argon2-cffi ]))
               arch-lint
@@ -82,6 +88,13 @@
           } // muslEnv // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # The acceptance scenario (#199) preloads it into tyr-agent to move its wall clock.
             TYR_ACC_FAKETIME_LIB = "${pkgs.libfaketime}/lib/libfaketimeMT.so.1";
+            # gpui opens these at run time (`dlopen`), so no link line carries them. `just gui` puts
+            # them on the loader path of that one process.
+            TYR_GUI_LIBRARY_PATH = nixpkgs.lib.makeLibraryPath [
+              pkgs.wayland
+              pkgs.libxkbcommon
+              pkgs.vulkan-loader
+            ];
           });
         });
     };
