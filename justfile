@@ -108,8 +108,10 @@ acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_
 # The window of `tyr-gui`. gpui opens Wayland and Vulkan at run time, so the dev shell's copies go
 # on the loader path of this one process. Vulkan then opens the graphics driver of the host by its
 # name: where the loader of the dev shell does not find it (a host that is not NixOS),
-# `TYR_GUI_HOST_LIBRARY_PATH` names its directory, `/usr/lib` on Arch
+# `TYR_GUI_HOST_LIBRARY_PATH` names its directory, `/usr/lib` on Arch. The window starts the agent
+# with the `tyr` beside it, which starts the `tyr-agent` beside itself: the three are built first
 gui:
+    cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
     LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}${TYR_GUI_HOST_LIBRARY_PATH:+:$TYR_GUI_HOST_LIBRARY_PATH}" cargo run --locked -p tyr-gui
 
 # The components of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`,

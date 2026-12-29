@@ -372,9 +372,9 @@ fn candidates_in_place_of_the_item_asked_for_by_its_id_are_no_answer() {
 }
 
 #[test]
-fn with_no_agent_on_the_socket_the_failure_says_that_none_was_reached() {
+fn with_no_agent_on_the_socket_the_failure_says_that_none_runs() {
     let dir = scratch();
     let answer = backend(&dir).lock(None);
-    assert!(matches!(answer, Err(Failure::NoAgent(_))), "{answer:?}");
+    assert_eq!(answer, Err(Failure::NotRunning));
     fs::remove_dir_all(dir).unwrap();
 }

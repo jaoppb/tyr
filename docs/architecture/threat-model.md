@@ -571,7 +571,10 @@ Three classes. Anything not classified is treated as SECRET.
   `v0.5.0`, for the `tyr agent` commands only, the `tyr-agent` beside it (found and checked as
   `TM-ACTOR-8` checks the pinentry), `systemctl` and `launchctl` (from fixed absolute paths, never
   `PATH`); nothing else can be started (`crate-layout.md`). Their arguments are fixed words and
-  unit names and paths, their environment is inherited unchanged, and no secret is in either. The
+  unit names and paths, their environment is inherited unchanged, and no secret is in either.
+  `tyr-gui` starts one program, the `tyr` beside it, found and checked the same way, with the two
+  fixed words `agent start` and its environment unchanged, and only for the button a person
+  presses for that. The
   pinentry's `argv` is the program and the configured arguments, its environment is inherited
   unchanged, and the secret travels only on the pipe it answers on. `tyr-agent` starts
   `tyr-agent-worker` and nothing else, found only beside it and checked before every start

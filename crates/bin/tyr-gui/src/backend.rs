@@ -119,8 +119,12 @@ pub enum SignIn {
 /// Why a request gave nothing.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Failure {
-    /// There is no agent to ask; the text says why. Nothing was sent.
+    /// No agent runs. Nothing was sent.
+    NotRunning,
+    /// An agent may run and cannot be asked; the text says why. Nothing was sent.
     NoAgent(String),
+    /// The agent was not started from the window; the sentence says why.
+    NotStarted(&'static str),
     /// The agent refused the request.
     Refused {
         /// The stable error code.
@@ -143,10 +147,13 @@ impl Failure {
     #[must_use]
     pub fn message(&self) -> SharedString {
         let (code, detail) = match self {
-            Self::NoAgent(why) => {
-                return format!("tyr-agent cannot be reached: {why}. Start it, then try again.")
-                    .into();
+            Self::NotRunning => {
+                return "tyr-agent is not running. Start it with: tyr agent start".into();
             }
+            Self::NoAgent(why) => {
+                return format!("tyr-agent cannot be reached: {why}.").into();
+            }
+            Self::NotStarted(why) => return (*why).into(),
             Self::NoAnswer => return "The agent did not answer. Try again.".into(),
             Self::Refused { code, detail } => (*code, detail.as_deref()),
         };
@@ -208,7 +215,7 @@ impl Failure {
 impl From<ConnectError> for Failure {
     fn from(error: ConnectError) -> Self {
         Self::NoAgent(match error {
-            ConnectError::Unavailable(Unavailable::NoAgent) => "it is not running".to_owned(),
+            ConnectError::Unavailable(Unavailable::NoAgent) => return Self::NotRunning,
             ConnectError::VersionMismatch { .. } => {
                 "it is of another version than tyr-gui".to_owned()
             }
@@ -285,6 +292,15 @@ pub trait Backend: Send + Sync {
     ///
     /// [`Failure`].
     fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure>;
+
+    /// Starts the agent as `tyr agent start` does, and returns once it answers (`cli-surface.md`
+    /// section 4). It is for the button the person presses for it, as that command is for the
+    /// person who types it: nothing else starts the agent.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::NotStarted`].
+    fn start_agent(&self) -> Result<(), Failure>;
 
     /// `item-list` and `folder-list` (sections 6.12 and 6.16): the items of the vault, or with
     /// `trash` those of its trash, and the folders. Like every read of the vault it restarts the
@@ -457,6 +473,10 @@ impl Backend for AgentBackend {
         })
     }
 
+    fn start_agent(&self) -> Result<(), Failure> {
+        crate::launcher::start_agent()
+    }
+
     fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure> {
         let mut agent = self.connect(profile)?;
         let (rows, skipped) = agent.item_list(ItemListRequest {
@@ -619,6 +639,8 @@ pub(crate) mod fake {
         pub session: Session,
         /// Whether no agent answers.
         pub down: bool,
+        /// Why the agent cannot be started, if it cannot.
+        pub start_fails: Option<&'static str>,
         /// Whether the account wants the code of a second factor.
         pub two_factor: bool,
         /// Whether the first sync of a sign-in fails.
@@ -724,7 +746,7 @@ pub(crate) mod fake {
         ) -> Result<T, Failure> {
             self.state(|state| {
                 if state.down {
-                    return Err(Failure::NoAgent("it is not running".to_owned()));
+                    return Err(Failure::NotRunning);
                 }
                 state.asked.push((request, profile.map(str::to_owned)));
                 answer(state)
@@ -825,6 +847,17 @@ pub(crate) mod fake {
                 state.of(profile).unlocked = false;
                 state.of(profile).stamp = None;
                 state.of(profile).last_sync = None;
+                Ok(())
+            })
+        }
+
+        fn start_agent(&self) -> Result<(), Failure> {
+            self.state(|state| {
+                state.asked.push(("agent-start", None));
+                if let Some(why) = state.start_fails {
+                    return Err(Failure::NotStarted(why));
+                }
+                state.down = false;
                 Ok(())
             })
         }

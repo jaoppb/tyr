@@ -8,7 +8,7 @@ use gpui::{
     Render, SharedString, Styled, TaskExt, Window, div, prelude::FluentBuilder, px, rgb,
 };
 
-use crate::atoms::{Button, Label};
+use crate::atoms::{Button, ButtonVariant, Label};
 use crate::backend::{Backend, Failure, Session};
 use crate::pages::{LoggedIn, LoginPage, SessionChanged, UnlockPage, VaultPage};
 use crate::templates::{Centered, Full};
@@ -25,12 +25,27 @@ const WORK_IN_PROGRESS: &str = "Work in progress: the vault can be read here. No
 enum Screen {
     /// The first answer of the agent has not come.
     Asking,
-    /// The agent did not say what the profile is. The vault page that was on screen is kept,
-    /// out of sight, for the answer that finds the vault as it was.
-    Unknown(SharedString, Option<Entity<VaultPage>>),
+    /// The agent did not say what the profile is.
+    Unknown {
+        why: SharedString,
+        /// The vault page that was on screen, kept out of sight for the answer that finds the
+        /// vault as it was.
+        vault: Option<Entity<VaultPage>>,
+        /// No agent runs, so the window offers to start one.
+        startable: bool,
+    },
     Login(Entity<LoginPage>),
     Unlock(Entity<UnlockPage>),
     Vault(Entity<VaultPage>),
+}
+
+/// What became of the last press of the button that starts the agent.
+#[derive(PartialEq, Eq)]
+enum Start {
+    NotAsked,
+    Running,
+    /// Why the agent was not started. It stays through the polls that still find no agent.
+    Failed(SharedString),
 }
 
 /// The shell. It holds the profile in use and one page, and asks the agent again every few
@@ -49,6 +64,7 @@ pub struct Shell {
     warning: Option<SharedString>,
     /// Why the last question got no answer, while a form stays on screen through it.
     trouble: Option<SharedString>,
+    start: Start,
     /// Where the focus rests when no control has it.
     focus: FocusHandle,
 }
@@ -78,6 +94,7 @@ impl Shell {
             by_person: true,
             warning: None,
             trouble: None,
+            start: Start::NotAsked,
             focus,
         };
         shell.ask(cx);
@@ -123,10 +140,39 @@ impl Shell {
         .detach_and_log_err(cx);
     }
 
+    /// Starts the agent, for the button that says so. Nothing else of the window starts it: the
+    /// press is the consent that typing `tyr agent start` is (`cli-surface.md` section 4).
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if self.start == Start::Running {
+            return;
+        }
+        self.start = Start::Running;
+        let backend = self.backend.clone();
+        let request = cx.background_spawn(async move { backend.start_agent() });
+        cx.spawn(async move |shell, cx| {
+            let answer = request.await;
+            shell.update(cx, |shell, cx| {
+                match answer {
+                    Ok(()) => {
+                        shell.start = Start::NotAsked;
+                        shell.refresh(cx);
+                    }
+                    Err(failure) => shell.start = Start::Failed(failure.message()),
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+
     fn answered(&mut self, answer: Result<Session, Failure>, cx: &mut Context<Self>) {
         self.asking = false;
         if std::mem::take(&mut self.ask_again) {
             return self.ask(cx);
+        }
+        if answer.is_ok() && self.start != Start::Running {
+            self.start = Start::NotAsked;
         }
         let by_person = std::mem::take(&mut self.by_person);
         let (trouble, next) = match answer {
@@ -138,10 +184,18 @@ impl Shell {
             }
             Err(failure) => {
                 let vault = match &self.screen {
-                    Screen::Vault(page) | Screen::Unknown(_, Some(page)) => Some(page.clone()),
+                    Screen::Vault(page)
+                    | Screen::Unknown {
+                        vault: Some(page), ..
+                    } => Some(page.clone()),
                     _ => None,
                 };
-                (None, Some(Screen::Unknown(failure.message(), vault)))
+                let unknown = Screen::Unknown {
+                    why: failure.message(),
+                    vault,
+                    startable: failure == Failure::NotRunning,
+                };
+                (None, Some(unknown))
             }
         };
         if next.is_none() && trouble == self.trouble {
@@ -179,9 +233,13 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_session(session, cx));
                 None
             }
-            (Screen::Unknown(_, Some(page)), true, true)
-                if page.read(cx).stamp() == session.stamp.as_deref() =>
-            {
+            (
+                Screen::Unknown {
+                    vault: Some(page), ..
+                },
+                true,
+                true,
+            ) if page.read(cx).stamp() == session.stamp.as_deref() => {
                 let page = page.clone();
                 page.update(cx, |page, cx| page.set_session(session, cx));
                 Some(Screen::Vault(page))
@@ -232,7 +290,7 @@ impl Render for Shell {
                 );
             }
             Screen::Asking => Label::new("Asking the agent…").muted().into_any_element(),
-            Screen::Unknown(why, _) => div()
+            Screen::Unknown { why, startable, .. } => div()
                 .w(px(360.0))
                 .flex()
                 .flex_col()
@@ -244,9 +302,37 @@ impl Render for Shell {
                         .text_color(rgb(theme::TEXT))
                         .child(why.clone()),
                 )
+                .when_some(
+                    match &self.start {
+                        Start::Failed(why) => Some(why.clone()),
+                        _ => None,
+                    },
+                    |column, why| {
+                        column.child(div().text_sm().text_color(rgb(theme::WARNING)).child(why))
+                    },
+                )
                 .child(
-                    Button::new("try-again", "Try again")
-                        .on_click(cx.listener(|shell, _, _, cx| shell.refresh(cx))),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(*startable, |row| {
+                            let starting = self.start == Start::Running;
+                            let label = if starting {
+                                "Starting the agent…"
+                            } else {
+                                "Start the agent"
+                            };
+                            row.child(
+                                Button::new("start-agent", label)
+                                    .variant(ButtonVariant::Primary)
+                                    .disabled(starting)
+                                    .on_click(cx.listener(|shell, _, _, cx| shell.start(cx))),
+                            )
+                        })
+                        .child(
+                            Button::new("try-again", "Try again")
+                                .on_click(cx.listener(|shell, _, _, cx| shell.refresh(cx))),
+                        ),
                 )
                 .into_any_element(),
             Screen::Login(page) => page.clone().into_any_element(),
@@ -293,7 +379,7 @@ mod tests {
     fn screen(shell: &Entity<Shell>, cx: &VisualTestContext) -> &'static str {
         shell.read_with(cx, |shell, _| match shell.screen {
             Screen::Asking => "asking",
-            Screen::Unknown(..) => "unknown",
+            Screen::Unknown { .. } => "unknown",
             Screen::Login(_) => "login",
             Screen::Unlock(_) => "unlock",
             Screen::Vault(_) => "vault",
@@ -355,6 +441,72 @@ mod tests {
         backend.state(|state| state.down = false);
         wait_for_the_poll(cx);
         assert_eq!(screen(&shell, cx), "unlock");
+    }
+
+    fn startable(shell: &Entity<Shell>, cx: &VisualTestContext) -> bool {
+        shell.read_with(cx, |shell, _| {
+            matches!(
+                shell.screen,
+                Screen::Unknown {
+                    startable: true,
+                    ..
+                }
+            )
+        })
+    }
+
+    fn with_no_agent(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeBackend>, Entity<Shell>, &mut VisualTestContext) {
+        let backend = FakeBackend::locked();
+        backend.state(|state| state.down = true);
+        open(backend, cx)
+    }
+
+    #[gpui::test]
+    fn with_no_agent_the_window_starts_one_when_its_button_is_pressed_and_not_before(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = with_no_agent(cx);
+        wait_for_the_poll(cx);
+        assert!(startable(&shell, cx));
+        assert!(!backend.requests().contains(&"agent-start"));
+        // The button is the first stop of Tab.
+        press("tab enter", cx);
+        assert_eq!(backend.requests().first(), Some(&"agent-start"));
+        assert_eq!(screen(&shell, cx), "unlock");
+    }
+
+    #[gpui::test]
+    fn why_the_agent_was_not_started_stays_through_the_polls_that_find_none(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = with_no_agent(cx);
+        backend.state(|state| state.start_fails = Some("made-up reason"));
+        shell.update(cx, Shell::start);
+        cx.run_until_parked();
+        wait_for_the_poll(cx);
+        assert!(shell.read_with(cx, |shell, _| {
+            shell.start == Start::Failed("made-up reason".into())
+        }));
+        assert!(startable(&shell, cx));
+        backend.state(|state| state.start_fails = None);
+        shell.update(cx, Shell::start);
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "unlock");
+        assert!(shell.read_with(cx, |shell, _| shell.start == Start::NotAsked));
+    }
+
+    #[gpui::test]
+    fn an_agent_that_runs_and_cannot_be_asked_is_not_started_again(cx: &mut TestAppContext) {
+        let (_, shell, cx) = open(FakeBackend::locked(), cx);
+        let other_version = Failure::NoAgent("it is of another version than tyr-gui".to_owned());
+        shell.update(cx, |shell, cx| shell.answered(Err(other_version), cx));
+        assert_eq!(screen(&shell, cx), "unlock");
+        let (_, shell, cx) = open(FakeBackend::unlocked(), cx);
+        shell.update(cx, |shell, cx| shell.answered(Err(Failure::NoAnswer), cx));
+        assert_eq!(screen(&shell, cx), "unknown");
+        assert!(!startable(&shell, cx));
     }
 
     #[gpui::test]
@@ -711,6 +863,6 @@ mod tests {
         page.update(cx, VaultPage::sync);
         cx.run_until_parked();
         let error = page.read_with(cx, |page, _| page.error.clone());
-        assert!(error.is_some_and(|error| error.contains("cannot be reached")));
+        assert!(error.is_some_and(|error| error.contains("is not running")));
     }
 }
