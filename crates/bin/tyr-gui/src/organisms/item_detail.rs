@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::Handler;
-use crate::atoms::{Button, ButtonVariant, Divider, IconName, Label, TextInput};
+use crate::atoms::{Button, IconName, Label, TextInput};
 use crate::molecules::{FieldRow, TotpCode};
 use crate::theme;
 
@@ -62,7 +62,7 @@ pub struct Selectable {
 }
 
 /// One item. It keeps no state and asks for nothing: the buttons report what the person wants.
-/// `Back`, the copy buttons, `Edit` and `Delete` are drawn only when they run something.
+/// `Back` and the copy buttons are drawn only when they run something.
 #[derive(IntoElement)]
 pub struct ItemDetail {
     item: ItemView,
@@ -72,8 +72,6 @@ pub struct ItemDetail {
     on_copy_password: Option<OnClick>,
     on_toggle_password: Option<OnClick>,
     on_show_totp: Option<OnClick>,
-    on_edit: Option<OnClick>,
-    on_delete: Option<OnClick>,
 }
 
 impl ItemDetail {
@@ -93,8 +91,6 @@ impl ItemDetail {
             on_copy_password: None,
             on_toggle_password: None,
             on_show_totp: None,
-            on_edit: None,
-            on_delete: None,
         }
     }
 
@@ -154,26 +150,6 @@ impl ItemDetail {
         self.on_show_totp = Some(Rc::new(action));
         self
     }
-
-    /// Sets what `Edit` runs.
-    #[must_use]
-    pub fn on_edit(
-        mut self,
-        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_edit = Some(Rc::new(action));
-        self
-    }
-
-    /// Sets what `Delete` runs.
-    #[must_use]
-    pub fn on_delete(
-        mut self,
-        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_delete = Some(Rc::new(action));
-        self
-    }
 }
 
 /// `row` with a button that copies its value, when copying runs something.
@@ -229,17 +205,6 @@ impl RenderOnce for ItemDetail {
             ),
             None => None,
         };
-        let edit = self.on_edit.map(|action| {
-            Button::new("edit-item", "Edit")
-                .icon(IconName::Pencil)
-                .wired(Some(action))
-        });
-        let delete = self.on_delete.map(|action| {
-            Button::new("delete-item", "Delete")
-                .icon(IconName::Trash)
-                .variant(ButtonVariant::Danger)
-                .wired(Some(action))
-        });
         div()
             .id("item-detail")
             .flex_1()
@@ -286,11 +251,6 @@ impl RenderOnce for ItemDetail {
                         .child(Label::new("Notes").muted())
                         .child(div().text_sm().text_color(theme::TEXT).child(notes)),
                 )
-            })
-            .when(edit.is_some() || delete.is_some(), |detail| {
-                detail
-                    .child(Divider)
-                    .child(div().flex().gap_2().children(edit).children(delete))
             })
     }
 }
