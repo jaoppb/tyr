@@ -25,8 +25,6 @@ pub enum IconName {
     Folder,
     /// Four squares: everything.
     LayoutGrid,
-    /// A pencil: edit.
-    Pencil,
     /// Two arrows in a circle: make another.
     RefreshCw,
     /// A magnifying glass: search.
@@ -49,7 +47,6 @@ impl IconName {
             Self::EyeOff => include_bytes!("../../assets/icons/eye-off.svg"),
             Self::Folder => include_bytes!("../../assets/icons/folder.svg"),
             Self::LayoutGrid => include_bytes!("../../assets/icons/layout-grid.svg"),
-            Self::Pencil => include_bytes!("../../assets/icons/pencil.svg"),
             Self::RefreshCw => include_bytes!("../../assets/icons/refresh-cw.svg"),
             Self::Search => include_bytes!("../../assets/icons/search.svg"),
             Self::Trash => include_bytes!("../../assets/icons/trash-2.svg"),

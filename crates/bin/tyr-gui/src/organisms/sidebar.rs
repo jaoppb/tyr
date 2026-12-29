@@ -45,7 +45,7 @@ pub struct SidebarSection<Id> {
 /// The sidebar. It keeps no state: it marks `selected` and reports the entry a click asks for.
 ///
 /// With a [`Cursor`] it is one stop of Tab: Up and Down move between the entries, the one the
-/// cursor moves to is brought into view, and Enter chooses it.
+/// cursor moves to is brought into view, and Enter or Space chooses it.
 #[derive(IntoElement)]
 pub struct Sidebar<Id: Clone + PartialEq + 'static> {
     sections: Rc<[SidebarSection<Id>]>,

@@ -27,7 +27,7 @@ use tyr_gui::theme;
 const WORK_IN_PROGRESS: &str = "Work in progress: the gallery reaches no agent. Nothing typed \
      here is sent or saved, and every value shown is made up.";
 
-const ICONS: [IconName; 13] = [
+const ICONS: [IconName; 12] = [
     IconName::ChevronDown,
     IconName::ChevronLeft,
     IconName::Copy,
@@ -35,7 +35,6 @@ const ICONS: [IconName; 13] = [
     IconName::EyeOff,
     IconName::Folder,
     IconName::LayoutGrid,
-    IconName::Pencil,
     IconName::RefreshCw,
     IconName::Search,
     IconName::Trash,
@@ -152,7 +151,7 @@ impl Gallery {
                     .child(Button::new("danger", "Danger").variant(ButtonVariant::Danger))
                     .child(Button::new("disabled", "Disabled").disabled(true))
                     .child(Button::new("with-icon", "With an icon").icon(IconName::RefreshCw))
-                    .child(Button::icon_only("icon-only", IconName::Pencil, "Edit"))
+                    .child(Button::icon_only("icon-only", IconName::Copy, "Copy"))
                     .child(Label::new(format!("Primary clicked {} times", self.clicks)).muted()),
             )
             .child(

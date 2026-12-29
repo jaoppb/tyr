@@ -129,7 +129,7 @@ it:
 | :-- | :-- | :-- |
 | `theme` | tokens | every colour and fixed size |
 | `atoms` | one control | `Button`, `Divider`, `Icon`, `Label`, `TextInput` |
-| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Select`, `TotpCode` |
+| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Cursor`, `Notice`, `Select`, `TotpCode` |
 | `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `SignInForm`, `UnlockForm` |
 | `templates` | a window with nothing of an account in it | `Centered`, `Full` |
 | `pages` | a template filled, and joined to the agent | `Shell`, `SignInPage`, `UnlockPage`, `VaultPage` |
@@ -233,13 +233,17 @@ be changed.
   pixels has room for two, and the item chosen takes the place of the items, with `Back` to
   return to them. One narrower than 600 shows one column at a time, and the places are reached
   from a button that names the one the items are of. The window is at least 420 by 480.
-- Everything is reached with the keyboard. Tab stops at each control, and once at the places
-  and once at the items. In them Up and Down move from a row to the next, as far as the first
-  and the last, and Enter chooses the row they are on. That row is brought into view, also one
-  of a list too long to be built whole: the list answers the keys, not its rows
-  (`molecules::Cursor`). An open list of accounts takes the focus, on the account in use, and
-  gives it back to the select when it closes, for a choice, Escape or Tab. The question before
-  a log-out opens with the focus on `Cancel`, and Escape cancels it.
+- Every control is reached with the keyboard. Tab stops at each of them, and once at the places
+  and once at the items. In them Up and Down move from a row to the next, as far as the first and
+  the last, and Enter or Space chooses the row they are on. That row is brought into view when the
+  keyboard comes to the list and for each key the list answers, also one of a list too long to be
+  built whole: the list answers the keys, not its rows (`molecules::Cursor`). A column that takes
+  the place of the one in focus takes the focus too: the items, the places, or `Back` once the
+  item it is drawn with has come. An open list of accounts takes the focus, on the account in use,
+  and gives it back to the select when it closes, for a choice, Escape or Tab; a press on the
+  select or outside the list closes it as well. The question before a log-out opens with the focus
+  on `Cancel`, and Escape cancels it. A value shown of an item is no stop of Tab: selecting it
+  takes the pointer, and the username and the password have their buttons.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
   The password is asked for then, unless it is shown, and is not shown for that. `clipboard` is
   the one file that puts a value of the vault on the clipboard: the only other write is the copy
