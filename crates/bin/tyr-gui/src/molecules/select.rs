@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder,
+    px,
 };
 
 use crate::atoms::{Icon, IconName};
@@ -63,7 +64,7 @@ pub struct Choice {
 /// for. The first row of its list chooses nothing, and reads as the placeholder.
 ///
 /// With a [`SelectFocus`], in the open list Up and Down move between the rows, Enter chooses
-/// the one the keyboard is on, and Escape and Tab ask to close the list.
+/// or Space chooses the one the keyboard is on, and Escape and Tab ask to close the list.
 #[derive(IntoElement)]
 pub struct Select {
     id: ElementId,
@@ -155,6 +156,7 @@ fn trigger(
 ) -> impl IntoElement {
     div()
         .id("trigger")
+        .debug_selector(|| "select".to_owned())
         // The tab stop of an element that tracks a handle is the one of the handle.
         .when_some(on_trigger, |trigger, handle| {
             trigger.track_focus(&handle.tab_stop(true))
@@ -186,7 +188,22 @@ fn trigger(
         )
         .child(Icon::new(IconName::ChevronDown).muted())
         .when_some(on_toggle, |trigger, action| {
-            trigger.on_click(move |_: &ClickEvent, window, cx| action(&!open, window, cx))
+            let press = action.clone();
+            trigger
+                // A press on the select while its list is open is a press outside the list,
+                // which closes it. The press opens a closed one only, or it would open it again.
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    if !open {
+                        // The focus is put by whoever keeps the select, not left on it.
+                        window.prevent_default();
+                        press(&true, window, cx);
+                    }
+                })
+                .on_click(move |event: &ClickEvent, window, cx| {
+                    if event.is_keyboard() {
+                        action(&!open, window, cx);
+                    }
+                })
         })
 }
 
@@ -283,6 +300,7 @@ impl RenderOnce for Select {
                 cursor.over(
                     menu.track_scroll(&scroll),
                     values.len(),
+                    window,
                     move |row| scroll.scroll_to_item(row),
                     move |row, window, cx| {
                         if let (Some(value), Some(action)) = (values.get(row), &on_pick) {
@@ -300,7 +318,6 @@ impl RenderOnce for Select {
             })
             .w_full()
             .flex()
-                    window,
             .flex_col()
             .child(trigger)
             // The list is drawn over what follows the select and takes no room. It is laid out

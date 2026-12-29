@@ -514,6 +514,44 @@ fn the_list_of_the_accounts_is_used_and_left_with_the_keyboard(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_list_of_the_accounts_is_opened_and_closed_with_the_pointer(cx: &mut TestAppContext) {
+    let (_, shell, cx) = open(two_accounts(), cx);
+    let is_open =
+        |cx: &VisualTestContext| shell.read_with(cx, |shell, _| shell.accounts == Accounts::Open);
+    let select = cx.debug_bounds("select").expect("the select").center();
+    cx.simulate_click(select, Modifiers::none());
+    assert!(is_open(cx));
+    cx.simulate_click(select, Modifiers::none());
+    assert!(
+        !is_open(cx),
+        "a click on the select of an open list opened it again"
+    );
+    cx.simulate_click(select, Modifiers::none());
+    let elsewhere = cx.update(|window, _| window.viewport_size());
+    let elsewhere = point(elsewhere.width - px(5.0), elsewhere.height - px(5.0));
+    cx.simulate_click(elsewhere, Modifiers::none());
+    assert!(!is_open(cx), "a click outside the list left it open");
+    // A list opened with the pointer has the focus, as one opened with the keyboard.
+    cx.simulate_click(select, Modifiers::none());
+    press("down enter", cx);
+    let profile = shell.read_with(cx, |shell, _| shell.profile.clone());
+    assert_eq!(profile, Some(named("work")));
+}
+
+#[gpui::test]
+fn a_list_of_the_accounts_left_open_is_closed_when_its_page_goes_away(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(two_accounts(), cx);
+    press("tab space", cx);
+    backend.state(|state| state.down = true);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "unknown");
+    backend.state(|state| state.down = false);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "vault");
+    shell.read_with(cx, |shell, _| assert!(shell.accounts == Accounts::Closed));
+}
+
+#[gpui::test]
 fn the_question_before_a_log_out_is_answered_with_the_keyboard(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     let page = vault(&shell, cx);
@@ -891,44 +929,6 @@ fn the_keyboard_reaches_the_items_and_the_places_that_are_out_of_view(cx: &mut T
     assert!(in_view(cx), "the first item is not the row of the keyboard");
     press("enter", cx);
     assert_eq!(shown(cx).as_deref(), Some("item-000"));
-}
-
-#[gpui::test]
-fn a_vault_unlocked_from_elsewhere_is_not_read_until_the_person_asks(cx: &mut TestAppContext) {
-    let (backend, shell, cx) = open(FakeBackend::locked(), cx);
-    backend.state(|state| state.session.unlocked = true);
-    wait_for_the_poll(cx);
-    assert_eq!(screen(&shell, cx), "vault");
-    assert_eq!(reads(&backend), Vec::<&str>::new());
-    vault(&shell, cx).update(cx, VaultPage::list);
-    cx.run_until_parked();
-    assert_eq!(reads(&backend), ["item-list"]);
-}
-
-#[gpui::test]
-fn another_account_under_the_profile_gets_another_page_and_none_of_what_was_shown(
-    cx: &mut TestAppContext,
-) {
-    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
-    let page = vault(&shell, cx);
-    page.update(cx, |page, cx| {
-        page.choose(&ItemId::new("id-bank"), cx);
-        page.toggle_password(cx);
-    });
-    cx.run_until_parked();
-    // Logged out and in again as someone else, between two polls.
-    backend.state(|state| state.session.stamp = Some(AccountStamp::new("stamp-of-another-log-in")));
-    wait_for_the_poll(cx);
-    let other = vault(&shell, cx);
-    assert_ne!(other, page);
-    assert!(other.read_with(cx, |page, _| {
-        page.rows().is_empty() && page.item.is_none() && page.password.is_none()
-    }));
-}
-
-#[gpui::test]
-fn a_read_refused_because_the_vault_locked_brings_the_unlock_page_at_once(cx: &mut TestAppContext) {
-    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     // The pointer scrolls the row away. The keyboard brings it back when it comes to the list,
     // and when it chooses.
     let row = cx.debug_bounds("cursor").expect("the row of the cursor");
@@ -1080,6 +1080,44 @@ fn the_focus_is_not_left_on_a_list_that_is_not_drawn(cx: &mut TestAppContext) {
     backend.state(|state| state.down = false);
     press("tab tab tab tab tab enter", cx);
     vault(&shell, cx).read_with(cx, |page, _| assert!(!page.rows().is_empty()));
+}
+
+#[gpui::test]
+fn a_vault_unlocked_from_elsewhere_is_not_read_until_the_person_asks(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::locked(), cx);
+    backend.state(|state| state.session.unlocked = true);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "vault");
+    assert_eq!(reads(&backend), Vec::<&str>::new());
+    vault(&shell, cx).update(cx, VaultPage::list);
+    cx.run_until_parked();
+    assert_eq!(reads(&backend), ["item-list"]);
+}
+
+#[gpui::test]
+fn another_account_under_the_profile_gets_another_page_and_none_of_what_was_shown(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    page.update(cx, |page, cx| {
+        page.choose(&ItemId::new("id-bank"), cx);
+        page.toggle_password(cx);
+    });
+    cx.run_until_parked();
+    // Logged out and in again as someone else, between two polls.
+    backend.state(|state| state.session.stamp = Some(AccountStamp::new("stamp-of-another-log-in")));
+    wait_for_the_poll(cx);
+    let other = vault(&shell, cx);
+    assert_ne!(other, page);
+    assert!(other.read_with(cx, |page, _| {
+        page.rows().is_empty() && page.item.is_none() && page.password.is_none()
+    }));
+}
+
+#[gpui::test]
+fn a_read_refused_because_the_vault_locked_brings_the_unlock_page_at_once(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     backend.state(|state| state.session.unlocked = false);
     vault(&shell, cx).update(cx, |page, cx| page.choose(&ItemId::new("id-bank"), cx));
     cx.run_until_parked();

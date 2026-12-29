@@ -550,6 +550,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A list left open by a page that went away would come back open, with the focus
+        // somewhere else.
+        if !self.offers_accounts() {
+            self.accounts = Accounts::Closed;
+        }
         let accounts = self.accounts(cx);
         let page = match &self.screen {
             Screen::Vault(page) => {
