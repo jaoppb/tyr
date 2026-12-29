@@ -43,7 +43,7 @@ impl SignInForm {
         let ca_file = cx.new(|cx| TextInput::new(cx).placeholder("/path/to/ca.pem"));
         let email = cx.new(|cx| TextInput::new(cx).placeholder("user@example.test"));
         let password = cx.new(|cx| TextInput::new(cx).concealed());
-        let code = cx.new(|cx| TextInput::new(cx).placeholder("123456"));
+        let code = cx.new(|cx| TextInput::new(cx).sensitive().placeholder("123456"));
         for input in [&profile, &server, &ca_file, &email, &password, &code] {
             cx.subscribe(input, |form, _, event, cx| {
                 if *event == TextInputEvent::Submitted && !form.busy {
@@ -254,6 +254,19 @@ mod tests {
         form.update(cx, SignInForm::ask_code);
         let code = form.read_with(cx, SignInForm::code);
         assert_eq!(code.as_deref().map(String::as_str), Some(""));
+    }
+
+    #[gpui::test]
+    fn the_code_of_a_second_factor_is_read_back_by_no_input_method(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (form, cx) = form_with_focus_in_the_password(cx);
+        let code = form.read_with(cx, |form, _| form.code.clone());
+        let read = code.update_in(cx, |code, window, cx| {
+            code.set_text("123456", cx);
+            code.text_for_range(0..6, &mut None, window, cx)
+        });
+        assert_eq!(read, None);
     }
 
     #[gpui::test]

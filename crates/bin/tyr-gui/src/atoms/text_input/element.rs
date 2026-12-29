@@ -113,9 +113,9 @@ impl Element for TextElement {
         let (text, color): (SharedString, Hsla) = if empty {
             (input.placeholder.clone(), rgb(theme::TEXT_MUTED).into())
         } else {
-            (input.editor.display(input.concealed).into(), style.color)
+            (input.editor.display(input.masked()).into(), style.color)
         };
-        let shown = |offset| input.editor.display_offset(offset, input.concealed);
+        let shown = |offset| input.editor.display_offset(offset, input.masked());
         let marked = input
             .editor
             .marked()
@@ -175,7 +175,7 @@ impl Element for TextElement {
         };
         let (focus_handle, shown) = {
             let input = self.input.read(cx);
-            (input.focus_handle.clone(), input.shown)
+            (input.focus_handle.clone(), input.read_only())
         };
         let focused = focus_handle.is_focused(window);
         // A shown text takes no typing: it has no input handler, and so no cursor either.
@@ -212,7 +212,7 @@ impl Element for TextElement {
         });
         let scroll = prepaint.scroll;
         self.input.update(cx, |input, _| {
-            input.last_layout = Some(line);
+            input.last_layout = Some((input.editor.revision(), line));
             input.last_bounds = Some(bounds);
             input.scroll = scroll;
         });

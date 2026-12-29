@@ -14,6 +14,8 @@ pub(super) struct Editor {
     // A field may hold a master password, so every edit builds a new buffer and wipes the old one:
     // growing a `String` in place leaves its old bytes behind in freed memory (`TM-MEM-12`).
     content: Zeroizing<String>,
+    /// How many times the text changed.
+    revision: u64,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -23,6 +25,7 @@ impl Editor {
     pub(super) fn new() -> Self {
         Self {
             content: Zeroizing::new(String::new()),
+            revision: 0,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -31,6 +34,12 @@ impl Editor {
 
     pub(super) fn text(&self) -> &str {
         &self.content
+    }
+
+    /// A number that changes with every change of the text, so that what was made from the text
+    /// is told to be stale without keeping a copy of it.
+    pub(super) const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub(super) fn selected(&self) -> Range<usize> {
@@ -110,6 +119,7 @@ impl Editor {
     /// Replaces `range`, or the composition, or the selection, in that order, and puts the cursor
     /// after the new text.
     pub(super) fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
+        let text = &one_line(text);
         let range = self.target(range);
         self.splice(range.clone(), text);
         self.move_to(range.start + text.len());
@@ -124,6 +134,7 @@ impl Editor {
         text: &str,
         selected_utf16: Option<Range<usize>>,
     ) {
+        let text = &one_line(text);
         let range = self.target(range);
         self.splice(range.clone(), text);
         let end = range.start + text.len();
@@ -167,6 +178,7 @@ impl Editor {
     }
 
     pub(super) fn clear(&mut self) {
+        self.revision += 1;
         self.content = Zeroizing::new(String::new());
         self.move_to(0);
         self.marked = None;
@@ -247,7 +259,15 @@ impl Editor {
         next.push_str(text);
         next.push_str(&self.content[range.end..]);
         self.content = next;
+        self.revision += 1;
     }
+}
+
+/// `text` as the one line a field holds: a line break becomes a space, whoever brings it — the
+/// keyboard, the clipboard, an input method or the program. A space is as long as the break it
+/// replaces, so no offset into `text` moves.
+fn one_line(text: &str) -> Zeroizing<String> {
+    Zeroizing::new(text.replace(['\r', '\n'], " "))
 }
 
 #[cfg(test)]
@@ -272,6 +292,32 @@ mod tests {
         editor.replace(None, "bob");
         assert_eq!(editor.text(), "bob@example.test");
         assert_eq!(editor.selected(), 3..3);
+    }
+
+    #[test]
+    fn a_line_break_becomes_a_space_whoever_brings_it_and_no_offset_moves() {
+        let mut editor = typed("one\r\ntwo");
+        assert_eq!(editor.text(), "one  two");
+        assert_eq!(editor.selected(), 8..8);
+        // An input method composes a text with a break in it, and selects what follows the break.
+        editor.replace_and_mark(Some(0..3), "a\nb", Some(2..3));
+        assert_eq!(editor.text(), "a b  two");
+        assert_eq!(editor.marked(), Some(0..3));
+        assert_eq!(editor.selected(), 2..3);
+    }
+
+    #[test]
+    fn every_change_of_the_text_has_a_revision_of_its_own_and_a_move_has_none() {
+        let mut editor = typed("ab");
+        let typed = editor.revision();
+        editor.move_to(0);
+        editor.select_all();
+        assert_eq!(editor.revision(), typed);
+        editor.replace(None, "ab");
+        let again = editor.revision();
+        assert_ne!(again, typed);
+        editor.clear();
+        assert_ne!(editor.revision(), again);
     }
 
     #[test]

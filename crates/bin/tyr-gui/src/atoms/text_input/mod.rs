@@ -88,10 +88,28 @@ pub enum TextInputEvent {
     Submitted,
 }
 
-/// A single-line text field.
+/// What a field holds, which decides what leaves it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// What is typed and is no secret: a server, an email, a search.
+    Plain,
+    /// A secret that is typed and read on the screen, as the code of a second factor. It is not
+    /// given to the input method, and what is copied from it leaves the clipboard by itself.
+    Sensitive,
+    /// A secret that is typed blind, as a password: one mask per grapheme, and nothing of it
+    /// for the clipboard or the input method.
+    Concealed,
+    /// A value that is read and not edited.
+    Shown,
+}
+
+/// A single-line text field. Whatever it holds, its buffer is wiped on every edit and when it
+/// is dropped.
 ///
-/// A concealed field draws one mask per grapheme, gives its text to neither the clipboard nor the
-/// input method, and wipes its buffer on every edit and when it is dropped.
+/// A concealed field ([`TextInput::concealed`]) draws one mask per grapheme and gives its text
+/// to neither the clipboard nor the input method. A sensitive one ([`TextInput::sensitive`])
+/// shows its text and gives it to no input method; its selection is copied as a secret is
+/// (`TM-LEAK-8`).
 ///
 /// A shown text ([`TextInput::shown`]) is a value that is read: it can be selected and its
 /// selection copied, and nothing edits it.
@@ -99,9 +117,9 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     editor: Editor,
     placeholder: SharedString,
-    concealed: bool,
-    shown: bool,
-    last_layout: Option<ShapedLine>,
+    mode: Mode,
+    /// The last painted line, with the revision of the text it was shaped from.
+    last_layout: Option<(u64, ShapedLine)>,
     last_bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
     selecting: bool,
@@ -117,8 +135,7 @@ impl TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             editor: Editor::new(),
             placeholder: SharedString::default(),
-            concealed: false,
-            shown: false,
+            mode: Mode::Plain,
             last_layout: None,
             last_bounds: None,
             scroll: px(0.0),
@@ -133,10 +150,8 @@ impl TextInput {
     pub fn shown(text: &str, cx: &mut Context<Self>) -> Self {
         let mut input = Self::new(cx);
         input.focus_handle = cx.focus_handle();
-        input.shown = true;
-        input
-            .editor
-            .replace(None, &Zeroizing::new(text.replace(['\r', '\n'], " ")));
+        input.mode = Mode::Shown;
+        input.editor.replace(None, text);
         // The line starts at the start of the text, not where an edit would go on.
         input.editor.move_to(0);
         input
@@ -152,14 +167,23 @@ impl TextInput {
     /// Makes the field hide its text, as for a password.
     #[must_use]
     pub const fn concealed(mut self) -> Self {
-        self.concealed = true;
+        self.mode = Mode::Concealed;
         self
     }
 
-    /// Hides the text of the field or shows it, as the eye beside a password does.
-    pub fn set_concealed(&mut self, concealed: bool, cx: &mut Context<Self>) {
-        self.concealed = concealed;
-        cx.notify();
+    /// Makes the field one of a secret that is read while it is typed, as a one-time code.
+    #[must_use]
+    pub const fn sensitive(mut self) -> Self {
+        self.mode = Mode::Sensitive;
+        self
+    }
+
+    const fn masked(&self) -> bool {
+        matches!(self.mode, Mode::Concealed)
+    }
+
+    const fn read_only(&self) -> bool {
+        matches!(self.mode, Mode::Shown)
     }
 
     /// The text of the field.
@@ -178,8 +202,7 @@ impl TextInput {
     /// break of `text` becomes a space, as when it is pasted.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.editor.clear();
-        self.editor
-            .replace(None, &Zeroizing::new(text.replace(['\r', '\n'], " ")));
+        self.editor.replace(None, text);
         Self::changed(cx);
     }
 
@@ -205,13 +228,13 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shown && self.editor.delete_backward() {
+        if !self.read_only() && self.editor.delete_backward() {
             self.edited(window, cx);
         }
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shown && self.editor.delete_forward() {
+        if !self.read_only() && self.editor.delete_forward() {
             self.edited(window, cx);
         }
     }
@@ -266,39 +289,40 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown {
+        if self.read_only() {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let text = Zeroizing::new(text);
-        // One line: a line break of the clipboard becomes a space.
-        self.editor
-            .replace(None, &Zeroizing::new(text.replace(['\r', '\n'], " ")));
+        self.editor.replace(None, &Zeroizing::new(text));
         self.edited(window, cx);
     }
 
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
-        if self.concealed || self.editor.selected().is_empty() {
-            return;
+        self.copy_selected(cx);
+    }
+
+    /// Puts the selection on the clipboard, unless the field gives nothing to it. Only what a
+    /// plain field holds stays there: anything else leaves the clipboard by itself. Says
+    /// whether something was copied.
+    fn copy_selected(&self, cx: &mut Context<Self>) -> bool {
+        if self.masked() || self.editor.selected().is_empty() {
+            return false;
         }
-        if self.shown {
-            let selected = Zeroizing::new(self.editor.selected_text().to_owned());
-            return clipboard::copy(selected, cx);
+        let selected = self.editor.selected_text().to_owned();
+        if self.mode == Mode::Plain {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        } else {
+            clipboard::copy(Zeroizing::new(selected), cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            self.editor.selected_text().to_owned(),
-        ));
+        true
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown || self.concealed || self.editor.selected().is_empty() {
+        if self.read_only() || !self.copy_selected(cx) {
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            self.editor.selected_text().to_owned(),
-        ));
         self.editor.replace(None, "");
         self.edited(window, cx);
     }
@@ -312,7 +336,7 @@ impl TextInput {
         self.selecting = true;
         window.focus(&self.focus_handle, cx);
         let offset = self.offset_at(event.position);
-        if self.shown && event.click_count > 1 {
+        if self.read_only() && event.click_count > 1 {
             self.selecting = false;
             self.editor.select_all();
         } else if event.modifiers.shift {
@@ -347,18 +371,22 @@ impl TextInput {
             return self.editor.cursor();
         };
         let shown = line.closest_index_for_x(position.x - bounds.left() + self.scroll);
-        self.editor.text_offset(shown, self.concealed)
+        self.editor.text_offset(shown, self.masked())
     }
 
-    /// The last painted line, when it still shows the current text.
+    /// The last painted line, when it still shows the current text. The line of an empty field
+    /// is its placeholder, which is no text of the field.
     fn current_layout(&self) -> Option<&ShapedLine> {
         self.last_layout
             .as_ref()
-            .filter(|line| line.text.as_ref() == self.editor.display(self.concealed))
+            .filter(|(revision, _)| {
+                *revision == self.editor.revision() && !self.editor.text().is_empty()
+            })
+            .map(|(_, line)| line)
     }
 
     fn x_of(&self, line: &ShapedLine, offset: usize) -> Pixels {
-        line.x_for_index(self.editor.display_offset(offset, self.concealed)) - self.scroll
+        line.x_for_index(self.editor.display_offset(offset, self.masked())) - self.scroll
     }
 }
 
@@ -370,7 +398,8 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.concealed {
+        // Only what is no secret is read back by an input method, which may keep or send it.
+        if self.mode != Mode::Plain {
             return None;
         }
         let range = self.editor.range_from_utf16(&range_utf16);
@@ -487,7 +516,7 @@ impl EntityInputHandler for TextInput {
         let local = self.last_bounds?.localize(&point)?;
         let line = self.current_layout()?;
         let shown = line.closest_index_for_x(local.x + self.scroll);
-        let offset = self.editor.text_offset(shown, self.concealed);
+        let offset = self.editor.text_offset(shown, self.masked());
         Some(self.editor.offset_to_utf16(offset))
     }
 }
@@ -527,7 +556,7 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .when(!self.shown, |field| {
+            .when(!self.read_only(), |field| {
                 field
                     .h(px(theme::CONTROL_HEIGHT))
                     .px_2()
@@ -555,10 +584,26 @@ mod tests {
         cx: &mut TestAppContext,
         concealed: bool,
     ) -> (Entity<TextInput>, &mut VisualTestContext) {
+        let mode = if concealed {
+            Mode::Concealed
+        } else {
+            Mode::Plain
+        };
+        field_of(mode, cx)
+    }
+
+    fn field_of(
+        mode: Mode,
+        cx: &mut TestAppContext,
+    ) -> (Entity<TextInput>, &mut VisualTestContext) {
         cx.update(crate::init);
         let (input, cx) = cx.add_window_view(|_, cx| {
             let input = TextInput::new(cx);
-            if concealed { input.concealed() } else { input }
+            match mode {
+                Mode::Concealed => input.concealed(),
+                Mode::Sensitive => input.sensitive(),
+                Mode::Plain | Mode::Shown => input,
+            }
         });
         input.update_in(cx, |input, window, cx| {
             window.focus(&input.focus_handle, cx);
@@ -704,6 +749,60 @@ mod tests {
             input.text_for_range(0..6, &mut None, window, cx)
         });
         assert_eq!(read, None);
+    }
+
+    #[gpui::test]
+    fn a_sensitive_field_is_read_by_no_input_method_and_its_copy_leaves_the_clipboard(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field_of(Mode::Sensitive, cx);
+        cx.simulate_input("123456");
+        let read = input.update_in(cx, |input, window, cx| {
+            input.text_for_range(0..6, &mut None, window, cx)
+        });
+        assert_eq!(read, None);
+        cx.dispatch_action(SelectAll);
+        cx.dispatch_action(CopySelection);
+        assert_eq!(clipboard(cx).as_deref(), Some("123456"));
+        cx.executor().advance_clock(clipboard::HOLDS);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), None);
+        cx.dispatch_action(Cut);
+        assert_eq!(text(&input, cx), "");
+        assert_eq!(clipboard(cx).as_deref(), Some("123456"));
+        cx.executor().advance_clock(clipboard::HOLDS);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), None);
+    }
+
+    #[gpui::test]
+    fn what_a_plain_field_copies_stays_on_the_clipboard(cx: &mut TestAppContext) {
+        let (_, cx) = focused_field(cx, false);
+        cx.simulate_input("public");
+        cx.dispatch_action(SelectAll);
+        cx.dispatch_action(CopySelection);
+        cx.executor().advance_clock(clipboard::HOLDS);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx).as_deref(), Some("public"));
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_placeholder_of_an_empty_field_moves_nothing(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (input, cx) = cx.add_window_view(|_, cx| {
+            TextInput::new(cx).placeholder("a placeholder longer than what is typed")
+        });
+        cx.run_until_parked();
+        input.update_in(cx, |input, window, cx| {
+            let end = input.last_bounds.expect("the field was drawn").top_right();
+            let click = MouseDownEvent {
+                position: end,
+                ..MouseDownEvent::default()
+            };
+            input.on_mouse_down(&click, window, cx);
+        });
+        cx.simulate_input("ab");
+        assert_eq!(text(&input, cx), "ab");
     }
 
     #[gpui::test]
