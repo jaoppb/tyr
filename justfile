@@ -19,7 +19,7 @@ fmt: markdown rust-fmt
 lint: workflows rust-lint live-lint
 
 # Tests and contract checks
-test: cli-contract units-lint upstream-watch live-contract-watch release-notes-guard rust-test
+test: cli-contract units-lint upstream-watch live-contract-watch release-changelog-check rust-test
 
 # Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
@@ -200,7 +200,7 @@ release-verify target:
         echo "$out"
     done
 
-# Lint and test the release notes guard (#40) on canned changelogs
-release-notes-guard:
-    shellcheck scripts/release-notes-guard.sh scripts/release-tag.sh tests/release-notes-guard.sh
-    tests/release-notes-guard.sh
+# Test the pre-1.0 `Security status` gate of tools.toml (TM-REL-3, #119) on canned changelogs
+release-changelog-check:
+    shellcheck scripts/release-tag.sh tests/release-changelog-check.sh
+    tests/release-changelog-check.sh

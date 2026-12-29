@@ -51,7 +51,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just release-build <target>` | `cargo build --release --locked` of `tyr`, `tyr-agent` and `tyr-agent-worker` for one release target (#40) |
 | `just release-verify <target>` | The `TM-CRYPTO-6` tree checks, static linking (musl) and `--version` of the three binaries, on a runner of that architecture (#40) |
 | `just release-share <target>` | Fills `share/` with the unit templates, the completion scripts and man pages the archives carry (#61), using the built `tyr` of the target |
-| `just release-notes-guard` | Lints and tests the pre-1.0 `Security status` guard of the release notes (part of `just test`) |
+| `just release-changelog-check` | Tests the pre-1.0 `Security status` section declared in `tools.toml` against canned changelogs (part of `just test`) |
 | `just live-contract [image]` | The same run as `just acceptance`, kept for the drift alarm (#20); not part of `just check` |
 
 Hooks are offline only: pre-commit runs `just fmt` and `just lint` on matching staged files,

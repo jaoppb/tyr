@@ -10,11 +10,11 @@ A release is a merged version bump. Nobody pushes a tag or publishes a release b
    in the `v<version>` milestone under #1.
 2. Write `### Security status` under `[Unreleased]` in `CHANGELOG.md` (`TM-REL-3`): the `not yet`
    rows of the protection table and the platform cells that are not `enforced`. A pre-1.0
-   release without it is refused.
+   release without it is refused: `tools.toml` declares the section, and `tools release bump`,
+   `Tag Release` (before the tag) and `tools release notes` check it.
 3. Open the bump PR with `tools release bump <version> --issue <n>` and merge it.
 4. The merge changes `Cargo.toml` on `main`, which starts the `Tag Release` workflow
-   (`.github/workflows/tag-release.yml`, job `Tag Release Version`). It checks the notes guard
-   (`scripts/release-notes-guard.sh`), tags the commit as `github-actions[bot]` (only when the
+   (`.github/workflows/tag-release.yml`, job `Tag Release Version`). It runs `tools release changelog check`, tags the commit as `github-actions[bot]` (only when the
    push changed the version; a tag is never moved) and calls the `Release` workflow.
 5. `Release` (`.github/workflows/release.yml`) builds three targets on native runners inside the Nix
    dev shell: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (both static) and

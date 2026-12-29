@@ -104,6 +104,12 @@ verify = ["just check", "just issues-check"]
 [release.changelog]
 file = "CHANGELOG.md"
 
+# TM-REL-3: every pre-1.0 release says what is not protected yet. Enforced by `tools release bump`,
+# `tools release notes` and `tools release changelog check` (#119).
+[[release.changelog.required_sections]]
+heading = "Security status"
+until = "1.0.0"
+
 # The archive of one target (`tools release package`, #40): tyr-<tag>-<target>.tar.gz and its .sha256.
 # static = false until #96 adopts the per-target check (jaoppb/tools#243, available since v0.7.0):
 # the check would also run on the macOS binary, which is never static; the release workflow checks
