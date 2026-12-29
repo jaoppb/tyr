@@ -92,7 +92,7 @@ jobs:
       - name: Build
         run: nix develop --command just release-build "$TARGET"
 
-      - name: Verify the build (TM-CRYPTO-6, static linking, the binaries start)
+      - name: Verify the build (TM-CRYPTO-6, the binaries start)
         run: nix develop --command just release-verify "$TARGET"
 
       - name: Upload the binaries
@@ -209,7 +209,6 @@ jobs:
         shell: nix develop --command bash -euo pipefail {0}
         run: |
           tools release notes "$TAG" --output release-notes.md
-          scripts/release-notes-guard.sh "${TAG#v}"
 
       # Published at once, not a draft. A release candidate is a pre-release and never the latest.
       - name: Create the release

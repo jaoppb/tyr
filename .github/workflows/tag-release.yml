@@ -50,19 +50,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up tools
+        uses: jaoppb/tools@5e62774c438a0379d37013fc8e4ae043160cad84 # v0.7.0
+        with:
+          version: v0.7.0
+
       # TM-REL-3: a pre-1.0 release needs its `Security status` heading. Nothing is tagged
-      # when the guard fails.
+      # when the check fails or cannot run.
       - name: Check the release notes
         if: github.event_name == 'push'
         run: |
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)
-          scripts/release-notes-guard.sh "$version"
+          tools release changelog check -- "$version"
 
       - name: Check the release notes of the requested tag
         if: github.event_name == 'workflow_dispatch'
         env:
           INPUT_TAG: ${{ inputs.tag }}
-        run: scripts/release-notes-guard.sh "${INPUT_TAG#v}"
+        run: tools release changelog check -- "$INPUT_TAG"
 
       - name: Tag a version bump pushed to main
         id: push

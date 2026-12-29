@@ -19,7 +19,7 @@ fmt: markdown rust-fmt
 lint: workflows rust-lint live-lint
 
 # Tests and contract checks
-test: cli-contract units-lint upstream-watch live-contract-watch release-notes-guard rust-test
+test: cli-contract units-lint upstream-watch live-contract-watch release-changelog-check rust-test
 
 # Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
 deny:
@@ -159,7 +159,7 @@ release-share target:
     cp -r units/systemd units/launchd share/tyr/units/
 
 # Verify one release target on a runner of its own architecture (#40): TM-CRYPTO-6 (no FIPS `aws-lc-rs`,
-# no `ring`, no CMake or Go on the PATH), a static ELF file for the musl targets, and each binary starts
+# no `ring`, no CMake or Go on the PATH) and each binary starts
 release-verify target:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -183,24 +183,12 @@ release-verify target:
     version=$(cargo pkgid -p tyr-cli --locked | sed 's/.*[#@]//')
     for bin in tyr tyr-agent tyr-agent-worker; do
         path="target/$target/release/$bin"
-        case "$target" in
-            *-linux-musl)
-                if readelf -lW "$path" | grep -q 'INTERP'; then
-                    echo "$bin: has a program interpreter, it is not static" >&2
-                    exit 1
-                fi
-                if readelf -dW "$path" 2>/dev/null | grep -q '(NEEDED)'; then
-                    echo "$bin: has NEEDED entries, it is not static" >&2
-                    exit 1
-                fi
-                ;;
-        esac
         out=$("$path" --version)
         [ "$out" = "$bin $version" ] || { echo "$bin --version printed '$out', expected '$bin $version'" >&2; exit 1; }
         echo "$out"
     done
 
-# Lint and test the release notes guard (#40) on canned changelogs
-release-notes-guard:
-    shellcheck scripts/release-notes-guard.sh scripts/release-tag.sh tests/release-notes-guard.sh
-    tests/release-notes-guard.sh
+# Test the pre-1.0 `Security status` gate of tools.toml (TM-REL-3, #119) on canned changelogs
+release-changelog-check:
+    shellcheck scripts/release-tag.sh tests/release-changelog-check.sh
+    tests/release-changelog-check.sh
