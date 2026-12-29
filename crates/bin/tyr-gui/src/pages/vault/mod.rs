@@ -209,12 +209,30 @@ impl VaultPage {
     }
 
     pub(super) fn lock(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
         self.run(cx, |backend, profile| backend.lock(profile), Self::left);
     }
 
     pub(super) fn log_out(&mut self, cx: &mut Context<Self>) {
         self.confirming_log_out = false;
+        self.leave(cx);
         self.run(cx, |backend, profile| backend.sign_out(profile), Self::left);
+    }
+
+    /// Forgets what was read of the vault and takes what was copied off the clipboard: the
+    /// person asked to leave, whatever the agent answers and whenever it does. An answer on its
+    /// way, to a list or to something of an item, is dropped.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.close_item();
+        self.lists += 1;
+        self.listing = None;
+        clipboard::forget(cx);
+    }
+
+    /// Forgets the chosen item, for a page that is kept while nothing shows it.
+    pub(super) fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.close_item();
+        cx.notify();
     }
 
     fn ask_log_out(&mut self, asking: bool, cx: &mut Context<Self>) {
@@ -744,7 +762,17 @@ impl VaultPage {
                 )
                 .into_any_element()
         } else if self.error.is_some() {
-            div().flex_1().into_any_element()
+            // The error is told above; the vault that was not read can be asked for again.
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .pt_8()
+                .child(
+                    Button::new("read-again", "Read the vault again")
+                        .on_click(cx.listener(|page, _, _, cx| page.list(cx))),
+                )
+                .into_any_element()
         } else {
             div()
                 .flex_1()

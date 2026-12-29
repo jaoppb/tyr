@@ -46,6 +46,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrev, None),
     ]);
     atoms::bind_keys(cx);
+    // The clipboard of the system outlives the program, and the timer of a copy does not.
+    cx.on_app_quit(|cx| {
+        clipboard::forget(cx);
+        async {}
+    })
+    .detach();
 }
 
 /// Makes `root` answer Tab and Shift-Tab by moving the focus through the controls under it.

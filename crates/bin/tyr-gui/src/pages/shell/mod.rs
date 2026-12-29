@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::atoms::{Button, ButtonVariant, Label};
 use crate::backend::{Backend, DEFAULT_PROFILE, Failure, Profile, ProfileName, Session};
+use crate::clipboard;
 use crate::molecules::{Choice, Select};
 use crate::pages::{By, SessionChanged, SignInPage, SignedIn, UnlockPage, VaultPage};
 use crate::templates::{Centered, Full};
@@ -120,6 +121,12 @@ impl Shell {
         window.focus(&focus, cx);
         cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
             .detach();
+        // While the window is still there to set the clipboard, which on Wayland a window that
+        // is gone cannot.
+        window.on_window_should_close(cx, |_, cx| {
+            clipboard::forget(cx);
+            true
+        });
         let mut shell = Self {
             backend,
             profile: profile.filter(|name| !name.is_default()),
@@ -205,7 +212,8 @@ impl Shell {
             return cx.notify();
         }
         self.profile = (!name.is_default()).then(|| name.clone());
-        // No page of the profile that is left is kept for this one.
+        // No page of the profile that is left is kept for this one, nor what was copied from it.
+        clipboard::forget(cx);
         self.screen = Screen::Asking;
         self.warning = None;
         self.trouble = None;
@@ -317,10 +325,32 @@ impl Shell {
             return;
         }
         if let Some(screen) = next {
+            self.leave_for(&screen, cx);
             self.screen = screen;
         }
         self.trouble = trouble;
         cx.notify();
+    }
+
+    /// What goes with the vault on screen when `next` takes its place. A vault that is not open
+    /// any more keeps nothing on the clipboard: that it was locked or logged out elsewhere is
+    /// seen here. A vault kept out of sight, for an agent that may answer again, keeps what it
+    /// listed and none of what it showed of an item.
+    fn leave_for(&self, next: &Screen, cx: &mut Context<Self>) {
+        let (Screen::Vault(page)
+        | Screen::Unknown {
+            vault: Some(page), ..
+        }) = &self.screen
+        else {
+            return;
+        };
+        match next {
+            Screen::Vault(kept) if kept == page => {}
+            Screen::Unknown {
+                vault: Some(kept), ..
+            } if kept == page => page.update(cx, VaultPage::put_away),
+            _ => clipboard::forget(cx),
+        }
     }
 
     /// The page `session` calls for, or `None` when the one on screen is already it: a page is

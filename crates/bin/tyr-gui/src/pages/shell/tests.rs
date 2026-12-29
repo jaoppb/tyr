@@ -616,6 +616,76 @@ fn a_vault_page_comes_back_as_it_was_after_polls_the_agent_did_not_answer(cx: &m
     assert_eq!(reads(&backend), ["item-list"]);
 }
 
+fn on_clipboard(cx: &VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// The vault of the first account, with the password of an item copied from it.
+fn with_a_copied_password(
+    backend: FakeBackend,
+    cx: &mut TestAppContext,
+) -> (Arc<FakeBackend>, Entity<Shell>, &mut VisualTestContext) {
+    let (backend, shell, cx) = open(backend, cx);
+    let page = vault(&shell, cx);
+    page.update(cx, |page, cx| page.choose(&ItemId::new("id-bank"), cx));
+    cx.run_until_parked();
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+    (backend, shell, cx)
+}
+
+#[gpui::test]
+fn a_vault_locked_or_logged_out_elsewhere_keeps_nothing_on_the_clipboard(cx: &mut TestAppContext) {
+    for logged_in in [true, false] {
+        let (backend, shell, cx) = with_a_copied_password(FakeBackend::unlocked(), cx);
+        backend.state(|state| {
+            state.session.unlocked = false;
+            state.session.logged_in = logged_in;
+        });
+        wait_for_the_poll(cx);
+        assert_ne!(screen(&shell, cx), "vault");
+        assert_eq!(on_clipboard(cx), None);
+    }
+}
+
+#[gpui::test]
+fn what_was_copied_from_one_account_does_not_stay_on_the_clipboard_under_another(
+    cx: &mut TestAppContext,
+) {
+    let (_, shell, cx) = with_a_copied_password(two_accounts(), cx);
+    shell.update(cx, |shell, cx| shell.switch(&named("work"), cx));
+    assert_eq!(on_clipboard(cx), None);
+}
+
+#[gpui::test]
+fn closing_the_window_takes_what_was_copied_off_the_clipboard(cx: &mut TestAppContext) {
+    let (_, _shell, cx) = with_a_copied_password(FakeBackend::unlocked(), cx);
+    assert!(cx.simulate_close());
+    assert_eq!(on_clipboard(cx), None);
+}
+
+#[gpui::test]
+fn a_vault_kept_for_an_agent_that_does_not_answer_keeps_its_list_and_no_item(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = with_a_copied_password(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    backend.state(|state| state.down = true);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "unknown");
+    page.read_with(cx, |page, _| assert!(page.item.is_none()));
+    // The vault may be as it was: what was copied is left to its own time.
+    assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+    backend.state(|state| state.down = false);
+    wait_for_the_poll(cx);
+    assert_eq!(vault(&shell, cx), page);
+    assert_eq!(
+        reads(&backend),
+        ["item-list", "item-get", "item-get password"]
+    );
+}
+
 #[gpui::test]
 fn a_vault_unlocked_from_elsewhere_is_not_read_until_the_person_asks(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::locked(), cx);

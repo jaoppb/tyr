@@ -241,6 +241,73 @@ fn a_password_asked_for_one_item_is_not_copied_once_another_is_chosen(cx: &mut T
     assert_eq!(on_clipboard(cx), None);
 }
 
+type Leave = fn(&mut VaultPage, &mut Context<VaultPage>);
+
+const LEAVES: [(&str, Leave); 2] = [("lock", VaultPage::lock), ("log-out", VaultPage::log_out)];
+
+#[gpui::test]
+fn leaving_the_vault_forgets_what_was_read_and_copied_before_the_agent_answers(
+    cx: &mut TestAppContext,
+) {
+    for (name, leave) in LEAVES {
+        let (_, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, VaultPage::copy_password);
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+        // Nothing runs between the press and what is read here: the agent has not answered.
+        page.update(cx, leave);
+        assert_eq!(on_clipboard(cx), None, "after a {name}");
+        page.read_with(cx, |page, _| {
+            assert!(page.item.is_none(), "after a {name}");
+            assert!(page.listing.is_none(), "after a {name}");
+            assert!(page.texts.username.is_none(), "after a {name}");
+        });
+    }
+}
+
+#[gpui::test(iterations = 10)]
+fn a_password_asked_for_before_the_vault_was_left_is_not_copied_after(cx: &mut TestAppContext) {
+    for (name, leave) in LEAVES {
+        let (_, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, |page, cx| {
+            page.copy_password(cx);
+            leave(page, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(on_clipboard(cx), None, "after a {name}");
+    }
+}
+
+// The answers come in an order that changes with the seed: the list is the first in some.
+#[gpui::test(iterations = 10)]
+fn a_list_asked_for_before_the_vault_was_left_is_not_shown_after(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    page.update(cx, |page, cx| {
+        page.list(cx);
+        page.lock(cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert!(page.listing.is_none()));
+}
+
+#[gpui::test]
+fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.down = true);
+    page.update(cx, VaultPage::lock);
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert!(page.listing.is_none());
+        assert!(page.error.is_some());
+    });
+    backend.state(|state| state.down = false);
+    page.update(cx, VaultPage::list);
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+}
+
 #[gpui::test]
 fn a_copied_password_leaves_the_clipboard_also_when_the_page_is_gone(cx: &mut TestAppContext) {
     let (_, page, cx) = open(cx);
