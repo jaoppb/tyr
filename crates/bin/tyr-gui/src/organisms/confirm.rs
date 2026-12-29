@@ -1,28 +1,34 @@
 //! A question before an action that cannot be taken back lightly: what is about to happen, and
 //! the two answers.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, ClickEvent, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
+    App, ClickEvent, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::atoms::{Button, ButtonVariant, Label};
-use crate::theme;
-
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+use crate::{Dismiss, Handler, theme};
 
 /// The width of the panel, in pixels.
 const WIDTH: f32 = 320.0;
 
 /// A panel that asks for a confirmation. It keeps no state and does nothing: the buttons report
 /// the answer. `Cancel` comes first, so Tab reaches it before the action.
+///
+/// Escape cancels while the focus is in the panel. Whoever shows the panel puts the focus on
+/// `Cancel`, through the handle given to [`Confirm::cancel_focus`]: a question that the keyboard
+/// has to look for is answered by a key meant for something else.
 #[derive(IntoElement)]
 pub struct Confirm {
     title: SharedString,
     message: SharedString,
     action: SharedString,
     danger: bool,
-    on_accept: Option<OnClick>,
-    on_cancel: Option<OnClick>,
+    cancel_focus: Option<FocusHandle>,
+    on_accept: Option<Handler<ClickEvent>>,
+    on_cancel: Option<Handler<ClickEvent>>,
 }
 
 impl Confirm {
@@ -38,6 +44,7 @@ impl Confirm {
             message: message.into(),
             action: confirm.into(),
             danger: false,
+            cancel_focus: None,
             on_accept: None,
             on_cancel: None,
         }
@@ -56,7 +63,7 @@ impl Confirm {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_accept = Some(Box::new(action));
+        self.on_accept = Some(Rc::new(action));
         self
     }
 
@@ -66,15 +73,15 @@ impl Confirm {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_cancel = Some(Box::new(action));
+        self.on_cancel = Some(Rc::new(action));
         self
     }
-}
 
-fn wired(button: Button, action: Option<OnClick>) -> Button {
-    match action {
-        Some(action) => button.on_click(action),
-        None => button,
+    /// Makes `handle` the focus of `Cancel`.
+    #[must_use]
+    pub fn cancel_focus(mut self, handle: FocusHandle) -> Self {
+        self.cancel_focus = Some(handle);
+        self
     }
 }
 
@@ -85,7 +92,13 @@ impl RenderOnce for Confirm {
         } else {
             ButtonVariant::Primary
         };
+        let cancel = Button::new("cancel", "Cancel").wired(self.on_cancel.clone());
         div()
+            .when_some(self.on_cancel, |panel, action| {
+                panel.on_action(move |_: &Dismiss, window, cx| {
+                    action(&ClickEvent::default(), window, cx);
+                })
+            })
             .w(px(WIDTH))
             .flex()
             .flex_none()
@@ -103,11 +116,15 @@ impl RenderOnce for Confirm {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(wired(Button::new("cancel", "Cancel"), self.on_cancel))
-                    .child(wired(
-                        Button::new("confirm", self.action).variant(variant),
-                        self.on_accept,
-                    )),
+                    .child(match self.cancel_focus {
+                        Some(handle) => cancel.focus(handle),
+                        None => cancel,
+                    })
+                    .child(
+                        Button::new("confirm", self.action)
+                            .variant(variant)
+                            .wired(self.on_accept),
+                    ),
             )
     }
 }

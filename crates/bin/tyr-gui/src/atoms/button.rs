@@ -1,14 +1,16 @@
 //! A button: a label, an icon or both, that runs one action.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
+use crate::Handler;
 use crate::atoms::{Icon, IconName};
 use crate::theme;
-
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What a button looks like, by the weight of its action.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -31,7 +33,8 @@ pub struct Button {
     icon_only: bool,
     variant: ButtonVariant,
     disabled: bool,
-    on_click: Option<OnClick>,
+    focus: Option<FocusHandle>,
+    on_click: Option<Handler<ClickEvent>>,
 }
 
 impl Button {
@@ -45,6 +48,7 @@ impl Button {
             icon_only: false,
             variant: ButtonVariant::default(),
             disabled: false,
+            focus: None,
             on_click: None,
         }
     }
@@ -89,7 +93,21 @@ impl Button {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(action));
+        self.on_click = Some(Rc::new(action));
+        self
+    }
+
+    /// Sets the action to one that is already held, or to none.
+    #[must_use]
+    pub fn wired(mut self, action: Option<Handler<ClickEvent>>) -> Self {
+        self.on_click = action;
+        self
+    }
+
+    /// Makes `handle` the focus of the button, for whoever has to put the focus on it.
+    #[must_use]
+    pub fn focus(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
         self
     }
 }
@@ -148,7 +166,13 @@ impl RenderOnce for Button {
                     .cursor_pointer()
                     .hover(|style| style.bg(hover))
                     .focus_visible(|style| style.border_color(theme::FOCUS))
-                    .when_some(self.on_click, |button, action| button.on_click(action))
+                    // The tab stop of an element that tracks a handle is the one of the handle.
+                    .when_some(self.focus, |button, handle| {
+                        button.track_focus(&handle.tab_stop(true))
+                    })
+                    .when_some(self.on_click, |button, action| {
+                        button.on_click(move |event, window, cx| action(event, window, cx))
+                    })
             })
     }
 }

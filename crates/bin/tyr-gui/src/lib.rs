@@ -27,7 +27,12 @@ pub mod pages;
 pub mod templates;
 pub mod theme;
 
-use gpui::{App, InteractiveElement, KeyBinding};
+use std::rc::Rc;
+
+use gpui::{App, InteractiveElement, KeyBinding, Window};
+
+/// What a component runs when the person did something, with what was done.
+pub(crate) type Handler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 unit_actions!(
     tyr_gui,
@@ -35,7 +40,9 @@ unit_actions!(
         /// Moves the focus to the next control.
         FocusNext,
         /// Moves the focus to the previous control.
-        FocusPrev
+        FocusPrev,
+        /// Leaves what is open over the page without choosing in it: a list, a question.
+        Dismiss
     ]
 );
 
@@ -50,6 +57,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrev, None),
         KeyBinding::new("down", FocusNext, Some(LIST_CONTEXT)),
         KeyBinding::new("up", FocusPrev, Some(LIST_CONTEXT)),
+        KeyBinding::new("escape", Dismiss, None),
     ]);
     atoms::bind_keys(cx);
     // The clipboard of the system outlives the program, and the timer of a copy does not.

@@ -7,11 +7,10 @@ use gpui::{
     SharedString, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
+use crate::Handler;
 use crate::atoms::{Divider, Label, TextInput};
 use crate::molecules::{ListRow, SearchField};
 use crate::theme;
-
-type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 /// The width of the column, in pixels.
 const WIDTH: f32 = 300.0;
@@ -38,7 +37,7 @@ pub struct ItemList {
     rows: Rc<[ItemRow]>,
     selected: Option<SharedString>,
     fills: bool,
-    on_select: Option<OnSelect>,
+    on_select: Option<Handler<SharedString>>,
 }
 
 impl ItemList {

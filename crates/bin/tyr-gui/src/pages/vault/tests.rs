@@ -430,6 +430,26 @@ fn a_password_that_comes_after_another_item_was_chosen_is_not_shown_as_that_item
 }
 
 #[gpui::test]
+fn the_eye_pressed_twice_before_the_password_came_leaves_it_hidden(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    let presses = |times: usize, cx: &mut VisualTestContext| {
+        page.update(cx, |page, cx| {
+            for _ in 0..times {
+                page.toggle_password(cx);
+            }
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| page.password.is_some())
+    };
+    assert!(!presses(2, cx));
+    assert!(presses(3, cx));
+    // The password is on the screen: one press hides it, and it is asked for again by the next.
+    assert!(!presses(1, cx));
+    assert!(presses(1, cx));
+}
+
+#[gpui::test]
 fn a_password_asked_for_before_the_item_was_left_and_chosen_again_is_not_shown(
     cx: &mut TestAppContext,
 ) {

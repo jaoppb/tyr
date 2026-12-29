@@ -1,16 +1,17 @@
 //! A row of a list: an optional icon, a title, an optional second line, and whether it is the
 //! selected one.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    transparent_black,
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px, transparent_black,
 };
 
+use crate::Handler;
 use crate::atoms::{Icon, IconName, Label};
 use crate::theme;
-
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// The height of a row with a second line, in pixels.
 const TWO_LINE_HEIGHT: f32 = 44.0;
@@ -25,7 +26,8 @@ pub struct ListRow {
     tall: bool,
     tab_stop: bool,
     selected: bool,
-    on_click: Option<OnClick>,
+    focus: Option<FocusHandle>,
+    on_click: Option<Handler<ClickEvent>>,
 }
 
 impl ListRow {
@@ -40,6 +42,7 @@ impl ListRow {
             tall: false,
             tab_stop: false,
             selected: false,
+            focus: None,
             on_click: None,
         }
     }
@@ -86,7 +89,14 @@ impl ListRow {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(action));
+        self.on_click = Some(Rc::new(action));
+        self
+    }
+
+    /// Makes `handle` the focus of the row, for whoever has to put the focus on it.
+    #[must_use]
+    pub fn focus(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
         self
     }
 }
@@ -118,6 +128,10 @@ impl RenderOnce for ListRow {
                     row.hover(|style| style.bg(theme::SURFACE_HOVER))
                 }
             })
+            // The tab stop of an element that tracks a handle is the one of the handle.
+            .when_some(self.focus, |row, handle| {
+                row.track_focus(&handle.tab_stop(self.tab_stop))
+            })
             .when(self.tab_stop, |row| {
                 row.tab_index(0)
                     .focus_visible(|style| style.border_color(theme::FOCUS))
@@ -134,6 +148,8 @@ impl RenderOnce for ListRow {
                         text.child(Label::new(subtitle).muted())
                     }),
             )
-            .when_some(self.on_click, |row, action| row.on_click(action))
+            .when_some(self.on_click, |row, action| {
+                row.on_click(move |event, window, cx| action(event, window, cx))
+            })
     }
 }

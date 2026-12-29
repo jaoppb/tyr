@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Task, TaskExt, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement,
+    ParentElement, Render, SharedString, Styled, Task, TaskExt, Window, div,
+    prelude::FluentBuilder,
 };
 use zeroize::Zeroizing;
 
@@ -33,6 +34,16 @@ mod place;
 use place::levels;
 pub(super) use place::{Columns, Layout, Pane, Place};
 
+/// Whether the password of the chosen item was asked for to be shown.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Reveal {
+    /// It was not, or it came, or the person took the request back.
+    #[default]
+    Rest,
+    /// It was, and the answer is still to come.
+    Asked,
+}
+
 /// The vault page.
 pub struct VaultPage {
     backend: Arc<dyn Backend>,
@@ -45,7 +56,10 @@ pub struct VaultPage {
     /// A sync is on its way. It can take minutes, and holds back neither a lock nor a log-out
     /// (`TM-MEM-14`).
     syncing: bool,
-    confirming_log_out: bool,
+    pub(super) confirming_log_out: bool,
+    /// The focus of `Cancel` in the question before a log-out.
+    cancel: FocusHandle,
+    revealing: Reveal,
     search: Entity<TextInput>,
     place: Place,
     /// What a window of one column shows while no item is chosen.
@@ -107,6 +121,8 @@ impl VaultPage {
             error: None,
             syncing: false,
             confirming_log_out: false,
+            cancel: cx.focus_handle(),
+            revealing: Reveal::Rest,
             search,
             place: Place::All,
             pane: Pane::Items,
@@ -170,6 +186,7 @@ impl VaultPage {
     /// profile is now, without waiting for its timer.
     fn failed(&mut self, failure: &Failure, cx: &mut Context<Self>) {
         self.error = Some(failure.message());
+        self.revealing = Reveal::Rest;
         if matches!(
             failure,
             Failure::Refused {
@@ -247,8 +264,18 @@ impl VaultPage {
         cx.notify();
     }
 
-    fn ask_log_out(&mut self, asking: bool, cx: &mut Context<Self>) {
+    /// Shows the question before a log-out, with the focus on the answer that does nothing, or
+    /// takes the question away.
+    pub(super) fn ask_log_out(
+        &mut self,
+        asking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.confirming_log_out = asking;
+        if asking {
+            window.focus(&self.cancel, cx);
+        }
         cx.notify();
     }
 
@@ -348,6 +375,7 @@ impl VaultPage {
     /// Forgets the chosen item, with its password and its code.
     fn close_item(&mut self) {
         self.choices += 1;
+        self.revealing = Reveal::Rest;
         self.chosen = None;
         self.item = None;
         self.texts = Selectable::default();
@@ -418,10 +446,19 @@ impl VaultPage {
             self.texts.password = None;
             return cx.notify();
         }
+        // A second press before the password came takes the first one back: pressed twice, the
+        // eye leaves the password as it was, hidden.
+        if std::mem::take(&mut self.revealing) == Reveal::Asked {
+            return;
+        }
+        self.revealing = Reveal::Asked;
         self.of_chosen(
             cx,
             |backend, profile, id| backend.password(profile, id),
             |page, password, cx| {
+                if std::mem::take(&mut page.revealing) == Reveal::Rest {
+                    return;
+                }
                 page.texts.password = Some(cx.new(|cx| TextInput::shown(&password, cx)));
                 page.password = Some(password);
             },
@@ -679,7 +716,9 @@ impl VaultPage {
             .child(
                 Button::new("log-out", "Log out")
                     .variant(ButtonVariant::Danger)
-                    .on_click(cx.listener(|page, _, _, cx| page.ask_log_out(true, cx))),
+                    .on_click(
+                        cx.listener(|page, _, window, cx| page.ask_log_out(true, window, cx)),
+                    ),
             )
     }
 
@@ -766,7 +805,10 @@ impl VaultPage {
                     )
                     .danger()
                     .on_confirm(cx.listener(|page, _, _, cx| page.log_out(cx)))
-                    .on_cancel(cx.listener(|page, _, _, cx| page.ask_log_out(false, cx))),
+                    .cancel_focus(self.cancel.clone())
+                    .on_cancel(
+                        cx.listener(|page, _, window, cx| page.ask_log_out(false, window, cx)),
+                    ),
                 )
                 .into_any_element()
         } else if self.listing.is_some() {
@@ -784,7 +826,8 @@ impl VaultPage {
                         "This vault was unlocked outside this window. Showing it restarts the \
                          idle timer of the agent.",
                     )
-                    .muted(),
+                    .muted()
+                    .wrapped(),
                 )
                 .child(
                     Button::new("show-vault", "Show the vault")

@@ -13,5 +13,5 @@ pub use form_field::FormField;
 pub use list_row::ListRow;
 pub use notice::Notice;
 pub use search_field::SearchField;
-pub use select::{Choice, Select};
+pub use select::{Choice, Select, SelectFocus};
 pub use totp_code::TotpCode;

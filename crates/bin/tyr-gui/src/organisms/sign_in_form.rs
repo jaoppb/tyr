@@ -199,7 +199,7 @@ impl Render for SignInForm {
                 form.child(FormField::new("Verification code", self.code.clone()))
             })
             .when_some(self.error.clone(), |form, message| {
-                form.child(Label::new(message).danger())
+                form.child(Label::new(message).danger().wrapped())
             })
             .child(
                 Button::new("log-in", "Log in")

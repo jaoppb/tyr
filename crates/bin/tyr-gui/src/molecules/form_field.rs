@@ -60,7 +60,7 @@ impl RenderOnce for FormField {
                     .children(self.actions),
             )
             .when_some(self.error, |field, message| {
-                field.child(Label::new(message).danger())
+                field.child(Label::new(message).danger().wrapped())
             })
     }
 }

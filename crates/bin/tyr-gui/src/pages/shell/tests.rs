@@ -433,6 +433,50 @@ fn offered(shell: &Entity<Shell>, cx: &VisualTestContext) -> Vec<String> {
 }
 
 #[gpui::test]
+fn the_list_of_the_accounts_is_used_and_left_with_the_keyboard(cx: &mut TestAppContext) {
+    let (_, shell, cx) = open(two_accounts(), cx);
+    let is_open =
+        |cx: &VisualTestContext| shell.read_with(cx, |shell, _| shell.accounts == Accounts::Open);
+    press("tab space", cx);
+    assert!(is_open(cx));
+    press("escape", cx);
+    assert!(!is_open(cx), "Escape did not close the list");
+    // The focus is back on the select, which Space opens again.
+    press("space", cx);
+    assert!(is_open(cx), "the focus did not go back to the select");
+    // The focus is on the account in use: the next row is the other one.
+    press("down enter", cx);
+    let profile = shell.read_with(cx, |shell, _| shell.profile.clone());
+    assert_eq!(profile, Some(named("work")));
+    assert!(!is_open(cx));
+}
+
+#[gpui::test]
+fn the_question_before_a_log_out_is_answered_with_the_keyboard(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    let ask = |cx: &mut VisualTestContext| {
+        page.update_in(cx, |page, window, cx| page.ask_log_out(true, window, cx));
+        cx.run_until_parked();
+    };
+    let asking = |cx: &VisualTestContext| page.read_with(cx, |page, _| page.confirming_log_out);
+    // The focus is on `Cancel`: Enter, pressed for whatever came before, logs nobody out. Tab
+    // goes to the other answer and back.
+    for keys in ["enter", "escape", "tab shift-tab enter"] {
+        ask(cx);
+        press(keys, cx);
+        assert!(!asking(cx), "{keys} did not cancel");
+        assert!(
+            !backend.requests().contains(&"sign-out"),
+            "{keys} logged out"
+        );
+    }
+    ask(cx);
+    press("tab enter", cx);
+    assert!(backend.requests().contains(&"sign-out"));
+}
+
+#[gpui::test]
 fn the_accounts_the_agent_knows_are_told_with_what_each_is(cx: &mut TestAppContext) {
     let (_, shell, cx) = open(two_accounts(), cx);
     assert_eq!(

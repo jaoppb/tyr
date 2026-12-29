@@ -1,15 +1,18 @@
 //! The right column of the vault: one item, read.
 
+use std::rc::Rc;
+
 use gpui::{
     App, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
+use crate::Handler;
 use crate::atoms::{Button, ButtonVariant, Divider, IconName, Label, TextInput};
 use crate::molecules::{FieldRow, TotpCode};
 use crate::theme;
 
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type OnClick = Handler<ClickEvent>;
 
 /// The one-time code of an item.
 #[derive(Clone)]
@@ -109,7 +112,7 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_back = Some(Box::new(action));
+        self.on_back = Some(Rc::new(action));
         self
     }
 
@@ -119,7 +122,7 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_copy_username = Some(Box::new(action));
+        self.on_copy_username = Some(Rc::new(action));
         self
     }
 
@@ -129,7 +132,7 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_copy_password = Some(Box::new(action));
+        self.on_copy_password = Some(Rc::new(action));
         self
     }
 
@@ -139,7 +142,7 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_toggle_password = Some(Box::new(action));
+        self.on_toggle_password = Some(Rc::new(action));
         self
     }
 
@@ -149,7 +152,7 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_show_totp = Some(Box::new(action));
+        self.on_show_totp = Some(Rc::new(action));
         self
     }
 
@@ -159,7 +162,7 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_edit = Some(Box::new(action));
+        self.on_edit = Some(Rc::new(action));
         self
     }
 
@@ -169,15 +172,8 @@ impl ItemDetail {
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_delete = Some(Box::new(action));
+        self.on_delete = Some(Rc::new(action));
         self
-    }
-}
-
-fn wired(button: Button, action: Option<OnClick>) -> Button {
-    match action {
-        Some(action) => button.on_click(action),
-        None => button,
     }
 }
 
@@ -189,7 +185,9 @@ fn copied(
     action: Option<OnClick>,
 ) -> FieldRow {
     match action {
-        Some(action) => row.action(Button::icon_only(id, IconName::Copy, label).on_click(action)),
+        Some(action) => {
+            row.action(Button::icon_only(id, IconName::Copy, label).wired(Some(action)))
+        }
         None => row,
     }
 }
@@ -211,7 +209,7 @@ impl RenderOnce for ItemDetail {
                 |password| FieldRow::new("Password", password).selectable(texts.password),
             );
             copied(
-                row.action(wired(toggle, self.on_toggle_password)),
+                row.action(toggle.wired(self.on_toggle_password)),
                 "copy-password",
                 "Copy the password",
                 self.on_copy_password,
@@ -224,10 +222,10 @@ impl RenderOnce for ItemDetail {
             None if item.has_totp => Some(
                 FieldRow::new("Verification code", "")
                     .concealed(true)
-                    .action(wired(
-                        Button::icon_only("show-totp", IconName::Eye, "Show the verification code"),
-                        self.on_show_totp,
-                    ))
+                    .action(
+                        Button::icon_only("show-totp", IconName::Eye, "Show the verification code")
+                            .wired(self.on_show_totp),
+                    )
                     .into_any_element(),
             ),
             None => None,
@@ -235,13 +233,13 @@ impl RenderOnce for ItemDetail {
         let edit = self.on_edit.map(|action| {
             Button::new("edit-item", "Edit")
                 .icon(IconName::Pencil)
-                .on_click(action)
+                .wired(Some(action))
         });
         let delete = self.on_delete.map(|action| {
             Button::new("delete-item", "Delete")
                 .icon(IconName::Trash)
                 .variant(ButtonVariant::Danger)
-                .on_click(action)
+                .wired(Some(action))
         });
         div()
             .id("item-detail")
@@ -258,7 +256,7 @@ impl RenderOnce for ItemDetail {
                     div().flex().child(
                         Button::new("back", "Back")
                             .icon(IconName::ChevronLeft)
-                            .on_click(action),
+                            .wired(Some(action)),
                     ),
                 )
             })

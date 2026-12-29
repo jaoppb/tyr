@@ -7,11 +7,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::Handler;
 use crate::atoms::{IconName, Label};
 use crate::molecules::ListRow;
 use crate::theme;
-
-type OnSelect<Id> = Rc<dyn Fn(&Id, &mut Window, &mut App)>;
 
 /// The width of the column, in pixels.
 const WIDTH: f32 = 220.0;
@@ -51,7 +50,7 @@ pub struct Sidebar<Id: Clone + PartialEq + 'static> {
     sections: Rc<[SidebarSection<Id>]>,
     selected: Option<Id>,
     fills: bool,
-    on_select: Option<OnSelect<Id>>,
+    on_select: Option<Handler<Id>>,
 }
 
 impl<Id: Clone + PartialEq + 'static> Sidebar<Id> {

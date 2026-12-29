@@ -11,7 +11,7 @@ use gpui::{
 use crate::atoms::{Button, ButtonVariant, Label};
 use crate::backend::{Backend, DEFAULT_PROFILE, Failure, Profile, ProfileName, Session};
 use crate::clipboard;
-use crate::molecules::{Choice, Select};
+use crate::molecules::{Choice, Select, SelectFocus};
 use crate::pages::{By, SessionChanged, SignInPage, SignedIn, UnlockPage, VaultPage};
 use crate::templates::{Centered, Full};
 use crate::theme;
@@ -90,6 +90,7 @@ pub struct Shell {
     /// The profiles the agent knows, as its last answer told them.
     profiles: Vec<Profile>,
     accounts: Accounts,
+    accounts_focus: SelectFocus,
     screen: Screen,
     /// A question is on its way.
     asking: bool,
@@ -132,6 +133,7 @@ impl Shell {
             profile: profile.filter(|name| !name.is_default()),
             profiles: Vec::new(),
             accounts: Accounts::Closed,
+            accounts_focus: SelectFocus::new(cx),
             screen: Screen::Asking,
             asking: false,
             ask_again: false,
@@ -453,12 +455,14 @@ impl Shell {
                     .menu_width(ACCOUNTS_WIDTH)
                     .selected((!adding).then(|| self.name().to_owned().into()))
                     .open(self.accounts == Accounts::Open)
-                    .on_toggle(cx.listener(|shell, open: &bool, _, cx| {
+                    .focus(self.accounts_focus.clone())
+                    .on_toggle(cx.listener(|shell, open: &bool, window, cx| {
                         shell.accounts = if *open {
                             Accounts::Open
                         } else {
                             Accounts::Closed
                         };
+                        shell.accounts_focus.follow(*open, window, cx);
                         cx.notify();
                     }))
                     .on_select(cx.listener(|shell, picked: &Option<SharedString>, _, cx| {
