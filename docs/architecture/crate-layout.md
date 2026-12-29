@@ -120,7 +120,7 @@ yet, and no release archive ships it: it is a start, built under the gates of th
 
 | Path | Package | Kind | Side | Purpose |
 | :-- | :-- | :-- | :-- | :-- |
-| `crates/bin/tyr-gui` | `tyr-gui` (library `tyr_gui`, binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that logs a profile in, unlocks it, locks it, syncs it and logs it out. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
+| `crates/bin/tyr-gui` | `tyr-gui` (library `tyr_gui`, binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that logs a profile in, unlocks it, shows its vault, locks it, syncs it and logs it out. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
 
 Its library is in the layers of atomic design, each a module that uses only the ones before
 it:
@@ -131,7 +131,7 @@ it:
 | `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Icon`, `Label`, `TextInput` |
 | `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Segmented`, `Select`, `TotpCode` |
 | `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `LoginForm`, `UnlockForm`, `ItemForm`, `FolderForm`, `GeneratorForm` |
-| `templates` | a window with nothing of an account in it | `Centered` |
+| `templates` | a window with nothing of an account in it | `Centered`, `Full` |
 | `pages` | a template filled, and joined to the agent | `Shell`, `LoginPage`, `UnlockPage`, `VaultPage` |
 
 Beside the layers, `backend` is what a page asks of the agent: the trait `Backend`, and
@@ -141,10 +141,11 @@ organism talks to the agent or knows a type of `tyr-ipc`: each draws what it is 
 what the person did.
 
 **Work in progress.** What reaches the agent today is `status` and `account`, `sign-in` with its
-second request for the code, `unlock`, `lock`, `sync` and `sign-out` (`ipc-contract.md` sections
-6.4 to 6.11). The items of the vault are not shown, and `ItemForm`, `FolderForm` and
-`GeneratorForm` are joined to nothing: they save nothing and generate nothing. Every window says so
-in a `Notice`, which stays until the vault is on screen.
+second request for the code, `unlock`, `lock`, `sync` and `sign-out`, and the reads of the vault:
+`item-list`, `folder-list`, `item-get` and `item-totp` (`ipc-contract.md` sections 6.4 to 6.16).
+Nothing is written: `ItemForm`, `FolderForm` and `GeneratorForm` are joined to nothing, and save
+and generate nothing. Nothing is copied either: the clipboard is out of the scope of the threat
+model. Every window says so in a `Notice`, which stays until the vault can be changed.
 
 - `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
   the vault. The agent tells a client nothing by itself, so the shell asks again every 5 seconds
@@ -163,6 +164,22 @@ in a `Notice`, which stays until the vault is on screen.
 - `UnlockPage` gives back the account stamp of the session it was made for (section 6.9), and
   empties the field of the password as it sends it (`TM-MEM-12`).
 - On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`).
+- `VaultPage` reads the vault when the person asks for something, never by a clock: every read
+  restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
+  vault unlocked. The items are asked for when the page opens, after a sync from the window and
+  when the trash is opened or left. A sync the agent runs by itself changes the `last sync` on
+  screen and not the list.
+- A folder of the sidebar and the search field narrow the items already read, by the name of the
+  folder and by what the name or the username holds, whatever its case; they are not the filters
+  of `item-list`. Two folders of one name are one entry.
+- An item is asked for by its ID, in the view that decrypts no password. The password is asked for
+  when the eye is pressed, and the verification code likewise; both leave the page when another
+  item is chosen. A code is shown for the seconds it still holds and is not renewed, since asking
+  for the next one by a clock would restart the idle timer for as long as the item is on screen.
+- Entries the agent could not decrypt are counted above the list (`skipped`, section 6.12).
+- What is on screen is held as plain text by gpui and is not wiped: the names, the usernames, the
+  notes, and a password or a code while it is shown. The threat model has no rule yet for what a
+  graphical client shows.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
   fixed line for a panic, never its message (`TM-LEAK-1`).
 - The messages are the client's own, chosen by the error code and its detail: no typed value and

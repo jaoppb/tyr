@@ -10,8 +10,11 @@ use std::path::PathBuf;
 
 use gpui::SharedString;
 use tyr_agent_client::{
-    BlockingAgent, ConnectError, LockState, RequestError, SignInOk, Unavailable,
+    BlockingAgent, ConnectError, FieldName, ItemGetOk, ItemGetRequest, ItemListRequest,
+    ItemSelector, ItemTotpOk, ItemTotpRequest, LockState, RequestError, Secrecy, SignInOk,
+    Unavailable, View,
 };
+use zeroize::Zeroizing;
 
 pub use tyr_agent_client::{ErrorCode, SecretBytes, SignInFields};
 pub use tyr_ipc::is_profile_name;
@@ -33,6 +36,60 @@ pub struct Session {
     pub email: Option<String>,
     /// When the vault was last synced, RFC 3339 UTC.
     pub last_sync: Option<String>,
+}
+
+/// One item as a list shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ItemSummary {
+    /// Its ID, which names it in the requests that follow.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its username, if it has one.
+    pub username: Option<String>,
+    /// The name of its folder, if it is in one.
+    pub folder: Option<String>,
+}
+
+/// The items of the vault, or those of its trash, and the folders.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// The items, in the order of `tyr item list`.
+    pub items: Vec<ItemSummary>,
+    /// The names of the folders, in the order of `tyr folder list`.
+    pub folders: Vec<String>,
+    /// How many items and folders could not be decrypted and are left out.
+    pub unreadable: u64,
+}
+
+/// One item, without its password and without its one-time code.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Item {
+    /// Its name.
+    pub name: String,
+    /// Its username, if it has one.
+    pub username: Option<String>,
+    /// Whether it has a password.
+    pub has_password: bool,
+    /// Whether it has the key of a one-time code.
+    pub has_totp: bool,
+    /// Its addresses, in the stored order.
+    pub uris: Vec<String>,
+    /// The name of its folder, if it is in one.
+    pub folder: Option<String>,
+    /// Its notes, if it has any.
+    pub notes: Option<String>,
+}
+
+/// The one-time code of an item at the time of the answer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Code {
+    /// The code.
+    pub code: Zeroizing<String>,
+    /// The seconds a code holds.
+    pub period: u32,
+    /// The seconds this one still holds, from `period` down to 1.
+    pub remaining_secs: u32,
 }
 
 /// What a sync brought.
@@ -130,6 +187,16 @@ impl Failure {
                 "The files of this profile cannot be used. `tyr auth status` says why."
             }
             (ErrorCode::Locked, _) => "The vault is locked.",
+            (ErrorCode::NotSynced, _) => "The vault was never synced. Sync it first.",
+            (ErrorCode::NoMatch, _) => "This item is not in the vault any more.",
+            (ErrorCode::FieldAbsent, _) => "This item has nothing there.",
+            (ErrorCode::TotpUnsupported, _) => {
+                "The one-time code of this item is of a kind tyr does not support."
+            }
+            (ErrorCode::Internal, Some("item_undecryptable")) => "This item cannot be decrypted.",
+            (ErrorCode::Internal, Some("undecryptable")) => {
+                "Nothing of the vault can be decrypted with the key of this account."
+            }
             _ => return format!("The agent refused the request ({}).", code.as_str()).into(),
         };
         sentence.into()
@@ -216,6 +283,49 @@ pub trait Backend: Send + Sync {
     ///
     /// [`Failure`].
     fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure>;
+
+    /// `item-list` and `folder-list` (sections 6.12 and 6.16): the items of the vault, or with
+    /// `trash` those of its trash, and the folders. Like every read of the vault it restarts the
+    /// idle timer of the agent (section 8.4): it is for what the person asked, never for a clock.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure>;
+
+    /// `item-get` in the view that decrypts no password (section 6.14), for the item with `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    fn item(&self, profile: Option<&str>, id: &str) -> Result<Item, Failure>;
+
+    /// `item-get` for the password alone, of the item with `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    fn password(&self, profile: Option<&str>, id: &str) -> Result<Zeroizing<String>, Failure>;
+
+    /// `item-totp` (section 6.15), for the item with `id`. The key never leaves the agent.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure>;
+}
+
+/// The selector of exactly the item with `id` (section 6.13). No URL is matched, so the rule of
+/// a URI that has none is of no use and is the first one.
+fn by_id(id: &str) -> ItemSelector {
+    ItemSelector {
+        id: Some(id.to_owned()),
+        ..ItemSelector::default()
+    }
+}
+
+fn text(bytes: &SecretBytes) -> String {
+    String::from_utf8_lossy(bytes.expose_bytes()).into_owned()
 }
 
 /// A value that should name a profile and is no profile name.
@@ -333,6 +443,90 @@ impl Backend for AgentBackend {
             folders: sync.folders,
         })
     }
+
+    fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure> {
+        let mut agent = self.connect(profile)?;
+        let (rows, skipped) = agent.item_list(ItemListRequest {
+            trash,
+            ..ItemListRequest::default()
+        })?;
+        // Its count of unreadable folders is the one `item-list` already gave.
+        let folders = agent.folder_list()?.0;
+        Ok(Listing {
+            items: rows
+                .iter()
+                .map(|row| ItemSummary {
+                    id: row.id.clone(),
+                    name: text(&row.name),
+                    username: row.username.as_ref().map(text),
+                    folder: row.folder.as_ref().map(text),
+                })
+                .collect(),
+            folders: folders.iter().map(|folder| text(&folder.name)).collect(),
+            unreadable: skipped.items + skipped.folders,
+        })
+    }
+
+    fn item(&self, profile: Option<&str>, id: &str) -> Result<Item, Failure> {
+        let answer = self.connect(profile)?.item_get(ItemGetRequest {
+            selector: by_id(id),
+            view: View::Human,
+            field: None,
+            candidates: false,
+            fuzzy: false,
+        })?;
+        let ItemGetOk::Item { item, .. } = answer else {
+            return Err(Failure::NoAnswer);
+        };
+        Ok(Item {
+            name: text(&item.name),
+            username: item.username.as_ref().map(text),
+            has_password: match &item.password {
+                Secrecy::Stored(has) => *has,
+                Secrecy::Value(password) => password.is_some(),
+            },
+            has_totp: item.has_totp,
+            uris: item.uris.iter().map(text).collect(),
+            folder: item.folder.as_ref().map(text),
+            notes: item.notes.as_ref().map(text),
+        })
+    }
+
+    fn password(&self, profile: Option<&str>, id: &str) -> Result<Zeroizing<String>, Failure> {
+        let answer = self.connect(profile)?.item_get(ItemGetRequest {
+            selector: by_id(id),
+            view: View::Field,
+            field: Some(FieldName::Password),
+            candidates: false,
+            fuzzy: false,
+        })?;
+        let ItemGetOk::Value { value, .. } = answer else {
+            return Err(Failure::NoAnswer);
+        };
+        Ok(Zeroizing::new(text(&value)))
+    }
+
+    fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure> {
+        let answer = self.connect(profile)?.item_totp(ItemTotpRequest {
+            selector: by_id(id),
+            candidates: false,
+            fuzzy: false,
+        })?;
+        let ItemTotpOk::Code {
+            code,
+            period,
+            remaining_secs,
+            ..
+        } = answer
+        else {
+            return Err(Failure::NoAnswer);
+        };
+        Ok(Code {
+            code: Zeroizing::new(text(&code)),
+            period,
+            remaining_secs,
+        })
+    }
 }
 
 /// An agent that lives in the test: one account, with what it accepts.
@@ -340,10 +534,56 @@ impl Backend for AgentBackend {
 pub(crate) mod fake {
     use std::sync::Mutex;
 
-    use super::{Backend, ErrorCode, Failure, SecretBytes, Session, SignIn, SignInFields, Synced};
+    use zeroize::Zeroizing;
+
+    use super::{
+        Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, SecretBytes, Session,
+        SignIn, SignInFields, Synced,
+    };
 
     pub const PASSWORD: &str = "example-password";
     pub const CODE: &str = "123456";
+
+    /// One item of the vault of the account.
+    #[derive(Clone, Default)]
+    pub struct FakeItem {
+        pub id: &'static str,
+        pub name: &'static str,
+        pub username: Option<&'static str>,
+        pub folder: Option<&'static str>,
+        pub password: Option<&'static str>,
+        /// Its one-time code, and the seconds it still holds.
+        pub code: Option<(&'static str, u32)>,
+        pub trashed: bool,
+    }
+
+    /// Two items, one of them in a folder and with a one-time code, and a third in the trash.
+    fn vault() -> Vec<FakeItem> {
+        vec![
+            FakeItem {
+                id: "id-bank",
+                name: "example-bank",
+                username: Some("alice"),
+                folder: Some("Work"),
+                password: Some("example-value-1"),
+                code: Some(("654321", 3)),
+                trashed: false,
+            },
+            FakeItem {
+                id: "id-mail",
+                name: "example-mail",
+                username: Some("bob"),
+                password: Some("example-value-2"),
+                ..FakeItem::default()
+            },
+            FakeItem {
+                id: "id-old",
+                name: "example-old",
+                trashed: true,
+                ..FakeItem::default()
+            },
+        ]
+    }
 
     #[derive(Default)]
     pub struct State {
@@ -361,6 +601,10 @@ pub(crate) mod fake {
         pub signed_in_with: Option<SignInFields>,
         /// A second profile, by its name, with what `session` answers for it.
         pub other: Option<(String, Session)>,
+        /// The vault of the account.
+        pub items: Vec<FakeItem>,
+        /// How many entries of the vault cannot be decrypted.
+        pub unreadable: u64,
     }
 
     impl State {
@@ -379,6 +623,7 @@ pub(crate) mod fake {
         pub fn with(session: Session) -> Self {
             Self(Mutex::new(State {
                 session,
+                items: vault(),
                 ..State::default()
             }))
         }
@@ -423,6 +668,21 @@ pub(crate) mod fake {
         /// The names of the requests that reached the agent, in order.
         pub fn requests(&self) -> Vec<&'static str> {
             self.state(|state| state.asked.iter().map(|(request, _)| *request).collect())
+        }
+
+        /// A read of the vault: of an unlocked profile only.
+        fn read<T>(
+            &self,
+            request: &'static str,
+            profile: Option<&str>,
+            answer: impl FnOnce(&State) -> Result<T, Failure>,
+        ) -> Result<T, Failure> {
+            self.ask(request, profile, |state| {
+                if !state.of(profile).unlocked {
+                    return Err(Failure::refused(ErrorCode::Locked));
+                }
+                answer(state)
+            })
         }
 
         fn ask<T>(
@@ -547,6 +807,75 @@ pub(crate) mod fake {
                 })
             })
         }
+
+        fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure> {
+            self.read("item-list", profile, |state| {
+                let items = state.items.iter().filter(|item| item.trashed == trash);
+                let mut folders: Vec<String> = state
+                    .items
+                    .iter()
+                    .filter_map(|item| item.folder.map(str::to_owned))
+                    .collect();
+                folders.dedup();
+                Ok(Listing {
+                    items: items
+                        .map(|item| ItemSummary {
+                            id: item.id.to_owned(),
+                            name: item.name.to_owned(),
+                            username: item.username.map(str::to_owned),
+                            folder: item.folder.map(str::to_owned),
+                        })
+                        .collect(),
+                    folders,
+                    unreadable: state.unreadable,
+                })
+            })
+        }
+
+        fn item(&self, profile: Option<&str>, id: &str) -> Result<Item, Failure> {
+            self.read("item-get", profile, |state| {
+                let item = found(state, id)?;
+                Ok(Item {
+                    name: item.name.to_owned(),
+                    username: item.username.map(str::to_owned),
+                    has_password: item.password.is_some(),
+                    has_totp: item.code.is_some(),
+                    uris: vec!["https://example.test/login".to_owned()],
+                    folder: item.folder.map(str::to_owned),
+                    notes: None,
+                })
+            })
+        }
+
+        fn password(&self, profile: Option<&str>, id: &str) -> Result<Zeroizing<String>, Failure> {
+            self.read("item-get password", profile, |state| {
+                found(state, id)?
+                    .password
+                    .map(|password| Zeroizing::new(password.to_owned()))
+                    .ok_or_else(|| Failure::refused(ErrorCode::FieldAbsent))
+            })
+        }
+
+        fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure> {
+            self.read("item-totp", profile, |state| {
+                let (code, remaining_secs) = found(state, id)?
+                    .code
+                    .ok_or_else(|| Failure::refused(ErrorCode::FieldAbsent))?;
+                Ok(Code {
+                    code: Zeroizing::new(code.to_owned()),
+                    period: 30,
+                    remaining_secs,
+                })
+            })
+        }
+    }
+
+    fn found<'a>(state: &'a State, id: &str) -> Result<&'a FakeItem, Failure> {
+        state
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| Failure::refused(ErrorCode::NoMatch))
     }
 }
 

@@ -11,7 +11,8 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
 use tyr_gui::backend::{
-    AgentBackend, Backend, ErrorCode, Failure, SecretBytes, Session, SignIn, SignInFields, Synced,
+    AgentBackend, Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, SecretBytes,
+    Session, SignIn, SignInFields, Synced,
 };
 use zeroize::Zeroizing;
 
@@ -175,6 +176,152 @@ fn an_unlock_gives_back_the_stamp_and_a_refusal_keeps_its_code_and_its_detail() 
     assert_eq!(requests[0]["type"], "unlock");
     assert_eq!(requests[0]["stamp"], STAMP);
     assert_eq!(requests[0]["password"], PASSWORD);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+const ID: &str = "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a01";
+
+fn nothing_skipped() -> Value {
+    json!({"items": 0, "folders": 0, "uris": 0})
+}
+
+#[test]
+fn a_listing_is_the_items_asked_for_with_no_filter_and_the_folders() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"final": true, "items": [
+                {"id": ID, "name": "ZXhhbXBsZQ==", "username": "YWxpY2U=", "folder": "V29yaw=="},
+                {"id": "another-id", "name": "b3RoZXI=", "username": null, "folder": null}],
+                "skipped": {"items": 2, "folders": 1, "uris": 0}}}),
+            json!({"ok": {"final": true, "folders": [{"id": "folder-id", "name": "V29yaw=="}],
+                "skipped": 1}}),
+        ],
+    );
+    let listing = backend(&dir).listing(Some("work"), true);
+    let requests = agent.join().unwrap();
+    let expected = Listing {
+        items: vec![
+            ItemSummary {
+                id: ID.to_owned(),
+                name: "example".to_owned(),
+                username: Some("alice".to_owned()),
+                folder: Some("Work".to_owned()),
+            },
+            ItemSummary {
+                id: "another-id".to_owned(),
+                name: "other".to_owned(),
+                username: None,
+                folder: None,
+            },
+        ],
+        folders: vec!["Work".to_owned()],
+        unreadable: 3,
+    };
+    assert!(listing == Ok(expected));
+    assert_eq!(requests[0]["type"], "item-list");
+    assert_eq!(requests[0]["trash"], true);
+    for filter in ["folder", "name", "uri"] {
+        assert_eq!(requests[0][filter], Value::Null, "{filter}");
+    }
+    assert_eq!(requests[1]["type"], "folder-list");
+    for request in &requests {
+        assert_eq!(request["profile"], "work");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_item_is_asked_for_by_its_id_in_the_view_that_decrypts_no_password() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"outcome": "item", "item": {"id": ID, "name": "ZXhhbXBsZQ==",
+            "username": "YWxpY2U=", "has_password": true, "uris": ["aHR0cHM6Ly9leGFtcGxlLnRlc3QvbG9naW4="], "folder": null,
+            "has_totp": true, "notes": "bWFkZS11cCBub3Rlcw=="}, "skipped": nothing_skipped()}}),
+        ],
+    );
+    let item = backend(&dir).item(None, ID);
+    let requests = agent.join().unwrap();
+    let expected = Item {
+        name: "example".to_owned(),
+        username: Some("alice".to_owned()),
+        has_password: true,
+        has_totp: true,
+        uris: vec!["https://example.test/login".to_owned()],
+        folder: None,
+        notes: Some("made-up notes".to_owned()),
+    };
+    assert!(item == Ok(expected));
+    assert_eq!(requests[0]["type"], "item-get");
+    assert_eq!(requests[0]["view"], "human");
+    assert_eq!(requests[0]["selector"]["id"], ID);
+    // With an ID, nothing that was typed may select.
+    for typed in ["item", "username", "folder", "uri"] {
+        assert_eq!(requests[0]["selector"][typed], Value::Null, "{typed}");
+    }
+    assert_eq!(requests[0]["candidates"], false);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_password_is_asked_for_as_that_field_alone() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"outcome": "item", "value": "ZXhhbXBsZS12YWx1ZQ==",
+            "skipped": nothing_skipped()}}),
+        ],
+    );
+    let password = backend(&dir).password(None, ID);
+    let requests = agent.join().unwrap();
+    assert_eq!(password.unwrap().as_str(), "example-value");
+    assert_eq!(requests[0]["type"], "item-get");
+    assert_eq!(requests[0]["view"], "field");
+    assert_eq!(requests[0]["field"], "password");
+    assert_eq!(requests[0]["selector"]["id"], ID);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_one_time_code_comes_with_how_long_it_holds() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"outcome": "code", "code": "MTIzNDU2", "period": 30,
+            "remaining_secs": 17, "skipped": nothing_skipped()}}),
+        ],
+    );
+    let code = backend(&dir).code(None, ID);
+    let requests = agent.join().unwrap();
+    let expected = Code {
+        code: Zeroizing::new("123456".to_owned()),
+        period: 30,
+        remaining_secs: 17,
+    };
+    assert!(code == Ok(expected));
+    assert_eq!(requests[0]["type"], "item-totp");
+    assert_eq!(requests[0]["selector"]["id"], ID);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn candidates_in_place_of_the_item_asked_for_by_its_id_are_no_answer() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"final": true, "outcome": "candidates", "exact": 0,
+            "candidates": [], "skipped": nothing_skipped()}}),
+        ],
+    );
+    let item = backend(&dir).item(None, ID);
+    agent.join().unwrap();
+    assert!(item == Err(Failure::NoAnswer));
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -11,7 +11,7 @@ use gpui::{
 use crate::atoms::{Button, Label};
 use crate::backend::{Backend, Failure, Session};
 use crate::pages::{LoggedIn, LoginPage, SessionChanged, UnlockPage, VaultPage};
-use crate::templates::Centered;
+use crate::templates::{Centered, Full};
 use crate::theme;
 
 /// How often the profile is asked again. The agent tells a client nothing by itself, and another
@@ -19,8 +19,8 @@ use crate::theme;
 const POLL: Duration = Duration::from_secs(5);
 
 /// What every window says until the vault itself is on screen.
-const WORK_IN_PROGRESS: &str = "Work in progress: logging in, unlocking, locking and syncing \
-     reach the agent. The items of the vault are not shown yet.";
+const WORK_IN_PROGRESS: &str = "Work in progress: the vault can be read here. Nothing in it \
+     can be changed or copied from this window yet.";
 
 enum Screen {
     /// The first answer of the agent has not come.
@@ -179,7 +179,7 @@ impl Shell {
                 let backend = self.backend.clone();
                 let profile = self.profile.clone();
                 let warning = self.warning.take();
-                let page = cx.new(|_| VaultPage::new(backend, profile, session, warning));
+                let page = cx.new(|cx| VaultPage::new(backend, profile, session, warning, cx));
                 cx.subscribe(&page, |shell, _, _: &SessionChanged, cx| shell.refresh(cx))
                     .detach();
                 Some(Screen::Vault(page))
@@ -191,6 +191,14 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match &self.screen {
+            Screen::Vault(page) => {
+                return crate::focus_cycle(
+                    div()
+                        .size_full()
+                        .track_focus(&self.focus)
+                        .child(Full::new().notice(WORK_IN_PROGRESS).child(page.clone())),
+                );
+            }
             Screen::Asking => Label::new("Asking the agent…").muted().into_any_element(),
             Screen::Unknown(why) => div()
                 .w(px(360.0))
@@ -211,7 +219,6 @@ impl Render for Shell {
                 .into_any_element(),
             Screen::Login(page) => page.clone().into_any_element(),
             Screen::Unlock(page) => page.clone().into_any_element(),
-            Screen::Vault(page) => page.clone().into_any_element(),
         };
         crate::focus_cycle(
             div().size_full().track_focus(&self.focus).child(
@@ -372,8 +379,9 @@ mod tests {
         assert_eq!(screen(&shell, cx), "unlock");
         type_and_enter(PASSWORD, cx);
         assert_eq!(screen(&shell, cx), "vault");
+        // The vault that opens is read under that profile.
         let last = backend.state(|state| state.asked.last().cloned());
-        assert_eq!(last, Some(("session", Some("work".to_owned()))));
+        assert_eq!(last, Some(("item-list", Some("work".to_owned()))));
     }
 
     #[gpui::test]
@@ -554,6 +562,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn no_poll_reads_the_vault_so_a_window_left_open_keeps_no_vault_unlocked(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        for _ in 0..3 {
+            wait_for_the_poll(cx);
+        }
+        assert_eq!(screen(&shell, cx), "vault");
+        let reads: Vec<_> = backend
+            .requests()
+            .into_iter()
+            .filter(|request| *request != "session")
+            .collect();
+        assert_eq!(reads, ["item-list"]);
+    }
+
+    #[gpui::test]
+    fn a_read_refused_because_the_vault_locked_brings_the_unlock_page_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        backend.state(|state| state.session.unlocked = false);
+        vault(&shell, cx).update(cx, |page, cx| page.choose("id-bank", cx));
+        cx.run_until_parked();
+        assert_eq!(screen(&shell, cx), "unlock");
+    }
+
+    #[gpui::test]
     fn a_lock_from_elsewhere_is_seen_at_the_next_poll(cx: &mut TestAppContext) {
         let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
         backend.state(|state| state.session.unlocked = false);
@@ -569,7 +605,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(screen(&shell, cx), "vault");
         let message = page.read_with(cx, |page, _| page.message.clone());
-        assert_eq!(message.as_deref(), Some("Synced: 3 items, 1 folders."));
+        assert_eq!(message.as_deref(), Some("Synced: 3 items, 1 folder."));
         page.update(cx, VaultPage::lock);
         cx.run_until_parked();
         assert_eq!(screen(&shell, cx), "unlock");

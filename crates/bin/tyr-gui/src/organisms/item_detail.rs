@@ -33,7 +33,9 @@ pub struct ItemView {
     pub has_password: bool,
     /// The password, once the person asked to see it.
     pub password: Option<SharedString>,
-    /// Its one-time code, if it has one.
+    /// Whether it has a one-time code. The row is drawn for it even while no code is known.
+    pub has_totp: bool,
+    /// The one-time code, once the person asked for it.
     pub totp: Option<TotpView>,
     /// Its addresses, in the stored order.
     pub uris: Vec<SharedString>,
@@ -44,10 +46,12 @@ pub struct ItemView {
 }
 
 /// One item. It keeps no state and asks for nothing: the buttons report what the person wants.
+/// `Edit` and `Delete` are drawn only when they run something.
 #[derive(IntoElement)]
 pub struct ItemDetail {
     item: ItemView,
     on_toggle_password: Option<OnClick>,
+    on_show_totp: Option<OnClick>,
     on_edit: Option<OnClick>,
     on_delete: Option<OnClick>,
 }
@@ -59,6 +63,7 @@ impl ItemDetail {
         Self {
             item,
             on_toggle_password: None,
+            on_show_totp: None,
             on_edit: None,
             on_delete: None,
         }
@@ -71,6 +76,16 @@ impl ItemDetail {
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_toggle_password = Some(Box::new(action));
+        self
+    }
+
+    /// Sets what the eye beside a one-time code that is not known runs: ask for it.
+    #[must_use]
+    pub fn on_show_totp(
+        mut self,
+        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_show_totp = Some(Box::new(action));
         self
     }
 
@@ -119,6 +134,32 @@ impl RenderOnce for ItemDetail {
                 )
                 .action(wired(toggle, self.on_toggle_password))
         });
+        let totp = match item.totp {
+            Some(totp) => {
+                Some(TotpCode::new(totp.code, totp.remaining_secs, totp.period).into_any_element())
+            }
+            None if item.has_totp => Some(
+                FieldRow::new("Verification code", "")
+                    .concealed(true)
+                    .action(wired(
+                        Button::icon_only("show-totp", IconName::Eye, "Show the verification code"),
+                        self.on_show_totp,
+                    ))
+                    .into_any_element(),
+            ),
+            None => None,
+        };
+        let edit = self.on_edit.map(|action| {
+            Button::new("edit-item", "Edit")
+                .icon(IconName::Pencil)
+                .on_click(action)
+        });
+        let delete = self.on_delete.map(|action| {
+            Button::new("delete-item", "Delete")
+                .icon(IconName::Trash)
+                .variant(ButtonVariant::Danger)
+                .on_click(action)
+        });
         div()
             .id("item-detail")
             .flex_1()
@@ -134,9 +175,7 @@ impl RenderOnce for ItemDetail {
                 detail.child(FieldRow::new("Username", username))
             })
             .children(password)
-            .when_some(item.totp, |detail, totp| {
-                detail.child(TotpCode::new(totp.code, totp.remaining_secs, totp.period))
-            })
+            .children(totp)
             .children(
                 item.uris
                     .into_iter()
@@ -154,21 +193,10 @@ impl RenderOnce for ItemDetail {
                         .child(div().text_sm().text_color(rgb(theme::TEXT)).child(notes)),
                 )
             })
-            .child(Divider)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(wired(
-                        Button::new("edit-item", "Edit").icon(IconName::Pencil),
-                        self.on_edit,
-                    ))
-                    .child(wired(
-                        Button::new("delete-item", "Delete")
-                            .icon(IconName::Trash)
-                            .variant(ButtonVariant::Danger),
-                        self.on_delete,
-                    )),
-            )
+            .when(edit.is_some() || delete.is_some(), |detail| {
+                detail
+                    .child(Divider)
+                    .child(div().flex().gap_2().children(edit).children(delete))
+            })
     }
 }

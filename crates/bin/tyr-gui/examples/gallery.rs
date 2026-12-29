@@ -357,6 +357,7 @@ impl Gallery {
             username: row.username.clone(),
             has_password: true,
             password: self.revealed.then(|| "example-password".into()),
+            has_totp: true,
             totp: Some(TotpView {
                 code: "123456".into(),
                 remaining_secs: 21,
@@ -390,10 +391,13 @@ impl Gallery {
                     })),
             )
             .children(detail.map(|item| {
-                ItemDetail::new(item).on_toggle_password(cx.listener(|gallery, _, _, cx| {
-                    gallery.revealed = !gallery.revealed;
-                    cx.notify();
-                }))
+                ItemDetail::new(item)
+                    .on_toggle_password(cx.listener(|gallery, _, _, cx| {
+                        gallery.revealed = !gallery.revealed;
+                        cx.notify();
+                    }))
+                    .on_edit(|_, _, _| {})
+                    .on_delete(|_, _, _| {})
             }))
     }
 
