@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::atoms::{Button, ButtonVariant, IconName, Label};
-use crate::backend::{Backend, Failure, Session, Synced};
+use crate::backend::{Backend, Failure, Session};
 use crate::organisms::Confirm;
 use crate::pages::SessionChanged;
 use crate::theme;
@@ -17,7 +17,7 @@ use crate::theme;
 /// The width of the page, in pixels.
 const WIDTH: f32 = 360.0;
 
-/// The vault page. It runs one request at a time.
+/// The vault page.
 pub struct VaultPage {
     backend: Arc<dyn Backend>,
     profile: Option<String>,
@@ -26,7 +26,9 @@ pub struct VaultPage {
     pub(super) warning: Option<SharedString>,
     pub(super) message: Option<SharedString>,
     pub(super) error: Option<SharedString>,
-    busy: bool,
+    /// A sync is on its way. It can take minutes, and holds back neither a lock nor a log-out
+    /// (`TM-MEM-14`).
+    syncing: bool,
     confirming_log_out: bool,
 }
 
@@ -48,7 +50,7 @@ impl VaultPage {
             warning,
             message: None,
             error: None,
-            busy: false,
+            syncing: false,
             confirming_log_out: false,
         }
     }
@@ -65,12 +67,8 @@ impl VaultPage {
         &mut self,
         cx: &mut Context<Self>,
         call: impl FnOnce(&dyn Backend, Option<&str>) -> Result<T, Failure> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, Failure>, &mut Context<Self>) + 'static,
     ) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
         self.message = None;
         self.error = None;
         cx.notify();
@@ -81,50 +79,56 @@ impl VaultPage {
         cx.spawn(async move |page, cx| {
             let answer = request.await;
             page.update(cx, |page, cx| {
-                page.busy = false;
-                match answer {
-                    Ok(answer) => done(page, answer, cx),
-                    Err(failure) => page.error = Some(failure.message()),
-                }
+                done(page, answer, cx);
                 cx.notify();
             })
         })
         .detach_and_log_err(cx);
     }
 
+    /// The answer to a request that leaves the vault: the shell shows what the profile is now.
+    fn left(&mut self, answer: Result<(), Failure>, cx: &mut Context<Self>) {
+        match answer {
+            Ok(()) => cx.emit(SessionChanged),
+            Err(failure) => self.error = Some(failure.message()),
+        }
+    }
+
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
+        if self.syncing {
+            return;
+        }
+        self.syncing = true;
         self.run(
             cx,
             |backend, profile| backend.sync(profile),
-            |page, synced: Synced, cx| {
-                page.warning = None;
-                page.message = Some(
-                    format!(
-                        "Synced: {} items, {} folders.",
-                        synced.items, synced.folders
-                    )
-                    .into(),
-                );
-                cx.emit(SessionChanged);
+            |page, answer, cx| {
+                page.syncing = false;
+                match answer {
+                    Ok(synced) => {
+                        page.warning = None;
+                        page.message = Some(
+                            format!(
+                                "Synced: {} items, {} folders.",
+                                synced.items, synced.folders
+                            )
+                            .into(),
+                        );
+                        cx.emit(SessionChanged);
+                    }
+                    Err(failure) => page.error = Some(failure.message()),
+                }
             },
         );
     }
 
     pub(super) fn lock(&mut self, cx: &mut Context<Self>) {
-        self.run(
-            cx,
-            |backend, profile| backend.lock(profile),
-            |_, (), cx| cx.emit(SessionChanged),
-        );
+        self.run(cx, |backend, profile| backend.lock(profile), Self::left);
     }
 
     pub(super) fn log_out(&mut self, cx: &mut Context<Self>) {
         self.confirming_log_out = false;
-        self.run(
-            cx,
-            |backend, profile| backend.sign_out(profile),
-            |_, (), cx| cx.emit(SessionChanged),
-        );
+        self.run(cx, |backend, profile| backend.sign_out(profile), Self::left);
     }
 
     fn ask_log_out(&mut self, asking: bool, cx: &mut Context<Self>) {
@@ -162,19 +166,17 @@ impl Render for VaultPage {
                 .child(
                     Button::new("sync", "Sync")
                         .icon(IconName::RefreshCw)
-                        .disabled(self.busy)
+                        .disabled(self.syncing)
                         .on_click(cx.listener(|page, _, _, cx| page.sync(cx))),
                 )
                 .child(
                     Button::new("lock", "Lock")
                         .variant(ButtonVariant::Primary)
-                        .disabled(self.busy)
                         .on_click(cx.listener(|page, _, _, cx| page.lock(cx))),
                 )
                 .child(
                     Button::new("log-out", "Log out")
                         .variant(ButtonVariant::Danger)
-                        .disabled(self.busy)
                         .on_click(cx.listener(|page, _, _, cx| page.ask_log_out(true, cx))),
                 )
                 .into_any_element()

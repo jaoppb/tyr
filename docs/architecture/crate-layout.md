@@ -148,10 +148,23 @@ in a `Notice`, which stays until the vault is on screen.
 
 - `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
   the vault. The agent tells a client nothing by itself, so the shell asks again every 5 seconds
-  and after every request of a page; `status` and `account` restart no idle timer. A page that
-  still fits is kept, with what was typed in it.
-- The profile is `TYR_PROFILE`, as for `tyr`, until a log-in names another in its form.
-- `UnlockPage` gives back the account stamp of the session it was made for (section 6.9).
+  and whenever a page says the profile changed (a log-in, an unlock, a lock, a sync, a log-out);
+  `status` and `account` restart no idle timer. A page that still fits is kept, with what was
+  typed in it. A form is also kept through an agent that does not answer, with the reason beside
+  it; a vault is not: with no answer it is no longer shown as open.
+- The profile is `TYR_PROFILE`, as for `tyr`, until a log-in names another in its form. A name
+  that is no profile name is refused by the client, as section 6.1 asks: the variable at start
+  (exit 2), the form before anything is sent. A log-in for a profile that is already logged in
+  shows that profile.
+- `LoginPage` names the server only when it was changed in the form, so that the agent keeps the
+  CA file stored with it (`cli-surface.md` section 3.1, "Reuse"). The agent answers no CA file
+  path (section 6.5), so the form cannot show the stored one: from the window it can be replaced,
+  and is dropped only by a log-in that names another server.
+- `UnlockPage` gives back the account stamp of the session it was made for (section 6.9), and
+  empties the field of the password as it sends it (`TM-MEM-12`).
+- On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`).
+- Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
+  fixed line for a panic, never its message (`TM-LEAK-1`).
 - The messages are the client's own, chosen by the error code and its detail: no typed value and
   no message of the agent is shown.
 - The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7,
@@ -219,11 +232,13 @@ records which rows were already final after #194 and what the others held until 
 | `tyr-agent-supervisor` | `tyr-ipc`, `tyr-state-dir` |
 | `tyr-agent-supervisor-bin` | `tyr-agent-supervisor`, `tyr-config-file`, `tyr-hardening`, `tyr-ipc` |
 | `tyr-cli` | `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-generator`, `tyr-random` |
+| `tyr-gui` | `tyr-agent-client`, `tyr-hardening`, `tyr-ipc` |
 | `tyr-agent` | Identity, Vault, Keyring, `tyr-agent-server`, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-config-file`, `tyr-ipc`, `tyr-crypto`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
-Without the two rows of the supervisor, the table has 72 edges once Identity, Vault, and Keyring are
-expanded to both crates, counted from the table itself. At `v0.3.0` it had 65. The move takes 17
-away, all on the CLI side: `tyr-cli` loses its edges to Identity, Vault, `tyr-api`, `tyr-store`,
+Without the two rows of the supervisor and the row of `tyr-gui`, the table has 72 edges once
+Identity, Vault, and Keyring are expanded to both crates, counted from the table itself. At
+`v0.3.0` it had 65. The move takes 17 away, all on the CLI side: `tyr-cli` loses its edges
+to Identity, Vault, `tyr-api`, `tyr-store`,
 `tyr-cipher-json` and `tyr-cipherstring` (8), `tyr-agent-client` those to Identity, Vault and
 `tyr-cipherstring` (5), and `tyr-prompt` those to Identity and Vault (4). It adds 23: `tyr-agent`
 gains nine (Identity, Vault, `tyr-key-bridge`, `tyr-api`, `tyr-store`, `tyr-cipher-json`,

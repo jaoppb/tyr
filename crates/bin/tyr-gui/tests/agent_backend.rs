@@ -1,0 +1,187 @@
+//! `AgentBackend` against a scripted agent on a real socket: what each request carries, and what
+//! a page is told of each answer. Synthetic values only (`TM-LEAK-7`).
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::{self, JoinHandle};
+
+use serde_json::{Value, json};
+use tyr_gui::backend::{
+    AgentBackend, Backend, ErrorCode, Failure, SecretBytes, Session, SignIn, SignInFields, Synced,
+};
+use zeroize::Zeroizing;
+
+const STAMP: &str = "ZXhhbXBsZS1zdGFtcA";
+/// `example-password`, as it crosses.
+const PASSWORD: &str = "ZXhhbXBsZS1wYXNzd29yZA==";
+
+fn scratch() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tyr-gui-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+/// An agent that takes one connection, greets it and answers its requests with `answers`, in
+/// order. It gives back the requests it read.
+fn agent(dir: &Path, answers: Vec<Value>) -> JoinHandle<Vec<Value>> {
+    let listener = UnixListener::bind(dir.join("agent.sock")).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut exchange = |mut answer: Value| {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            answer["id"] = request["id"].clone();
+            writeln!(writer, "{answer}").unwrap();
+            request
+        };
+        exchange(json!({"ok": {"protocol": 2, "build": "0.0.0", "capabilities": []}}));
+        answers.into_iter().map(exchange).collect()
+    })
+}
+
+fn backend(dir: &Path) -> AgentBackend {
+    AgentBackend::new(dir.join("agent.sock"))
+}
+
+fn password() -> SecretBytes {
+    SecretBytes::from_zeroizing(Zeroizing::new(b"example-password".to_vec()))
+}
+
+#[test]
+fn the_session_is_the_status_and_the_account_of_the_profile_that_was_asked() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"logged_in": true, "stamp": STAMP, "state": "locked",
+                "idle_timeout_secs": 900, "last_sync": "2026-01-15T10:30:00Z",
+                "background_sync": {"state": "off", "last_success": null, "last_failure": null},
+                "notifications": "off"}}),
+            json!({"ok": {"logged_in": true, "server": "https://vault.example.test",
+                "email": "user@example.test", "stamp": STAMP}}),
+        ],
+    );
+    let session = backend(&dir).session(Some("work"));
+    let requests = agent.join().unwrap();
+    let expected = Session {
+        logged_in: true,
+        unlocked: false,
+        stamp: Some(STAMP.to_owned()),
+        server: Some("https://vault.example.test".to_owned()),
+        email: Some("user@example.test".to_owned()),
+        last_sync: Some("2026-01-15T10:30:00Z".to_owned()),
+    };
+    assert!(session == Ok(expected));
+    assert_eq!(requests[0]["type"], "status");
+    assert_eq!(requests[1]["type"], "account");
+    for request in &requests {
+        assert_eq!(request["profile"], "work");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_sign_in_carries_what_the_page_gave_and_a_field_left_out_crosses_as_null() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![json!({"ok": {"outcome": "two_factor_required"}})],
+    );
+    let fields = SignInFields {
+        server: None,
+        email: Some("user@example.test".to_owned()),
+        ca_file: None,
+    };
+    let answer = backend(&dir).sign_in(None, &fields, &password(), None);
+    let requests = agent.join().unwrap();
+    assert_eq!(answer, Ok(SignIn::CodeRequired));
+    assert_eq!(requests[0]["type"], "sign-in");
+    assert_eq!(requests[0]["server"], Value::Null);
+    assert_eq!(requests[0]["ca_file"], Value::Null);
+    assert_eq!(requests[0]["email"], "user@example.test");
+    assert_eq!(requests[0]["password"], PASSWORD);
+    assert_eq!(requests[0]["totp_code"], Value::Null);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_first_sync_that_failed_is_told_with_its_code_beside_a_log_in_that_stands() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"outcome": "signed_in", "stamp": STAMP, "sync": null,
+            "sync_error": {"code": "server_unreachable", "message": "m",
+                "detail": "certificate"}}}),
+        ],
+    );
+    let answer = backend(&dir).sign_in(None, &SignInFields::default(), &password(), None);
+    agent.join().unwrap();
+    let failed = Failure::Refused {
+        code: ErrorCode::ServerUnreachable,
+        detail: Some("certificate".to_owned()),
+    };
+    assert_eq!(answer, Ok(SignIn::Done { sync: Err(failed) }));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_first_sync_that_worked_is_told_with_what_it_brought() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![json!({"ok": {"outcome": "signed_in", "stamp": STAMP,
+            "sync": {"items": 3, "folders": 1, "synced_at": "2026-01-15T10:30:00Z",
+                "skipped": 0, "unreadable": 0}}})],
+    );
+    let answer = backend(&dir).sign_in(None, &SignInFields::default(), &password(), None);
+    agent.join().unwrap();
+    let synced = Synced {
+        items: 3,
+        folders: 1,
+    };
+    assert_eq!(answer, Ok(SignIn::Done { sync: Ok(synced) }));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unlock_gives_back_the_stamp_and_a_refusal_keeps_its_code_and_its_detail() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![json!({"error": {"code": "not_logged_in", "message": "m",
+            "detail": "account_changed"}})],
+    );
+    let answer = backend(&dir).unlock(None, &password(), Some(STAMP));
+    let requests = agent.join().unwrap();
+    let refused = Failure::Refused {
+        code: ErrorCode::NotLoggedIn,
+        detail: Some("account_changed".to_owned()),
+    };
+    assert_eq!(answer, Err(refused));
+    assert_eq!(requests[0]["type"], "unlock");
+    assert_eq!(requests[0]["stamp"], STAMP);
+    assert_eq!(requests[0]["password"], PASSWORD);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn with_no_agent_on_the_socket_the_failure_says_that_none_was_reached() {
+    let dir = scratch();
+    let answer = backend(&dir).lock(None);
+    assert!(matches!(answer, Err(Failure::NoAgent(_))), "{answer:?}");
+    fs::remove_dir_all(dir).unwrap();
+}

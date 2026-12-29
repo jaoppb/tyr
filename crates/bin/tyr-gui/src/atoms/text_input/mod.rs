@@ -13,6 +13,8 @@ use gpui::{
     SharedString, Styled, UTF16Selection, Window, div, point, px, rgb,
 };
 
+use zeroize::Zeroizing;
+
 use crate::theme;
 use edit::Editor;
 use element::TextElement;
@@ -154,7 +156,8 @@ impl TextInput {
     /// break of `text` becomes a space, as when it is pasted.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.editor.clear();
-        self.editor.replace(None, &text.replace(['\r', '\n'], " "));
+        self.editor
+            .replace(None, &Zeroizing::new(text.replace(['\r', '\n'], " ")));
         Self::changed(cx);
     }
 
@@ -244,8 +247,10 @@ impl TextInput {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        let text = Zeroizing::new(text);
         // One line: a line break of the clipboard becomes a space.
-        self.editor.replace(None, &text.replace(['\r', '\n'], " "));
+        self.editor
+            .replace(None, &Zeroizing::new(text.replace(['\r', '\n'], " ")));
         self.edited(window, cx);
     }
 
@@ -303,14 +308,12 @@ impl TextInput {
         }
     }
 
-    /// The offset in the text of a position in the window.
+    /// The offset in the text of a position in the window. Until a changed text is drawn again
+    /// the line on screen is of another text, and a click on it moves nothing.
     fn offset_at(&self, position: Point<Pixels>) -> usize {
-        let (Some(bounds), Some(line)) = (self.last_bounds, self.last_layout.as_ref()) else {
-            return 0;
+        let (Some(bounds), Some(line)) = (self.last_bounds, self.current_layout()) else {
+            return self.editor.cursor();
         };
-        if self.is_empty() {
-            return 0;
-        }
         let shown = line.closest_index_for_x(position.x - bounds.left() + self.scroll);
         self.editor.text_offset(shown, self.concealed)
     }
@@ -534,6 +537,26 @@ mod tests {
 
     fn clipboard(cx: &VisualTestContext) -> Option<String> {
         cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_line_that_shows_a_longer_text_than_the_field_holds_moves_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = focused_field(cx, false);
+        cx.simulate_input("a text much longer than the one that follows it");
+        input.update_in(cx, |input, window, cx| {
+            let end = input.last_bounds.expect("the field was drawn").top_right();
+            // Before the next frame, as a click that comes between an edit and its drawing.
+            input.set_text("short", cx);
+            let click = MouseDownEvent {
+                position: end,
+                ..MouseDownEvent::default()
+            };
+            input.on_mouse_down(&click, window, cx);
+        });
+        cx.simulate_input("er");
+        assert_eq!(text(&input, cx), "shorter");
     }
 
     #[gpui::test]

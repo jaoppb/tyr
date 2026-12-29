@@ -7,14 +7,14 @@ use gpui::{
     TaskExt, Window,
 };
 
-use crate::backend::{Backend, ErrorCode, Failure, Session, SignIn, SignInFields};
+use crate::backend::{Backend, ErrorCode, Failure, Session, SignIn, SignInFields, is_profile_name};
 use crate::organisms::{LoginForm, LoginSubmitted};
 use crate::pages::{filled, secret};
 
-/// The profile is logged in and unlocked.
+/// The profile is logged in: by this page, or already before it asked.
 #[derive(Clone, Debug)]
 pub struct LoggedIn {
-    /// The profile the account was logged in under, `None` being `default`.
+    /// The profile the account is logged in under, `None` being `default`.
     pub profile: Option<String>,
     /// What to tell the person when the first sync failed: the log-in is kept all the same.
     pub warning: Option<SharedString>,
@@ -24,8 +24,19 @@ pub struct LoggedIn {
 /// server asks for it; the master password stays in its field between the two.
 pub struct LoginPage {
     backend: Arc<dyn Backend>,
+    /// The profile the form was filled for, and the server the agent keeps for it.
+    kept: (Option<String>, Option<String>),
     form: Entity<LoginForm>,
     wants_focus: bool,
+}
+
+/// What a name that is no profile name is answered with. Nothing is sent.
+const NOT_A_PROFILE_NAME: &str = "A profile name is 1 to 32 characters of a-z, 0-9, - and _, \
+     starting with a letter or a digit.";
+
+/// The profile a name selects: no name is `default`.
+fn selected(profile: Option<&str>) -> Option<&str> {
+    profile.filter(|name| *name != "default")
 }
 
 impl EventEmitter<LoggedIn> for LoginPage {}
@@ -53,6 +64,7 @@ impl LoginPage {
             .detach();
         Self {
             backend,
+            kept: (profile.map(str::to_owned), session.server.clone()),
             form,
             wants_focus: true,
         }
@@ -61,17 +73,29 @@ impl LoginPage {
     fn submit(&self, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
         let profile = filled(form.profile(cx));
+        if profile
+            .as_deref()
+            .is_some_and(|name| !is_profile_name(name))
+        {
+            return self.refuse(NOT_A_PROFILE_NAME.into(), cx);
+        }
         // The path crosses as text and absolute: the agent reads the file from its own directory.
         let ca_file = match filled(form.ca_file(cx)).map(std::path::absolute) {
             None => None,
             Some(Ok(path)) => match path.into_os_string().into_string() {
                 Ok(path) => Some(path),
-                Err(_) => return self.refuse(cx),
+                Err(_) => return self.refuse(ca_file_invalid(), cx),
             },
-            Some(Err(_)) => return self.refuse(cx),
+            Some(Err(_)) => return self.refuse(ca_file_invalid(), cx),
         };
+        // A request that names a server sets the CA file to exactly what it says, and one that
+        // names none keeps the stored one (`cli-surface.md` section 3.1, "Reuse"). So the server
+        // the agent keeps for this profile is named only when it was changed.
+        let (kept_for, kept_server) = &self.kept;
+        let reuses = selected(profile.as_deref()) == selected(kept_for.as_deref());
         let fields = SignInFields {
-            server: filled(form.server(cx)),
+            server: filled(form.server(cx))
+                .filter(|server| !reuses || Some(server) != kept_server.as_ref()),
             email: filled(form.email(cx)),
             ca_file,
         };
@@ -93,13 +117,9 @@ impl LoginPage {
         .detach_and_log_err(cx);
     }
 
-    fn refuse(&self, cx: &mut Context<Self>) {
-        let failure = Failure::Refused {
-            code: ErrorCode::Usage,
-            detail: Some("ca_file_invalid".to_owned()),
-        };
+    fn refuse(&self, why: SharedString, cx: &mut Context<Self>) {
         self.form
-            .update(cx, |form, cx| form.set_error(Some(failure.message()), cx));
+            .update(cx, |form, cx| form.set_error(Some(why), cx));
     }
 
     fn answered(
@@ -116,7 +136,7 @@ impl LoginPage {
                 Err(failure) => {
                     match failure {
                         Failure::Refused {
-                            code: ErrorCode::WrongPassword,
+                            code: ErrorCode::WrongPassword | ErrorCode::AlreadyLoggedIn,
                             ..
                         } => form.clear_secrets(cx),
                         Failure::Refused {
@@ -148,9 +168,25 @@ impl LoginPage {
                 };
                 cx.emit(LoggedIn { profile, warning });
             }
+            // Another client logged this profile in: it is the one to show, locked or not.
+            Err(Failure::Refused {
+                code: ErrorCode::AlreadyLoggedIn,
+                ..
+            }) => cx.emit(LoggedIn {
+                profile,
+                warning: None,
+            }),
             Err(_) => {}
         }
     }
+}
+
+fn ca_file_invalid() -> SharedString {
+    Failure::Refused {
+        code: ErrorCode::Usage,
+        detail: Some("ca_file_invalid".to_owned()),
+    }
+    .message()
 }
 
 impl Render for LoginPage {

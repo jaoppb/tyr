@@ -47,6 +47,9 @@ pub fn init(cx: &mut App) {
 }
 
 /// Makes `root` answer Tab and Shift-Tab by moving the focus through the controls under it.
+///
+/// The keys reach `root` only while the focus is on it or under it: a window in which nothing
+/// may be focused has to track a focus of its own on `root`.
 #[must_use]
 pub fn focus_cycle<E: InteractiveElement>(root: E) -> E {
     root.on_action(|_: &FocusNext, window, cx| window.focus_next(cx))

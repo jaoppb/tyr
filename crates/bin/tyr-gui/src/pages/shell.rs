@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, TaskExt,
-    Window, div, px, rgb,
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, TaskExt, Window, div, prelude::FluentBuilder, px, rgb,
 };
 
 use crate::atoms::{Button, Label};
@@ -44,12 +44,27 @@ pub struct Shell {
     ask_again: bool,
     /// What the log-in had to say besides, for the vault page that follows it.
     warning: Option<SharedString>,
+    /// Why the last question got no answer, while a form stays on screen through it.
+    trouble: Option<SharedString>,
+    /// Where the focus rests when no control has it.
+    focus: FocusHandle,
 }
 
 impl Shell {
-    /// A shell for `profile`, `None` being `default`. It asks the agent at once.
+    /// A shell for `profile`, `None` being `default`, in `window`. It asks the agent at once.
     #[must_use]
-    pub fn new(backend: Arc<dyn Backend>, profile: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        backend: Arc<dyn Backend>,
+        profile: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        // The control that has the focus can go away with its page, and Tab is heard only where
+        // the focus is.
+        window.focus(&focus, cx);
+        cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
+            .detach();
         let mut shell = Self {
             backend,
             profile,
@@ -57,12 +72,14 @@ impl Shell {
             asking: false,
             ask_again: false,
             warning: None,
+            trouble: None,
+            focus,
         };
-        shell.refresh(cx);
+        shell.ask(cx);
         cx.spawn(async move |shell, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                if shell.update(cx, |shell, cx| shell.refresh(cx)).is_err() {
+                if shell.update(cx, |shell, cx| shell.poll(cx)).is_err() {
                     break;
                 }
             }
@@ -71,11 +88,24 @@ impl Shell {
         shell
     }
 
+    /// The tick of the timer. A question already on its way is as good as a new one.
+    fn poll(&mut self, cx: &Context<Self>) {
+        if !self.asking {
+            self.ask(cx);
+        }
+    }
+
+    /// Asks because the profile may have changed. A question already on its way was asked before
+    /// that, so its answer is not used and the question is asked again.
     fn refresh(&mut self, cx: &Context<Self>) {
         if self.asking {
             self.ask_again = true;
-            return;
+        } else {
+            self.ask(cx);
         }
+    }
+
+    fn ask(&mut self, cx: &Context<Self>) {
         self.asking = true;
         let backend = self.backend.clone();
         let profile = self.profile.clone();
@@ -90,16 +120,25 @@ impl Shell {
     fn answered(&mut self, answer: Result<Session, Failure>, cx: &mut Context<Self>) {
         self.asking = false;
         if std::mem::take(&mut self.ask_again) {
-            return self.refresh(cx);
+            return self.ask(cx);
         }
-        let next = match answer {
-            Err(failure) => Some(Screen::Unknown(failure.message())),
-            Ok(session) => self.page_for(session, cx),
+        let (trouble, next) = match answer {
+            Ok(session) => (None, self.page_for(session, cx)),
+            // A form outlives an agent that does not answer, with what was typed in it: made
+            // again, it would take the rest of a password for a whole one.
+            Err(failure) if matches!(self.screen, Screen::Login(_) | Screen::Unlock(_)) => {
+                (Some(failure.message()), None)
+            }
+            Err(failure) => (None, Some(Screen::Unknown(failure.message()))),
         };
+        if next.is_none() && trouble == self.trouble {
+            return;
+        }
         if let Some(screen) = next {
             self.screen = screen;
-            cx.notify();
         }
+        self.trouble = trouble;
+        cx.notify();
     }
 
     /// The page `session` calls for, or `None` when the one on screen is already it: a page is
@@ -175,16 +214,27 @@ impl Render for Shell {
             Screen::Vault(page) => page.clone().into_any_element(),
         };
         crate::focus_cycle(
-            div()
-                .size_full()
-                .child(Centered::new().notice(WORK_IN_PROGRESS).child(page)),
+            div().size_full().track_focus(&self.focus).child(
+                Centered::new()
+                    .notice(WORK_IN_PROGRESS)
+                    .when_some(self.trouble.clone(), |window, why| {
+                        window.child(
+                            div()
+                                .w(px(360.0))
+                                .text_sm()
+                                .text_color(rgb(theme::WARNING))
+                                .child(why),
+                        )
+                    })
+                    .child(page),
+            ),
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::backend::fake::{CODE, FakeBackend, PASSWORD};
@@ -196,7 +246,7 @@ mod tests {
         cx.update(crate::init);
         let backend = Arc::new(backend);
         let agent: Arc<dyn Backend> = backend.clone();
-        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(agent, None, cx));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(agent, None, window, cx));
         cx.run_until_parked();
         (backend, shell, cx)
     }
@@ -221,6 +271,16 @@ mod tests {
     fn type_and_enter(text: &str, cx: &mut VisualTestContext) {
         cx.simulate_input(text);
         cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    /// Presses and releases each key: a focused button is clicked by the release.
+    fn press(keys: &'static str, cx: &mut VisualTestContext) {
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            let keystroke = Keystroke::parse(key).expect("a key");
+            cx.simulate_event(KeyUpEvent { keystroke });
+        }
         cx.run_until_parked();
     }
 
@@ -259,16 +319,61 @@ mod tests {
     }
 
     #[gpui::test]
-    fn logging_in_sends_the_kept_server_and_email_with_the_password_typed(cx: &mut TestAppContext) {
+    fn logging_in_again_names_no_server_so_that_the_agent_keeps_the_ca_file_of_the_stored_one(
+        cx: &mut TestAppContext,
+    ) {
         let (backend, shell, cx) = open(FakeBackend::logged_out_again(), cx);
         type_and_enter(PASSWORD, cx);
         assert_eq!(screen(&shell, cx), "vault");
         let fields = backend
             .state(|state| state.signed_in_with.clone())
             .expect("the sign-in was accepted");
-        assert_eq!(fields.server.as_deref(), Some("https://vault.example.test"));
+        assert_eq!(fields.server, None);
         assert_eq!(fields.email.as_deref(), Some("user@example.test"));
         assert_eq!(fields.ca_file, None);
+    }
+
+    #[gpui::test]
+    fn a_server_that_was_changed_in_the_form_is_named(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::logged_out_again(), cx);
+        // From the master password back to the server: email, CA file, server.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        cx.simulate_input(":8443");
+        cx.simulate_keystrokes("tab tab tab");
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        let server = backend.state(|state| state.signed_in_with.clone()?.server);
+        assert!(server.is_some_and(|server| server != "https://vault.example.test"));
+    }
+
+    #[gpui::test]
+    fn a_name_that_is_no_profile_name_is_refused_before_anything_is_sent(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::logged_out_again(), cx);
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("tab tab tab tab");
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "login");
+        assert!(!backend.requests().contains(&"sign-in"));
+    }
+
+    #[gpui::test]
+    fn a_profile_that_is_already_logged_in_is_shown_instead_of_being_logged_in_again(
+        cx: &mut TestAppContext,
+    ) {
+        let backend = FakeBackend::logged_out_again();
+        let work = FakeBackend::locked().state(|state| state.session.clone());
+        backend.state(|state| state.other = Some(("work".to_owned(), work)));
+        let (backend, shell, cx) = open(backend, cx);
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+        cx.simulate_input("work");
+        cx.simulate_keystrokes("tab tab tab tab");
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "unlock");
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        let last = backend.state(|state| state.asked.last().cloned());
+        assert_eq!(last, Some(("session", Some("work".to_owned()))));
     }
 
     #[gpui::test]
@@ -325,6 +430,9 @@ mod tests {
         cx.simulate_keystrokes("tab tab tab tab");
         type_and_enter(PASSWORD, cx);
         assert_eq!(screen(&shell, cx), "vault");
+        // Nothing is kept for a profile the form was not filled for: its server is named.
+        let server = backend.state(|state| state.signed_in_with.clone()?.server);
+        assert_eq!(server.as_deref(), Some("https://vault.example.test"));
         let asked = backend.state(|state| state.asked.clone());
         let after: Vec<_> = asked
             .iter()
@@ -374,6 +482,75 @@ mod tests {
         wait_for_the_poll(cx);
         type_and_enter(rest, cx);
         assert_eq!(screen(&shell, cx), "vault");
+    }
+
+    #[gpui::test]
+    fn a_poll_the_agent_does_not_answer_keeps_the_form_and_what_was_typed_in_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = open(FakeBackend::locked(), cx);
+        let (first, rest) = PASSWORD.split_at(4);
+        cx.simulate_input(first);
+        backend.state(|state| state.down = true);
+        wait_for_the_poll(cx);
+        assert_eq!(screen(&shell, cx), "unlock");
+        assert!(shell.read_with(cx, |shell, _| shell.trouble.is_some()));
+        backend.state(|state| state.down = false);
+        wait_for_the_poll(cx);
+        assert!(shell.read_with(cx, |shell, _| shell.trouble.is_none()));
+        type_and_enter(rest, cx);
+        assert_eq!(screen(&shell, cx), "vault");
+    }
+
+    #[gpui::test]
+    fn a_vault_whose_agent_is_gone_is_no_longer_shown_as_open(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        backend.state(|state| state.down = true);
+        wait_for_the_poll(cx);
+        assert_eq!(screen(&shell, cx), "unknown");
+    }
+
+    #[gpui::test]
+    fn an_answer_asked_for_before_the_profile_changed_is_asked_for_again(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::locked(), cx);
+        shell.update(cx, |shell, cx| {
+            shell.poll(cx);
+            shell.profile = Some("work".to_owned());
+            shell.refresh(cx);
+        });
+        cx.run_until_parked();
+        let asked = backend.state(|state| state.asked.clone());
+        assert_eq!(
+            asked[asked.len() - 2..],
+            [("session", None), ("session", Some("work".to_owned()))]
+        );
+    }
+
+    #[gpui::test]
+    fn the_keyboard_reaches_a_page_in_which_nothing_had_the_focus(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        press("tab space", cx);
+        assert!(backend.requests().contains(&"sync"));
+        // The field that had the focus is gone with the unlock page.
+        vault(&shell, cx).update(cx, VaultPage::lock);
+        cx.run_until_parked();
+        type_and_enter(PASSWORD, cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        press("tab tab space", cx);
+        assert_eq!(screen(&shell, cx), "unlock");
+    }
+
+    #[gpui::test]
+    fn a_sync_on_its_way_holds_back_no_lock(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        let page = vault(&shell, cx);
+        page.update(cx, |page, cx| {
+            page.sync(cx);
+            page.lock(cx);
+        });
+        cx.run_until_parked();
+        assert!(backend.requests().contains(&"lock"));
+        assert_eq!(screen(&shell, cx), "unlock");
     }
 
     #[gpui::test]

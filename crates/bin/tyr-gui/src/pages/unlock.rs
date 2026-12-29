@@ -14,6 +14,8 @@ use crate::pages::{SessionChanged, secret};
 /// The unlock page. It sends one `unlock` at a time, with the stamp of the session it was made
 /// for, so a password is never tried on an account that changed since (`ipc-contract.md`
 /// section 6.9).
+///
+/// The password leaves its field as it is sent (`TM-MEM-12`).
 pub struct UnlockPage {
     backend: Arc<dyn Backend>,
     profile: Option<String>,
@@ -58,6 +60,7 @@ impl UnlockPage {
     fn submit(&self, cx: &mut Context<Self>) {
         let password = secret(self.form.read(cx).password(cx));
         self.form.update(cx, |form, cx| {
+            form.clear_secrets(cx);
             form.set_error(None, cx);
             form.set_busy(true, cx);
         });
@@ -77,7 +80,6 @@ impl UnlockPage {
     fn answered(&self, answer: &Result<(), Failure>, cx: &mut Context<Self>) {
         self.form.update(cx, |form, cx| {
             form.set_busy(false, cx);
-            form.clear_secrets(cx);
             if let Err(failure) = answer {
                 form.set_error(Some(failure.message()), cx);
             }

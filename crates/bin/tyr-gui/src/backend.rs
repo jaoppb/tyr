@@ -5,6 +5,7 @@
 //! for each call, as each command of `tyr` does, so an answer that never came cannot spoil the
 //! next request.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use gpui::SharedString;
@@ -13,6 +14,7 @@ use tyr_agent_client::{
 };
 
 pub use tyr_agent_client::{ErrorCode, SecretBytes, SignInFields};
+pub use tyr_ipc::is_profile_name;
 
 /// What the agent says of one profile: its `status` and its `account` together.
 ///
@@ -216,18 +218,45 @@ pub trait Backend: Send + Sync {
     fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure>;
 }
 
+/// A value that should name a profile and is no profile name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NotAProfileName;
+
+/// The profile `value` names, read as `tyr` reads `TYR_PROFILE` (`cli-surface.md` section 14):
+/// unset or empty is `default`.
+///
+/// # Errors
+///
+/// [`NotAProfileName`], so that no other account is opened in place of the one that was meant.
+pub fn profile_named(value: Option<&OsStr>) -> Result<Option<String>, NotAProfileName> {
+    value
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .to_str()
+                .filter(|name| is_profile_name(name))
+                .map(str::to_owned)
+                .ok_or(NotAProfileName)
+        })
+        .transpose()
+}
+
 /// The agent that listens on a socket.
 pub struct AgentBackend {
     socket: PathBuf,
 }
 
 impl AgentBackend {
+    /// The agent that listens on `socket`.
+    #[must_use]
+    pub const fn new(socket: PathBuf) -> Self {
+        Self { socket }
+    }
+
     /// The agent `tyr` would talk to: the socket the environment names.
     #[must_use]
     pub fn from_env() -> Self {
-        Self {
-            socket: tyr_ipc::socket_path_from_env(),
-        }
+        Self::new(tyr_ipc::socket_path_from_env())
     }
 
     fn connect(&self, profile: Option<&str>) -> Result<BlockingAgent, Failure> {
@@ -330,6 +359,17 @@ pub(crate) mod fake {
         pub asked: Vec<(&'static str, Option<String>)>,
         /// The fields of the last sign-in that was accepted.
         pub signed_in_with: Option<SignInFields>,
+        /// A second profile, by its name, with what `session` answers for it.
+        pub other: Option<(String, Session)>,
+    }
+
+    impl State {
+        fn of(&mut self, profile: Option<&str>) -> &mut Session {
+            match &mut self.other {
+                Some((name, session)) if profile == Some(name.as_str()) => session,
+                _ => &mut self.session,
+            }
+        }
     }
 
     #[derive(Default)]
@@ -403,7 +443,7 @@ pub(crate) mod fake {
 
     impl Backend for FakeBackend {
         fn session(&self, profile: Option<&str>) -> Result<Session, Failure> {
-            self.ask("session", profile, |state| Ok(state.session.clone()))
+            self.ask("session", profile, |state| Ok(state.of(profile).clone()))
         }
 
         fn sign_in(
@@ -414,15 +454,20 @@ pub(crate) mod fake {
             code: Option<&SecretBytes>,
         ) -> Result<SignIn, Failure> {
             self.ask("sign-in", profile, |state| {
-                if state.session.logged_in {
+                if state.of(profile).logged_in {
                     return Err(Failure::refused(ErrorCode::AlreadyLoggedIn));
                 }
-                if fields.server.is_none() {
+                // The reuse rule: a server that is not named is the stored one.
+                let Some(server) = fields
+                    .server
+                    .clone()
+                    .or_else(|| state.session.server.clone())
+                else {
                     return Err(Failure::Refused {
                         code: ErrorCode::Usage,
                         detail: Some("server_required".to_owned()),
                     });
-                }
+                };
                 if password.expose_bytes() != PASSWORD.as_bytes() {
                     return Err(Failure::refused(ErrorCode::WrongPassword));
                 }
@@ -437,7 +482,7 @@ pub(crate) mod fake {
                     logged_in: true,
                     unlocked: true,
                     stamp: Some("stamp-2".to_owned()),
-                    server: fields.server.clone(),
+                    server: Some(server),
                     email: fields.email.clone(),
                     last_sync: None,
                 };
@@ -461,7 +506,8 @@ pub(crate) mod fake {
             stamp: Option<&str>,
         ) -> Result<(), Failure> {
             self.ask("unlock", profile, |state| {
-                if !state.session.logged_in || state.session.stamp.as_deref() != stamp {
+                let session = state.of(profile);
+                if !session.logged_in || session.stamp.as_deref() != stamp {
                     return Err(Failure::Refused {
                         code: ErrorCode::NotLoggedIn,
                         detail: Some("account_changed".to_owned()),
@@ -470,31 +516,31 @@ pub(crate) mod fake {
                 if password.expose_bytes() != PASSWORD.as_bytes() {
                     return Err(Failure::refused(ErrorCode::WrongPassword));
                 }
-                state.session.unlocked = true;
+                session.unlocked = true;
                 Ok(())
             })
         }
 
         fn lock(&self, profile: Option<&str>) -> Result<(), Failure> {
             self.ask("lock", profile, |state| {
-                state.session.unlocked = false;
+                state.of(profile).unlocked = false;
                 Ok(())
             })
         }
 
         fn sign_out(&self, profile: Option<&str>) -> Result<(), Failure> {
             self.ask("sign-out", profile, |state| {
-                state.session.logged_in = false;
-                state.session.unlocked = false;
-                state.session.stamp = None;
-                state.session.last_sync = None;
+                state.of(profile).logged_in = false;
+                state.of(profile).unlocked = false;
+                state.of(profile).stamp = None;
+                state.of(profile).last_sync = None;
                 Ok(())
             })
         }
 
         fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure> {
             self.ask("sync", profile, |state| {
-                state.session.last_sync = Some("2026-01-15T11:00:00Z".to_owned());
+                state.of(profile).last_sync = Some("2026-01-15T11:00:00Z".to_owned());
                 Ok(Synced {
                     items: 3,
                     folders: 1,
@@ -509,22 +555,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_refusal_of_a_sign_in_field_names_the_field_and_none_is_a_bare_code() {
-        for detail in [
-            "server_required",
-            "email_required",
-            "server_invalid",
-            "email_invalid",
-            "ca_file_invalid",
-            "too_many_profiles",
+    fn each_refusal_of_a_sign_in_field_names_the_field_and_says_what_is_wrong_with_it() {
+        let mut sentences = Vec::new();
+        for (detail, field) in [
+            ("server_required", "server"),
+            ("email_required", "email"),
+            ("server_invalid", "server"),
+            ("email_invalid", "email"),
+            ("ca_file_invalid", "CA file"),
+            ("too_many_profiles", "profiles"),
         ] {
             let message = Failure::Refused {
                 code: ErrorCode::Usage,
                 detail: Some(detail.to_owned()),
             }
             .message();
-            assert!(!message.contains("usage"), "{detail} has no sentence");
+            assert!(
+                message.contains(field),
+                "{detail} does not name the {field}"
+            );
+            assert!(
+                !sentences.contains(&message),
+                "{detail} repeats another sentence"
+            );
+            sentences.push(message);
         }
+    }
+
+    #[test]
+    fn the_variable_names_a_profile_or_the_default_and_a_bad_name_opens_no_account() {
+        let named = |value: &str| profile_named(Some(OsStr::new(value)));
+        assert_eq!(profile_named(None), Ok(None));
+        assert_eq!(named(""), Ok(None));
+        assert_eq!(named("work"), Ok(Some("work".to_owned())));
+        assert_eq!(named("Work"), Err(NotAProfileName));
+        assert_eq!(named("-work"), Err(NotAProfileName));
     }
 
     #[test]

@@ -9,17 +9,8 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use tyr_gui::backend::AgentBackend;
+use tyr_gui::backend::{AgentBackend, profile_named};
 use tyr_gui::pages::Shell;
-
-/// The profile `TYR_PROFILE` names, as for `tyr` (`cli-surface.md` section 14): unset or empty is
-/// `default`. A value that is no text is passed on damaged, so that the agent refuses it and no
-/// other account is opened in its place.
-fn profile_from_env() -> Option<String> {
-    std::env::var_os("TYR_PROFILE")
-        .filter(|name| !name.is_empty())
-        .map(|name| name.to_string_lossy().into_owned())
-}
 
 fn main() -> ExitCode {
     // Before the window and any request, as in `tyr` (`TM-MEM-11`).
@@ -27,9 +18,22 @@ fn main() -> ExitCode {
         eprintln!("tyr-gui: cannot disable core dumps");
         return ExitCode::from(1);
     }
+    // The message of a panic can repeat what a field held: only a fixed line is printed
+    // (`TM-LEAK-1`).
+    std::panic::set_hook(Box::new(|_| {
+        eprintln!("tyr-gui: internal error");
+        std::process::exit(1);
+    }));
+    let Ok(profile) = profile_named(std::env::var_os("TYR_PROFILE").as_deref()) else {
+        eprintln!(
+            "tyr-gui: TYR_PROFILE must be 1 to 32 characters of a-z, 0-9, - and _, starting \
+             with a letter or a digit"
+        );
+        return ExitCode::from(2);
+    };
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             tyr_gui::init(cx);
             let bounds = Bounds::centered(None, size(px(960.0), px(720.0)), cx);
             cx.open_window(
@@ -41,10 +45,9 @@ fn main() -> ExitCode {
                     }),
                     ..Default::default()
                 },
-                |_, cx| {
-                    cx.new(|cx| {
-                        Shell::new(Arc::new(AgentBackend::from_env()), profile_from_env(), cx)
-                    })
+                |window, cx| {
+                    let agent = Arc::new(AgentBackend::from_env());
+                    cx.new(|cx| Shell::new(agent, profile, window, cx))
                 },
             )
             .detach_and_log_err(cx);
