@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, ScrollStrategy, SharedString,
-    Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
+    App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    ScrollStrategy, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    transparent_black, uniform_list,
 };
 
 use crate::Handler;
@@ -89,18 +90,29 @@ impl ItemList {
 }
 
 impl RenderOnce for ItemList {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let rows = self.rows;
         let selected = self.selected;
         let on_select = self.on_select;
         let body = if rows.is_empty() {
-            div()
+            let empty = div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Label::new("No items").muted())
-                .into_any_element()
+                .m_2()
+                .rounded_md()
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(|style| style.border_color(theme::FOCUS))
+                .child(Label::new("No items").muted());
+            // A list with no rows keeps its stop of Tab: the rows may be on their way, and the
+            // keyboard is on the first of them when they come.
+            match &self.cursor {
+                Some(cursor) => cursor.over(empty, 0, window, |_| {}, |_, _, _| {}),
+                None => empty,
+            }
+            .into_any_element()
         } else {
             let count = rows.len();
             let cursor = self.cursor;
@@ -142,6 +154,7 @@ impl RenderOnce for ItemList {
                         .over(
                             list.track_scroll(&scroll),
                             count,
+                            window,
                             move |row| scroll.scroll_to_item(row, ScrollStrategy::Nearest),
                             move |row, window, cx| {
                                 if let (Some(row), Some(action)) = (rows.get(row), &on_select) {

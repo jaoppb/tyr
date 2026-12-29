@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement,
-    ParentElement, Render, SharedString, Styled, Task, TaskExt, Window, div,
+    ParentElement, Render, ScrollStrategy, SharedString, Styled, Task, TaskExt, Window, div,
     prelude::FluentBuilder,
 };
 use zeroize::Zeroizing;
@@ -45,6 +45,15 @@ enum Reveal {
     Asked,
 }
 
+/// Whether `Back` takes the focus when the item it is drawn with has come.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum BackFocus {
+    #[default]
+    Rest,
+    /// The item took the place of the list that had the focus.
+    Owed,
+}
+
 /// The vault page.
 pub struct VaultPage {
     backend: Arc<dyn Backend>,
@@ -60,6 +69,8 @@ pub struct VaultPage {
     pub(super) confirming_log_out: bool,
     /// The focus of `Cancel` in the question before a log-out.
     cancel: FocusHandle,
+    back: FocusHandle,
+    to_back: BackFocus,
     revealing: Reveal,
     search: Entity<TextInput>,
     pub(super) place: Place,
@@ -76,7 +87,7 @@ pub struct VaultPage {
     rows: Rc<[ItemRow]>,
     /// Where the keyboard is among the places, and among the items.
     places: Cursor,
-    items: Cursor,
+    pub(super) items: Cursor,
     /// How many lists were asked for. Only the answer to the last one is shown.
     lists: u64,
     /// How many times the chosen item changed. An answer for an earlier choice is dropped, also
@@ -126,6 +137,8 @@ impl VaultPage {
             syncing: false,
             confirming_log_out: false,
             cancel: cx.focus_handle(),
+            back: cx.focus_handle(),
+            to_back: BackFocus::Rest,
             revealing: Reveal::Rest,
             search,
             place: Place::All,
@@ -366,6 +379,26 @@ impl VaultPage {
         }
     }
 
+    /// Puts the focus on the column that took the place of the one that had it, and says
+    /// whether one took it. `Back` takes it later, when the item it is drawn with has come.
+    pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // With no list read, no column is drawn to take it.
+        if self.listing.is_none() {
+            return false;
+        }
+        let columns = self.columns(Layout::of(window.viewport_size().width));
+        if columns.items {
+            self.items.focus(window, cx);
+        } else if columns.item {
+            self.to_back = BackFocus::Owed;
+            cx.notify();
+            return false;
+        } else {
+            self.places.focus(window, cx);
+        }
+        true
+    }
+
     /// Shows the places in a window of one column. Choosing one shows the items again.
     pub(super) fn show_places(&mut self, cx: &mut Context<Self>) {
         self.pane = Pane::Places;
@@ -551,8 +584,11 @@ impl VaultPage {
     /// Works out the rows again: the items of the place whose name or username holds what was
     /// typed, whatever its case. For a change of the items, of the place or of the search.
     fn filter(&mut self, cx: &App) {
-        // Another list: the keyboard starts at its first row.
+        // Another list: it is shown from its top, and the keyboard starts at its first row.
         self.items.set(0);
+        self.items
+            .uniform
+            .scroll_to_item_strict(0, ScrollStrategy::Top);
         let needle = self.search.read(cx).text().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&needle);
         self.rows = self
@@ -747,7 +783,9 @@ impl VaultPage {
                 ItemDetail::new(self.view(item))
                     .selectable(self.texts.clone())
                     .when(layout != Layout::Three, |detail| {
-                        detail.on_back(cx.listener(|page, _, _, cx| page.back(cx)))
+                        detail
+                            .back_focus(self.back.clone())
+                            .on_back(cx.listener(|page, _, _, cx| page.back(cx)))
                     })
                     .on_copy_username(cx.listener(|page, _, _, cx| page.copy_username(cx)))
                     .on_copy_password(cx.listener(|page, _, _, cx| page.copy_password(cx)))
@@ -866,6 +904,9 @@ impl VaultPage {
 impl Render for VaultPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::of(window.viewport_size().width);
+        if self.item.is_some() && std::mem::take(&mut self.to_back) == BackFocus::Owed {
+            window.focus(&self.back, cx);
+        }
         // In one column the places are a page of their own, reached from the name of the one
         // the items are of.
         let place = (layout == Layout::One && self.columns(layout).items)

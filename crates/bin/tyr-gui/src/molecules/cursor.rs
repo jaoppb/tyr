@@ -17,6 +17,8 @@ use crate::{RowChoose, RowDown, RowUp};
 pub struct Cursor {
     focus: FocusHandle,
     row: Rc<Cell<usize>>,
+    /// Whether the list had the focus when it was last drawn.
+    focused: Rc<Cell<bool>>,
     /// The scroll of a list that builds every row.
     pub scroll: ScrollHandle,
     /// The scroll of a list that builds only the rows in view.
@@ -31,6 +33,7 @@ impl Cursor {
             // The stop of Tab of an element that tracks a handle is the one of the handle.
             focus: cx.focus_handle().tab_stop(true),
             row: Rc::default(),
+            focused: Rc::default(),
             scroll: ScrollHandle::new(),
             uniform: UniformListScrollHandle::new(),
         }
@@ -61,17 +64,26 @@ impl Cursor {
 
     /// Makes `list` the stop of Tab of its `count` rows. `reveal` brings a row into view, and
     /// `choose` runs for the row Enter or Space is pressed on.
+    ///
+    /// The row the cursor is on is brought into view when the keyboard comes to the list and
+    /// for each key the list answers: the pointer may have scrolled it away.
     #[must_use]
     pub fn over<E: InteractiveElement>(
         &self,
         list: E,
         count: usize,
+        window: &Window,
         reveal: impl Fn(usize) + 'static,
         choose: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> E {
         let end = count.saturating_sub(1);
         // The list may be shorter than it was when the cursor was last moved.
         self.set(self.row().min(end));
+        let focused = self.focus.is_focused(window);
+        let was_focused = self.focused.replace(focused);
+        if focused && !was_focused && window.last_input_was_keyboard() {
+            reveal(self.row());
+        }
         let reveal = Rc::new(reveal);
         let moved = |to: fn(usize, usize) -> usize| {
             let cursor = self.clone();
@@ -85,15 +97,15 @@ impl Cursor {
         };
         let down = moved(|row, end| row.saturating_add(1).min(end));
         let up = moved(|row, _| row.saturating_sub(1));
+        let stay = moved(|row, _| row);
         let cursor = self.clone();
         list.track_focus(&self.focus)
             .key_context(crate::ROWS_CONTEXT)
             .on_action(move |_: &RowDown, window, _| down(window))
             .on_action(move |_: &RowUp, window, _| up(window))
             .on_action(move |_: &RowChoose, window, cx| {
-                if count > 0 {
-                    choose(cursor.row(), window, cx);
-                }
+                stay(window);
+                choose(cursor.row(), window, cx);
             })
     }
 }

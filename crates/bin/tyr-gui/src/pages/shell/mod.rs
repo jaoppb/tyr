@@ -122,8 +122,19 @@ impl Shell {
         // The control that has the focus can go away with its page, and Tab is heard only where
         // the focus is.
         window.focus(&focus, cx);
-        cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
-            .detach();
+        cx.on_focus_lost(window, |shell, window, cx| {
+            // A column of the vault that took the place of the one in focus takes the focus too.
+            let taken = match &shell.screen {
+                Screen::Vault(page) => page
+                    .clone()
+                    .update(cx, |page, cx| page.take_focus(window, cx)),
+                _ => false,
+            };
+            if !taken {
+                window.focus(&shell.focus, cx);
+            }
+        })
+        .detach();
         // While the window is still there to set the clipboard, which on Wayland a window that
         // is gone cannot.
         window.on_window_should_close(cx, |_, cx| {

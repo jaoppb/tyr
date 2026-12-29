@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, ClickEvent, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::Handler;
@@ -68,6 +69,7 @@ pub struct ItemDetail {
     item: ItemView,
     selectable: Selectable,
     on_back: Option<OnClick>,
+    back: Option<FocusHandle>,
     on_copy_username: Option<OnClick>,
     on_copy_password: Option<OnClick>,
     on_toggle_password: Option<OnClick>,
@@ -87,6 +89,7 @@ impl ItemDetail {
                 folder: None,
             },
             on_back: None,
+            back: None,
             on_copy_username: None,
             on_copy_password: None,
             on_toggle_password: None,
@@ -108,6 +111,13 @@ impl ItemDetail {
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_back = Some(Rc::new(action));
+        self
+    }
+
+    /// Makes `handle` the focus of `Back`, for whoever has to put the focus on it.
+    #[must_use]
+    pub fn back_focus(mut self, handle: FocusHandle) -> Self {
+        self.back = Some(handle);
         self
     }
 
@@ -220,6 +230,7 @@ impl RenderOnce for ItemDetail {
                     div().flex().child(
                         Button::new("back", "Back")
                             .icon(IconName::ChevronLeft)
+                            .when_some(self.back, Button::focus)
                             .wired(Some(action)),
                     ),
                 )

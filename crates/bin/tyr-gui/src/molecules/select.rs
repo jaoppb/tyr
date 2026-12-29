@@ -300,6 +300,7 @@ impl RenderOnce for Select {
             })
             .w_full()
             .flex()
+                    window,
             .flex_col()
             .child(trigger)
             // The list is drawn over what follows the select and takes no room. It is laid out

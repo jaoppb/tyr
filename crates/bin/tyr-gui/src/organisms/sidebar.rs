@@ -166,6 +166,7 @@ impl<Id: Clone + PartialEq + 'static> RenderOnce for Sidebar<Id> {
                 cursor.over(
                     column.track_scroll(&scroll),
                     ids.len(),
+                    window,
                     move |row| {
                         if let Some(child) = child_of.get(row) {
                             scroll.scroll_to_item(*child);
