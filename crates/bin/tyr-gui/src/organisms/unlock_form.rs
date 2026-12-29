@@ -1,8 +1,8 @@
 //! The form that unlocks a locked account: who it is, and the master password.
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 use zeroize::Zeroizing;
 
@@ -67,6 +67,12 @@ impl UnlockForm {
     /// Wipes the master password from its field.
     pub fn clear_secrets(&mut self, cx: &mut Context<Self>) {
         self.password.update(cx, TextInput::clear);
+    }
+}
+
+impl Focusable for UnlockForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.password.focus_handle(cx)
     }
 }
 

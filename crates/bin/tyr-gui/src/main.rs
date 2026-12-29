@@ -2,46 +2,23 @@
 //! (`ipc-contract.md`): it holds no key and opens no state file.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, IntoElement, ParentElement, QuitMode, Render, SharedString,
-    Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
 use gpui_platform::application;
-use tyr_agent_client::BlockingAgent;
-use tyr_gui::atoms::Label;
-use tyr_gui::molecules::Notice;
-use tyr_gui::theme;
+use tyr_gui::backend::AgentBackend;
+use tyr_gui::pages::Shell;
 
-/// What the window says until its screens exist and reach the agent.
-const WORK_IN_PROGRESS: &str = "Work in progress: tyr-gui has no screen yet. Its components are \
-     built, and none of them is connected to the agent.";
-
-struct Shell {
-    agent: SharedString,
-}
-
-impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .items_center()
-            .gap_4()
-            .p_6()
-            .bg(rgb(theme::BACKGROUND))
-            .child(Notice::new(WORK_IN_PROGRESS))
-            .child(Label::new(self.agent.clone()))
-    }
-}
-
-fn agent_line() -> SharedString {
-    match BlockingAgent::connect(&tyr_ipc::socket_path_from_env()) {
-        Ok(_) => "agent: connected".into(),
-        Err(error) => format!("agent: {error}").into(),
-    }
+/// The profile `TYR_PROFILE` names, as for `tyr` (`cli-surface.md` section 14): unset or empty is
+/// `default`. A value that is no text is passed on damaged, so that the agent refuses it and no
+/// other account is opened in its place.
+fn profile_from_env() -> Option<String> {
+    std::env::var_os("TYR_PROFILE")
+        .filter(|name| !name.is_empty())
+        .map(|name| name.to_string_lossy().into_owned())
 }
 
 fn main() -> ExitCode {
@@ -50,17 +27,25 @@ fn main() -> ExitCode {
         eprintln!("tyr-gui: cannot disable core dumps");
         return ExitCode::from(1);
     }
-    let agent = agent_line();
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(480.0), px(320.0)), cx);
+        .run(|cx: &mut App| {
+            tyr_gui::init(cx);
+            let bounds = Bounds::centered(None, size(px(960.0), px(720.0)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("tyr".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|_| Shell { agent }),
+                |_, cx| {
+                    cx.new(|cx| {
+                        Shell::new(Arc::new(AgentBackend::from_env()), profile_from_env(), cx)
+                    })
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -1,7 +1,8 @@
-//! `tyr_gui`: the components of the graphical client, in the layers of atomic design. An atom is
-//! one control, a molecule joins a few atoms into one part of a form or a list, and an organism is
-//! a whole region of a window. None of them talks to the agent: each draws what it is given and
-//! reports what the person did.
+//! `tyr_gui`: the graphical client, in the layers of atomic design. An atom is one control, a
+//! molecule joins a few atoms into one part of a form or a list, and an organism is a whole region
+//! of a window. None of these talks to the agent: each draws what it is given and reports what the
+//! person did. A template places organisms in a window, and a page fills one and asks the agent,
+//! through [`backend`], for what the person wants.
 
 /// Declares unit actions as `gpui::actions!` does. That macro derives `PartialEq` without `Eq`,
 /// which the lints of this workspace refuse.
@@ -17,8 +18,11 @@ macro_rules! unit_actions {
 }
 
 pub mod atoms;
+pub mod backend;
 pub mod molecules;
 pub mod organisms;
+pub mod pages;
+pub mod templates;
 pub mod theme;
 
 use gpui::{App, InteractiveElement, KeyBinding};

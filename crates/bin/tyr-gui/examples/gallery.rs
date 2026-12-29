@@ -26,9 +26,9 @@ use tyr_gui::organisms::{
 use tyr_gui::theme;
 use zeroize::Zeroizing;
 
-/// What every window of `tyr-gui` says until its screens reach the agent.
-const WORK_IN_PROGRESS: &str = "Work in progress: no screen is connected to the agent yet. \
-     Nothing typed here is sent or saved, and every value shown is made up.";
+/// What the gallery says of itself.
+const WORK_IN_PROGRESS: &str = "Work in progress: the gallery reaches no agent. Nothing typed \
+     here is sent or saved, and every value shown is made up.";
 
 const ICONS: [IconName; 13] = [
     IconName::Check,

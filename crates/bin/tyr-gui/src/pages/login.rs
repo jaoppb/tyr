@@ -1,0 +1,164 @@
+//! The page that logs an account in: the form, and the `sign-in` it sends.
+
+use std::sync::Arc;
+
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, Render, SharedString,
+    TaskExt, Window,
+};
+
+use crate::backend::{Backend, ErrorCode, Failure, Session, SignIn, SignInFields};
+use crate::organisms::{LoginForm, LoginSubmitted};
+use crate::pages::{filled, secret};
+
+/// The profile is logged in and unlocked.
+#[derive(Clone, Debug)]
+pub struct LoggedIn {
+    /// The profile the account was logged in under, `None` being `default`.
+    pub profile: Option<String>,
+    /// What to tell the person when the first sync failed: the log-in is kept all the same.
+    pub warning: Option<SharedString>,
+}
+
+/// The log-in page. It sends one `sign-in` at a time, and a second one with the code when the
+/// server asks for it; the master password stays in its field between the two.
+pub struct LoginPage {
+    backend: Arc<dyn Backend>,
+    form: Entity<LoginForm>,
+    wants_focus: bool,
+}
+
+impl EventEmitter<LoggedIn> for LoginPage {}
+
+impl LoginPage {
+    /// A page for `profile`, with the server and the email the agent keeps from the last log-in.
+    #[must_use]
+    pub fn new(
+        backend: Arc<dyn Backend>,
+        profile: Option<&str>,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let form = cx.new(|cx| {
+            let mut form = LoginForm::new(cx);
+            form.prefill(
+                profile,
+                session.server.as_deref(),
+                session.email.as_deref(),
+                cx,
+            );
+            form
+        });
+        cx.subscribe(&form, |page, _, _: &LoginSubmitted, cx| page.submit(cx))
+            .detach();
+        Self {
+            backend,
+            form,
+            wants_focus: true,
+        }
+    }
+
+    fn submit(&self, cx: &mut Context<Self>) {
+        let form = self.form.read(cx);
+        let profile = filled(form.profile(cx));
+        // The path crosses as text and absolute: the agent reads the file from its own directory.
+        let ca_file = match filled(form.ca_file(cx)).map(std::path::absolute) {
+            None => None,
+            Some(Ok(path)) => match path.into_os_string().into_string() {
+                Ok(path) => Some(path),
+                Err(_) => return self.refuse(cx),
+            },
+            Some(Err(_)) => return self.refuse(cx),
+        };
+        let fields = SignInFields {
+            server: filled(form.server(cx)),
+            email: filled(form.email(cx)),
+            ca_file,
+        };
+        let password = secret(form.password(cx));
+        let code = form.code(cx).filter(|code| !code.is_empty()).map(secret);
+        self.form.update(cx, |form, cx| {
+            form.set_error(None, cx);
+            form.set_busy(true, cx);
+        });
+        let backend = self.backend.clone();
+        let asked = profile.clone();
+        let request = cx.background_spawn(async move {
+            backend.sign_in(asked.as_deref(), &fields, &password, code.as_ref())
+        });
+        cx.spawn(async move |page, cx| {
+            let answer = request.await;
+            page.update(cx, |page, cx| page.answered(profile, answer, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn refuse(&self, cx: &mut Context<Self>) {
+        let failure = Failure::Refused {
+            code: ErrorCode::Usage,
+            detail: Some("ca_file_invalid".to_owned()),
+        };
+        self.form
+            .update(cx, |form, cx| form.set_error(Some(failure.message()), cx));
+    }
+
+    fn answered(
+        &mut self,
+        profile: Option<String>,
+        answer: Result<SignIn, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.form.update(cx, |form, cx| {
+            form.set_busy(false, cx);
+            match &answer {
+                Ok(SignIn::CodeRequired) => form.ask_code(cx),
+                Ok(SignIn::Done { .. }) => form.clear_secrets(cx),
+                Err(failure) => {
+                    match failure {
+                        Failure::Refused {
+                            code: ErrorCode::WrongPassword,
+                            ..
+                        } => form.clear_secrets(cx),
+                        Failure::Refused {
+                            code: ErrorCode::WrongTotpCode,
+                            ..
+                        } => form.clear_code(cx),
+                        _ => {}
+                    }
+                    form.set_error(Some(failure.message()), cx);
+                }
+            }
+        });
+        match answer {
+            // The field of the code has just appeared: the next thing typed goes into it.
+            Ok(SignIn::CodeRequired) => {
+                self.wants_focus = true;
+                cx.notify();
+            }
+            Ok(SignIn::Done { sync }) => {
+                let warning = match sync {
+                    Ok(_) => None,
+                    Err(failure) => Some(
+                        format!(
+                            "Logged in, but the first sync failed. {}",
+                            failure.message()
+                        )
+                        .into(),
+                    ),
+                };
+                cx.emit(LoggedIn { profile, warning });
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+impl Render for LoginPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.wants_focus) {
+            let field = self.form.focus_handle(cx);
+            window.focus(&field, cx);
+        }
+        self.form.clone()
+    }
+}

@@ -116,15 +116,14 @@ Designed in #237 (`ipc-contract.md` section 11). The count and the table above a
 ### The graphical client
 
 One more crate, outside the count above. It has no issue, no milestone and no design of its own
-yet, and no release archive ships it: it is a skeleton that proves the toolkit builds under the
-gates of this workspace.
+yet, and no release archive ships it: it is a start, built under the gates of this workspace.
 
 | Path | Package | Kind | Side | Purpose |
 | :-- | :-- | :-- | :-- | :-- |
-| `crates/bin/tyr-gui` | `tyr-gui` (library `tyr_gui`, binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that says whether an agent answers on the socket. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
+| `crates/bin/tyr-gui` | `tyr-gui` (library `tyr_gui`, binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that logs a profile in, unlocks it, locks it, syncs it and logs it out. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
 
-Its library holds the components, in the layers of atomic design, each a module that uses only
-the ones before it:
+Its library is in the layers of atomic design, each a module that uses only the ones before
+it:
 
 | Module | Layer | What is in it |
 | :-- | :-- | :-- |
@@ -132,13 +131,29 @@ the ones before it:
 | `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Icon`, `Label`, `TextInput` |
 | `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Segmented`, `Select`, `TotpCode` |
 | `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `LoginForm`, `UnlockForm`, `ItemForm`, `FolderForm`, `GeneratorForm` |
+| `templates` | a window with nothing of an account in it | `Centered` |
+| `pages` | a template filled, and joined to the agent | `Shell`, `LoginPage`, `UnlockPage`, `VaultPage` |
 
-**Work in progress: nothing behind the forms is built.** No component talks to the agent or knows
-a type of `tyr-ipc`: each draws what it is given and reports what the person did. The templates and
-the pages, which will join them to `tyr-agent-client`, do not exist yet, so a form signs nobody in,
-saves nothing and generates nothing. The window of `tyr-gui` and the gallery say so in a `Notice`,
-which stays until the screens reach the agent.
+Beside the layers, `backend` is what a page asks of the agent: the trait `Backend`, and
+`AgentBackend`, which opens one connection of `tyr-agent-client` for each request, as each command
+of `tyr` does. A request blocks, so a page sends it from a background thread. No atom, molecule or
+organism talks to the agent or knows a type of `tyr-ipc`: each draws what it is given and reports
+what the person did.
 
+**Work in progress.** What reaches the agent today is `status` and `account`, `sign-in` with its
+second request for the code, `unlock`, `lock`, `sync` and `sign-out` (`ipc-contract.md` sections
+6.4 to 6.11). The items of the vault are not shown, and `ItemForm`, `FolderForm` and
+`GeneratorForm` are joined to nothing: they save nothing and generate nothing. Every window says so
+in a `Notice`, which stays until the vault is on screen.
+
+- `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
+  the vault. The agent tells a client nothing by itself, so the shell asks again every 5 seconds
+  and after every request of a page; `status` and `account` restart no idle timer. A page that
+  still fits is kept, with what was typed in it.
+- The profile is `TYR_PROFILE`, as for `tyr`, until a log-in names another in its form.
+- `UnlockPage` gives back the account stamp of the session it was made for (section 6.9).
+- The messages are the client's own, chosen by the error code and its detail: no typed value and
+  no message of the agent is shown.
 - The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7,
   6.9, 6.18, 6.19 and 6.22), and `GeneratorForm` the options of `tyr password generate`
   (`cli-surface.md` section 3.17). The generator is in `tyr-generator`, which this crate may not

@@ -3,8 +3,8 @@
 //! (`ipc-contract.md` sections 6.1 and 6.7).
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use zeroize::Zeroizing;
 
@@ -65,6 +65,25 @@ impl LoginForm {
         }
     }
 
+    /// Fills the profile, the server and the email with what is already known of the account.
+    pub fn prefill(
+        &mut self,
+        profile: Option<&str>,
+        server: Option<&str>,
+        email: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        for (input, text) in [
+            (&self.profile, profile),
+            (&self.server, server),
+            (&self.email, email),
+        ] {
+            if let Some(text) = text {
+                input.update(cx, |input, cx| input.set_text(text, cx));
+            }
+        }
+    }
+
     /// The name of the profile as typed. An empty one stands for the profile `default`.
     #[must_use]
     pub fn profile(&self, cx: &App) -> String {
@@ -120,10 +139,31 @@ impl LoginForm {
         cx.notify();
     }
 
+    /// Wipes the code from its field, and leaves the master password.
+    pub fn clear_code(&mut self, cx: &mut Context<Self>) {
+        self.code.update(cx, TextInput::clear);
+    }
+
     /// Wipes the master password and the code from their fields.
     pub fn clear_secrets(&mut self, cx: &mut Context<Self>) {
         self.password.update(cx, TextInput::clear);
         self.code.update(cx, TextInput::clear);
+    }
+}
+
+/// The field to type in next: the code once it is asked for, else the first of the server, the
+/// email and the master password that is empty.
+impl Focusable for LoginForm {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let next = if self.code_asked {
+            &self.code
+        } else {
+            [&self.server, &self.email]
+                .into_iter()
+                .find(|input| input.read(cx).is_empty())
+                .map_or(&self.password, |input| input)
+        };
+        next.focus_handle(cx)
     }
 }
 
@@ -160,7 +200,7 @@ impl Render for LoginForm {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
 
