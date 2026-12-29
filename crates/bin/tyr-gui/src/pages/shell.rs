@@ -11,7 +11,7 @@ use gpui::{
 use crate::atoms::{Button, ButtonVariant, Label};
 use crate::backend::{Backend, Failure, Profile, Session};
 use crate::molecules::{Choice, Select};
-use crate::pages::{LoggedIn, LoginPage, SessionChanged, UnlockPage, VaultPage};
+use crate::pages::{SessionChanged, SignInPage, SignedIn, UnlockPage, VaultPage};
 use crate::templates::{Centered, Full};
 use crate::theme;
 
@@ -35,10 +35,10 @@ enum Screen {
         /// No agent runs, so the window offers to start one.
         startable: bool,
     },
-    Login(Entity<LoginPage>),
+    SignIn(Entity<SignInPage>),
     /// The log-in of one more account, which the person asked for. It stays whatever the
     /// profile in use is, until a log-in or another account is chosen.
-    Adding(Entity<LoginPage>),
+    Adding(Entity<SignInPage>),
     Unlock(Entity<UnlockPage>),
     Vault(Entity<VaultPage>),
 }
@@ -216,22 +216,22 @@ impl Shell {
     fn add_account(&mut self, cx: &mut Context<Self>) {
         self.accounts = Accounts::Closed;
         if !matches!(self.screen, Screen::Adding(_)) {
-            let page = self.login_page(None, &Session::default(), cx);
+            let page = self.sign_in_page(None, &Session::default(), cx);
             self.screen = Screen::Adding(page);
         }
         cx.notify();
     }
 
     /// A log-in page for `profile`, whose log-in makes its profile the one in use.
-    fn login_page(
+    fn sign_in_page(
         &self,
         profile: Option<&str>,
         session: &Session,
         cx: &mut Context<Self>,
-    ) -> Entity<LoginPage> {
+    ) -> Entity<SignInPage> {
         let backend = self.backend.clone();
-        let page = cx.new(|cx| LoginPage::new(backend, profile, session, cx));
-        cx.subscribe(&page, |shell, _, event: &LoggedIn, cx| {
+        let page = cx.new(|cx| SignInPage::new(backend, profile, session, cx));
+        cx.subscribe(&page, |shell, _, event: &SignedIn, cx| {
             shell.profile.clone_from(&event.profile);
             shell.warning.clone_from(&event.warning);
             if matches!(shell.screen, Screen::Adding(_)) {
@@ -285,7 +285,7 @@ impl Shell {
             Err(failure)
                 if matches!(
                     self.screen,
-                    Screen::Login(_) | Screen::Adding(_) | Screen::Unlock(_)
+                    Screen::SignIn(_) | Screen::Adding(_) | Screen::Unlock(_)
                 ) =>
             {
                 (Some(failure.message()), None)
@@ -329,7 +329,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Screen> {
         match (&self.screen, session.logged_in, session.unlocked) {
-            (Screen::Adding(_), _, _) | (Screen::Login(_), false, _) => None,
+            (Screen::Adding(_), _, _) | (Screen::SignIn(_), false, _) => None,
             (Screen::Unlock(page), true, false)
                 if page.read(cx).stamp() == session.stamp.as_deref() =>
             {
@@ -354,7 +354,7 @@ impl Shell {
             }
             (_, false, _) => {
                 let profile = self.profile.clone();
-                Some(Screen::Login(self.login_page(
+                Some(Screen::SignIn(self.sign_in_page(
                     profile.as_deref(),
                     &session,
                     cx,
@@ -388,7 +388,7 @@ impl Shell {
         !self.profiles.is_empty()
             && matches!(
                 self.screen,
-                Screen::Login(_) | Screen::Adding(_) | Screen::Unlock(_) | Screen::Vault(_)
+                Screen::SignIn(_) | Screen::Adding(_) | Screen::Unlock(_) | Screen::Vault(_)
             )
     }
 
@@ -497,7 +497,7 @@ impl Render for Shell {
                         ),
                 )
                 .into_any_element(),
-            Screen::Login(page) | Screen::Adding(page) => page.clone().into_any_element(),
+            Screen::SignIn(page) | Screen::Adding(page) => page.clone().into_any_element(),
             Screen::Unlock(page) => page.clone().into_any_element(),
         };
         crate::focus_cycle(
@@ -543,7 +543,7 @@ mod tests {
         shell.read_with(cx, |shell, _| match shell.screen {
             Screen::Asking => "asking",
             Screen::Unknown { .. } => "unknown",
-            Screen::Login(_) => "login",
+            Screen::SignIn(_) => "sign-in",
             Screen::Adding(_) => "adding",
             Screen::Unlock(_) => "unlock",
             Screen::Vault(_) => "vault",
@@ -581,7 +581,7 @@ mod tests {
     #[gpui::test]
     fn the_page_shown_is_the_one_the_state_of_the_profile_calls_for(cx: &mut TestAppContext) {
         let (_, shell, cx) = open(FakeBackend::logged_out(), cx);
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
     }
 
     #[gpui::test]
@@ -708,7 +708,7 @@ mod tests {
         cx.simulate_input("Work");
         cx.simulate_keystrokes("tab tab tab tab");
         type_and_enter(PASSWORD, cx);
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
         assert!(!backend.requests().contains(&"sign-in"));
     }
 
@@ -736,7 +736,7 @@ mod tests {
     fn a_wrong_password_logs_nobody_in_and_is_wiped_from_its_field(cx: &mut TestAppContext) {
         let (_, shell, cx) = open(FakeBackend::logged_out_again(), cx);
         type_and_enter("not-the-password", cx);
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
         // Typed after the refusal: it is accepted only if the field was emptied.
         type_and_enter(PASSWORD, cx);
         assert_eq!(screen(&shell, cx), "vault");
@@ -750,10 +750,10 @@ mod tests {
         backend.state(|state| state.two_factor = true);
         let (backend, shell, cx) = open(backend, cx);
         type_and_enter(PASSWORD, cx);
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
         // The field of the code took the focus; a wrong code empties it and nothing else.
         type_and_enter("000000", cx);
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
         type_and_enter(CODE, cx);
         assert_eq!(screen(&shell, cx), "vault");
         assert_eq!(
@@ -913,7 +913,7 @@ mod tests {
     #[gpui::test]
     fn before_the_agent_knows_an_account_none_is_offered(cx: &mut TestAppContext) {
         let (_, shell, cx) = open(FakeBackend::logged_out(), cx);
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
         assert!(!shell.read_with(cx, |shell, _| shell.offers_accounts()));
     }
 
@@ -1130,7 +1130,7 @@ mod tests {
         type_and_enter(PASSWORD, cx);
         vault(&shell, cx).update(cx, VaultPage::log_out);
         cx.run_until_parked();
-        assert_eq!(screen(&shell, cx), "login");
+        assert_eq!(screen(&shell, cx), "sign-in");
         assert!(!backend.state(|state| state.session.logged_in));
     }
 

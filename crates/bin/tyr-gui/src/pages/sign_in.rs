@@ -8,12 +8,12 @@ use gpui::{
 };
 
 use crate::backend::{Backend, ErrorCode, Failure, Session, SignIn, SignInFields, is_profile_name};
-use crate::organisms::{LoginForm, LoginSubmitted};
+use crate::organisms::{SignInForm, SignInSubmitted};
 use crate::pages::{filled, secret};
 
 /// The profile is logged in: by this page, or already before it asked.
 #[derive(Clone, Debug)]
-pub struct LoggedIn {
+pub struct SignedIn {
     /// The profile the account is logged in under, `None` being `default`.
     pub profile: Option<String>,
     /// What to tell the person when the first sync failed: the log-in is kept all the same.
@@ -22,11 +22,11 @@ pub struct LoggedIn {
 
 /// The log-in page. It sends one `sign-in` at a time, and a second one with the code when the
 /// server asks for it; the master password stays in its field between the two.
-pub struct LoginPage {
+pub struct SignInPage {
     backend: Arc<dyn Backend>,
     /// The profile the form was filled for, and the server the agent keeps for it.
     kept: (Option<String>, Option<String>),
-    form: Entity<LoginForm>,
+    form: Entity<SignInForm>,
     wants_focus: bool,
 }
 
@@ -39,9 +39,9 @@ fn selected(profile: Option<&str>) -> Option<&str> {
     profile.filter(|name| *name != "default")
 }
 
-impl EventEmitter<LoggedIn> for LoginPage {}
+impl EventEmitter<SignedIn> for SignInPage {}
 
-impl LoginPage {
+impl SignInPage {
     /// A page for `profile`, with the server and the email the agent keeps from the last log-in.
     #[must_use]
     pub fn new(
@@ -51,7 +51,7 @@ impl LoginPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let form = cx.new(|cx| {
-            let mut form = LoginForm::new(cx);
+            let mut form = SignInForm::new(cx);
             form.prefill(
                 profile,
                 session.server.as_deref(),
@@ -60,7 +60,7 @@ impl LoginPage {
             );
             form
         });
-        cx.subscribe(&form, |page, _, _: &LoginSubmitted, cx| page.submit(cx))
+        cx.subscribe(&form, |page, _, _: &SignInSubmitted, cx| page.submit(cx))
             .detach();
         Self {
             backend,
@@ -166,13 +166,13 @@ impl LoginPage {
                         .into(),
                     ),
                 };
-                cx.emit(LoggedIn { profile, warning });
+                cx.emit(SignedIn { profile, warning });
             }
             // Another client logged this profile in: it is the one to show, locked or not.
             Err(Failure::Refused {
                 code: ErrorCode::AlreadyLoggedIn,
                 ..
-            }) => cx.emit(LoggedIn {
+            }) => cx.emit(SignedIn {
                 profile,
                 warning: None,
             }),
@@ -189,7 +189,7 @@ fn ca_file_invalid() -> SharedString {
     .message()
 }
 
-impl Render for LoginPage {
+impl Render for SignInPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.wants_focus) {
             let field = self.form.focus_handle(cx);

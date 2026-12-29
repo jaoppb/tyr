@@ -2,8 +2,8 @@
 //! through a [`crate::backend::Backend`]. [`Shell`] shows the page the state of the profile
 //! calls for.
 
-mod login;
 mod shell;
+mod sign_in;
 mod unlock;
 mod vault;
 
@@ -11,8 +11,8 @@ use zeroize::Zeroizing;
 
 use crate::backend::SecretBytes;
 
-pub use login::{LoggedIn, LoginPage};
 pub use shell::Shell;
+pub use sign_in::{SignInPage, SignedIn};
 pub use unlock::UnlockPage;
 pub use vault::VaultPage;
 

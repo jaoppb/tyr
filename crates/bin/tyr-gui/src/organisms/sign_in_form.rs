@@ -16,11 +16,11 @@ const WIDTH: f32 = 320.0;
 
 /// The person asked to sign in: `Log in` was clicked, or Enter pressed in a field.
 #[derive(Clone, Copy, Debug)]
-pub struct LoginSubmitted;
+pub struct SignInSubmitted;
 
 /// The sign-in form. It checks nothing and signs nobody in: it holds what was typed and reports
-/// [`LoginSubmitted`].
-pub struct LoginForm {
+/// [`SignInSubmitted`].
+pub struct SignInForm {
     profile: Entity<TextInput>,
     server: Entity<TextInput>,
     ca_file: Entity<TextInput>,
@@ -32,9 +32,9 @@ pub struct LoginForm {
     busy: bool,
 }
 
-impl EventEmitter<LoginSubmitted> for LoginForm {}
+impl EventEmitter<SignInSubmitted> for SignInForm {}
 
-impl LoginForm {
+impl SignInForm {
     /// An empty form.
     #[must_use]
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -47,7 +47,7 @@ impl LoginForm {
         for input in [&profile, &server, &ca_file, &email, &password, &code] {
             cx.subscribe(input, |form, _, event, cx| {
                 if *event == TextInputEvent::Submitted && !form.busy {
-                    cx.emit(LoginSubmitted);
+                    cx.emit(SignInSubmitted);
                 }
             })
             .detach();
@@ -133,7 +133,7 @@ impl LoginForm {
         cx.notify();
     }
 
-    /// While busy, the form reports no [`LoginSubmitted`] and its button is disabled.
+    /// While busy, the form reports no [`SignInSubmitted`] and its button is disabled.
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;
         cx.notify();
@@ -153,7 +153,7 @@ impl LoginForm {
 
 /// The field to type in next: the code once it is asked for, else the first of the server, the
 /// email and the master password that is empty.
-impl Focusable for LoginForm {
+impl Focusable for SignInForm {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         let next = if self.code_asked {
             &self.code
@@ -167,7 +167,7 @@ impl Focusable for LoginForm {
     }
 }
 
-impl Render for LoginForm {
+impl Render for SignInForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w(px(WIDTH))
@@ -193,7 +193,7 @@ impl Render for LoginForm {
                 Button::new("log-in", "Log in")
                     .variant(ButtonVariant::Primary)
                     .disabled(self.busy)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(LoginSubmitted))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SignInSubmitted))),
             )
     }
 }
@@ -206,9 +206,9 @@ mod tests {
 
     fn form_with_focus_in_the_password(
         cx: &mut TestAppContext,
-    ) -> (Entity<LoginForm>, &mut VisualTestContext) {
+    ) -> (Entity<SignInForm>, &mut VisualTestContext) {
         cx.update(crate::init);
-        let (form, cx) = cx.add_window_view(|_, cx| LoginForm::new(cx));
+        let (form, cx) = cx.add_window_view(|_, cx| SignInForm::new(cx));
         form.update_in(cx, |form, window, cx| {
             window.focus(&form.password.focus_handle(cx), cx);
         });
@@ -222,7 +222,7 @@ mod tests {
         cx.simulate_input("example-password");
         cx.simulate_keystrokes("enter");
         assert!(submitted.try_recv().is_ok());
-        let password = form.read_with(cx, LoginForm::password);
+        let password = form.read_with(cx, SignInForm::password);
         assert_eq!(password.as_str(), "example-password");
     }
 
@@ -238,9 +238,9 @@ mod tests {
     #[gpui::test]
     fn the_code_is_reported_only_after_the_server_asked_for_one(cx: &mut TestAppContext) {
         let (form, cx) = form_with_focus_in_the_password(cx);
-        assert!(form.read_with(cx, LoginForm::code).is_none());
-        form.update(cx, LoginForm::ask_code);
-        let code = form.read_with(cx, LoginForm::code);
+        assert!(form.read_with(cx, SignInForm::code).is_none());
+        form.update(cx, SignInForm::ask_code);
+        let code = form.read_with(cx, SignInForm::code);
         assert_eq!(code.as_deref().map(String::as_str), Some(""));
     }
 

@@ -128,9 +128,9 @@ it:
 | `theme` | tokens | every colour and fixed size |
 | `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Icon`, `Label`, `TextInput` |
 | `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Segmented`, `Select`, `TotpCode` |
-| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `LoginForm`, `UnlockForm`, `ItemForm`, `FolderForm`, `GeneratorForm` |
+| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `SignInForm`, `UnlockForm`, `ItemForm`, `FolderForm`, `GeneratorForm` |
 | `templates` | a window with nothing of an account in it | `Centered`, `Full` |
-| `pages` | a template filled, and joined to the agent | `Shell`, `LoginPage`, `UnlockPage`, `VaultPage` |
+| `pages` | a template filled, and joined to the agent | `Shell`, `SignInPage`, `UnlockPage`, `VaultPage` |
 
 Beside the layers, `backend` is what a page asks of the agent: the trait `Backend`, and
 `AgentBackend`, which opens one connection of `tyr-agent-client` for each request, as each command
@@ -170,7 +170,7 @@ changed.
   again. The first row of the list is the log-in of one more account: a form that stays
   whatever the profile in use is, until its log-in or the choice of an account. A list that
   did not come leaves the one on screen.
-- `LoginPage` names the server only when it was changed in the form, so that the agent keeps the
+- `SignInPage` names the server only when it was changed in the form, so that the agent keeps the
   CA file stored with it (`cli-surface.md` section 3.1, "Reuse"). The agent answers no CA file
   path (section 6.5), so the form cannot show the stored one: from the window it can be replaced,
   and is dropped only by a log-in that names another server.

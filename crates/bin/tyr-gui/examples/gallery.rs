@@ -18,8 +18,8 @@ use tyr_gui::molecules::{
     Choice, FieldRow, FormField, ListRow, Notice, SearchField, Select, TotpCode,
 };
 use tyr_gui::organisms::{
-    Confirm, ItemDetail, ItemList, ItemRow, ItemView, LoginForm, LoginSubmitted, Selectable,
-    Sidebar, SidebarEntry, SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
+    Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
+    SidebarSection, SignInForm, SignInSubmitted, TotpView, UnlockForm, UnlockSubmitted,
 };
 use tyr_gui::theme;
 
@@ -47,7 +47,7 @@ struct Gallery {
     plain: Entity<TextInput>,
     concealed: Entity<TextInput>,
     search: Entity<TextInput>,
-    login: Entity<LoginForm>,
+    sign_in: Entity<SignInForm>,
     unlock: Entity<UnlockForm>,
     choice: Option<SharedString>,
     choice_open: bool,
@@ -67,7 +67,7 @@ impl Gallery {
         let plain = cx.new(|cx| TextInput::new(cx).placeholder("Type here"));
         let concealed = cx.new(|cx| TextInput::new(cx).concealed());
         let search = cx.new(|cx| TextInput::new(cx).placeholder("Search"));
-        let login = cx.new(LoginForm::new);
+        let sign_in = cx.new(SignInForm::new);
         let unlock = cx.new(|cx| UnlockForm::new("user@example.test", cx));
         cx.subscribe(&search, |_, _, event, cx| {
             if *event == TextInputEvent::Changed {
@@ -75,8 +75,8 @@ impl Gallery {
             }
         })
         .detach();
-        cx.subscribe(&login, |_, login, _: &LoginSubmitted, cx| {
-            login.update(cx, |form, cx| {
+        cx.subscribe(&sign_in, |_, sign_in, _: &SignInSubmitted, cx| {
+            sign_in.update(cx, |form, cx| {
                 if form.code(cx).is_none() {
                     form.ask_code(cx);
                 } else {
@@ -103,7 +103,7 @@ impl Gallery {
             plain,
             concealed,
             search,
-            login,
+            sign_in,
             unlock,
             choice: Some("folder-work".into()),
             choice_open: false,
@@ -427,7 +427,7 @@ impl Render for Gallery {
                         div()
                             .flex()
                             .gap_6()
-                            .child(self.login.clone())
+                            .child(self.sign_in.clone())
                             .child(self.unlock.clone())
                             .child(self.confirm(cx)),
                     )
