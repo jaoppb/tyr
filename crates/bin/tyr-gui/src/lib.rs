@@ -42,21 +42,29 @@ unit_actions!(
         /// Moves the focus to the previous control.
         FocusPrev,
         /// Leaves what is open over the page without choosing in it: a list, a question.
-        Dismiss
+        Dismiss,
+        /// Moves the cursor of a list to the row under it.
+        RowDown,
+        /// Moves the cursor of a list to the row over it.
+        RowUp,
+        /// Chooses the row the cursor of a list is on.
+        RowChoose
     ]
 );
 
-/// The key context of a column of rows: in it Up and Down move the focus as Shift-Tab and Tab
-/// do, from one row to the next.
-pub(crate) const LIST_CONTEXT: &str = "List";
+/// The key context of a list while the focus is on it: where its cursor answers the keys
+/// (`molecules::Cursor`).
+pub(crate) const ROWS_CONTEXT: &str = "Rows";
 
 /// Binds the keys of the components. Call it once, before the first window opens.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
-        KeyBinding::new("down", FocusNext, Some(LIST_CONTEXT)),
-        KeyBinding::new("up", FocusPrev, Some(LIST_CONTEXT)),
+        KeyBinding::new("down", RowDown, Some(ROWS_CONTEXT)),
+        KeyBinding::new("up", RowUp, Some(ROWS_CONTEXT)),
+        KeyBinding::new("enter", RowChoose, Some(ROWS_CONTEXT)),
+        KeyBinding::new("space", RowChoose, Some(ROWS_CONTEXT)),
         KeyBinding::new("escape", Dismiss, None),
     ]);
     atoms::bind_keys(cx);

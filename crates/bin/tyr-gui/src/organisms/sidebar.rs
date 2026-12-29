@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::Handler;
 use crate::atoms::{IconName, Label};
-use crate::molecules::ListRow;
+use crate::molecules::{Cursor, ListRow};
 use crate::theme;
 
 /// The width of the column, in pixels.
@@ -44,12 +44,14 @@ pub struct SidebarSection<Id> {
 
 /// The sidebar. It keeps no state: it marks `selected` and reports the entry a click asks for.
 ///
-/// Tab stops at each entry, Up and Down move between them, and Enter chooses the one in focus.
+/// With a [`Cursor`] it is one stop of Tab: Up and Down move between the entries, the one the
+/// cursor moves to is brought into view, and Enter chooses it.
 #[derive(IntoElement)]
 pub struct Sidebar<Id: Clone + PartialEq + 'static> {
     sections: Rc<[SidebarSection<Id>]>,
     selected: Option<Id>,
     fills: bool,
+    cursor: Option<Cursor>,
     on_select: Option<Handler<Id>>,
 }
 
@@ -61,6 +63,7 @@ impl<Id: Clone + PartialEq + 'static> Sidebar<Id> {
             sections,
             selected: None,
             fills: false,
+            cursor: None,
             on_select: None,
         }
     }
@@ -70,6 +73,13 @@ impl<Id: Clone + PartialEq + 'static> Sidebar<Id> {
     #[must_use]
     pub const fn fills(mut self) -> Self {
         self.fills = true;
+        self
+    }
+
+    /// Sets where the keyboard is in the sidebar.
+    #[must_use]
+    pub fn cursor(mut self, cursor: Cursor) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -89,14 +99,49 @@ impl<Id: Clone + PartialEq + 'static> Sidebar<Id> {
 }
 
 impl<Id: Clone + PartialEq + 'static> RenderOnce for Sidebar<Id> {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let selected = self.selected;
         let on_select = self.on_select;
-        // The entries are numbered across the groups: an element is told apart by its number.
-        let mut number = 0_usize;
-        div()
+        let cursor = self.cursor;
+        // The titles and the entries are the children of one column, so that the scroll finds an
+        // entry by its place among them: `child_of` is that place, for each entry in order.
+        let mut children = Vec::new();
+        let mut child_of = Vec::new();
+        let mut ids = Vec::new();
+        for section in self.sections.iter() {
+            if let Some(title) = section.title.clone() {
+                let title = div().px_2().child(Label::new(title).muted());
+                children.push(title.when(!children.is_empty(), Styled::mt_2));
+            }
+            for entry in &section.entries {
+                let number = ids.len();
+                let on_select = on_select.clone();
+                let at = cursor.clone();
+                let on = at.as_ref().is_some_and(|at| at.is_on(number, window));
+                let id = entry.id.clone();
+                let indent = INDENT * f32::from(entry.depth.min(DEEPEST_DRAWN));
+                child_of.push(children.len());
+                ids.push(entry.id.clone());
+                children.push(
+                    div().pl(px(indent)).child(
+                        ListRow::new(("entry", number), entry.label.clone())
+                            .when_some(entry.icon, ListRow::icon)
+                            .cursor(on)
+                            .selected(selected.as_ref() == Some(&entry.id))
+                            .when_some(on_select, |row, action| {
+                                row.on_click(move |_, window, cx| {
+                                    if let Some(at) = &at {
+                                        at.set(number);
+                                    }
+                                    action(&id, window, cx);
+                                })
+                            }),
+                    ),
+                );
+            }
+        }
+        let column = div()
             .id("sidebar")
-            .key_context(crate::LIST_CONTEXT)
             .h_full()
             .map(|sidebar| {
                 if self.fills {
@@ -111,32 +156,29 @@ impl<Id: Clone + PartialEq + 'static> RenderOnce for Sidebar<Id> {
             })
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_1()
             .p_2()
             .overflow_y_scroll()
-            .children(self.sections.iter().map(|section| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when_some(section.title.clone(), |group, title| {
-                        group.child(div().px_2().child(Label::new(title).muted()))
-                    })
-                    .children(section.entries.iter().map(|entry| {
-                        let on_select = on_select.clone();
-                        let id = entry.id.clone();
-                        let indent = INDENT * f32::from(entry.depth.min(DEEPEST_DRAWN));
-                        number += 1;
-                        div().pl(px(indent)).child(
-                            ListRow::new(("entry", number), entry.label.clone())
-                                .when_some(entry.icon, ListRow::icon)
-                                .tab_stop()
-                                .selected(selected.as_ref() == Some(&entry.id))
-                                .when_some(on_select, |row, action| {
-                                    row.on_click(move |_, window, cx| action(&id, window, cx))
-                                }),
-                        )
-                    }))
-            }))
+            .children(children);
+        match cursor {
+            Some(cursor) => {
+                let scroll = cursor.scroll.clone();
+                cursor.over(
+                    column.track_scroll(&scroll),
+                    ids.len(),
+                    move |row| {
+                        if let Some(child) = child_of.get(row) {
+                            scroll.scroll_to_item(*child);
+                        }
+                    },
+                    move |row, window, cx| {
+                        if let (Some(id), Some(action)) = (ids.get(row), &on_select) {
+                            action(id, window, cx);
+                        }
+                    },
+                )
+            }
+            None => column,
+        }
     }
 }

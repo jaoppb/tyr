@@ -1,5 +1,6 @@
 //! Molecules: a few atoms joined into one part of a form or a list.
 
+mod cursor;
 mod field_row;
 mod form_field;
 mod list_row;
@@ -8,6 +9,7 @@ mod search_field;
 mod select;
 mod totp_code;
 
+pub use cursor::Cursor;
 pub use field_row::FieldRow;
 pub use form_field::FormField;
 pub use list_row::ListRow;

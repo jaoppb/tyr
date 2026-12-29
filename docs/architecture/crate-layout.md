@@ -233,11 +233,13 @@ be changed.
   pixels has room for two, and the item chosen takes the place of the items, with `Back` to
   return to them. One narrower than 600 shows one column at a time, and the places are reached
   from a button that names the one the items are of. The window is at least 420 by 480.
-- Everything is reached with the keyboard. Tab stops at each control, each place and each item
-  in view; Up and Down move between the places and between the items, and Enter chooses the one
-  in focus. An open list of accounts takes the focus, on the account in use, and gives it back
-  to the select when it closes; Escape closes it. The question before a log-out opens with the
-  focus on `Cancel`, and Escape cancels it.
+- Everything is reached with the keyboard. Tab stops at each control, and once at the places
+  and once at the items. In them Up and Down move from a row to the next, as far as the first
+  and the last, and Enter chooses the row they are on. That row is brought into view, also one
+  of a list too long to be built whole: the list answers the keys, not its rows
+  (`molecules::Cursor`). An open list of accounts takes the focus, on the account in use, and
+  gives it back to the select when it closes, for a choice, Escape or Tab. The question before
+  a log-out opens with the focus on `Cancel`, and Escape cancels it.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
   The password is asked for then, unless it is shown, and is not shown for that. `clipboard`
   is the one file that sets the clipboard. It clears it 30 seconds later if it still holds the

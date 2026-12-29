@@ -4,9 +4,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, transparent_black,
+    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    transparent_black,
 };
 
 use crate::Handler;
@@ -24,9 +24,8 @@ pub struct ListRow {
     subtitle: Option<SharedString>,
     icon: Option<IconName>,
     tall: bool,
-    tab_stop: bool,
+    cursor: bool,
     selected: bool,
-    focus: Option<FocusHandle>,
     on_click: Option<Handler<ClickEvent>>,
 }
 
@@ -40,9 +39,8 @@ impl ListRow {
             subtitle: None,
             icon: None,
             tall: false,
-            tab_stop: false,
+            cursor: false,
             selected: false,
-            focus: None,
             on_click: None,
         }
     }
@@ -61,10 +59,10 @@ impl ListRow {
         self
     }
 
-    /// Makes Tab stop at the row, so that Enter and Space click it.
+    /// Draws the row as the one the keyboard is on (`Cursor::is_on`).
     #[must_use]
-    pub const fn tab_stop(mut self) -> Self {
-        self.tab_stop = true;
+    pub const fn cursor(mut self, on: bool) -> Self {
+        self.cursor = on;
         self
     }
 
@@ -90,13 +88,6 @@ impl ListRow {
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Rc::new(action));
-        self
-    }
-
-    /// Makes `handle` the focus of the row, for whoever has to put the focus on it.
-    #[must_use]
-    pub fn focus(mut self, handle: FocusHandle) -> Self {
-        self.focus = Some(handle);
         self
     }
 }
@@ -128,13 +119,9 @@ impl RenderOnce for ListRow {
                     row.hover(|style| style.bg(theme::SURFACE_HOVER))
                 }
             })
-            // The tab stop of an element that tracks a handle is the one of the handle.
-            .when_some(self.focus, |row, handle| {
-                row.track_focus(&handle.tab_stop(self.tab_stop))
-            })
-            .when(self.tab_stop, |row| {
-                row.tab_index(0)
-                    .focus_visible(|style| style.border_color(theme::FOCUS))
+            .when(self.cursor, |row| {
+                row.border_color(theme::FOCUS)
+                    .debug_selector(|| "cursor".to_owned())
             })
             .children(self.icon.map(|icon| Icon::new(icon).muted()))
             .child(

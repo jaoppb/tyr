@@ -3,14 +3,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, prelude::FluentBuilder, px,
+    Anchor, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
 use crate::atoms::{Icon, IconName};
-use crate::molecules::ListRow;
-use crate::{Dismiss, Handler, theme};
+use crate::molecules::{Cursor, ListRow};
+use crate::{Dismiss, FocusNext, FocusPrev, Handler, theme};
 
 /// Where the focus of a select goes: kept by whoever keeps whether it is open, since a select
 /// keeps nothing between two frames.
@@ -21,8 +21,8 @@ use crate::{Dismiss, Handler, theme};
 pub struct SelectFocus {
     /// The select itself, closed or open.
     pub trigger: FocusHandle,
-    /// The row of the open list that is the chosen one, or its first row.
-    pub chosen: FocusHandle,
+    /// Where the keyboard is in the open list.
+    pub menu: Cursor,
 }
 
 impl SelectFocus {
@@ -31,14 +31,17 @@ impl SelectFocus {
     pub fn new(cx: &App) -> Self {
         Self {
             trigger: cx.focus_handle(),
-            chosen: cx.focus_handle(),
+            menu: Cursor::new(cx),
         }
     }
 
     /// Puts the focus where a select that has just been opened, or closed, has it.
     pub fn follow(&self, open: bool, window: &mut Window, cx: &mut App) {
-        let handle = if open { &self.chosen } else { &self.trigger };
-        window.focus(handle, cx);
+        if open {
+            self.menu.focus(window, cx);
+        } else {
+            window.focus(&self.trigger, cx);
+        }
     }
 }
 
@@ -59,8 +62,8 @@ pub struct Choice {
 /// A select. It keeps no state: it draws `selected` and `open`, and reports what a click asks
 /// for. The first row of its list chooses nothing, and reads as the placeholder.
 ///
-/// In the open list Up and Down move between the rows, Enter chooses the one in focus and
-/// Escape asks to close the list.
+/// With a [`SelectFocus`], in the open list Up and Down move between the rows, Enter chooses
+/// the one the keyboard is on, and Escape and Tab ask to close the list.
 #[derive(IntoElement)]
 pub struct Select {
     id: ElementId,
@@ -187,8 +190,38 @@ fn trigger(
         })
 }
 
+/// The open list: its rows in a box that scrolls, and that asks to close for a press outside
+/// it and for Tab.
+fn menu(rows: Vec<ListRow>, width: f32, on_toggle: Option<Handler<bool>>) -> Stateful<Div> {
+    div()
+        .id("menu")
+        .occlude()
+        .w(px(width))
+        .max_h(px(MENU_MAX_HEIGHT))
+        .mt_1()
+        .p_1()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .overflow_y_scroll()
+        .rounded_md()
+        .border_1()
+        .border_color(theme::BORDER)
+        .bg(theme::SURFACE)
+        .shadow_lg()
+        .children(rows)
+        .when_some(on_toggle, |menu, action| {
+            let leave = action.clone();
+            let back = action.clone();
+            menu.on_mouse_down_out(move |_, window, cx| action(&false, window, cx))
+                // Tab leaves the list, which does not stay open behind the focus.
+                .on_action(move |_: &FocusNext, window, cx| leave(&false, window, cx))
+                .on_action(move |_: &FocusPrev, window, cx| back(&false, window, cx))
+        })
+}
+
 impl RenderOnce for Select {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let open = self.open;
         let chosen = self
             .choices
@@ -199,55 +232,67 @@ impl RenderOnce for Select {
             || (self.placeholder.clone(), theme::TEXT_MUTED),
             |label| (label, theme::TEXT),
         );
-        let (on_trigger, on_chosen) = self
-            .focus
-            .map(|focus| (focus.trigger, focus.chosen))
-            .unzip();
-        let trigger = trigger(shown, color, open, on_trigger, self.on_toggle.clone());
         let nothing = Choice {
             id: SharedString::default(),
             label: self.placeholder,
         };
-        let rows = std::iter::once((None, nothing))
+        let choices: Vec<(Option<SharedString>, Choice)> = std::iter::once((None, nothing))
             .chain(
                 self.choices
                     .into_iter()
                     .map(|choice| (Some(choice.id.clone()), choice)),
             )
+            .collect();
+        let (on_trigger, cursor) = self.focus.map(|focus| (focus.trigger, focus.menu)).unzip();
+        // The list opens with the keyboard on the row that is chosen.
+        let chosen_row = choices
+            .iter()
+            .position(|(value, _)| *value == self.selected);
+        let on_open = cursor.clone().zip(chosen_row).zip(self.on_toggle.clone());
+        let on_toggle: Option<Handler<bool>> = match on_open {
+            Some(((cursor, row), action)) => Some(Rc::new(move |open, window, cx| {
+                if *open {
+                    cursor.set(row);
+                }
+                action(open, window, cx);
+            })),
+            None => self.on_toggle.clone(),
+        };
+        let trigger = trigger(shown, color, open, on_trigger, on_toggle);
+        let values: Vec<Option<SharedString>> =
+            choices.iter().map(|(value, _)| value.clone()).collect();
+        let rows: Vec<ListRow> = choices
+            .into_iter()
             .enumerate()
             .map(|(index, (value, choice))| {
                 let on_select = self.on_pick.clone();
-                let chosen = value == self.selected;
-                let focus = on_chosen.clone().filter(|_| chosen);
+                let on = cursor.as_ref().is_some_and(|at| at.is_on(index, window));
                 ListRow::new(index, choice.label)
-                    .tab_stop()
-                    .when_some(focus, ListRow::focus)
-                    .selected(chosen)
+                    .cursor(on)
+                    .selected(value == self.selected)
                     .when_some(on_select, |row, action| {
                         row.on_click(move |_, window, cx| action(&value, window, cx))
                     })
-            });
-        let menu = div()
-            .id("menu")
-            .key_context(crate::LIST_CONTEXT)
-            .occlude()
-            .w(px(self.menu_width))
-            .max_h(px(MENU_MAX_HEIGHT))
-            .mt_1()
-            .p_1()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .overflow_y_scroll()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::BORDER)
-            .bg(theme::SURFACE)
-            .shadow_lg()
-            .children(rows)
-            .when_some(self.on_toggle.clone(), |menu, action| {
-                menu.on_mouse_down_out(move |_, window, cx| action(&false, window, cx))
-            });
+            })
+            .collect();
+        let menu = menu(rows, self.menu_width, self.on_toggle.clone());
+        let menu = match cursor {
+            Some(cursor) => {
+                let scroll = cursor.scroll.clone();
+                let on_pick = self.on_pick.clone();
+                cursor.over(
+                    menu.track_scroll(&scroll),
+                    values.len(),
+                    move |row| scroll.scroll_to_item(row),
+                    move |row, window, cx| {
+                        if let (Some(value), Some(action)) = (values.get(row), &on_pick) {
+                            action(value, window, cx);
+                        }
+                    },
+                )
+            }
+            None => menu,
+        };
         div()
             .id(self.id)
             .when_some(self.on_toggle.filter(|_| open), |select, action| {

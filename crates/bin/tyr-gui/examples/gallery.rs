@@ -14,7 +14,8 @@ use tyr_gui::atoms::{
     Button, ButtonVariant, Divider, Icon, IconName, Label, TextInput, TextInputEvent,
 };
 use tyr_gui::molecules::{
-    Choice, FieldRow, FormField, ListRow, Notice, SearchField, Select, TotpCode,
+    Choice, Cursor, FieldRow, FormField, ListRow, Notice, SearchField, Select, SelectFocus,
+    TotpCode,
 };
 use tyr_gui::organisms::{
     Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
@@ -50,6 +51,9 @@ struct Gallery {
     unlock: Entity<UnlockForm>,
     choice: Option<SharedString>,
     choice_open: bool,
+    choice_focus: SelectFocus,
+    places: Cursor,
+    rows: Cursor,
     answer: SharedString,
     items: Vec<ItemRow>,
     clicks: usize,
@@ -106,6 +110,9 @@ impl Gallery {
             unlock,
             choice: Some("folder-work".into()),
             choice_open: false,
+            choice_focus: SelectFocus::new(cx),
+            places: Cursor::new(cx),
+            rows: Cursor::new(cx),
             answer: "Not answered yet".into(),
             items,
             clicks: 0,
@@ -201,14 +208,17 @@ impl Gallery {
                                 Select::new("gallery-select", folders(), "No folder")
                                     .selected(self.choice.clone())
                                     .open(self.choice_open)
-                                    .on_toggle(cx.listener(|gallery, open: &bool, _, cx| {
+                                    .focus(self.choice_focus.clone())
+                                    .on_toggle(cx.listener(|gallery, open: &bool, window, cx| {
                                         gallery.choice_open = *open;
+                                        gallery.choice_focus.follow(*open, window, cx);
                                         cx.notify();
                                     }))
                                     .on_select(cx.listener(
-                                        |gallery, id: &Option<SharedString>, _, cx| {
+                                        |gallery, id: &Option<SharedString>, window, cx| {
                                             gallery.choice.clone_from(id);
                                             gallery.choice_open = false;
+                                            gallery.choice_focus.follow(false, window, cx);
                                             cx.notify();
                                         },
                                     )),
@@ -319,6 +329,7 @@ impl Gallery {
             .border_color(theme::BORDER)
             .child(
                 Sidebar::new(sections.into())
+                    .cursor(self.places.clone())
                     .selected(Some(self.filter.clone()))
                     .on_select(cx.listener(|gallery, id: &SharedString, _, cx| {
                         gallery.filter = id.clone();
@@ -327,6 +338,7 @@ impl Gallery {
             )
             .child(
                 ItemList::new(self.search.clone(), rows)
+                    .cursor(self.rows.clone())
                     .selected(self.item.clone())
                     .on_select(cx.listener(|gallery, id: &SharedString, _, cx| {
                         gallery.item = Some(id.clone());

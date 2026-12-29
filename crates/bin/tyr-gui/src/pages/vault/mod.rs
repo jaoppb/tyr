@@ -22,6 +22,7 @@ use crate::backend::{
     AccountStamp, Backend, Code, ErrorCode, Failure, Item, ItemId, Listing, ProfileName, Session,
 };
 use crate::clipboard;
+use crate::molecules::Cursor;
 use crate::organisms::{
     Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
     SidebarSection, TotpView,
@@ -61,7 +62,7 @@ pub struct VaultPage {
     cancel: FocusHandle,
     revealing: Reveal,
     search: Entity<TextInput>,
-    place: Place,
+    pub(super) place: Place,
     /// What a window of one column shows while no item is chosen.
     pub(super) pane: Pane,
     /// The items were not asked for: the page was not opened by something the person did here.
@@ -73,6 +74,9 @@ pub struct VaultPage {
     /// The items of `listing` that the place and the search leave, kept until one of the three
     /// changes.
     rows: Rc<[ItemRow]>,
+    /// Where the keyboard is among the places, and among the items.
+    places: Cursor,
+    items: Cursor,
     /// How many lists were asked for. Only the answer to the last one is shown.
     lists: u64,
     /// How many times the chosen item changed. An answer for an earlier choice is dropped, also
@@ -130,6 +134,8 @@ impl VaultPage {
             listing: None,
             sections: Rc::new([]),
             rows: Rc::new([]),
+            places: Cursor::new(cx),
+            items: Cursor::new(cx),
             lists: 0,
             choices: 0,
             chosen: None,
@@ -545,6 +551,8 @@ impl VaultPage {
     /// Works out the rows again: the items of the place whose name or username holds what was
     /// typed, whatever its case. For a change of the items, of the place or of the search.
     fn filter(&mut self, cx: &App) {
+        // Another list: the keyboard starts at its first row.
+        self.items.set(0);
         let needle = self.search.read(cx).text().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&needle);
         self.rows = self
@@ -758,6 +766,7 @@ impl VaultPage {
             .when(columns.places, |body| {
                 body.child(
                     Sidebar::new(self.sections.clone())
+                        .cursor(self.places.clone())
                         .selected(Some(self.place.clone()))
                         .when(layout == Layout::One, Sidebar::fills)
                         .on_select(cx.listener(|page, place: &Place, _, cx| {
@@ -768,6 +777,7 @@ impl VaultPage {
             .when(columns.items, |body| {
                 body.child(
                     ItemList::new(self.search.clone(), self.rows())
+                        .cursor(self.items.clone())
                         .selected(
                             self.chosen
                                 .as_ref()

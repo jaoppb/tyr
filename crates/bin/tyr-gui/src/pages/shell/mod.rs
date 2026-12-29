@@ -499,20 +499,24 @@ impl Shell {
                         shell.accounts_focus.follow(*open, window, cx);
                         cx.notify();
                     }))
-                    .on_select(cx.listener(|shell, picked: &Option<SharedString>, _, cx| {
-                        let Some(name) = picked else {
-                            return shell.add_account(cx);
-                        };
-                        // A list that changed under the pointer may not hold the row any more.
-                        let chosen = shell
-                            .profiles
-                            .iter()
-                            .find(|profile| profile.name.as_str() == name.as_ref())
-                            .map(|profile| profile.name.clone());
-                        if let Some(name) = chosen {
-                            shell.switch(&name, cx);
-                        }
-                    })),
+                    .on_select(
+                        cx.listener(|shell, picked: &Option<SharedString>, window, cx| {
+                            // Whatever was picked, the list closes: the focus goes back with it.
+                            shell.accounts_focus.follow(false, window, cx);
+                            let Some(name) = picked else {
+                                return shell.add_account(cx);
+                            };
+                            // A list that changed under the pointer may not hold the row any more.
+                            let chosen = shell
+                                .profiles
+                                .iter()
+                                .find(|profile| profile.name.as_str() == name.as_ref())
+                                .map(|profile| profile.name.clone());
+                            if let Some(name) = chosen {
+                                shell.switch(&name, cx);
+                            }
+                        }),
+                    ),
             ),
         )
     }

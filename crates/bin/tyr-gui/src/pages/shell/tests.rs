@@ -1,10 +1,11 @@
 //! Tests of the shell against the fake backend: which page is shown, and what is asked.
 
-use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px};
 
 use super::*;
-use crate::backend::fake::{CODE, FakeBackend, PASSWORD, named};
+use crate::backend::fake::{CODE, FakeBackend, FakeItem, PASSWORD, named};
 use crate::backend::{AccountStamp, ItemId, Unreachable};
+use crate::pages::vault::Place;
 
 fn open(
     backend: FakeBackend,
@@ -489,8 +490,17 @@ fn the_list_of_the_accounts_is_used_and_left_with_the_keyboard(cx: &mut TestAppC
     // The focus is back on the select, which Space opens again.
     press("space", cx);
     assert!(is_open(cx), "the focus did not go back to the select");
-    // The focus is on the account in use: the next row is the other one.
-    press("down enter", cx);
+    // The keyboard is on the account in use. Choosing it changes nothing and closes the list,
+    // and the focus goes back to the select all the same.
+    press("enter", cx);
+    assert!(!is_open(cx));
+    press("space", cx);
+    assert!(is_open(cx), "the focus did not go back after a choice");
+    // Tab does not leave the list open behind the focus.
+    press("tab", cx);
+    assert!(!is_open(cx), "Tab left the list open");
+    // The row after the account in use is the other one, and Down goes no further than it.
+    press("space down down down enter", cx);
     let profile = shell.read_with(cx, |shell, _| shell.profile.clone());
     assert_eq!(profile, Some(named("work")));
     assert!(!is_open(cx));
@@ -785,18 +795,83 @@ fn the_places_and_the_items_are_reached_and_chosen_with_the_keyboard(cx: &mut Te
             rows.iter().map(|row| row.name.to_string()).collect()
         })
     };
-    // The accounts, Sync, Lock and Log out, then the first of the places: all the items.
+    let shown = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.item.as_ref().map(|item| item.name.clone())
+        })
+    };
+    // The accounts, Sync, Lock and Log out, then the places, which are one stop of Tab.
     press("tab tab tab tab tab", cx);
     press("down enter", cx);
     assert_eq!(names(cx), ["example-old"], "Down did not reach the trash");
     press("up enter", cx);
     assert_eq!(names(cx), ["example-bank", "example-mail"]);
-    // Down the other places, through the search field, to the first item.
-    press("down down down down down enter", cx);
-    let shown = page.read_with(cx, |page, _| {
-        page.item.as_ref().map(|item| item.name.clone())
+    // Up from the first place stays on it.
+    press("up up space", cx);
+    assert_eq!(names(cx), ["example-bank", "example-mail"]);
+    // The search field, then the items, which are one stop too.
+    press("tab tab enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("example-bank"));
+    press("down enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("example-mail"));
+    // Down from the last item stays on it.
+    press("down down up enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("example-bank"));
+}
+
+/// A vault of more items and more folders than a window shows at a time.
+fn long_vault() -> FakeBackend {
+    let named = |kind: &str, number: usize| -> &'static str {
+        Box::leak(format!("{kind}-{number:03}").into_boxed_str())
+    };
+    let backend = FakeBackend::unlocked();
+    backend.state(|state| {
+        state.items = (0..120)
+            .map(|number| FakeItem {
+                id: named("id", number),
+                name: named("item", number),
+                ..FakeItem::default()
+            })
+            .collect();
+        state.folders = (0..60).map(|number| named("folder", number)).collect();
     });
-    assert_eq!(shown.as_deref(), Some("example-bank"));
+    backend
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_the_items_and_the_places_that_are_out_of_view(cx: &mut TestAppContext) {
+    let (_, shell, cx) = open(long_vault(), cx);
+    let page = vault(&shell, cx);
+    let shown = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.item.as_ref().map(|item| item.name.clone())
+        })
+    };
+    let down = |times: usize, cx: &mut VisualTestContext| {
+        for _ in 0..times {
+            press("down", cx);
+        }
+    };
+    // The row the keyboard is on is drawn as such, inside the window.
+    let in_view = |cx: &mut VisualTestContext| {
+        let height = cx.update(|window, _| window.viewport_size().height);
+        cx.debug_bounds("cursor")
+            .is_some_and(|row| row.top() >= px(0.0) && row.bottom() <= height)
+    };
+    press("tab tab tab tab tab", cx);
+    // All the items, the trash and the sixty folders: the last place is the items in no folder.
+    down(70, cx);
+    assert!(in_view(cx), "the last place was not brought into view");
+    press("enter", cx);
+    page.read_with(cx, |page, _| assert_eq!(page.place, Place::Unfiled));
+    press("tab tab", cx);
+    down(119, cx);
+    assert!(in_view(cx), "the last item was not brought into view");
+    press("enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("item-119"));
+    // A place chosen again lists its items anew, and the keyboard starts at the first of them.
+    press("shift-tab shift-tab enter tab tab enter", cx);
+    assert_eq!(shown(cx).as_deref(), Some("item-000"));
 }
 
 #[gpui::test]

@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
+    App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, ScrollStrategy, SharedString,
+    Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::Handler;
 use crate::atoms::{Divider, Label, TextInput};
-use crate::molecules::{ListRow, SearchField};
+use crate::molecules::{Cursor, ListRow, SearchField};
 use crate::theme;
 
 /// The width of the column, in pixels.
@@ -29,14 +29,15 @@ pub struct ItemRow {
 /// The list of items. It keeps no state and filters nothing: it draws `rows`, marks `selected`
 /// and reports the item a click asks for. Only the rows in view are built.
 ///
-/// Tab stops at each of them, Up and Down move between them and the search field, and Enter
-/// chooses the one in focus.
+/// With a [`Cursor`] the list is one stop of Tab, and its keys reach every row, also the ones
+/// that are not built: the row the cursor moves to is brought into view.
 #[derive(IntoElement)]
 pub struct ItemList {
     search: Entity<TextInput>,
     rows: Rc<[ItemRow]>,
     selected: Option<SharedString>,
     fills: bool,
+    cursor: Option<Cursor>,
     on_select: Option<Handler<SharedString>>,
 }
 
@@ -49,6 +50,7 @@ impl ItemList {
             rows,
             selected: None,
             fills: false,
+            cursor: None,
             on_select: None,
         }
     }
@@ -58,6 +60,13 @@ impl ItemList {
     #[must_use]
     pub const fn fills(mut self) -> Self {
         self.fills = true;
+        self
+    }
+
+    /// Sets where the keyboard is in the list.
+    #[must_use]
+    pub fn cursor(mut self, cursor: Cursor) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -93,29 +102,59 @@ impl RenderOnce for ItemList {
                 .child(Label::new("No items").muted())
                 .into_any_element()
         } else {
-            uniform_list("items", rows.len(), move |range, _window, _cx| {
-                range
-                    .map(|index| {
-                        let row = &rows[index];
-                        let on_select = on_select.clone();
-                        let id = row.id.clone();
-                        ListRow::new(ElementId::Name(row.id.clone()), row.name.clone())
-                            .tall()
-                            .tab_stop()
-                            .when_some(row.username.clone(), ListRow::subtitle)
-                            .selected(selected.as_ref() == Some(&row.id))
-                            .when_some(on_select, |row, action| {
-                                row.on_click(move |_, window, cx| action(&id, window, cx))
-                            })
-                    })
-                    .collect()
+            let count = rows.len();
+            let cursor = self.cursor;
+            let list = uniform_list("items", count, {
+                let rows = rows.clone();
+                let on_select = on_select.clone();
+                let cursor = cursor.clone();
+                move |range, window, _cx| {
+                    range
+                        .map(|index| {
+                            let row = &rows[index];
+                            let on_select = on_select.clone();
+                            let cursor = cursor.clone();
+                            let on = cursor.as_ref().is_some_and(|at| at.is_on(index, window));
+                            let id = row.id.clone();
+                            ListRow::new(ElementId::Name(row.id.clone()), row.name.clone())
+                                .tall()
+                                .cursor(on)
+                                .when_some(row.username.clone(), ListRow::subtitle)
+                                .selected(selected.as_ref() == Some(&row.id))
+                                .when_some(on_select, |row, action| {
+                                    row.on_click(move |_, window, cx| {
+                                        if let Some(cursor) = &cursor {
+                                            cursor.set(index);
+                                        }
+                                        action(&id, window, cx);
+                                    })
+                                })
+                        })
+                        .collect()
+                }
             })
             .flex_1()
-            .px_2()
-            .into_any_element()
+            .px_2();
+            match cursor {
+                Some(cursor) => {
+                    let scroll = cursor.uniform.clone();
+                    cursor
+                        .over(
+                            list.track_scroll(&scroll),
+                            count,
+                            move |row| scroll.scroll_to_item(row, ScrollStrategy::Nearest),
+                            move |row, window, cx| {
+                                if let (Some(row), Some(action)) = (rows.get(row), &on_select) {
+                                    action(&row.id, window, cx);
+                                }
+                            },
+                        )
+                        .into_any_element()
+                }
+                None => list.into_any_element(),
+            }
         };
         div()
-            .key_context(crate::LIST_CONTEXT)
             .h_full()
             .map(|list| {
                 if self.fills {
