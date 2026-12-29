@@ -89,8 +89,9 @@ The units are templates, kept where no service manager looks: `tyr agent install
 filled, for one user. A package that installs them itself replaces `@TYR_AGENT@` with the path of
 `tyr-agent` (and `@SOCKET@` in the plist, which holds a per-user path, so it cannot ship filled).
 
-A package installs `tyr-agent-worker` in the same directory as `tyr-agent`, which starts no
-other copy, and copies `share/` under its prefix (`/usr`). For one user, from the unpacked archive:
+A package installs `tyr`, `tyr-agent` and `tyr-agent-worker` in one directory (`tyr agent` starts
+only the `tyr-agent` beside `tyr`, which starts only the worker beside itself) and copies
+`share/` under its prefix (`/usr`). For one user, from the unpacked archive:
 
 ```sh
 mkdir -p ~/.local/share

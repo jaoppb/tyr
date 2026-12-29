@@ -39,10 +39,16 @@ passes master passwords and decrypted answers through its memory.
 
 1. Stop the running agent **before** you replace the programs. On macOS this is required: the
    default socket moved, so a new `tyr` does not find an old agent (exit 11), and a new agent
-   reports the state directory in use.
-2. Install `tyr`, `tyr-agent` and `tyr-agent-worker` together, the last two in the same
-   directory: `tyr-agent` does not start without the worker.
+   reports the state directory in use. An agent of 0.4.x cannot be stopped with `tyr agent stop`:
+   press `Ctrl+C` in its terminal, send it `SIGTERM`, or stop your own service unit with your
+   service manager.
+2. Install `tyr`, `tyr-agent` and `tyr-agent-worker` together, all three in one directory:
+   `tyr agent start` and `install` use only the `tyr-agent` beside `tyr`, and `tyr-agent` does not
+   start without the worker beside it.
 3. Start the new agent with `tyr agent start`, or `tyr agent install` to have it started at login.
+   `install` refuses (exit 2) a `tyr-agent.service` or `tyr-agent.socket` in
+   `~/.config/systemd/user` (macOS: `io.github.jaoppb.tyr-agent.plist` in
+   `~/Library/LaunchAgents`) that `tyr` did not write; `--force` replaces it.
 4. No new login and no new sync are needed. At its first start the new agent moves the files of
    the `default` profile to `profiles/default/` in the state directory.
 5. Check what matches the text of error messages: with `--profile` or `TYR_PROFILE` it changed.
@@ -79,8 +85,9 @@ nothing, keeps `profiles/default/` and logs a warning until you remove the old f
   the same. A fault in one account's process leaves the others unlocked, and a `tyr vault lock`
   never waits on one: a worker that does not answer within a second is killed and started again,
   locked. This is not a sandbox (#66, #240).
-- `tyr-agent-worker` is a third program in every release archive. Install it in the same
-  directory as `tyr-agent`, which does not start without it. You never run it yourself.
+- `tyr-agent-worker` is a third program in every release archive. Install it in one directory
+  with `tyr` and `tyr-agent`: `tyr-agent` does not start without it beside it. You never run it
+  yourself.
 - `tyr-agent` logs the account events of each profile at its default level: sign-in, sign-out,
   unlock and lock at `info`, and a failed sign-in, sign-out, unlock, sync or write at `warn` with
   its error code, each with `profile=<name>`.
