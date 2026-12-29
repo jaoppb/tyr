@@ -62,8 +62,9 @@ pub struct Listing {
     pub unreadable: u64,
 }
 
-/// One item, without its password and without its one-time code.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// One item, without its password and without its one-time code. Its notes are wiped when it is
+/// dropped, and it is not copied (`TM-MEM-8`).
+#[derive(Default, PartialEq, Eq)]
 pub struct Item {
     /// Its name.
     pub name: String,
@@ -78,11 +79,12 @@ pub struct Item {
     /// The name of its folder, if it is in one.
     pub folder: Option<String>,
     /// Its notes, if it has any.
-    pub notes: Option<String>,
+    pub notes: Option<Zeroizing<String>>,
 }
 
-/// The one-time code of an item at the time of the answer.
-#[derive(Clone, PartialEq, Eq)]
+/// The one-time code of an item at the time of the answer. It is wiped when it is dropped, and
+/// it is not copied (`TM-MEM-8`).
+#[derive(PartialEq, Eq)]
 pub struct Code {
     /// The code.
     pub code: Zeroizing<String>,
@@ -324,8 +326,19 @@ fn by_id(id: &str) -> ItemSelector {
     }
 }
 
-fn text(bytes: &SecretBytes) -> String {
-    String::from_utf8_lossy(bytes.expose_bytes()).into_owned()
+/// The text of a value the agent answered. The agent passes the bytes on as they are stored, and
+/// one that is no text is a damaged item (section 6.2): it is not shown altered.
+fn text(bytes: &SecretBytes) -> Result<String, Failure> {
+    std::str::from_utf8(bytes.expose_bytes())
+        .map(str::to_owned)
+        .map_err(|_| Failure::Refused {
+            code: ErrorCode::Internal,
+            detail: Some("item_undecryptable".to_owned()),
+        })
+}
+
+fn optional(bytes: Option<&SecretBytes>) -> Result<Option<String>, Failure> {
+    bytes.map(text).transpose()
 }
 
 /// A value that should name a profile and is no profile name.
@@ -450,19 +463,34 @@ impl Backend for AgentBackend {
             trash,
             ..ItemListRequest::default()
         })?;
-        // Its count of unreadable folders is the one `item-list` already gave.
-        let folders = agent.folder_list()?.0;
+        let folders = match agent.folder_list() {
+            // Its count of unreadable folders is the one `item-list` already gave.
+            Ok((folders, _)) => folders,
+            // With folders and none that can be decrypted, `folder-list` is refused where
+            // `item-list` counts them (section 6.16): the items are shown all the same.
+            Err(RequestError::Agent {
+                code: ErrorCode::Internal,
+                detail: Some(detail),
+                ..
+            }) if detail == "undecryptable" => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
         Ok(Listing {
             items: rows
                 .iter()
-                .map(|row| ItemSummary {
-                    id: row.id.clone(),
-                    name: text(&row.name),
-                    username: row.username.as_ref().map(text),
-                    folder: row.folder.as_ref().map(text),
+                .map(|row| {
+                    Ok(ItemSummary {
+                        id: row.id.clone(),
+                        name: text(&row.name)?,
+                        username: optional(row.username.as_ref())?,
+                        folder: optional(row.folder.as_ref())?,
+                    })
                 })
-                .collect(),
-            folders: folders.iter().map(|folder| text(&folder.name)).collect(),
+                .collect::<Result<_, Failure>>()?,
+            folders: folders
+                .iter()
+                .map(|folder| text(&folder.name))
+                .collect::<Result<_, _>>()?,
             unreadable: skipped.items + skipped.folders,
         })
     }
@@ -479,16 +507,16 @@ impl Backend for AgentBackend {
             return Err(Failure::NoAnswer);
         };
         Ok(Item {
-            name: text(&item.name),
-            username: item.username.as_ref().map(text),
+            name: text(&item.name)?,
+            username: optional(item.username.as_ref())?,
             has_password: match &item.password {
                 Secrecy::Stored(has) => *has,
                 Secrecy::Value(password) => password.is_some(),
             },
             has_totp: item.has_totp,
-            uris: item.uris.iter().map(text).collect(),
-            folder: item.folder.as_ref().map(text),
-            notes: item.notes.as_ref().map(text),
+            uris: item.uris.iter().map(text).collect::<Result<_, _>>()?,
+            folder: optional(item.folder.as_ref())?,
+            notes: optional(item.notes.as_ref())?.map(Zeroizing::new),
         })
     }
 
@@ -503,7 +531,7 @@ impl Backend for AgentBackend {
         let ItemGetOk::Value { value, .. } = answer else {
             return Err(Failure::NoAnswer);
         };
-        Ok(Zeroizing::new(text(&value)))
+        Ok(Zeroizing::new(text(&value)?))
     }
 
     fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure> {
@@ -522,7 +550,7 @@ impl Backend for AgentBackend {
             return Err(Failure::NoAnswer);
         };
         Ok(Code {
-            code: Zeroizing::new(text(&code)),
+            code: Zeroizing::new(text(&code)?),
             period,
             remaining_secs,
         })
@@ -603,6 +631,8 @@ pub(crate) mod fake {
         pub other: Option<(String, Session)>,
         /// The vault of the account.
         pub items: Vec<FakeItem>,
+        /// The names of its folders, as `folder-list` answers them.
+        pub folders: Vec<&'static str>,
         /// How many entries of the vault cannot be decrypted.
         pub unreadable: u64,
     }
@@ -624,6 +654,7 @@ pub(crate) mod fake {
             Self(Mutex::new(State {
                 session,
                 items: vault(),
+                folders: vec!["Work"],
                 ..State::default()
             }))
         }
@@ -811,12 +842,6 @@ pub(crate) mod fake {
         fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure> {
             self.read("item-list", profile, |state| {
                 let items = state.items.iter().filter(|item| item.trashed == trash);
-                let mut folders: Vec<String> = state
-                    .items
-                    .iter()
-                    .filter_map(|item| item.folder.map(str::to_owned))
-                    .collect();
-                folders.dedup();
                 Ok(Listing {
                     items: items
                         .map(|item| ItemSummary {
@@ -826,7 +851,11 @@ pub(crate) mod fake {
                             folder: item.folder.map(str::to_owned),
                         })
                         .collect(),
-                    folders,
+                    folders: state
+                        .folders
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
                     unreadable: state.unreadable,
                 })
             })

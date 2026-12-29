@@ -18,15 +18,16 @@ use crate::theme;
 /// client or the idle timer can lock or log out at any time (`ipc-contract.md` section 8.4).
 const POLL: Duration = Duration::from_secs(5);
 
-/// What every window says until the vault itself is on screen.
+/// What every window says until the vault can be changed from it.
 const WORK_IN_PROGRESS: &str = "Work in progress: the vault can be read here. Nothing in it \
      can be changed or copied from this window yet.";
 
 enum Screen {
     /// The first answer of the agent has not come.
     Asking,
-    /// The agent did not say what the profile is.
-    Unknown(SharedString),
+    /// The agent did not say what the profile is. The vault page that was on screen is kept,
+    /// out of sight, for the answer that finds the vault as it was.
+    Unknown(SharedString, Option<Entity<VaultPage>>),
     Login(Entity<LoginPage>),
     Unlock(Entity<UnlockPage>),
     Vault(Entity<VaultPage>),
@@ -42,6 +43,8 @@ pub struct Shell {
     asking: bool,
     /// The session changed while a question was on its way: its answer is of no use.
     ask_again: bool,
+    /// The question follows something the person did in this window, and is not of the timer.
+    by_person: bool,
     /// What the log-in had to say besides, for the vault page that follows it.
     warning: Option<SharedString>,
     /// Why the last question got no answer, while a form stays on screen through it.
@@ -71,6 +74,8 @@ impl Shell {
             screen: Screen::Asking,
             asking: false,
             ask_again: false,
+            // Opening the window is asking to see the vault.
+            by_person: true,
             warning: None,
             trouble: None,
             focus,
@@ -98,6 +103,7 @@ impl Shell {
     /// Asks because the profile may have changed. A question already on its way was asked before
     /// that, so its answer is not used and the question is asked again.
     fn refresh(&mut self, cx: &Context<Self>) {
+        self.by_person = true;
         if self.asking {
             self.ask_again = true;
         } else {
@@ -122,14 +128,21 @@ impl Shell {
         if std::mem::take(&mut self.ask_again) {
             return self.ask(cx);
         }
+        let by_person = std::mem::take(&mut self.by_person);
         let (trouble, next) = match answer {
-            Ok(session) => (None, self.page_for(session, cx)),
+            Ok(session) => (None, self.page_for(session, by_person, cx)),
             // A form outlives an agent that does not answer, with what was typed in it: made
             // again, it would take the rest of a password for a whole one.
             Err(failure) if matches!(self.screen, Screen::Login(_) | Screen::Unlock(_)) => {
                 (Some(failure.message()), None)
             }
-            Err(failure) => (None, Some(Screen::Unknown(failure.message()))),
+            Err(failure) => {
+                let vault = match &self.screen {
+                    Screen::Vault(page) | Screen::Unknown(_, Some(page)) => Some(page.clone()),
+                    _ => None,
+                };
+                (None, Some(Screen::Unknown(failure.message(), vault)))
+            }
         };
         if next.is_none() && trouble == self.trouble {
             return;
@@ -143,7 +156,16 @@ impl Shell {
 
     /// The page `session` calls for, or `None` when the one on screen is already it: a page is
     /// kept while it fits, with what was typed in it.
-    fn page_for(&mut self, session: Session, cx: &mut Context<Self>) -> Option<Screen> {
+    ///
+    /// A vault page is for one account, as an unlock page is: another stamp is another page.
+    /// One that the timer opens does not read the vault, since every read restarts the idle
+    /// timer of the agent (`ipc-contract.md` section 8.4).
+    fn page_for(
+        &mut self,
+        session: Session,
+        by_person: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Screen> {
         match (&self.screen, session.logged_in, session.unlocked) {
             (Screen::Login(_), false, _) => None,
             (Screen::Unlock(page), true, false)
@@ -151,9 +173,18 @@ impl Shell {
             {
                 None
             }
-            (Screen::Vault(page), true, true) => {
+            (Screen::Vault(page), true, true)
+                if page.read(cx).stamp() == session.stamp.as_deref() =>
+            {
                 page.update(cx, |page, cx| page.set_session(session, cx));
                 None
+            }
+            (Screen::Unknown(_, Some(page)), true, true)
+                if page.read(cx).stamp() == session.stamp.as_deref() =>
+            {
+                let page = page.clone();
+                page.update(cx, |page, cx| page.set_session(session, cx));
+                Some(Screen::Vault(page))
             }
             (_, false, _) => {
                 let backend = self.backend.clone();
@@ -179,7 +210,8 @@ impl Shell {
                 let backend = self.backend.clone();
                 let profile = self.profile.clone();
                 let warning = self.warning.take();
-                let page = cx.new(|cx| VaultPage::new(backend, profile, session, warning, cx));
+                let page =
+                    cx.new(|cx| VaultPage::new(backend, profile, session, warning, by_person, cx));
                 cx.subscribe(&page, |shell, _, _: &SessionChanged, cx| shell.refresh(cx))
                     .detach();
                 Some(Screen::Vault(page))
@@ -200,7 +232,7 @@ impl Render for Shell {
                 );
             }
             Screen::Asking => Label::new("Asking the agent…").muted().into_any_element(),
-            Screen::Unknown(why) => div()
+            Screen::Unknown(why, _) => div()
                 .w(px(360.0))
                 .flex()
                 .flex_col()
@@ -261,7 +293,7 @@ mod tests {
     fn screen(shell: &Entity<Shell>, cx: &VisualTestContext) -> &'static str {
         shell.read_with(cx, |shell, _| match shell.screen {
             Screen::Asking => "asking",
-            Screen::Unknown(_) => "unknown",
+            Screen::Unknown(..) => "unknown",
             Screen::Login(_) => "login",
             Screen::Unlock(_) => "unlock",
             Screen::Vault(_) => "vault",
@@ -561,21 +593,76 @@ mod tests {
         assert_eq!(screen(&shell, cx), "unlock");
     }
 
+    fn reads(backend: &FakeBackend) -> Vec<&'static str> {
+        backend
+            .requests()
+            .into_iter()
+            .filter(|request| *request != "session")
+            .collect()
+    }
+
     #[gpui::test]
     fn no_poll_reads_the_vault_so_a_window_left_open_keeps_no_vault_unlocked(
         cx: &mut TestAppContext,
     ) {
         let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
-        for _ in 0..3 {
+        for sync in ["2026-01-15T12:00:00Z", "2026-01-15T13:00:00Z"] {
+            // A sync the agent ran by its own timer.
+            backend.state(|state| state.session.last_sync = Some(sync.to_owned()));
             wait_for_the_poll(cx);
         }
         assert_eq!(screen(&shell, cx), "vault");
-        let reads: Vec<_> = backend
-            .requests()
-            .into_iter()
-            .filter(|request| *request != "session")
-            .collect();
-        assert_eq!(reads, ["item-list"]);
+        assert_eq!(reads(&backend), ["item-list"]);
+    }
+
+    #[gpui::test]
+    fn a_vault_page_comes_back_as_it_was_after_polls_the_agent_did_not_answer(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        let page = vault(&shell, cx);
+        for _ in 0..3 {
+            backend.state(|state| state.down = true);
+            wait_for_the_poll(cx);
+            assert_eq!(screen(&shell, cx), "unknown");
+            backend.state(|state| state.down = false);
+            wait_for_the_poll(cx);
+        }
+        assert_eq!(vault(&shell, cx), page);
+        assert_eq!(reads(&backend), ["item-list"]);
+    }
+
+    #[gpui::test]
+    fn a_vault_unlocked_from_elsewhere_is_not_read_until_the_person_asks(cx: &mut TestAppContext) {
+        let (backend, shell, cx) = open(FakeBackend::locked(), cx);
+        backend.state(|state| state.session.unlocked = true);
+        wait_for_the_poll(cx);
+        assert_eq!(screen(&shell, cx), "vault");
+        assert_eq!(reads(&backend), Vec::<&str>::new());
+        vault(&shell, cx).update(cx, VaultPage::list);
+        cx.run_until_parked();
+        assert_eq!(reads(&backend), ["item-list"]);
+    }
+
+    #[gpui::test]
+    fn another_account_under_the_profile_gets_another_page_and_none_of_what_was_shown(
+        cx: &mut TestAppContext,
+    ) {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        let page = vault(&shell, cx);
+        page.update(cx, |page, cx| {
+            page.choose("id-bank", cx);
+            page.toggle_password(cx);
+        });
+        cx.run_until_parked();
+        // Logged out and in again as someone else, between two polls.
+        backend.state(|state| state.session.stamp = Some("stamp-of-another-log-in".to_owned()));
+        wait_for_the_poll(cx);
+        let other = vault(&shell, cx);
+        assert_ne!(other, page);
+        assert!(other.read_with(cx, |page, cx| {
+            page.rows(cx).is_empty() && page.item.is_none() && page.password.is_none()
+        }));
     }
 
     #[gpui::test]

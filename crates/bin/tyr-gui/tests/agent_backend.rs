@@ -252,7 +252,7 @@ fn an_item_is_asked_for_by_its_id_in_the_view_that_decrypts_no_password() {
         has_totp: true,
         uris: vec!["https://example.test/login".to_owned()],
         folder: None,
-        notes: Some("made-up notes".to_owned()),
+        notes: Some(Zeroizing::new("made-up notes".to_owned())),
     };
     assert!(item == Ok(expected));
     assert_eq!(requests[0]["type"], "item-get");
@@ -283,6 +283,52 @@ fn a_password_is_asked_for_as_that_field_alone() {
     assert_eq!(requests[0]["view"], "field");
     assert_eq!(requests[0]["field"], "password");
     assert_eq!(requests[0]["selector"]["id"], ID);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_value_that_is_no_text_is_a_damaged_item_and_is_not_shown_altered() {
+    let dir = scratch();
+    // The bytes FF 61 62.
+    let agent = agent(
+        &dir,
+        vec![json!({"ok": {"outcome": "item", "value": "/2Fi", "skipped": nothing_skipped()}})],
+    );
+    let password = backend(&dir).password(None, ID);
+    agent.join().unwrap();
+    let damaged = Failure::Refused {
+        code: ErrorCode::Internal,
+        detail: Some("item_undecryptable".to_owned()),
+    };
+    assert_eq!(password, Err(damaged));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folders_that_cannot_be_decrypted_do_not_hide_the_items() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"final": true, "items": [
+                {"id": ID, "name": "ZXhhbXBsZQ==", "username": null, "folder": null}],
+                "skipped": {"items": 0, "folders": 1, "uris": 0}}}),
+            json!({"error": {"code": "internal", "message": "m", "detail": "undecryptable"}}),
+        ],
+    );
+    let listing = backend(&dir).listing(None, false);
+    agent.join().unwrap();
+    let expected = Listing {
+        items: vec![ItemSummary {
+            id: ID.to_owned(),
+            name: "example".to_owned(),
+            username: None,
+            folder: None,
+        }],
+        folders: Vec::new(),
+        unreadable: 1,
+    };
+    assert!(listing == Ok(expected));
     fs::remove_dir_all(dir).unwrap();
 }
 

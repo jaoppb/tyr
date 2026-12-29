@@ -84,8 +84,15 @@ pub struct VaultPage {
     confirming_log_out: bool,
     search: Entity<TextInput>,
     place: Place,
+    /// The items were not asked for: the page was not opened by something the person did here.
+    unread: bool,
     /// The items and the folders, once the agent answered.
     listing: Option<Listing>,
+    /// How many lists were asked for. Only the answer to the last one is shown.
+    lists: u64,
+    /// How many times the chosen item changed. An answer for an earlier choice is dropped, also
+    /// when the same item was chosen again since.
+    choices: u64,
     /// The ID of the item chosen in the list.
     chosen: Option<String>,
     /// The chosen item, once the agent answered.
@@ -100,13 +107,16 @@ pub struct VaultPage {
 impl EventEmitter<SessionChanged> for VaultPage {}
 
 impl VaultPage {
-    /// A page for the unlocked `session` of `profile`. It asks for the items at once.
+    /// A page for the unlocked `session` of `profile`. With `read` it asks for the items at once;
+    /// without, it waits to be asked. A page that the timer of the shell opens, because the
+    /// vault was unlocked elsewhere, must not read: that is a read by a clock.
     #[must_use]
     pub fn new(
         backend: Arc<dyn Backend>,
         profile: Option<String>,
         session: Session,
         warning: Option<SharedString>,
+        read: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| TextInput::new(cx).placeholder("Search"));
@@ -123,15 +133,26 @@ impl VaultPage {
             confirming_log_out: false,
             search,
             place: Place::All,
+            unread: true,
             listing: None,
+            lists: 0,
+            choices: 0,
             chosen: None,
             item: None,
             password: None,
             code: None,
             countdown: None,
         };
-        page.list(cx);
+        if read {
+            page.list(cx);
+        }
         page
+    }
+
+    /// The stamp of the session the page was made for.
+    #[must_use]
+    pub fn stamp(&self) -> Option<&str> {
+        self.session.stamp.as_deref()
     }
 
     /// Replaces what is known of the account, which a sync changes. The items are not read
@@ -235,17 +256,30 @@ impl VaultPage {
     }
 
     /// Asks for the items the sidebar chose, the trash being asked for apart.
-    fn list(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn list(&mut self, cx: &mut Context<Self>) {
+        self.unread = false;
+        self.lists += 1;
+        let asked = self.lists;
         let trash = self.place == Place::Trash;
         self.run(
             cx,
             move |backend, profile| backend.listing(profile, trash),
             move |page, answer, cx| {
-                if (page.place == Place::Trash) != trash {
+                if page.lists != asked {
                     return;
                 }
                 match answer {
-                    Ok(listing) => page.listing = Some(listing),
+                    Ok(listing) => {
+                        // A folder that a sync took away shows nothing and is nowhere to leave.
+                        let gone = matches!(
+                            &page.place,
+                            Place::Folder(name) if !listing.folders.contains(name)
+                        );
+                        if gone {
+                            page.place = Place::All;
+                        }
+                        page.listing = Some(listing);
+                    }
                     Err(failure) => page.failed(&failure, cx),
                 }
             },
@@ -269,6 +303,7 @@ impl VaultPage {
 
     /// Forgets the chosen item, with its password and its code.
     fn close_item(&mut self) {
+        self.choices += 1;
         self.chosen = None;
         self.item = None;
         self.password = None;
@@ -287,12 +322,12 @@ impl VaultPage {
         let Some(id) = self.chosen.clone() else {
             return;
         };
-        let asked = id.clone();
+        let asked = self.choices;
         self.run(
             cx,
             move |backend, profile| call(backend, profile, &id),
             move |page, answer, cx| {
-                if page.chosen.as_deref() != Some(asked.as_str()) {
+                if page.choices != asked {
                     return;
                 }
                 match answer {
@@ -397,9 +432,16 @@ impl VaultPage {
             label,
             icon: Some(icon),
         };
-        let mut folders: Vec<SidebarEntry> = listing
-            .folders
-            .iter()
+        // The list tells the folder of an item by its name, so two folders of one name are one
+        // entry.
+        let mut names: Vec<&String> = Vec::new();
+        for name in &listing.folders {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut folders: Vec<SidebarEntry> = names
+            .into_iter()
             .map(|name| {
                 entry(
                     &Place::Folder(name.clone()),
@@ -439,7 +481,7 @@ impl VaultPage {
             }),
             uris: item.uris.iter().cloned().map(Into::into).collect(),
             folder: item.folder.clone().map(Into::into),
-            notes: item.notes.clone().map(Into::into),
+            notes: item.notes.as_ref().map(shown),
         }
     }
 
@@ -569,6 +611,27 @@ impl VaultPage {
                 )
                 .child(detail)
                 .into_any_element()
+        } else if self.unread {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .pt_8()
+                .child(
+                    Label::new(
+                        "This vault was unlocked outside this window. Showing it restarts the \
+                         idle timer of the agent.",
+                    )
+                    .muted(),
+                )
+                .child(
+                    Button::new("show-vault", "Show the vault")
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|page, _, _, cx| page.list(cx))),
+                )
+                .into_any_element()
         } else if self.error.is_some() {
             div().flex_1().into_any_element()
         } else {
@@ -621,7 +684,8 @@ mod tests {
         let backend = Arc::new(FakeBackend::unlocked());
         let agent: Arc<dyn Backend> = backend.clone();
         let session = backend.state(|state| state.session.clone());
-        let (page, cx) = cx.add_window_view(|_, cx| VaultPage::new(agent, None, session, None, cx));
+        let (page, cx) =
+            cx.add_window_view(|_, cx| VaultPage::new(agent, None, session, None, true, cx));
         cx.run_until_parked();
         (backend, page, cx)
     }
@@ -682,7 +746,7 @@ mod tests {
         assert_eq!(count(&backend, "item-list"), 1);
     }
 
-    #[gpui::test]
+    #[test]
     fn the_place_of_a_folder_is_told_apart_from_the_other_entries_of_the_sidebar() {
         for place in [
             Place::All,
@@ -766,7 +830,7 @@ mod tests {
         cx.run_until_parked();
         let (shown, password) = page.read_with(cx, |page, _| {
             (
-                page.item.clone().map(|item| item.name),
+                page.item.as_ref().map(|item| item.name.clone()),
                 page.password.clone(),
             )
         });
@@ -775,13 +839,111 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_password_asked_for_before_the_item_was_left_and_chosen_again_is_not_shown(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, page, cx) = open(cx);
+        choose("id-bank", &page, cx);
+        page.update(cx, |page, cx| {
+            page.toggle_password(cx);
+            page.show_code(cx);
+            page.choose("id-mail", cx);
+            page.choose("id-bank", cx);
+        });
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, _| {
+            page.item.is_some() && page.password.is_none() && page.code.is_none()
+        }));
+    }
+
+    #[gpui::test]
+    fn leaving_the_place_or_syncing_takes_the_item_and_its_password_off_the_screen(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, page, cx) = open(cx);
+        let shown = |page: &Entity<VaultPage>, cx: &mut VisualTestContext| {
+            choose("id-bank", page, cx);
+            page.update(cx, VaultPage::toggle_password);
+            cx.run_until_parked();
+            assert!(page.read_with(cx, |page, _| page.password.is_some()));
+        };
+        shown(&page, cx);
+        go(Place::Unfiled, &page, cx);
+        assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+        shown(&page, cx);
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+    }
+
+    #[gpui::test(iterations = 30)]
+    fn only_the_last_list_asked_for_is_shown_whatever_the_order_of_the_answers(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, page, cx) = open(cx);
+        page.update(cx, |page, cx| {
+            page.go(Place::Trash, cx);
+            page.go(Place::All, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+    }
+
+    #[gpui::test]
+    fn two_folders_of_one_name_are_one_entry_of_the_sidebar(cx: &mut TestAppContext) {
+        let (backend, page, cx) = open(cx);
+        backend.state(|state| state.folders = vec!["Home", "Work", "Work"]);
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        let ids = page.read_with(cx, |page, _| {
+            let listing = page.listing.as_ref().expect("the vault was read");
+            VaultPage::sidebar(listing)
+                .into_iter()
+                .flat_map(|section| section.entries)
+                .map(|entry| entry.id.to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            ids,
+            ["all", "trash", "folder:Home", "folder:Work", "unfiled"]
+        );
+    }
+
+    #[gpui::test]
+    fn a_folder_that_a_sync_took_away_is_left_for_all_the_items(cx: &mut TestAppContext) {
+        let (backend, page, cx) = open(cx);
+        go(Place::Folder("Work".to_owned()), &page, cx);
+        backend.state(|state| state.folders.clear());
+        page.update(cx, VaultPage::sync);
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| page.place.clone()), Place::All);
+    }
+
+    #[gpui::test]
+    fn a_page_that_was_not_opened_by_the_person_reads_nothing_until_it_is_asked(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let backend = Arc::new(FakeBackend::unlocked());
+        let agent: Arc<dyn Backend> = backend.clone();
+        let session = backend.state(|state| state.session.clone());
+        let (page, cx) =
+            cx.add_window_view(|_, cx| VaultPage::new(agent, None, session, None, false, cx));
+        cx.run_until_parked();
+        assert_eq!(backend.requests(), Vec::<&str>::new());
+        page.update(cx, VaultPage::list);
+        cx.run_until_parked();
+        assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+    }
+
+    #[gpui::test]
     fn an_item_with_no_one_time_code_says_so_when_one_is_asked_for(cx: &mut TestAppContext) {
         let (_, page, cx) = open(cx);
         choose("id-mail", &page, cx);
         page.update(cx, VaultPage::show_code);
         cx.run_until_parked();
-        let (code, error) = page.read_with(cx, |page, _| (page.code.clone(), page.error.clone()));
-        assert!(code.is_none());
+        let (code, error) = page.read_with(cx, |page, _| (page.code.is_some(), page.error.clone()));
+        assert!(!code);
         assert_eq!(error.as_deref(), Some("This item has nothing there."));
     }
 

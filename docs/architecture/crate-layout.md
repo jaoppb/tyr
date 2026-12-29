@@ -166,20 +166,34 @@ model. Every window says so in a `Notice`, which stays until the vault can be ch
 - On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`).
 - `VaultPage` reads the vault when the person asks for something, never by a clock: every read
   restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
-  vault unlocked. The items are asked for when the page opens, after a sync from the window and
-  when the trash is opened or left. A sync the agent runs by itself changes the `last sync` on
-  screen and not the list.
+  vault unlocked. The items are asked for when the page follows something done in the window
+  (opening it, an unlock, a log-in), after a sync from the window and when the trash is opened or
+  left. A sync the agent runs by itself changes the `last sync` on screen and not the list.
+- The timer of the shell reads nothing of the vault. A vault it finds unlocked from elsewhere
+  gets a page that waits behind `Show the vault`. When the agent does not answer a poll, the
+  vault page is kept out of sight and comes back as it was with the answer that finds the same
+  stamp unlocked, with no read.
+- A vault page is for one stamp, as an unlock page is: another account under the profile gets
+  another page, and nothing of the first stays on screen.
 - A folder of the sidebar and the search field narrow the items already read, by the name of the
   folder and by what the name or the username holds, whatever its case; they are not the filters
-  of `item-list`. Two folders of one name are one entry.
+  of `item-list`. `item-list` tells the folder of an item by its name, so two folders of one name
+  are one entry of the sidebar.
 - An item is asked for by its ID, in the view that decrypts no password. The password is asked for
   when the eye is pressed, and the verification code likewise; both leave the page when another
-  item is chosen. A code is shown for the seconds it still holds and is not renewed, since asking
-  for the next one by a clock would restart the idle timer for as long as the item is on screen.
-- Entries the agent could not decrypt are counted above the list (`skipped`, section 6.12).
-- What is on screen is held as plain text by gpui and is not wiped: the names, the usernames, the
-  notes, and a password or a code while it is shown. The threat model has no rule yet for what a
-  graphical client shows.
+  item is chosen, when the place changes and after a sync. A code is shown for the seconds it
+  still holds and is not renewed, since asking for the next one by a clock would restart the idle
+  timer for as long as the item is on screen.
+- Only the answer to the last list asked for is shown, and an answer for an item is dropped once
+  the choice changed, also when the same item was chosen again since.
+- A value that is not UTF-8 is a damaged item and is not shown altered (section 6.2). Entries the
+  agent could not decrypt are counted above the list (`skipped`, section 6.12); when no folder
+  can be decrypted, `folder-list` is refused (section 6.16) and the items are shown with no
+  folder.
+- What the page holds of a SECRET is wiped when it is dropped and has no `Clone` (`TM-MEM-8`):
+  the notes of the item, a password and a code. What gpui draws is another matter: each render
+  copies the notes, and a password or a code while it is shown, into text gpui holds and does not
+  wipe. The threat model has no rule yet for what a graphical client shows.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
   fixed line for a panic, never its message (`TM-LEAK-1`).
 - The messages are the client's own, chosen by the error code and its detail: no typed value and
