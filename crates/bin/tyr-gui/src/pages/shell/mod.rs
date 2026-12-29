@@ -229,6 +229,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// What to tell of a list of the accounts that did not come.
+    fn accounts_trouble(&self) -> Option<SharedString> {
+        let why = self.accounts_trouble.as_ref()?;
+        Some(format!("The accounts could not be listed. {why}").into())
+    }
+
+    /// The line that tells why something of the window is not as the agent has it.
+    fn told(why: SharedString) -> impl IntoElement {
+        div()
+            .debug_selector(|| "trouble".to_owned())
+            .text_sm()
+            .text_color(theme::WARNING)
+            .child(why)
+    }
+
     /// Whether an answer the person asked for is on its way.
     const fn is_asked_by_person(&self) -> bool {
         self.asking && self.by_person
@@ -536,6 +551,10 @@ impl Render for Shell {
                                 .flex_col()
                                 .gap_3()
                                 .children(accounts)
+                                .children(
+                                    self.accounts_trouble()
+                                        .map(|why| div().px_4().child(Self::told(why))),
+                                )
                                 .child(div().flex_1().min_h_0().child(page.clone())),
                         ),
                     ),
@@ -596,17 +615,8 @@ impl Render for Shell {
                     .children(
                         self.trouble
                             .clone()
-                            .or_else(|| {
-                                let why = self.accounts_trouble.as_ref()?;
-                                Some(format!("The accounts could not be listed. {why}").into())
-                            })
-                            .map(|why: SharedString| {
-                                div()
-                                    .w(px(360.0))
-                                    .text_sm()
-                                    .text_color(theme::WARNING)
-                                    .child(why)
-                            }),
+                            .or_else(|| self.accounts_trouble())
+                            .map(|why| div().w(px(360.0)).child(Self::told(why))),
                     )
                     .child(page),
             ),

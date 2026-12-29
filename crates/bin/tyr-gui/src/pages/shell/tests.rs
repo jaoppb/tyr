@@ -440,15 +440,19 @@ fn a_list_of_the_accounts_that_did_not_come_is_told_while_the_profile_answers(
     let (backend, shell, cx) = open(two_accounts(), cx);
     let told =
         |cx: &VisualTestContext| shell.read_with(cx, |shell, _| shell.accounts_trouble.clone());
+    assert_eq!(cx.debug_bounds("trouble"), None);
     backend.state(|state| state.list_fails = Some(Failure::NoAnswer));
     wait_for_the_poll(cx);
     assert_eq!(told(cx), Some(Failure::NoAnswer.message()));
+    // It is drawn over the vault, which is what is on screen while the profile answers.
+    assert!(cx.debug_bounds("trouble").is_some());
     // The vault and the accounts that were listed stay.
     assert_eq!(screen(&shell, cx), "vault");
     assert_eq!(offered(&shell, cx).len(), 2);
     backend.state(|state| state.list_fails = None);
     wait_for_the_poll(cx);
     assert_eq!(told(cx), None);
+    assert_eq!(cx.debug_bounds("trouble"), None);
 }
 
 #[gpui::test]
