@@ -1,0 +1,524 @@
+//! The root of the window: it asks the agent what the profile is and shows the page for it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, TaskExt, Window, div, prelude::FluentBuilder, px, rgb,
+};
+
+use crate::atoms::{Button, ButtonVariant, Label};
+use crate::backend::{Backend, Failure, Profile, Session};
+use crate::molecules::{Choice, Select};
+use crate::pages::{SessionChanged, SignInPage, SignedIn, UnlockPage, VaultPage};
+use crate::templates::{Centered, Full};
+use crate::theme;
+
+/// How often the profile is asked again. The agent tells a client nothing by itself, and another
+/// client or the idle timer can lock or log out at any time (`ipc-contract.md` section 8.4).
+const POLL: Duration = Duration::from_secs(5);
+
+/// What every window says until the vault can be changed from it.
+const WORK_IN_PROGRESS: &str = "Work in progress: the vault can be read here. Nothing in it \
+     can be changed from this window yet.";
+
+enum Screen {
+    /// The first answer of the agent has not come.
+    Asking,
+    /// The agent did not say what the profile is.
+    Unknown {
+        why: SharedString,
+        /// The vault page that was on screen, kept out of sight for the answer that finds the
+        /// vault as it was.
+        vault: Option<Entity<VaultPage>>,
+        /// No agent runs, so the window offers to start one.
+        startable: bool,
+    },
+    SignIn(Entity<SignInPage>),
+    /// The log-in of one more account, which the person asked for. It stays whatever the
+    /// profile in use is, until a log-in or another account is chosen.
+    Adding(Entity<SignInPage>),
+    Unlock(Entity<UnlockPage>),
+    Vault(Entity<VaultPage>),
+}
+
+/// Whether the list of the accounts is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Accounts {
+    Closed,
+    Open,
+}
+
+/// The width of the list of the accounts, in pixels: a name, an email and a state in one line.
+const ACCOUNTS_WIDTH: f32 = 360.0;
+
+/// What no name stands for (`ipc-contract.md` section 6.1).
+const DEFAULT: &str = "default";
+
+/// What the list of the accounts shows of `profile`.
+fn told(profile: &Profile) -> SharedString {
+    let state = match (profile.logged_in, profile.unlocked) {
+        (false, _) => "logged out",
+        (true, false) => "locked",
+        (true, true) => "unlocked",
+    };
+    let name = &profile.name;
+    profile
+        .email
+        .as_ref()
+        .map_or_else(
+            || format!("{name} · {state}"),
+            |email| format!("{name} · {email} · {state}"),
+        )
+        .into()
+}
+
+/// What became of the last press of the button that starts the agent.
+#[derive(PartialEq, Eq)]
+enum Start {
+    NotAsked,
+    Running,
+    /// Why the agent was not started. It stays through the polls that still find no agent.
+    Failed(SharedString),
+}
+
+/// The shell. It holds the profile in use and one page, and asks the agent again every few
+/// seconds and whenever a page says the session changed.
+pub struct Shell {
+    backend: Arc<dyn Backend>,
+    profile: Option<String>,
+    /// The profiles the agent knows, as its last answer told them.
+    profiles: Vec<Profile>,
+    accounts: Accounts,
+    screen: Screen,
+    /// A question is on its way.
+    asking: bool,
+    /// The session changed while a question was on its way: its answer is of no use.
+    ask_again: bool,
+    /// The question follows something the person did in this window, and is not of the timer.
+    by_person: bool,
+    /// What the log-in had to say besides, for the vault page that follows it.
+    warning: Option<SharedString>,
+    /// Why the last question got no answer, while a form stays on screen through it.
+    trouble: Option<SharedString>,
+    start: Start,
+    /// Where the focus rests when no control has it.
+    focus: FocusHandle,
+}
+
+impl Shell {
+    /// A shell for `profile`, `None` being `default`, in `window`. It asks the agent at once.
+    #[must_use]
+    pub fn new(
+        backend: Arc<dyn Backend>,
+        profile: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        // The control that has the focus can go away with its page, and Tab is heard only where
+        // the focus is.
+        window.focus(&focus, cx);
+        cx.on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx))
+            .detach();
+        let mut shell = Self {
+            backend,
+            profile,
+            profiles: Vec::new(),
+            accounts: Accounts::Closed,
+            screen: Screen::Asking,
+            asking: false,
+            ask_again: false,
+            // Opening the window is asking to see the vault.
+            by_person: true,
+            warning: None,
+            trouble: None,
+            start: Start::NotAsked,
+            focus,
+        };
+        shell.ask(cx);
+        cx.spawn(async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                if shell.update(cx, |shell, cx| shell.poll(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        shell
+    }
+
+    /// The tick of the timer. A question already on its way is as good as a new one.
+    fn poll(&mut self, cx: &Context<Self>) {
+        if !self.asking {
+            self.ask(cx);
+        }
+    }
+
+    /// Asks because the profile may have changed. A question already on its way was asked before
+    /// that, so its answer is not used and the question is asked again.
+    fn refresh(&mut self, cx: &Context<Self>) {
+        self.by_person = true;
+        if self.asking {
+            self.ask_again = true;
+        } else {
+            self.ask(cx);
+        }
+    }
+
+    fn ask(&mut self, cx: &Context<Self>) {
+        self.asking = true;
+        let backend = self.backend.clone();
+        let profile = self.profile.clone();
+        let request = cx.background_spawn(async move {
+            (backend.session(profile.as_deref()), backend.profiles())
+        });
+        cx.spawn(async move |shell, cx| {
+            let (answer, profiles) = request.await;
+            shell.update(cx, |shell, cx| {
+                // A list that did not come leaves the one on screen: the answer about the
+                // profile says what is wrong, if anything is.
+                if let Ok(profiles) = profiles
+                    && profiles != shell.profiles
+                {
+                    shell.profiles = profiles;
+                    cx.notify();
+                }
+                shell.answered(answer, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// The name of the profile in use.
+    fn name(&self) -> &str {
+        self.profile.as_deref().map_or(DEFAULT, |name| name)
+    }
+
+    /// Shows the profile `name`, for the person who chose it among the accounts.
+    fn switch(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.accounts = Accounts::Closed;
+        if name == self.name() && !matches!(self.screen, Screen::Adding(_)) {
+            return cx.notify();
+        }
+        self.profile = (name != DEFAULT).then(|| name.to_owned());
+        // No page of the profile that is left is kept for this one.
+        self.screen = Screen::Asking;
+        self.warning = None;
+        self.trouble = None;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Shows the log-in of one more account. The profile in use stays as it is.
+    fn add_account(&mut self, cx: &mut Context<Self>) {
+        self.accounts = Accounts::Closed;
+        if !matches!(self.screen, Screen::Adding(_)) {
+            let page = self.sign_in_page(None, &Session::default(), cx);
+            self.screen = Screen::Adding(page);
+        }
+        cx.notify();
+    }
+
+    /// A log-in page for `profile`, whose log-in makes its profile the one in use.
+    fn sign_in_page(
+        &self,
+        profile: Option<&str>,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> Entity<SignInPage> {
+        let backend = self.backend.clone();
+        let page = cx.new(|cx| SignInPage::new(backend, profile, session, cx));
+        cx.subscribe(&page, |shell, _, event: &SignedIn, cx| {
+            shell.profile.clone_from(&event.profile);
+            shell.warning.clone_from(&event.warning);
+            if matches!(shell.screen, Screen::Adding(_)) {
+                shell.screen = Screen::Asking;
+            }
+            shell.refresh(cx);
+        })
+        .detach();
+        page
+    }
+
+    /// Starts the agent, for the button that says so. Nothing else of the window starts it: the
+    /// press is the consent that typing `tyr agent start` is (`cli-surface.md` section 4).
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if self.start == Start::Running {
+            return;
+        }
+        self.start = Start::Running;
+        let backend = self.backend.clone();
+        let request = cx.background_spawn(async move { backend.start_agent() });
+        cx.spawn(async move |shell, cx| {
+            let answer = request.await;
+            shell.update(cx, |shell, cx| {
+                match answer {
+                    Ok(()) => {
+                        shell.start = Start::NotAsked;
+                        shell.refresh(cx);
+                    }
+                    Err(failure) => shell.start = Start::Failed(failure.message()),
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+
+    fn answered(&mut self, answer: Result<Session, Failure>, cx: &mut Context<Self>) {
+        self.asking = false;
+        if std::mem::take(&mut self.ask_again) {
+            return self.ask(cx);
+        }
+        if answer.is_ok() && self.start != Start::Running {
+            self.start = Start::NotAsked;
+        }
+        let by_person = std::mem::take(&mut self.by_person);
+        let (trouble, next) = match answer {
+            Ok(session) => (None, self.page_for(session, by_person, cx)),
+            // A form outlives an agent that does not answer, with what was typed in it: made
+            // again, it would take the rest of a password for a whole one.
+            Err(failure)
+                if matches!(
+                    self.screen,
+                    Screen::SignIn(_) | Screen::Adding(_) | Screen::Unlock(_)
+                ) =>
+            {
+                (Some(failure.message()), None)
+            }
+            Err(failure) => {
+                let vault = match &self.screen {
+                    Screen::Vault(page)
+                    | Screen::Unknown {
+                        vault: Some(page), ..
+                    } => Some(page.clone()),
+                    _ => None,
+                };
+                let unknown = Screen::Unknown {
+                    why: failure.message(),
+                    vault,
+                    startable: failure == Failure::NotRunning,
+                };
+                (None, Some(unknown))
+            }
+        };
+        if next.is_none() && trouble == self.trouble {
+            return;
+        }
+        if let Some(screen) = next {
+            self.screen = screen;
+        }
+        self.trouble = trouble;
+        cx.notify();
+    }
+
+    /// The page `session` calls for, or `None` when the one on screen is already it: a page is
+    /// kept while it fits, with what was typed in it.
+    ///
+    /// A vault page is for one account, as an unlock page is: another stamp is another page.
+    /// One that the timer opens does not read the vault, since every read restarts the idle
+    /// timer of the agent (`ipc-contract.md` section 8.4).
+    fn page_for(
+        &mut self,
+        session: Session,
+        by_person: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Screen> {
+        match (&self.screen, session.logged_in, session.unlocked) {
+            (Screen::Adding(_), _, _) | (Screen::SignIn(_), false, _) => None,
+            (Screen::Unlock(page), true, false)
+                if page.read(cx).stamp() == session.stamp.as_deref() =>
+            {
+                None
+            }
+            (Screen::Vault(page), true, true)
+                if page.read(cx).stamp() == session.stamp.as_deref() =>
+            {
+                page.update(cx, |page, cx| page.set_session(session, cx));
+                None
+            }
+            (
+                Screen::Unknown {
+                    vault: Some(page), ..
+                },
+                true,
+                true,
+            ) if page.read(cx).stamp() == session.stamp.as_deref() => {
+                let page = page.clone();
+                page.update(cx, |page, cx| page.set_session(session, cx));
+                Some(Screen::Vault(page))
+            }
+            (_, false, _) => {
+                let profile = self.profile.clone();
+                Some(Screen::SignIn(self.sign_in_page(
+                    profile.as_deref(),
+                    &session,
+                    cx,
+                )))
+            }
+            (_, true, false) => {
+                let backend = self.backend.clone();
+                let profile = self.profile.clone();
+                let page = cx.new(|cx| UnlockPage::new(backend, profile, &session, cx));
+                cx.subscribe(&page, |shell, _, _: &SessionChanged, cx| shell.refresh(cx))
+                    .detach();
+                Some(Screen::Unlock(page))
+            }
+            (_, true, true) => {
+                let backend = self.backend.clone();
+                let profile = self.profile.clone();
+                let warning = self.warning.take();
+                let page =
+                    cx.new(|cx| VaultPage::new(backend, profile, session, warning, by_person, cx));
+                cx.subscribe(&page, |shell, _, _: &SessionChanged, cx| shell.refresh(cx))
+                    .detach();
+                Some(Screen::Vault(page))
+            }
+        }
+    }
+}
+
+impl Shell {
+    /// Whether the accounts are offered: with a page of a profile, and once the agent knows one.
+    const fn offers_accounts(&self) -> bool {
+        !self.profiles.is_empty()
+            && matches!(
+                self.screen,
+                Screen::SignIn(_) | Screen::Adding(_) | Screen::Unlock(_) | Screen::Vault(_)
+            )
+    }
+
+    /// The accounts the agent knows, to choose among, and the way to one more. It is drawn with
+    /// a page of a profile and once the agent knows one: before that the log-in page is the way.
+    fn accounts(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.offers_accounts() {
+            return None;
+        }
+        let adding = matches!(self.screen, Screen::Adding(_));
+        let choices = self
+            .profiles
+            .iter()
+            .map(|profile| Choice {
+                id: profile.name.clone().into(),
+                label: told(profile),
+            })
+            .collect();
+        Some(
+            div().w_full().max_w(px(ACCOUNTS_WIDTH)).child(
+                Select::new("accounts", choices, "Add an account…")
+                    .menu_width(ACCOUNTS_WIDTH)
+                    .selected((!adding).then(|| self.name().to_owned().into()))
+                    .open(self.accounts == Accounts::Open)
+                    .on_toggle(cx.listener(|shell, open: &bool, _, cx| {
+                        shell.accounts = if *open {
+                            Accounts::Open
+                        } else {
+                            Accounts::Closed
+                        };
+                        cx.notify();
+                    }))
+                    .on_select(cx.listener(|shell, picked: &Option<SharedString>, _, cx| {
+                        match picked {
+                            Some(name) => shell.switch(name, cx),
+                            None => shell.add_account(cx),
+                        }
+                    })),
+            ),
+        )
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accounts = self.accounts(cx);
+        let page = match &self.screen {
+            Screen::Vault(page) => {
+                return crate::focus_cycle(
+                    div().size_full().track_focus(&self.focus).child(
+                        Full::new().notice(WORK_IN_PROGRESS).child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .children(accounts)
+                                .child(div().flex_1().min_h_0().child(page.clone())),
+                        ),
+                    ),
+                );
+            }
+            Screen::Asking => Label::new("Asking the agent…").muted().into_any_element(),
+            Screen::Unknown { why, startable, .. } => div()
+                .w(px(360.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT))
+                        .child(why.clone()),
+                )
+                .when_some(
+                    match &self.start {
+                        Start::Failed(why) => Some(why.clone()),
+                        _ => None,
+                    },
+                    |column, why| {
+                        column.child(div().text_sm().text_color(rgb(theme::WARNING)).child(why))
+                    },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(*startable, |row| {
+                            let starting = self.start == Start::Running;
+                            let label = if starting {
+                                "Starting the agent…"
+                            } else {
+                                "Start the agent"
+                            };
+                            row.child(
+                                Button::new("start-agent", label)
+                                    .variant(ButtonVariant::Primary)
+                                    .disabled(starting)
+                                    .on_click(cx.listener(|shell, _, _, cx| shell.start(cx))),
+                            )
+                        })
+                        .child(
+                            Button::new("try-again", "Try again")
+                                .on_click(cx.listener(|shell, _, _, cx| shell.refresh(cx))),
+                        ),
+                )
+                .into_any_element(),
+            Screen::SignIn(page) | Screen::Adding(page) => page.clone().into_any_element(),
+            Screen::Unlock(page) => page.clone().into_any_element(),
+        };
+        crate::focus_cycle(
+            div().size_full().track_focus(&self.focus).child(
+                Centered::new()
+                    .notice(WORK_IN_PROGRESS)
+                    .children(accounts)
+                    .when_some(self.trouble.clone(), |window, why| {
+                        window.child(
+                            div()
+                                .w(px(360.0))
+                                .text_sm()
+                                .text_color(rgb(theme::WARNING))
+                                .child(why),
+                        )
+                    })
+                    .child(page),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

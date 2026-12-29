@@ -1,0 +1,528 @@
+//! Tests of the vault page against the fake backend.
+
+use gpui::{TestAppContext, VisualTestContext, px};
+
+use super::place::FOLDER;
+use super::*;
+use crate::backend::fake::{FakeBackend, FakeItem};
+
+fn open(cx: &mut TestAppContext) -> (Arc<FakeBackend>, Entity<VaultPage>, &mut VisualTestContext) {
+    cx.update(crate::init);
+    let backend = Arc::new(FakeBackend::unlocked());
+    let agent: Arc<dyn Backend> = backend.clone();
+    let session = backend.state(|state| state.session.clone());
+    let (page, cx) =
+        cx.add_window_view(|_, cx| VaultPage::new(agent, None, session, None, true, cx));
+    cx.run_until_parked();
+    (backend, page, cx)
+}
+
+fn names(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<String> {
+    page.read_with(cx, |page, cx| {
+        page.rows(cx)
+            .into_iter()
+            .map(|row| row.name.to_string())
+            .collect()
+    })
+}
+
+fn go(place: Place, page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
+    page.update(cx, |page, cx| page.go(place, cx));
+    cx.run_until_parked();
+}
+
+fn choose(id: &str, page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
+    page.update(cx, |page, cx| page.choose(id, cx));
+    cx.run_until_parked();
+}
+
+fn count(backend: &FakeBackend, request: &str) -> usize {
+    backend
+        .requests()
+        .iter()
+        .filter(|asked| **asked == request)
+        .count()
+}
+
+#[gpui::test]
+fn the_vault_opens_on_its_items_and_the_trash_is_another_list(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+    go(Place::Trash, &page, cx);
+    assert_eq!(names(&page, cx), ["example-old"]);
+    go(Place::All, &page, cx);
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+}
+
+#[gpui::test]
+fn a_folder_and_the_search_narrow_the_items_already_read_and_ask_the_agent_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    go(Place::Folder("Work".to_owned()), &page, cx);
+    assert_eq!(names(&page, cx), ["example-bank"]);
+    go(Place::Unfiled, &page, cx);
+    assert_eq!(names(&page, cx), ["example-mail"]);
+    go(Place::All, &page, cx);
+    // By the username, and whatever the case.
+    page.update(cx, |page, cx| {
+        page.search
+            .update(cx, |search, cx| search.set_text("ALI", cx));
+    });
+    assert_eq!(names(&page, cx), ["example-bank"]);
+    assert_eq!(count(&backend, "item-list"), 1);
+}
+
+#[test]
+fn the_place_of_a_folder_is_told_apart_from_the_other_entries_of_the_sidebar() {
+    for place in [
+        Place::All,
+        Place::Unfiled,
+        Place::Trash,
+        Place::Folder("trash".to_owned()),
+        Place::Folder("Work".to_owned()),
+    ] {
+        assert_eq!(Place::of(&place.id()), place);
+    }
+}
+
+#[gpui::test]
+fn the_password_of_an_item_is_asked_for_only_when_the_person_wants_to_see_it(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    assert!(page.read_with(cx, |page, _| page.item.is_some() && page.password.is_none()));
+    assert_eq!(count(&backend, "item-get password"), 0);
+    page.update(cx, VaultPage::toggle_password);
+    cx.run_until_parked();
+    let shown = page.read_with(cx, |page, _| page.password.clone());
+    assert_eq!(
+        shown.as_deref().map(String::as_str),
+        Some("example-value-1")
+    );
+    page.update(cx, VaultPage::toggle_password);
+    assert!(page.read_with(cx, |page, _| page.password.is_none()));
+}
+
+#[test]
+fn a_narrower_window_has_room_for_fewer_columns() {
+    assert_eq!(Layout::of(px(900.0)), Layout::Three);
+    assert_eq!(Layout::of(px(899.0)), Layout::Two);
+    assert_eq!(Layout::of(px(600.0)), Layout::Two);
+    assert_eq!(Layout::of(px(599.0)), Layout::One);
+}
+
+fn drawn(layout: Layout, page: &Entity<VaultPage>, cx: &VisualTestContext) -> [bool; 3] {
+    let columns = page.read_with(cx, |page, _| page.columns(layout));
+    [columns.places, columns.items, columns.item]
+}
+
+#[gpui::test]
+fn with_no_room_for_three_columns_the_item_takes_the_place_of_the_items(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    assert_eq!(drawn(Layout::Three, &page, cx), [true, true, true]);
+    assert_eq!(drawn(Layout::Two, &page, cx), [true, true, false]);
+    assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
+    choose("id-bank", &page, cx);
+    assert_eq!(drawn(Layout::Three, &page, cx), [true, true, true]);
+    assert_eq!(drawn(Layout::Two, &page, cx), [true, false, true]);
+    assert_eq!(drawn(Layout::One, &page, cx), [false, false, true]);
+    page.update(cx, VaultPage::back);
+    assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
+    assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+    assert_eq!(selectable(&page, cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn in_one_column_the_places_are_shown_when_asked_for_and_left_by_choosing_one(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    page.update(cx, VaultPage::show_places);
+    assert_eq!(drawn(Layout::One, &page, cx), [true, false, false]);
+    // The other layouts always show the places: asking for them changes nothing there.
+    assert_eq!(drawn(Layout::Two, &page, cx), [true, true, false]);
+    go(Place::Trash, &page, cx);
+    assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
+}
+
+fn selectable(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<String> {
+    page.read_with(cx, |page, cx| {
+        let texts = &page.texts;
+        texts
+            .username
+            .iter()
+            .chain(&texts.password)
+            .chain(&texts.uris)
+            .chain(&texts.folder)
+            .map(|text| text.read(cx).text().to_owned())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn the_values_of_the_item_can_be_selected_and_the_password_only_while_it_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    let shown = selectable(&page, cx);
+    assert!(shown.contains(&"alice".to_owned()), "{shown:?}");
+    assert!(!shown.contains(&"example-value-1".to_owned()));
+    page.update(cx, VaultPage::toggle_password);
+    cx.run_until_parked();
+    assert!(selectable(&page, cx).contains(&"example-value-1".to_owned()));
+    page.update(cx, VaultPage::toggle_password);
+    assert!(!selectable(&page, cx).contains(&"example-value-1".to_owned()));
+    page.update(cx, VaultPage::toggle_password);
+    cx.run_until_parked();
+    choose("id-mail", &page, cx);
+    let shown = selectable(&page, cx);
+    assert!(!shown.contains(&"alice".to_owned()), "{shown:?}");
+    assert!(!shown.contains(&"example-value-1".to_owned()));
+}
+
+fn on_clipboard(cx: &VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn the_username_is_copied_from_what_is_shown_and_the_agent_is_asked_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    let asked = backend.requests().len();
+    page.update(cx, VaultPage::copy_username);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx).as_deref(), Some("alice"));
+    assert_eq!(backend.requests().len(), asked);
+    assert!(page.read_with(cx, |page, _| page.message.is_some()));
+}
+
+#[gpui::test]
+fn the_password_is_copied_without_being_shown_and_leaves_the_clipboard_by_itself(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+    assert_eq!(count(&backend, "item-get password"), 1);
+    assert!(page.read_with(cx, |page, _| page.password.is_none()));
+    cx.executor().advance_clock(clipboard::HOLDS);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx), None);
+}
+
+#[gpui::test]
+fn a_password_that_is_shown_is_copied_without_asking_for_it_again(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, VaultPage::toggle_password);
+    cx.run_until_parked();
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+    assert_eq!(count(&backend, "item-get password"), 1);
+}
+
+#[gpui::test]
+fn a_password_asked_for_one_item_is_not_copied_once_another_is_chosen(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, |page, cx| {
+        page.copy_password(cx);
+        page.choose("id-mail", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx), None);
+}
+
+#[gpui::test]
+fn a_copied_password_leaves_the_clipboard_also_when_the_page_is_gone(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    cx.update(|window, _| window.remove_window());
+    drop(page);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+    cx.executor().advance_clock(clipboard::HOLDS);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx), None);
+}
+
+#[gpui::test]
+fn choosing_another_item_takes_the_password_and_the_code_of_the_first_off_the_screen(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, |page, cx| {
+        page.toggle_password(cx);
+        page.show_code(cx);
+    });
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |page, _| page.password.is_some() && page.code.is_some()));
+    choose("id-mail", &page, cx);
+    assert!(page.read_with(cx, |page, _| page.password.is_none() && page.code.is_none()));
+}
+
+#[gpui::test]
+fn a_one_time_code_counts_down_and_goes_away_with_no_other_asked_for(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, VaultPage::show_code);
+    cx.run_until_parked();
+    let left = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.code.as_ref().map(|code| code.remaining_secs)
+        })
+    };
+    assert_eq!(left(cx), Some(3));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(left(cx), Some(2));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(left(cx), None);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(count(&backend, "item-totp"), 1);
+}
+
+#[gpui::test]
+fn a_password_that_comes_after_another_item_was_chosen_is_not_shown_as_that_item_s(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, |page, cx| {
+        page.toggle_password(cx);
+        page.choose("id-mail", cx);
+    });
+    cx.run_until_parked();
+    let (shown, password) = page.read_with(cx, |page, _| {
+        (
+            page.item.as_ref().map(|item| item.name.clone()),
+            page.password.clone(),
+        )
+    });
+    assert_eq!(shown.as_deref(), Some("example-mail"));
+    assert!(password.is_none());
+}
+
+#[gpui::test]
+fn a_password_asked_for_before_the_item_was_left_and_chosen_again_is_not_shown(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, |page, cx| {
+        page.toggle_password(cx);
+        page.show_code(cx);
+        page.choose("id-mail", cx);
+        page.choose("id-bank", cx);
+    });
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |page, _| {
+        page.item.is_some() && page.password.is_none() && page.code.is_none()
+    }));
+}
+
+#[gpui::test]
+fn leaving_the_place_or_syncing_takes_the_item_and_its_password_off_the_screen(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    let shown = |page: &Entity<VaultPage>, cx: &mut VisualTestContext| {
+        choose("id-bank", page, cx);
+        page.update(cx, VaultPage::toggle_password);
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, _| page.password.is_some()));
+    };
+    shown(&page, cx);
+    go(Place::Unfiled, &page, cx);
+    assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+    shown(&page, cx);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+}
+
+#[gpui::test(iterations = 30)]
+fn only_the_last_list_asked_for_is_shown_whatever_the_order_of_the_answers(
+    cx: &mut TestAppContext,
+) {
+    let (_, page, cx) = open(cx);
+    page.update(cx, |page, cx| {
+        page.go(Place::Trash, cx);
+        page.go(Place::All, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+}
+
+#[gpui::test]
+fn two_folders_of_one_name_are_one_entry_of_the_sidebar(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.folders = vec!["Home", "Work", "Work"]);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    let ids = page.read_with(cx, |page, _| {
+        let listing = page.listing.as_ref().expect("the vault was read");
+        VaultPage::sidebar(listing)
+            .into_iter()
+            .flat_map(|section| section.entries)
+            .map(|entry| entry.id.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        ids,
+        ["all", "trash", "folder:Home", "folder:Work", "unfiled"]
+    );
+}
+
+fn folders(page: &Entity<VaultPage>, cx: &VisualTestContext) -> Vec<(String, u16)> {
+    page.read_with(cx, |page, _| {
+        let listing = page.listing.as_ref().expect("the vault was read");
+        VaultPage::sidebar(listing)
+            .into_iter()
+            .flat_map(|section| section.entries)
+            .filter(|entry| entry.id.starts_with(FOLDER))
+            .map(|entry| (entry.id.to_string(), entry.depth))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn a_slash_in_the_name_puts_a_folder_under_another_in_the_sidebar(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    // In the order of the agent, where `Work Stuff` comes between `Work` and `Work/Mail`.
+    backend.state(|state| {
+        state.folders = vec!["Home/Bills", "Work", "Work Stuff", "Work/Mail", "a//b"];
+    });
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    let expected = [
+        ("folder:a//b", 0),
+        ("folder:Home", 0),
+        ("folder:Home/Bills", 1),
+        ("folder:Work", 0),
+        ("folder:Work/Mail", 1),
+        ("folder:Work Stuff", 0),
+    ];
+    assert_eq!(
+        folders(&page, cx),
+        expected.map(|(id, depth)| (id.to_owned(), depth))
+    );
+}
+
+#[gpui::test]
+fn a_folder_shows_its_items_and_the_items_of_the_folders_under_it(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| {
+        state.folders = vec!["Work", "Work/Mail", "Workshop"];
+        state.items[0].folder = Some("Work");
+        state.items[1].folder = Some("Work/Mail");
+        state.items[2].folder = Some("Workshop");
+        state.items[2].trashed = false;
+    });
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    go(Place::Folder("Work".to_owned()), &page, cx);
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+    go(Place::Folder("Work/Mail".to_owned()), &page, cx);
+    assert_eq!(names(&page, cx), ["example-mail"]);
+    go(Place::Folder("Workshop".to_owned()), &page, cx);
+    assert_eq!(names(&page, cx), ["example-old"]);
+}
+
+#[gpui::test]
+fn a_level_that_no_folder_is_named_after_is_kept_while_a_folder_is_under_it(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.folders = vec!["Work/Mail"]);
+    go(Place::Folder("Work".to_owned()), &page, cx);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    assert_eq!(
+        page.read_with(cx, |page, _| page.place.clone()),
+        Place::Folder("Work".to_owned())
+    );
+}
+
+#[gpui::test]
+fn a_folder_that_a_sync_took_away_is_left_for_all_the_items(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    go(Place::Folder("Work".to_owned()), &page, cx);
+    backend.state(|state| state.folders.clear());
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.place.clone()), Place::All);
+}
+
+#[gpui::test]
+fn a_page_that_was_not_opened_by_the_person_reads_nothing_until_it_is_asked(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+    let backend = Arc::new(FakeBackend::unlocked());
+    let agent: Arc<dyn Backend> = backend.clone();
+    let session = backend.state(|state| state.session.clone());
+    let (page, cx) =
+        cx.add_window_view(|_, cx| VaultPage::new(agent, None, session, None, false, cx));
+    cx.run_until_parked();
+    assert_eq!(backend.requests(), Vec::<&str>::new());
+    page.update(cx, VaultPage::list);
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+}
+
+#[gpui::test]
+fn an_item_with_no_one_time_code_says_so_when_one_is_asked_for(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    choose("id-mail", &page, cx);
+    page.update(cx, VaultPage::show_code);
+    cx.run_until_parked();
+    let (code, error) = page.read_with(cx, |page, _| (page.code.is_some(), page.error.clone()));
+    assert!(!code);
+    assert_eq!(error.as_deref(), Some("This item has nothing there."));
+}
+
+#[gpui::test]
+fn a_sync_from_the_window_reads_the_items_again(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| {
+        state.items.push(FakeItem {
+            id: "id-new",
+            name: "example-new",
+            ..FakeItem::default()
+        });
+    });
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    assert_eq!(
+        names(&page, cx),
+        ["example-bank", "example-mail", "example-new"]
+    );
+    let message = page.read_with(cx, |page, _| page.message.clone());
+    assert_eq!(message.as_deref(), Some("Synced: 3 items, 1 folder."));
+}
+
+#[gpui::test]
+fn entries_that_cannot_be_decrypted_are_counted_for_the_person(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    assert_eq!(page.read_with(cx, |page, _| page.left_out()), None);
+    backend.state(|state| state.unreadable = 2);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    let left_out = page.read_with(cx, |page, _| page.left_out());
+    assert!(left_out.is_some_and(|text| text.starts_with("2 entries")));
+}
