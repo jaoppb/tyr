@@ -21,7 +21,14 @@ path = "src/main.rs"
 
 [dependencies]
 gpui.workspace = true
-gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+# `runtime_shaders`: on macOS the build script of gpui otherwise compiles its Metal shaders with
+# `xcrun metal`, which the dev shell does not have. With it they are compiled when the window opens.
+gpui_platform = { workspace = true, features = [
+    "font-kit",
+    "runtime_shaders",
+    "wayland",
+    "x11",
+] }
 tyr-agent-client.workspace = true
 tyr-hardening.workspace = true
 tyr-ipc.workspace = true
