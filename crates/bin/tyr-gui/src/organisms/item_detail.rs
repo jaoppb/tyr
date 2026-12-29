@@ -15,18 +15,17 @@ use crate::theme;
 type OnClick = Handler<ClickEvent>;
 
 /// The one-time code of an item.
-#[derive(Clone)]
 pub struct TotpView {
     /// The current code.
     pub code: SharedString,
     /// The seconds it still holds.
-    pub remaining_secs: u16,
+    pub remaining_secs: u32,
     /// The seconds a code holds.
-    pub period: u16,
+    pub period: u32,
 }
 
 /// What is known of the item shown.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct ItemView {
     /// Its name.
     pub name: SharedString,

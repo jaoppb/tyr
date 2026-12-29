@@ -651,8 +651,8 @@ impl VaultPage {
             has_totp: item.has_totp,
             totp: self.code.as_ref().map(|code| TotpView {
                 code: shown(&code.code),
-                remaining_secs: seconds(code.remaining_secs),
-                period: seconds(code.period),
+                remaining_secs: code.remaining_secs,
+                period: code.period,
             }),
             uris: item.uris.iter().cloned().map(Into::into).collect(),
             folder: item.folder.clone().map(Into::into),
@@ -668,12 +668,6 @@ impl VaultPage {
 fn counted(count: u64, of: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {of}{plural}")
-}
-
-fn seconds(count: u32) -> u16 {
-    // A period that long is drawn as the longest one the bar knows.
-    // arch-lint: allow(no-silent-result-drop)
-    u16::try_from(count).unwrap_or(u16::MAX)
 }
 
 impl VaultPage {

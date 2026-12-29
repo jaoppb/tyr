@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::ops::Deref;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,26 @@ fn work() -> ProfileName {
     ProfileName::new("work").unwrap()
 }
 
-fn scratch() -> PathBuf {
+/// A private directory that goes away with the test, also with one that fails.
+struct Scratch(PathBuf);
+
+impl Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A directory that stays fails no test.
+        // arch-lint: allow(no-silent-result-drop)
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch() -> Scratch {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "tyr-gui-{}-{}",
@@ -33,7 +53,7 @@ fn scratch() -> PathBuf {
     ));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    dir
+    Scratch(dir)
 }
 
 /// An agent that takes one connection, greets it and answers its requests with `answers`, in
@@ -95,7 +115,6 @@ fn the_session_is_the_status_and_the_account_of_the_profile_that_was_asked() {
     for request in &requests {
         assert_eq!(request["profile"], "work");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -155,7 +174,6 @@ fn a_sign_in_carries_what_the_page_gave_and_a_field_left_out_crosses_as_null() {
     assert_eq!(requests[0]["email"], "user@example.test");
     assert_eq!(requests[0]["password"], PASSWORD);
     assert_eq!(requests[0]["totp_code"], Value::Null);
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -177,7 +195,6 @@ fn a_first_sync_that_failed_is_told_with_its_code_beside_a_log_in_that_stands() 
         answering: Answering::FirstSync,
     };
     assert_eq!(answer, Ok(SignIn::Done { sync: Err(failed) }));
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -196,7 +213,6 @@ fn a_first_sync_that_worked_is_told_with_what_it_brought() {
         folders: 1,
     };
     assert_eq!(answer, Ok(SignIn::Done { sync: Ok(synced) }));
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -219,7 +235,115 @@ fn an_unlock_gives_back_the_stamp_and_a_refusal_keeps_its_code_and_its_detail() 
     assert_eq!(requests[0]["type"], "unlock");
     assert_eq!(requests[0]["stamp"], STAMP);
     assert_eq!(requests[0]["password"], PASSWORD);
-    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `123456`, as it crosses.
+const CODE: &str = "MTIzNDU2";
+
+#[test]
+fn a_sign_in_carries_the_code_of_the_second_factor_when_one_was_typed() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        // Signed in, with neither a sync nor why there is none: outside the contract.
+        vec![json!({"ok": {"outcome": "signed_in", "stamp": STAMP, "sync": null}})],
+    );
+    let code = SecretBytes::from_zeroizing(Zeroizing::new(b"123456".to_vec()));
+    let answer = backend(&dir).sign_in(
+        Some(&work()),
+        &SignInFields::default(),
+        &password(),
+        Some(&code),
+    );
+    let requests = agent.join().unwrap();
+    assert_eq!(requests[0]["totp_code"], CODE);
+    assert_eq!(requests[0]["profile"], "work");
+    // The log-in stands, and the vault is told as not read.
+    let no_sync = Err(Failure::NoAnswer);
+    assert_eq!(answer, Ok(SignIn::Done { sync: no_sync }));
+}
+
+#[test]
+fn a_refused_sign_in_is_told_as_the_answer_to_a_sign_in() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![json!({"error": {"code": "unsupported", "message": "m"}})],
+    );
+    let answer = backend(&dir).sign_in(None, &SignInFields::default(), &password(), None);
+    agent.join().unwrap();
+    let refused = Failure::Refused {
+        code: ErrorCode::Unsupported,
+        detail: None,
+        answering: Answering::SignIn,
+    };
+    assert_eq!(answer, Err(refused));
+}
+
+#[test]
+fn an_unlock_a_lock_and_a_sign_out_that_worked_are_told_so_for_the_profile_asked() {
+    type Ask = fn(&AgentBackend, Option<&ProfileName>) -> Result<(), Failure>;
+    let asks: [(&str, Ask); 3] = [
+        ("unlock", |backend, profile| {
+            backend.unlock(profile, &password(), None)
+        }),
+        ("lock", |backend, profile| backend.lock(profile)),
+        ("sign-out", |backend, profile| backend.sign_out(profile)),
+    ];
+    for (name, ask) in asks {
+        let dir = scratch();
+        let agent = agent(&dir, vec![json!({"ok": {}})]);
+        assert_eq!(ask(&backend(&dir), Some(&work())), Ok(()), "{name}");
+        let requests = agent.join().unwrap();
+        assert_eq!(requests[0]["type"], name);
+        assert_eq!(requests[0]["profile"], "work", "{name}");
+        // One profile, never all of them.
+        assert!(
+            requests[0].get("all").is_none_or(|all| all == false),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_sync_tells_what_it_brought_for_the_profile_asked() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"ok": {"items": 3, "folders": 1, "synced_at": "2026-01-15T10:30:00Z",
+            "skipped": 0, "unreadable": 0}}),
+        ],
+    );
+    let answer = backend(&dir).sync(Some(&work()));
+    let requests = agent.join().unwrap();
+    assert_eq!(requests[0]["type"], "sync");
+    assert_eq!(requests[0]["profile"], "work");
+    let synced = Synced {
+        items: 3,
+        folders: 1,
+    };
+    assert_eq!(answer, Ok(synced));
+}
+
+#[test]
+fn a_refused_sync_is_told_as_the_answer_to_a_sync() {
+    let dir = scratch();
+    let agent = agent(
+        &dir,
+        vec![
+            json!({"error": {"code": "server_unreachable", "message": "m",
+            "detail": "certificate"}}),
+        ],
+    );
+    let answer = backend(&dir).sync(None);
+    agent.join().unwrap();
+    let refused = Failure::Refused {
+        code: ErrorCode::ServerUnreachable,
+        detail: Some(Detail::Certificate),
+        answering: Answering::Sync,
+    };
+    assert_eq!(answer, Err(refused));
 }
 
 const ID: &str = "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a01";
@@ -272,7 +396,6 @@ fn a_listing_is_the_items_asked_for_with_no_filter_and_the_folders() {
     for request in &requests {
         assert_eq!(request["profile"], "work");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -306,7 +429,6 @@ fn an_item_is_asked_for_by_its_id_in_the_view_that_decrypts_no_password() {
         assert_eq!(requests[0]["selector"][typed], Value::Null, "{typed}");
     }
     assert_eq!(requests[0]["candidates"], false);
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -326,7 +448,6 @@ fn a_password_is_asked_for_as_that_field_alone() {
     assert_eq!(requests[0]["view"], "field");
     assert_eq!(requests[0]["field"], "password");
     assert_eq!(requests[0]["selector"]["id"], ID);
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -341,7 +462,6 @@ fn a_value_that_is_no_text_is_a_damaged_item_and_is_not_shown_altered() {
     agent.join().unwrap();
     let damaged = Failure::detailed(ErrorCode::Internal, Detail::ItemUndecryptable);
     assert_eq!(password, Err(damaged));
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -369,7 +489,37 @@ fn folders_that_cannot_be_decrypted_do_not_hide_the_items() {
         unreadable: 1,
     };
     assert!(listing == Ok(expected));
-    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folders_refused_for_another_reason_leave_no_list_to_show() {
+    let refusals = [
+        (json!({"code": "locked", "message": "m"}), ErrorCode::Locked),
+        (
+            json!({"code": "internal", "message": "m"}),
+            ErrorCode::Internal,
+        ),
+    ];
+    for (refusal, code) in refusals {
+        let dir = scratch();
+        let agent = agent(
+            &dir,
+            vec![
+                json!({"ok": {"final": true, "items": [
+                    {"id": ID, "name": "ZXhhbXBsZQ==", "username": null, "folder": null}],
+                    "skipped": nothing_skipped()}}),
+                json!({"error": refusal}),
+            ],
+        );
+        let listing = backend(&dir).listing(None, false);
+        agent.join().unwrap();
+        let refused = Failure::Refused {
+            code,
+            detail: None,
+            answering: Answering::Request,
+        };
+        assert!(listing == Err(refused), "{code:?}");
+    }
 }
 
 #[test]
@@ -392,7 +542,6 @@ fn a_one_time_code_comes_with_how_long_it_holds() {
     assert!(code == Ok(expected));
     assert_eq!(requests[0]["type"], "item-totp");
     assert_eq!(requests[0]["selector"]["id"], ID);
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -408,7 +557,6 @@ fn candidates_in_place_of_the_item_asked_for_by_its_id_are_no_answer() {
     let item = backend(&dir).item(None, &ItemId::new(ID));
     agent.join().unwrap();
     assert!(item == Err(Failure::NoAnswer));
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -416,5 +564,4 @@ fn with_no_agent_on_the_socket_the_failure_says_that_none_runs() {
     let dir = scratch();
     let answer = backend(&dir).lock(None);
     assert_eq!(answer, Err(Failure::NotRunning));
-    fs::remove_dir_all(dir).unwrap();
 }

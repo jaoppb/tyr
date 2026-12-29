@@ -8,20 +8,20 @@ use crate::atoms::Label;
 use crate::theme;
 
 /// From this many seconds down, the bar warns that the code is about to change.
-const WARNING_SECS: u16 = 5;
+const WARNING_SECS: u32 = 5;
 
 /// A one-time code, in two groups, over a bar that empties as its period runs out.
 #[derive(IntoElement)]
 pub struct TotpCode {
     code: SharedString,
-    remaining_secs: u16,
-    period: u16,
+    remaining_secs: u32,
+    period: u32,
 }
 
 impl TotpCode {
     /// A code that holds for `remaining_secs` more of its `period` seconds.
     #[must_use]
-    pub fn new(code: impl Into<SharedString>, remaining_secs: u16, period: u16) -> Self {
+    pub fn new(code: impl Into<SharedString>, remaining_secs: u32, period: u32) -> Self {
         Self {
             code: code.into(),
             remaining_secs,
@@ -45,11 +45,13 @@ fn grouped(code: &str) -> String {
 }
 
 /// The part of the period that is left, from 0 to 1.
-fn fraction_left(remaining_secs: u16, period: u16) -> f32 {
+fn fraction_left(remaining_secs: u32, period: u32) -> f32 {
     if period == 0 {
         return 0.0;
     }
-    (f32::from(remaining_secs) / f32::from(period)).clamp(0.0, 1.0)
+    // In thousandths, which `f32` holds exactly and a bar this wide cannot tell apart.
+    let thousandths = (u64::from(remaining_secs) * 1000 / u64::from(period)).min(1000);
+    u16::try_from(thousandths).map_or(1.0, |left| f32::from(left) / 1000.0)
 }
 
 impl RenderOnce for TotpCode {
@@ -118,5 +120,8 @@ mod tests {
         assert!((fraction_left(15, 30) - 0.5).abs() < f32::EPSILON);
         assert!((fraction_left(45, 30) - 1.0).abs() < f32::EPSILON);
         assert!(fraction_left(10, 0).abs() < f32::EPSILON);
+        // The seconds are the ones the agent tells, however many.
+        assert!((fraction_left(u32::MAX / 2, u32::MAX) - 0.499).abs() < f32::EPSILON);
+        assert!((fraction_left(u32::MAX, 30) - 1.0).abs() < f32::EPSILON);
     }
 }

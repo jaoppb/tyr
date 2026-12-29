@@ -101,15 +101,34 @@ mod tests {
 
     use super::*;
 
+    /// A directory that goes away with the test, also with one that fails.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A directory that stays fails no test.
+            // arch-lint: allow(no-silent-result-drop)
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A directory with a `tyr` that writes its arguments beside itself and exits with `code`.
-    fn beside_a_tyr(name: &str, code: u8) -> PathBuf {
+    fn beside_a_tyr(name: &str, code: u8) -> Scratch {
         let dir = std::env::temp_dir().join(format!("tyr-gui-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let script = format!("#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/asked\"\nexit {code}\n");
         fs::write(dir.join(TYR), script).unwrap();
         fs::set_permissions(dir.join(TYR), fs::Permissions::from_mode(0o700)).unwrap();
-        dir
+        Scratch(dir)
     }
 
     #[test]
@@ -120,7 +139,6 @@ mod tests {
             fs::read_to_string(dir.join("asked")).unwrap(),
             "agent start\n"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -149,13 +167,11 @@ mod tests {
             start_agent_beside(&dir.join("tyr-gui")),
             Err(Failure::NotStarted(DID_NOT_ANSWER))
         );
-        fs::remove_dir_all(dir).unwrap();
         let dir = beside_a_tyr("failed", 1);
         assert_eq!(
             start_agent_beside(&dir.join("tyr-gui")),
             Err(Failure::NotStarted(FAILED))
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -172,6 +188,5 @@ mod tests {
             Err(Failure::NotStarted(NO_PROGRAM))
         );
         assert!(!dir.join("asked").exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 }
