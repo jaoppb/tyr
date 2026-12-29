@@ -1,13 +1,16 @@
 //! The page that logs an account in: the form, and the `sign-in` it sends.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, Render, SharedString,
+    App, AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, Render, SharedString,
     TaskExt, Window,
 };
 
-use crate::backend::{Backend, ErrorCode, Failure, Session, SignIn, SignInFields, is_profile_name};
+use crate::backend::{
+    Backend, Detail, ErrorCode, Failure, ProfileName, Session, SignIn, SignInFields, ca_file_path,
+};
 use crate::organisms::{SignInForm, SignInSubmitted};
 use crate::pages::{filled, secret};
 
@@ -15,29 +18,42 @@ use crate::pages::{filled, secret};
 #[derive(Clone, Debug)]
 pub struct SignedIn {
     /// The profile the account is logged in under, `None` being `default`.
-    pub profile: Option<String>,
+    pub profile: Option<ProfileName>,
     /// What to tell the person when the first sync failed: the log-in is kept all the same.
     pub warning: Option<SharedString>,
+    /// Whether this page logged it in, or found it logged in already.
+    pub by: By,
+}
+
+/// How a profile came to be logged in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum By {
+    /// The `sign-in` of this page.
+    ThisPage,
+    /// Another client, before this page asked: the agent refused with `already_logged_in`.
+    AnotherClient,
+}
+
+/// What the form was filled with, to tell what the person changed in it.
+struct Kept {
+    /// The profile the form was filled for.
+    profile: Option<ProfileName>,
+    /// The server the agent keeps for that profile.
+    server: Option<String>,
 }
 
 /// The log-in page. It sends one `sign-in` at a time, and a second one with the code when the
 /// server asks for it; the master password stays in its field between the two.
 pub struct SignInPage {
     backend: Arc<dyn Backend>,
-    /// The profile the form was filled for, and the server the agent keeps for it.
-    kept: (Option<String>, Option<String>),
-    form: Entity<SignInForm>,
+    kept: Kept,
+    pub(super) form: Entity<SignInForm>,
     wants_focus: bool,
 }
 
 /// What a name that is no profile name is answered with. Nothing is sent.
 const NOT_A_PROFILE_NAME: &str = "A profile name is 1 to 32 characters of a-z, 0-9, - and _, \
      starting with a letter or a digit.";
-
-/// The profile a name selects: no name is `default`.
-fn selected(profile: Option<&str>) -> Option<&str> {
-    profile.filter(|name| *name != "default")
-}
 
 impl EventEmitter<SignedIn> for SignInPage {}
 
@@ -46,14 +62,14 @@ impl SignInPage {
     #[must_use]
     pub fn new(
         backend: Arc<dyn Backend>,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         session: &Session,
         cx: &mut Context<Self>,
     ) -> Self {
         let form = cx.new(|cx| {
             let mut form = SignInForm::new(cx);
             form.prefill(
-                profile,
+                profile.map(ProfileName::as_str),
                 session.server.as_deref(),
                 session.email.as_deref(),
                 cx,
@@ -64,38 +80,44 @@ impl SignInPage {
             .detach();
         Self {
             backend,
-            kept: (profile.map(str::to_owned), session.server.clone()),
+            kept: Kept {
+                profile: profile.filter(|name| !name.is_default()).cloned(),
+                server: session.server.clone(),
+            },
             form,
             wants_focus: true,
         }
     }
 
+    /// Whether a `sign-in` is on its way.
+    #[must_use]
+    pub fn is_busy(&self, cx: &App) -> bool {
+        self.form.read(cx).is_busy()
+    }
+
     fn submit(&self, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
-        let profile = filled(form.profile(cx));
-        if profile
-            .as_deref()
-            .is_some_and(|name| !is_profile_name(name))
-        {
+        let typed = filled(form.profile(cx)).map(|name| ProfileName::new(&name));
+        // No name is `default`, and so is its name typed.
+        let Ok(profile) = typed
+            .transpose()
+            .map(|name| name.filter(|name| !name.is_default()))
+        else {
             return self.refuse(NOT_A_PROFILE_NAME.into(), cx);
-        }
-        // The path crosses as text and absolute: the agent reads the file from its own directory.
-        let ca_file = match filled(form.ca_file(cx)).map(std::path::absolute) {
-            None => None,
-            Some(Ok(path)) => match path.into_os_string().into_string() {
-                Ok(path) => Some(path),
-                Err(_) => return self.refuse(ca_file_invalid(), cx),
-            },
-            Some(Err(_)) => return self.refuse(ca_file_invalid(), cx),
+        };
+        let Ok(ca_file) = filled(form.ca_file(cx))
+            .map(|path| ca_file_path(Path::new(&path)))
+            .transpose()
+        else {
+            return self.refuse(ca_file_invalid(), cx);
         };
         // A request that names a server sets the CA file to exactly what it says, and one that
         // names none keeps the stored one (`cli-surface.md` section 3.1, "Reuse"). So the server
         // the agent keeps for this profile is named only when it was changed.
-        let (kept_for, kept_server) = &self.kept;
-        let reuses = selected(profile.as_deref()) == selected(kept_for.as_deref());
+        let reuses = profile == self.kept.profile;
         let fields = SignInFields {
             server: filled(form.server(cx))
-                .filter(|server| !reuses || Some(server) != kept_server.as_ref()),
+                .filter(|server| !reuses || Some(server) != self.kept.server.as_ref()),
             email: filled(form.email(cx)),
             ca_file,
         };
@@ -108,7 +130,7 @@ impl SignInPage {
         let backend = self.backend.clone();
         let asked = profile.clone();
         let request = cx.background_spawn(async move {
-            backend.sign_in(asked.as_deref(), &fields, &password, code.as_ref())
+            backend.sign_in(asked.as_ref(), &fields, &password, code.as_ref())
         });
         cx.spawn(async move |page, cx| {
             let answer = request.await;
@@ -124,7 +146,7 @@ impl SignInPage {
 
     fn answered(
         &mut self,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         answer: Result<SignIn, Failure>,
         cx: &mut Context<Self>,
     ) {
@@ -166,7 +188,11 @@ impl SignInPage {
                         .into(),
                     ),
                 };
-                cx.emit(SignedIn { profile, warning });
+                cx.emit(SignedIn {
+                    profile,
+                    warning,
+                    by: By::ThisPage,
+                });
             }
             // Another client logged this profile in: it is the one to show, locked or not.
             Err(Failure::Refused {
@@ -175,6 +201,7 @@ impl SignInPage {
             }) => cx.emit(SignedIn {
                 profile,
                 warning: None,
+                by: By::AnotherClient,
             }),
             Err(_) => {}
         }
@@ -182,11 +209,7 @@ impl SignInPage {
 }
 
 fn ca_file_invalid() -> SharedString {
-    Failure::Refused {
-        code: ErrorCode::Usage,
-        detail: Some("ca_file_invalid".to_owned()),
-    }
-    .message()
+    Failure::detailed(ErrorCode::Usage, Detail::CaFileInvalid).message()
 }
 
 impl Render for SignInPage {

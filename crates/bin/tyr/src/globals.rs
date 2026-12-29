@@ -4,6 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use tyr_ipc::ProfileName;
+
 use crate::error::CliError;
 use crate::model::DefaultMatch;
 use crate::usage;
@@ -34,7 +36,7 @@ impl Globals {
     pub fn profile_name(&self) -> &'static str {
         // No selector means the default profile.
         // arch-lint: allow(no-silent-result-drop)
-        self.profile.unwrap_or("default")
+        self.profile.unwrap_or(tyr_ipc::DEFAULT_PROFILE)
     }
 }
 
@@ -72,20 +74,15 @@ pub fn select_profile(
     uses: bool,
 ) -> Result<Option<String>, CliError> {
     if let Some(name) = flag {
-        if !tyr_ipc::is_profile_name(name) {
-            return Err(usage::invalid_profile_flag());
-        }
-        return Ok(uses.then(|| name.to_owned()));
+        let name = ProfileName::new(name).map_err(|_| usage::invalid_profile_flag())?;
+        return Ok(uses.then(|| name.into_string()));
     }
-    env.filter(|value| uses && !value.is_empty())
-        .map(|value| {
-            value
-                .to_str()
-                .filter(|name| tyr_ipc::is_profile_name(name))
-                .map(str::to_owned)
-                .ok_or_else(usage::invalid_profile_env)
-        })
-        .transpose()
+    if !uses {
+        return Ok(None);
+    }
+    ProfileName::from_variable(env)
+        .map(|name| name.map(ProfileName::into_string))
+        .map_err(|_| usage::invalid_profile_env())
 }
 
 /// What `item get` and `item totp` may offer in the picker.

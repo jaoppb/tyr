@@ -11,14 +11,18 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
 use tyr_gui::backend::{
-    AgentBackend, Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, Profile,
-    SecretBytes, Session, SignIn, SignInFields, Synced,
+    AccountStamp, AgentBackend, Answering, Backend, Code, Detail, ErrorCode, Failure, Item, ItemId,
+    ItemSummary, Listing, Profile, ProfileName, SecretBytes, Session, SignIn, SignInFields, Synced,
 };
 use zeroize::Zeroizing;
 
 const STAMP: &str = "ZXhhbXBsZS1zdGFtcA";
 /// `example-password`, as it crosses.
 const PASSWORD: &str = "ZXhhbXBsZS1wYXNzd29yZA==";
+
+fn work() -> ProfileName {
+    ProfileName::new("work").unwrap()
+}
 
 fn scratch() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -75,12 +79,12 @@ fn the_session_is_the_status_and_the_account_of_the_profile_that_was_asked() {
                 "email": "user@example.test", "stamp": STAMP}}),
         ],
     );
-    let session = backend(&dir).session(Some("work"));
+    let session = backend(&dir).session(Some(&work()));
     let requests = agent.join().unwrap();
     let expected = Session {
         logged_in: true,
         unlocked: false,
-        stamp: Some(STAMP.to_owned()),
+        stamp: Some(AccountStamp::new(STAMP)),
         server: Some("https://vault.example.test".to_owned()),
         email: Some("user@example.test".to_owned()),
         last_sync: Some("2026-01-15T10:30:00Z".to_owned()),
@@ -115,7 +119,7 @@ fn the_profiles_are_asked_under_no_name_and_one_that_cannot_be_read_is_told_as_l
     assert_eq!(requests[0]["type"], "profiles");
     assert!(requests[0].get("profile").is_none_or(Value::is_null));
     let told = |name: &str, email: Option<&str>, logged_in, unlocked| Profile {
-        name: name.to_owned(),
+        name: ProfileName::new(name).unwrap(),
         email: email.map(str::to_owned),
         logged_in,
         unlocked,
@@ -169,7 +173,8 @@ fn a_first_sync_that_failed_is_told_with_its_code_beside_a_log_in_that_stands() 
     agent.join().unwrap();
     let failed = Failure::Refused {
         code: ErrorCode::ServerUnreachable,
-        detail: Some("certificate".to_owned()),
+        detail: Some(Detail::Certificate),
+        answering: Answering::FirstSync,
     };
     assert_eq!(answer, Ok(SignIn::Done { sync: Err(failed) }));
     fs::remove_dir_all(dir).unwrap();
@@ -202,11 +207,13 @@ fn an_unlock_gives_back_the_stamp_and_a_refusal_keeps_its_code_and_its_detail() 
         vec![json!({"error": {"code": "not_logged_in", "message": "m",
             "detail": "account_changed"}})],
     );
-    let answer = backend(&dir).unlock(None, &password(), Some(STAMP));
+    let stamp = AccountStamp::new(STAMP);
+    let answer = backend(&dir).unlock(None, &password(), Some(&stamp));
     let requests = agent.join().unwrap();
     let refused = Failure::Refused {
         code: ErrorCode::NotLoggedIn,
-        detail: Some("account_changed".to_owned()),
+        detail: Some(Detail::AccountChanged),
+        answering: Answering::Unlock,
     };
     assert_eq!(answer, Err(refused));
     assert_eq!(requests[0]["type"], "unlock");
@@ -235,18 +242,18 @@ fn a_listing_is_the_items_asked_for_with_no_filter_and_the_folders() {
                 "skipped": 1}}),
         ],
     );
-    let listing = backend(&dir).listing(Some("work"), true);
+    let listing = backend(&dir).listing(Some(&work()), true);
     let requests = agent.join().unwrap();
     let expected = Listing {
         items: vec![
             ItemSummary {
-                id: ID.to_owned(),
+                id: ItemId::new(ID),
                 name: "example".to_owned(),
                 username: Some("alice".to_owned()),
                 folder: Some("Work".to_owned()),
             },
             ItemSummary {
-                id: "another-id".to_owned(),
+                id: ItemId::new("another-id"),
                 name: "other".to_owned(),
                 username: None,
                 folder: None,
@@ -279,7 +286,7 @@ fn an_item_is_asked_for_by_its_id_in_the_view_that_decrypts_no_password() {
             "has_totp": true, "notes": "bWFkZS11cCBub3Rlcw=="}, "skipped": nothing_skipped()}}),
         ],
     );
-    let item = backend(&dir).item(None, ID);
+    let item = backend(&dir).item(None, &ItemId::new(ID));
     let requests = agent.join().unwrap();
     let expected = Item {
         name: "example".to_owned(),
@@ -312,7 +319,7 @@ fn a_password_is_asked_for_as_that_field_alone() {
             "skipped": nothing_skipped()}}),
         ],
     );
-    let password = backend(&dir).password(None, ID);
+    let password = backend(&dir).password(None, &ItemId::new(ID));
     let requests = agent.join().unwrap();
     assert_eq!(password.unwrap().as_str(), "example-value");
     assert_eq!(requests[0]["type"], "item-get");
@@ -330,12 +337,9 @@ fn a_value_that_is_no_text_is_a_damaged_item_and_is_not_shown_altered() {
         &dir,
         vec![json!({"ok": {"outcome": "item", "value": "/2Fi", "skipped": nothing_skipped()}})],
     );
-    let password = backend(&dir).password(None, ID);
+    let password = backend(&dir).password(None, &ItemId::new(ID));
     agent.join().unwrap();
-    let damaged = Failure::Refused {
-        code: ErrorCode::Internal,
-        detail: Some("item_undecryptable".to_owned()),
-    };
+    let damaged = Failure::detailed(ErrorCode::Internal, Detail::ItemUndecryptable);
     assert_eq!(password, Err(damaged));
     fs::remove_dir_all(dir).unwrap();
 }
@@ -356,7 +360,7 @@ fn folders_that_cannot_be_decrypted_do_not_hide_the_items() {
     agent.join().unwrap();
     let expected = Listing {
         items: vec![ItemSummary {
-            id: ID.to_owned(),
+            id: ItemId::new(ID),
             name: "example".to_owned(),
             username: None,
             folder: None,
@@ -378,7 +382,7 @@ fn a_one_time_code_comes_with_how_long_it_holds() {
             "remaining_secs": 17, "skipped": nothing_skipped()}}),
         ],
     );
-    let code = backend(&dir).code(None, ID);
+    let code = backend(&dir).code(None, &ItemId::new(ID));
     let requests = agent.join().unwrap();
     let expected = Code {
         code: Zeroizing::new("123456".to_owned()),
@@ -401,7 +405,7 @@ fn candidates_in_place_of_the_item_asked_for_by_its_id_are_no_answer() {
             "candidates": [], "skipped": nothing_skipped()}}),
         ],
     );
-    let item = backend(&dir).item(None, ID);
+    let item = backend(&dir).item(None, &ItemId::new(ID));
     agent.join().unwrap();
     assert!(item == Err(Failure::NoAnswer));
     fs::remove_dir_all(dir).unwrap();

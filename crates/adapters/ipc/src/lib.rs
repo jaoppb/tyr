@@ -9,6 +9,7 @@ mod duration;
 mod framing;
 mod listener;
 mod message;
+mod profile;
 mod read;
 mod secret;
 mod socket;
@@ -32,6 +33,7 @@ pub use message::{
     Id, InvalidRequest, PROTOCOL_VERSION, Request, RequestKind, Route, SignIn, Unlock,
     encode_request, encode_sign_in, encode_unlock, is_profile_name, parse_request, parse_route,
 };
+pub use profile::{DEFAULT_PROFILE, NotAProfileName, PROFILE_VARIABLE, ProfileName};
 pub use read::{
     CandidatesOk, EntryTooLarge, FieldName, FolderListOk, FolderRow, ItemContent, ItemGetOk,
     ItemGetRequest, ItemListOk, ItemListRequest, ItemTotpOk, ItemTotpRequest, MAX_CHUNK_LINES, Row,

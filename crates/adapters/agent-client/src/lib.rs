@@ -7,6 +7,8 @@
 //! caller owns the password and drops it (`TM-MEM-12`).
 
 mod blocking;
+mod ca_file;
+mod refusal;
 
 use std::future::Future;
 use std::path::Path;
@@ -26,6 +28,8 @@ use tyr_ipc::{
 };
 
 pub use blocking::BlockingAgent;
+pub use ca_file::{NotACaFilePath, ca_file_path};
+pub use refusal::{Answering, Detail, Unsupported};
 pub use tyr_ipc::{
     AccountOk, BackgroundState, BackgroundSync, CacheState, CandidatesOk, CheckOk, ClearField,
     EditSet, ErrorBody, ErrorCode, FieldName, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
@@ -134,6 +138,17 @@ pub enum RequestError {
     /// A write was sent and no usable answer came.
     #[error("the write was sent and its answer did not arrive")]
     Unconfirmed,
+}
+
+impl RequestError {
+    /// The detail of a refusal of the agent, when it is one the code has.
+    #[must_use]
+    pub fn detail(&self) -> Option<Detail> {
+        match self {
+            Self::Agent { code, detail, .. } => Detail::of(*code, detail.as_deref()),
+            _ => None,
+        }
+    }
 }
 
 /// The further fields of a refused read (`ipc-contract.md` section 7).

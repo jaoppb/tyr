@@ -7,7 +7,7 @@ use gpui::{
     TaskExt, Window,
 };
 
-use crate::backend::{Backend, ErrorCode, Failure, Session};
+use crate::backend::{AccountStamp, Backend, ErrorCode, Failure, ProfileName, Session};
 use crate::organisms::{UnlockForm, UnlockSubmitted};
 use crate::pages::{SessionChanged, secret};
 
@@ -18,8 +18,8 @@ use crate::pages::{SessionChanged, secret};
 /// The password leaves its field as it is sent (`TM-MEM-12`).
 pub struct UnlockPage {
     backend: Arc<dyn Backend>,
-    profile: Option<String>,
-    stamp: Option<String>,
+    profile: Option<ProfileName>,
+    stamp: Option<AccountStamp>,
     form: Entity<UnlockForm>,
     wants_focus: bool,
 }
@@ -31,7 +31,7 @@ impl UnlockPage {
     #[must_use]
     pub fn new(
         backend: Arc<dyn Backend>,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         session: &Session,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -53,8 +53,8 @@ impl UnlockPage {
 
     /// The stamp of the session the page was made for.
     #[must_use]
-    pub fn stamp(&self) -> Option<&str> {
-        self.stamp.as_deref()
+    pub const fn stamp(&self) -> Option<&AccountStamp> {
+        self.stamp.as_ref()
     }
 
     fn submit(&self, cx: &mut Context<Self>) {
@@ -68,7 +68,7 @@ impl UnlockPage {
         let profile = self.profile.clone();
         let stamp = self.stamp.clone();
         let request = cx.background_spawn(async move {
-            backend.unlock(profile.as_deref(), &password, stamp.as_deref())
+            backend.unlock(profile.as_ref(), &password, stamp.as_ref())
         });
         cx.spawn(async move |page, cx| {
             let answer = request.await;

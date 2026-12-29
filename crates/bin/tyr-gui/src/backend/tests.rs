@@ -6,38 +6,120 @@ use super::*;
 fn each_refusal_of_a_sign_in_field_names_the_field_and_says_what_is_wrong_with_it() {
     let mut sentences = Vec::new();
     for (detail, field) in [
-        ("server_required", "server"),
-        ("email_required", "email"),
-        ("server_invalid", "server"),
-        ("email_invalid", "email"),
-        ("ca_file_invalid", "CA file"),
-        ("too_many_profiles", "profiles"),
+        (Detail::ServerRequired, "server"),
+        (Detail::EmailRequired, "email"),
+        (Detail::ServerInvalid, "server"),
+        (Detail::EmailInvalid, "email"),
+        (Detail::CaFileInvalid, "CA file"),
+        (Detail::TooManyProfiles, "profiles"),
     ] {
-        let message = Failure::Refused {
-            code: ErrorCode::Usage,
-            detail: Some(detail.to_owned()),
-        }
-        .message();
+        let message = Failure::detailed(ErrorCode::Usage, detail).message();
         assert!(
             message.contains(field),
-            "{detail} does not name the {field}"
+            "{detail:?} does not name the {field}"
         );
         assert!(
             !sentences.contains(&message),
-            "{detail} repeats another sentence"
+            "{detail:?} repeats another sentence"
         );
         sentences.push(message);
     }
 }
 
+fn refused(answering: Answering, code: ErrorCode, detail: Option<&str>) -> Failure {
+    Failure::of(
+        answering,
+        &RequestError::Agent {
+            code,
+            detail: detail.map(str::to_owned),
+            message: "what the agent says, which no page shows".to_owned(),
+            refusal: None,
+        },
+    )
+}
+
 #[test]
-fn the_variable_names_a_profile_or_the_default_and_a_bad_name_opens_no_account() {
-    let named = |value: &str| profile_named(Some(OsStr::new(value)));
-    assert_eq!(profile_named(None), Ok(None));
-    assert_eq!(named(""), Ok(None));
-    assert_eq!(named("work"), Ok(Some("work".to_owned())));
-    assert_eq!(named("Work"), Err(NotAProfileName));
-    assert_eq!(named("-work"), Err(NotAProfileName));
+fn a_stamp_that_is_stale_is_an_account_that_changed_and_not_a_profile_logged_out() {
+    let changed = refused(
+        Answering::Unlock,
+        ErrorCode::NotLoggedIn,
+        Some("account_changed"),
+    );
+    let logged_out = refused(Answering::Unlock, ErrorCode::NotLoggedIn, None);
+    assert!(changed.message().contains("changed"));
+    assert!(logged_out.message().contains("not logged in"));
+    assert_ne!(changed.message(), logged_out.message());
+}
+
+#[test]
+fn unsupported_is_the_account_when_a_key_is_derived_and_an_old_agent_otherwise() {
+    let of = |answering| refused(answering, ErrorCode::Unsupported, None).message();
+    assert!(of(Answering::SignIn).contains("key derivation"));
+    assert!(of(Answering::Unlock).contains("key derivation"));
+    for request in [Answering::Request, Answering::Sync] {
+        assert!(of(request).contains("tyr agent restart"), "{request:?}");
+    }
+}
+
+#[test]
+fn an_agent_upgraded_under_the_window_is_told_how_to_restart_it() {
+    let message = Failure::refused(ErrorCode::AgentVersionMismatch).message();
+    assert!(message.contains("tyr agent restart"));
+}
+
+#[test]
+fn the_message_of_the_agent_and_a_detail_it_does_not_list_are_never_shown() {
+    let failure = refused(
+        Answering::Request,
+        ErrorCode::Usage,
+        Some("/home/example/typed"),
+    );
+    let message = failure.message();
+    assert!(!message.contains("typed"));
+    assert!(!message.contains("what the agent says"));
+}
+
+#[test]
+fn an_agent_that_cannot_be_asked_is_told_without_the_text_of_the_error() {
+    use tyr_agent_client::{ConnectError, Unavailable};
+    let unsafe_location = tyr_ipc::SafetyError::Missing("/home/example/run".into());
+    let text = "/home/example";
+    let cases = [
+        (
+            ConnectError::Unavailable(Unavailable::UnsafeLocation(unsafe_location)),
+            Unreachable::UnsafeLocation,
+        ),
+        (
+            ConnectError::Unavailable(Unavailable::Timeout),
+            Unreachable::Timeout,
+        ),
+        (
+            ConnectError::Unavailable(Unavailable::Closed),
+            Unreachable::Closed,
+        ),
+        (
+            ConnectError::VersionMismatch { agent_protocol: 1 },
+            Unreachable::OtherVersion,
+        ),
+        (ConnectError::Protocol("example"), Unreachable::Protocol),
+    ];
+    let mut sentences = Vec::new();
+    for (error, why) in cases {
+        let failure = Failure::from(error);
+        assert_eq!(failure, Failure::Unreachable(why));
+        let message = failure.message();
+        assert!(!message.contains(text), "{why:?} repeats the path");
+        assert!(!message.contains("the agent is unavailable"), "{why:?}");
+        assert!(
+            !sentences.contains(&message),
+            "{why:?} repeats another sentence"
+        );
+        sentences.push(message);
+    }
+    assert_eq!(
+        Failure::from(ConnectError::Unavailable(Unavailable::NoAgent)),
+        Failure::NotRunning
+    );
 }
 
 #[test]

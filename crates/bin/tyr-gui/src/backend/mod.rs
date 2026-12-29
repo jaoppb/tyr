@@ -5,20 +5,24 @@
 //! for each call, as each command of `tyr` does, so an answer that never came cannot spoil the
 //! next request.
 
-use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use tyr_agent_client::{
     BlockingAgent, FieldName, ItemGetOk, ItemGetRequest, ItemListRequest, ItemSelector, ItemTotpOk,
-    ItemTotpRequest, LockState, RequestError, Secrecy, SignInOk, View,
+    ItemTotpRequest, LockState, Secrecy, SignInOk, View,
 };
 use zeroize::Zeroizing;
 
 mod failure;
+mod ids;
 
-pub use failure::Failure;
-pub use tyr_agent_client::{ErrorCode, SecretBytes, SignInFields};
-pub use tyr_ipc::is_profile_name;
+pub use failure::{Failure, Unreachable};
+pub use ids::{AccountStamp, ItemId};
+pub use tyr_agent_client::{
+    Answering, Detail, ErrorCode, NotACaFilePath, RequestError, SecretBytes, SignInFields,
+    ca_file_path,
+};
+pub use tyr_ipc::{DEFAULT_PROFILE, NotAProfileName, PROFILE_VARIABLE, ProfileName};
 
 /// What the agent says of one profile: its `status` and its `account` together.
 ///
@@ -30,7 +34,7 @@ pub struct Session {
     /// Whether the agent holds the key of the profile.
     pub unlocked: bool,
     /// The account stamp, which `unlock` gives back. `None` with no session.
-    pub stamp: Option<String>,
+    pub stamp: Option<AccountStamp>,
     /// The server of the account, kept across a log-out.
     pub server: Option<String>,
     /// The email of the account, kept across a log-out.
@@ -45,7 +49,7 @@ pub struct Session {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Profile {
     /// Its name, which names it in every request.
-    pub name: String,
+    pub name: ProfileName,
     /// The email of its account, kept across a log-out.
     pub email: Option<String>,
     /// Whether it has a session.
@@ -58,7 +62,7 @@ pub struct Profile {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ItemSummary {
     /// Its ID, which names it in the requests that follow.
-    pub id: String,
+    pub id: ItemId,
     /// Its name.
     pub name: String,
     /// Its username, if it has one.
@@ -140,7 +144,7 @@ pub trait Backend: Send + Sync {
     /// # Errors
     ///
     /// [`Failure`].
-    fn session(&self, profile: Option<&str>) -> Result<Session, Failure>;
+    fn session(&self, profile: Option<&ProfileName>) -> Result<Session, Failure>;
 
     /// `profiles` (section 6.6): every profile the agent knows, by name. It restarts no idle
     /// timer. A profile whose state cannot be read is listed as logged out.
@@ -157,7 +161,7 @@ pub trait Backend: Send + Sync {
     /// [`Failure`]: nothing of the profile changed.
     fn sign_in(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         fields: &SignInFields,
         password: &SecretBytes,
         code: Option<&SecretBytes>,
@@ -170,9 +174,9 @@ pub trait Backend: Send + Sync {
     /// [`Failure`]: the profile stays as it was.
     fn unlock(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         password: &SecretBytes,
-        stamp: Option<&str>,
+        stamp: Option<&AccountStamp>,
     ) -> Result<(), Failure>;
 
     /// `lock` (section 6.10).
@@ -180,21 +184,21 @@ pub trait Backend: Send + Sync {
     /// # Errors
     ///
     /// [`Failure`].
-    fn lock(&self, profile: Option<&str>) -> Result<(), Failure>;
+    fn lock(&self, profile: Option<&ProfileName>) -> Result<(), Failure>;
 
     /// `sign-out` (section 6.8).
     ///
     /// # Errors
     ///
     /// [`Failure`].
-    fn sign_out(&self, profile: Option<&str>) -> Result<(), Failure>;
+    fn sign_out(&self, profile: Option<&ProfileName>) -> Result<(), Failure>;
 
     /// `sync` (section 6.11).
     ///
     /// # Errors
     ///
     /// [`Failure`].
-    fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure>;
+    fn sync(&self, profile: Option<&ProfileName>) -> Result<Synced, Failure>;
 
     /// Starts the agent as `tyr agent start` does, and returns once it answers (`cli-surface.md`
     /// section 4). It is for the button the person presses for it, as that command is for the
@@ -212,35 +216,39 @@ pub trait Backend: Send + Sync {
     /// # Errors
     ///
     /// [`Failure`].
-    fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure>;
+    fn listing(&self, profile: Option<&ProfileName>, trash: bool) -> Result<Listing, Failure>;
 
     /// `item-get` in the view that decrypts no password (section 6.14), for the item with `id`.
     ///
     /// # Errors
     ///
     /// [`Failure`].
-    fn item(&self, profile: Option<&str>, id: &str) -> Result<Item, Failure>;
+    fn item(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Item, Failure>;
 
     /// `item-get` for the password alone, of the item with `id`.
     ///
     /// # Errors
     ///
     /// [`Failure`].
-    fn password(&self, profile: Option<&str>, id: &str) -> Result<Zeroizing<String>, Failure>;
+    fn password(
+        &self,
+        profile: Option<&ProfileName>,
+        id: &ItemId,
+    ) -> Result<Zeroizing<String>, Failure>;
 
     /// `item-totp` (section 6.15), for the item with `id`. The key never leaves the agent.
     ///
     /// # Errors
     ///
     /// [`Failure`].
-    fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure>;
+    fn code(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Code, Failure>;
 }
 
 /// The selector of exactly the item with `id` (section 6.13). No URL is matched, so the rule of
 /// a URI that has none is of no use and is the first one.
-fn by_id(id: &str) -> ItemSelector {
+fn by_id(id: &ItemId) -> ItemSelector {
     ItemSelector {
-        id: Some(id.to_owned()),
+        id: Some(id.as_str().to_owned()),
         ..ItemSelector::default()
     }
 }
@@ -250,37 +258,11 @@ fn by_id(id: &str) -> ItemSelector {
 fn text(bytes: &SecretBytes) -> Result<String, Failure> {
     std::str::from_utf8(bytes.expose_bytes())
         .map(str::to_owned)
-        .map_err(|_| Failure::Refused {
-            code: ErrorCode::Internal,
-            detail: Some("item_undecryptable".to_owned()),
-        })
+        .map_err(|_| Failure::detailed(ErrorCode::Internal, Detail::ItemUndecryptable))
 }
 
 fn optional(bytes: Option<&SecretBytes>) -> Result<Option<String>, Failure> {
     bytes.map(text).transpose()
-}
-
-/// A value that should name a profile and is no profile name.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct NotAProfileName;
-
-/// The profile `value` names, read as `tyr` reads `TYR_PROFILE` (`cli-surface.md` section 14):
-/// unset or empty is `default`.
-///
-/// # Errors
-///
-/// [`NotAProfileName`], so that no other account is opened in place of the one that was meant.
-pub fn profile_named(value: Option<&OsStr>) -> Result<Option<String>, NotAProfileName> {
-    value
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            value
-                .to_str()
-                .filter(|name| is_profile_name(name))
-                .map(str::to_owned)
-                .ok_or(NotAProfileName)
-        })
-        .transpose()
 }
 
 /// The agent that listens on a socket.
@@ -301,22 +283,22 @@ impl AgentBackend {
         Self::new(tyr_ipc::socket_path_from_env())
     }
 
-    fn connect(&self, profile: Option<&str>) -> Result<BlockingAgent, Failure> {
+    fn connect(&self, profile: Option<&ProfileName>) -> Result<BlockingAgent, Failure> {
         let mut agent = BlockingAgent::connect(&self.socket)?;
-        agent.set_profile(profile.map(str::to_owned));
+        agent.set_profile(profile.map(|name| name.as_str().to_owned()));
         Ok(agent)
     }
 }
 
 impl Backend for AgentBackend {
-    fn session(&self, profile: Option<&str>) -> Result<Session, Failure> {
+    fn session(&self, profile: Option<&ProfileName>) -> Result<Session, Failure> {
         let mut agent = self.connect(profile)?;
         let status = agent.status()?;
         let account = agent.account()?;
         Ok(Session {
             logged_in: status.logged_in,
             unlocked: status.state == LockState::Unlocked,
-            stamp: status.stamp,
+            stamp: status.stamp.map(AccountStamp::new),
             server: account.server,
             email: account.email,
             last_sync: status.last_sync,
@@ -327,23 +309,29 @@ impl Backend for AgentBackend {
         let rows = self.connect(None)?.profiles()?;
         Ok(rows
             .into_iter()
-            .map(|row| Profile {
-                name: row.profile,
-                email: row.email,
-                logged_in: row.logged_in == Some(true),
-                unlocked: row.state == Some(LockState::Unlocked),
+            // A row whose name is none answers outside the contract, and names no account.
+            .filter_map(|row| {
+                Some(Profile {
+                    name: ProfileName::new(&row.profile).ok()?,
+                    email: row.email,
+                    logged_in: row.logged_in == Some(true),
+                    unlocked: row.state == Some(LockState::Unlocked),
+                })
             })
             .collect())
     }
 
     fn sign_in(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         fields: &SignInFields,
         password: &SecretBytes,
         code: Option<&SecretBytes>,
     ) -> Result<SignIn, Failure> {
-        let answer = self.connect(profile)?.sign_in(fields, password, code)?;
+        let answer = self
+            .connect(profile)?
+            .sign_in(fields, password, code)
+            .map_err(|error| Failure::of(Answering::SignIn, &error))?;
         let SignInOk::SignedIn {
             sync, sync_error, ..
         } = answer
@@ -357,7 +345,8 @@ impl Backend for AgentBackend {
             }),
             (None, Some(error)) => Err(Failure::Refused {
                 code: error.code,
-                detail: error.detail,
+                detail: Detail::of(error.code, error.detail.as_deref()),
+                answering: Answering::FirstSync,
             }),
             (None, None) => Err(Failure::NoAnswer),
         };
@@ -366,23 +355,28 @@ impl Backend for AgentBackend {
 
     fn unlock(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         password: &SecretBytes,
-        stamp: Option<&str>,
+        stamp: Option<&AccountStamp>,
     ) -> Result<(), Failure> {
-        Ok(self.connect(profile)?.unlock(password, stamp)?)
+        self.connect(profile)?
+            .unlock(password, stamp.map(AccountStamp::as_str))
+            .map_err(|error| Failure::of(Answering::Unlock, &error))
     }
 
-    fn lock(&self, profile: Option<&str>) -> Result<(), Failure> {
+    fn lock(&self, profile: Option<&ProfileName>) -> Result<(), Failure> {
         Ok(self.connect(profile)?.lock()?)
     }
 
-    fn sign_out(&self, profile: Option<&str>) -> Result<(), Failure> {
+    fn sign_out(&self, profile: Option<&ProfileName>) -> Result<(), Failure> {
         Ok(self.connect(profile)?.sign_out()?)
     }
 
-    fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure> {
-        let sync = self.connect(profile)?.sync()?;
+    fn sync(&self, profile: Option<&ProfileName>) -> Result<Synced, Failure> {
+        let sync = self
+            .connect(profile)?
+            .sync()
+            .map_err(|error| Failure::of(Answering::Sync, &error))?;
         Ok(Synced {
             items: sync.items,
             folders: sync.folders,
@@ -393,7 +387,7 @@ impl Backend for AgentBackend {
         crate::launcher::start_agent()
     }
 
-    fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure> {
+    fn listing(&self, profile: Option<&ProfileName>, trash: bool) -> Result<Listing, Failure> {
         let mut agent = self.connect(profile)?;
         let (rows, skipped) = agent.item_list(ItemListRequest {
             trash,
@@ -404,11 +398,7 @@ impl Backend for AgentBackend {
             Ok((folders, _)) => folders,
             // With folders and none that can be decrypted, `folder-list` is refused where
             // `item-list` counts them (section 6.16): the items are shown all the same.
-            Err(RequestError::Agent {
-                code: ErrorCode::Internal,
-                detail: Some(detail),
-                ..
-            }) if detail == "undecryptable" => Vec::new(),
+            Err(error) if error.detail() == Some(Detail::Undecryptable) => Vec::new(),
             Err(error) => return Err(error.into()),
         };
         Ok(Listing {
@@ -416,7 +406,7 @@ impl Backend for AgentBackend {
                 .iter()
                 .map(|row| {
                     Ok(ItemSummary {
-                        id: row.id.clone(),
+                        id: ItemId::new(row.id.clone()),
                         name: text(&row.name)?,
                         username: optional(row.username.as_ref())?,
                         folder: optional(row.folder.as_ref())?,
@@ -431,7 +421,7 @@ impl Backend for AgentBackend {
         })
     }
 
-    fn item(&self, profile: Option<&str>, id: &str) -> Result<Item, Failure> {
+    fn item(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Item, Failure> {
         let answer = self.connect(profile)?.item_get(ItemGetRequest {
             selector: by_id(id),
             view: View::Human,
@@ -456,7 +446,11 @@ impl Backend for AgentBackend {
         })
     }
 
-    fn password(&self, profile: Option<&str>, id: &str) -> Result<Zeroizing<String>, Failure> {
+    fn password(
+        &self,
+        profile: Option<&ProfileName>,
+        id: &ItemId,
+    ) -> Result<Zeroizing<String>, Failure> {
         let answer = self.connect(profile)?.item_get(ItemGetRequest {
             selector: by_id(id),
             view: View::Field,
@@ -470,7 +464,7 @@ impl Backend for AgentBackend {
         Ok(Zeroizing::new(text(&value)?))
     }
 
-    fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure> {
+    fn code(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Code, Failure> {
         let answer = self.connect(profile)?.item_totp(ItemTotpRequest {
             selector: by_id(id),
             candidates: false,

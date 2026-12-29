@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::backend::SecretBytes;
 
 pub use shell::Shell;
-pub use sign_in::{SignInPage, SignedIn};
+pub use sign_in::{By, SignInPage, SignedIn};
 pub use unlock::UnlockPage;
 pub use vault::VaultPage;
 

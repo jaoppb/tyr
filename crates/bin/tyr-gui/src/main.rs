@@ -8,7 +8,7 @@ use gpui::{
     App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use gpui_platform::application;
-use tyr_gui::backend::{AgentBackend, profile_named};
+use tyr_gui::backend::{AgentBackend, PROFILE_VARIABLE, ProfileName};
 use tyr_gui::pages::Shell;
 
 fn main() -> ExitCode {
@@ -23,7 +23,8 @@ fn main() -> ExitCode {
         eprintln!("tyr-gui: internal error");
         std::process::exit(1);
     }));
-    let Ok(profile) = profile_named(std::env::var_os("TYR_PROFILE").as_deref()) else {
+    let Ok(profile) = ProfileName::from_variable(std::env::var_os(PROFILE_VARIABLE).as_deref())
+    else {
         eprintln!(
             "tyr-gui: TYR_PROFILE must be 1 to 32 characters of a-z, 0-9, - and _, starting \
              with a letter or a digit"

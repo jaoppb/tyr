@@ -15,7 +15,9 @@ use gpui::{
 use zeroize::Zeroizing;
 
 use crate::atoms::{Button, ButtonVariant, IconName, Label, TextInput, TextInputEvent};
-use crate::backend::{Backend, Code, ErrorCode, Failure, Item, Listing, Session};
+use crate::backend::{
+    AccountStamp, Backend, Code, ErrorCode, Failure, Item, ItemId, Listing, ProfileName, Session,
+};
 use crate::clipboard;
 use crate::organisms::{
     Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
@@ -32,7 +34,7 @@ pub(super) use place::{Columns, Layout, Pane, Place};
 /// The vault page.
 pub struct VaultPage {
     backend: Arc<dyn Backend>,
-    profile: Option<String>,
+    profile: Option<ProfileName>,
     session: Session,
     /// What the log-in had to say besides: a first sync that failed.
     pub(super) warning: Option<SharedString>,
@@ -56,7 +58,7 @@ pub struct VaultPage {
     /// when the same item was chosen again since.
     choices: u64,
     /// The ID of the item chosen in the list.
-    chosen: Option<String>,
+    chosen: Option<ItemId>,
     /// The chosen item, once the agent answered.
     pub(super) item: Option<Item>,
     /// Its password, while the person has it shown.
@@ -77,7 +79,7 @@ impl VaultPage {
     #[must_use]
     pub fn new(
         backend: Arc<dyn Backend>,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         session: Session,
         warning: Option<SharedString>,
         read: bool,
@@ -117,8 +119,8 @@ impl VaultPage {
 
     /// The stamp of the session the page was made for.
     #[must_use]
-    pub fn stamp(&self) -> Option<&str> {
-        self.session.stamp.as_deref()
+    pub const fn stamp(&self) -> Option<&AccountStamp> {
+        self.session.stamp.as_ref()
     }
 
     /// Replaces what is known of the account, which a sync changes. The items are not read
@@ -133,7 +135,7 @@ impl VaultPage {
     fn run<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        call: impl FnOnce(&dyn Backend, Option<&str>) -> Result<T, Failure> + Send + 'static,
+        call: impl FnOnce(&dyn Backend, Option<&ProfileName>) -> Result<T, Failure> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, Failure>, &mut Context<Self>) + 'static,
     ) {
         self.message = None;
@@ -141,8 +143,7 @@ impl VaultPage {
         cx.notify();
         let backend = self.backend.clone();
         let profile = self.profile.clone();
-        let request =
-            cx.background_spawn(async move { call(backend.as_ref(), profile.as_deref()) });
+        let request = cx.background_spawn(async move { call(backend.as_ref(), profile.as_ref()) });
         cx.spawn(async move |page, cx| {
             let answer = request.await;
             page.update(cx, |page, cx| {
@@ -322,7 +323,9 @@ impl VaultPage {
     fn of_chosen<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        call: impl FnOnce(&dyn Backend, Option<&str>, &str) -> Result<T, Failure> + Send + 'static,
+        call: impl FnOnce(&dyn Backend, Option<&ProfileName>, &ItemId) -> Result<T, Failure>
+        + Send
+        + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         let Some(id) = self.chosen.clone() else {
@@ -345,9 +348,9 @@ impl VaultPage {
     }
 
     /// Shows the item with `id`. Its password is not asked for.
-    pub(super) fn choose(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn choose(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         self.close_item();
-        self.chosen = Some(id.to_owned());
+        self.chosen = Some(id.clone());
         self.of_chosen(
             cx,
             |backend, profile, id| backend.item(profile, id),
@@ -463,7 +466,7 @@ impl VaultPage {
             .filter(|item| self.place.holds(item.folder.as_deref()))
             .filter(|item| has(&item.name) || item.username.as_deref().is_some_and(has))
             .map(|item| ItemRow {
-                id: item.id.clone().into(),
+                id: SharedString::new(item.id.as_str()),
                 name: item.name.clone().into(),
                 username: item.username.clone().map(Into::into),
             })
@@ -683,10 +686,14 @@ impl VaultPage {
             .when(columns.items, |body| {
                 body.child(
                     ItemList::new(self.search.clone(), self.rows(cx).into())
-                        .selected(self.chosen.clone().map(Into::into))
+                        .selected(
+                            self.chosen
+                                .as_ref()
+                                .map(|id| SharedString::new(id.as_str())),
+                        )
                         .when(layout != Layout::Three, ItemList::fills)
                         .on_select(cx.listener(|page, id: &SharedString, _, cx| {
-                            page.choose(id, cx);
+                            page.choose(&ItemId::new(id.as_ref()), cx);
                         })),
                 )
             })

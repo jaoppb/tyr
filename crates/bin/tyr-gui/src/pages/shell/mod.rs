@@ -9,9 +9,9 @@ use gpui::{
 };
 
 use crate::atoms::{Button, ButtonVariant, Label};
-use crate::backend::{Backend, Failure, Profile, Session};
+use crate::backend::{Backend, DEFAULT_PROFILE, Failure, Profile, ProfileName, Session};
 use crate::molecules::{Choice, Select};
-use crate::pages::{SessionChanged, SignInPage, SignedIn, UnlockPage, VaultPage};
+use crate::pages::{By, SessionChanged, SignInPage, SignedIn, UnlockPage, VaultPage};
 use crate::templates::{Centered, Full};
 use crate::theme;
 
@@ -53,9 +53,6 @@ enum Accounts {
 /// The width of the list of the accounts, in pixels: a name, an email and a state in one line.
 const ACCOUNTS_WIDTH: f32 = 360.0;
 
-/// What no name stands for (`ipc-contract.md` section 6.1).
-const DEFAULT: &str = "default";
-
 /// What the list of the accounts shows of `profile`.
 fn told(profile: &Profile) -> SharedString {
     let state = match (profile.logged_in, profile.unlocked) {
@@ -87,7 +84,8 @@ enum Start {
 /// seconds and whenever a page says the session changed.
 pub struct Shell {
     backend: Arc<dyn Backend>,
-    profile: Option<String>,
+    /// The profile in use; `None` is `default`, which is never held by its name.
+    profile: Option<ProfileName>,
     /// The profiles the agent knows, as its last answer told them.
     profiles: Vec<Profile>,
     accounts: Accounts,
@@ -112,7 +110,7 @@ impl Shell {
     #[must_use]
     pub fn new(
         backend: Arc<dyn Backend>,
-        profile: Option<String>,
+        profile: Option<ProfileName>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -124,7 +122,7 @@ impl Shell {
             .detach();
         let mut shell = Self {
             backend,
-            profile,
+            profile: profile.filter(|name| !name.is_default()),
             profiles: Vec::new(),
             accounts: Accounts::Closed,
             screen: Screen::Asking,
@@ -172,9 +170,10 @@ impl Shell {
         self.asking = true;
         let backend = self.backend.clone();
         let profile = self.profile.clone();
-        let request = cx.background_spawn(async move {
-            (backend.session(profile.as_deref()), backend.profiles())
-        });
+        let request =
+            cx.background_spawn(
+                async move { (backend.session(profile.as_ref()), backend.profiles()) },
+            );
         cx.spawn(async move |shell, cx| {
             let (answer, profiles) = request.await;
             shell.update(cx, |shell, cx| {
@@ -194,16 +193,18 @@ impl Shell {
 
     /// The name of the profile in use.
     fn name(&self) -> &str {
-        self.profile.as_deref().map_or(DEFAULT, |name| name)
+        self.profile
+            .as_ref()
+            .map_or(DEFAULT_PROFILE, ProfileName::as_str)
     }
 
     /// Shows the profile `name`, for the person who chose it among the accounts.
-    fn switch(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn switch(&mut self, name: &ProfileName, cx: &mut Context<Self>) {
         self.accounts = Accounts::Closed;
-        if name == self.name() && !matches!(self.screen, Screen::Adding(_)) {
+        if name.as_str() == self.name() && !matches!(self.screen, Screen::Adding(_)) {
             return cx.notify();
         }
-        self.profile = (name != DEFAULT).then(|| name.to_owned());
+        self.profile = (!name.is_default()).then(|| name.clone());
         // No page of the profile that is left is kept for this one.
         self.screen = Screen::Asking;
         self.warning = None;
@@ -225,16 +226,22 @@ impl Shell {
     /// A log-in page for `profile`, whose log-in makes its profile the one in use.
     fn sign_in_page(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         session: &Session,
         cx: &mut Context<Self>,
     ) -> Entity<SignInPage> {
         let backend = self.backend.clone();
         let page = cx.new(|cx| SignInPage::new(backend, profile, session, cx));
         cx.subscribe(&page, |shell, _, event: &SignedIn, cx| {
+            let adding = matches!(shell.screen, Screen::Adding(_));
+            // The account the window already shows is not the one more that was asked for: the
+            // form stays, with the refusal it shows.
+            if adding && event.by == By::AnotherClient && event.profile == shell.profile {
+                return;
+            }
             shell.profile.clone_from(&event.profile);
             shell.warning.clone_from(&event.warning);
-            if matches!(shell.screen, Screen::Adding(_)) {
+            if adding {
                 shell.screen = Screen::Asking;
             }
             shell.refresh(cx);
@@ -330,13 +337,16 @@ impl Shell {
     ) -> Option<Screen> {
         match (&self.screen, session.logged_in, session.unlocked) {
             (Screen::Adding(_), _, _) | (Screen::SignIn(_), false, _) => None,
+            // The agent holds the session from before the first sync of a sign-in until it
+            // answers (`ipc-contract.md` section 6.7): the page that asked shows what came of it.
+            (Screen::SignIn(page), true, _) if page.read(cx).is_busy(cx) => None,
             (Screen::Unlock(page), true, false)
-                if page.read(cx).stamp() == session.stamp.as_deref() =>
+                if page.read(cx).stamp() == session.stamp.as_ref() =>
             {
                 None
             }
             (Screen::Vault(page), true, true)
-                if page.read(cx).stamp() == session.stamp.as_deref() =>
+                if page.read(cx).stamp() == session.stamp.as_ref() =>
             {
                 page.update(cx, |page, cx| page.set_session(session, cx));
                 None
@@ -347,7 +357,7 @@ impl Shell {
                 },
                 true,
                 true,
-            ) if page.read(cx).stamp() == session.stamp.as_deref() => {
+            ) if page.read(cx).stamp() == session.stamp.as_ref() => {
                 let page = page.clone();
                 page.update(cx, |page, cx| page.set_session(session, cx));
                 Some(Screen::Vault(page))
@@ -355,7 +365,7 @@ impl Shell {
             (_, false, _) => {
                 let profile = self.profile.clone();
                 Some(Screen::SignIn(self.sign_in_page(
-                    profile.as_deref(),
+                    profile.as_ref(),
                     &session,
                     cx,
                 )))
@@ -403,7 +413,7 @@ impl Shell {
             .profiles
             .iter()
             .map(|profile| Choice {
-                id: profile.name.clone().into(),
+                id: SharedString::new(profile.name.as_str()),
                 label: told(profile),
             })
             .collect();
@@ -422,9 +432,17 @@ impl Shell {
                         cx.notify();
                     }))
                     .on_select(cx.listener(|shell, picked: &Option<SharedString>, _, cx| {
-                        match picked {
-                            Some(name) => shell.switch(name, cx),
-                            None => shell.add_account(cx),
+                        let Some(name) = picked else {
+                            return shell.add_account(cx);
+                        };
+                        // A list that changed under the pointer may not hold the row any more.
+                        let chosen = shell
+                            .profiles
+                            .iter()
+                            .find(|profile| profile.name.as_str() == name.as_ref())
+                            .map(|profile| profile.name.clone());
+                        if let Some(name) = chosen {
+                            shell.switch(&name, cx);
                         }
                     })),
             ),

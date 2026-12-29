@@ -133,6 +133,18 @@ impl SignInForm {
         cx.notify();
     }
 
+    /// What the form tells of the last attempt.
+    #[must_use]
+    pub const fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    /// Whether the form is busy.
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     /// While busy, the form reports no [`SignInSubmitted`] and its button is disabled.
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;

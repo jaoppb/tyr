@@ -932,7 +932,7 @@ fn selection(cli: &Cli) -> Result<Option<String>, CliError> {
     }
     select_profile(
         cli.profile.as_deref(),
-        std::env::var_os("TYR_PROFILE").as_deref(),
+        std::env::var_os(tyr_ipc::PROFILE_VARIABLE).as_deref(),
         uses_selection(cli),
     )
 }

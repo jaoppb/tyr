@@ -32,7 +32,7 @@ fn go(place: Place, page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
 }
 
 fn choose(id: &str, page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
-    page.update(cx, |page, cx| page.choose(id, cx));
+    page.update(cx, |page, cx| page.choose(&ItemId::new(id), cx));
     cx.run_until_parked();
 }
 
@@ -235,7 +235,7 @@ fn a_password_asked_for_one_item_is_not_copied_once_another_is_chosen(cx: &mut T
     choose("id-bank", &page, cx);
     page.update(cx, |page, cx| {
         page.copy_password(cx);
-        page.choose("id-mail", cx);
+        page.choose(&ItemId::new("id-mail"), cx);
     });
     cx.run_until_parked();
     assert_eq!(on_clipboard(cx), None);
@@ -303,7 +303,7 @@ fn a_password_that_comes_after_another_item_was_chosen_is_not_shown_as_that_item
     choose("id-bank", &page, cx);
     page.update(cx, |page, cx| {
         page.toggle_password(cx);
-        page.choose("id-mail", cx);
+        page.choose(&ItemId::new("id-mail"), cx);
     });
     cx.run_until_parked();
     let (shown, password) = page.read_with(cx, |page, _| {
@@ -325,8 +325,8 @@ fn a_password_asked_for_before_the_item_was_left_and_chosen_again_is_not_shown(
     page.update(cx, |page, cx| {
         page.toggle_password(cx);
         page.show_code(cx);
-        page.choose("id-mail", cx);
-        page.choose("id-bank", cx);
+        page.choose(&ItemId::new("id-mail"), cx);
+        page.choose(&ItemId::new("id-bank"), cx);
     });
     cx.run_until_parked();
     assert!(page.read_with(cx, |page, _| {

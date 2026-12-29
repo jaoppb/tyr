@@ -3,7 +3,8 @@
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::backend::fake::{CODE, FakeBackend, PASSWORD};
+use crate::backend::fake::{CODE, FakeBackend, PASSWORD, named};
+use crate::backend::{AccountStamp, ItemId, Unreachable};
 
 fn open(
     backend: FakeBackend,
@@ -32,6 +33,13 @@ fn vault(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<VaultPage> {
     shell.read_with(cx, |shell, _| match &shell.screen {
         Screen::Vault(page) => page.clone(),
         _ => panic!("the vault page is not on screen"),
+    })
+}
+
+fn sign_in(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<SignInPage> {
+    shell.read_with(cx, |shell, _| match &shell.screen {
+        Screen::SignIn(page) | Screen::Adding(page) => page.clone(),
+        _ => panic!("no sign-in page is on screen"),
     })
 }
 
@@ -140,7 +148,7 @@ fn why_the_agent_was_not_started_stays_through_the_polls_that_find_none(cx: &mut
 #[gpui::test]
 fn an_agent_that_runs_and_cannot_be_asked_is_not_started_again(cx: &mut TestAppContext) {
     let (_, shell, cx) = open(FakeBackend::locked(), cx);
-    let other_version = Failure::NoAgent("it is of another version than tyr-gui".to_owned());
+    let other_version = Failure::Unreachable(Unreachable::OtherVersion);
     shell.update(cx, |shell, cx| shell.answered(Err(other_version), cx));
     assert_eq!(screen(&shell, cx), "unlock");
     let (_, shell, cx) = open(FakeBackend::unlocked(), cx);
@@ -162,6 +170,46 @@ fn logging_in_again_names_no_server_so_that_the_agent_keeps_the_ca_file_of_the_s
     assert_eq!(fields.server, None);
     assert_eq!(fields.email.as_deref(), Some("user@example.test"));
     assert_eq!(fields.ca_file, None);
+}
+
+#[gpui::test]
+fn a_ca_file_typed_as_a_relative_path_crosses_absolute_since_the_agent_reads_it_from_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(FakeBackend::logged_out_again(), cx);
+    // From the master password back to the CA file: email, CA file.
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    cx.simulate_input("certs/example-ca.pem");
+    cx.simulate_keystrokes("tab tab");
+    type_and_enter(PASSWORD, cx);
+    assert_eq!(screen(&shell, cx), "vault");
+    let ca_file = backend.state(|state| state.signed_in_with.clone()?.ca_file);
+    let here = std::env::current_dir().expect("a working directory");
+    let absolute = here.join("certs/example-ca.pem");
+    assert_eq!(ca_file.as_deref(), absolute.to_str());
+}
+
+#[gpui::test]
+fn a_poll_during_the_first_sync_of_a_sign_in_leaves_the_page_that_waits_for_its_answer(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(FakeBackend::logged_out_again(), cx);
+    let page = sign_in(&shell, cx);
+    let busy = |busy, cx: &mut VisualTestContext| {
+        page.update(cx, |page, cx| {
+            page.form.update(cx, |form, cx| form.set_busy(busy, cx));
+        });
+    };
+    // The agent holds the session while it syncs, before it answers the sign-in.
+    busy(true, cx);
+    let held = FakeBackend::unlocked().state(|state| state.session.clone());
+    backend.state(|state| state.session = held);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "sign-in");
+    assert_eq!(sign_in(&shell, cx), page);
+    busy(false, cx);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "vault");
 }
 
 #[gpui::test]
@@ -297,7 +345,7 @@ fn a_password_for_an_account_that_changed_is_refused_and_the_page_is_made_again(
     cx: &mut TestAppContext,
 ) {
     let (backend, shell, cx) = open(FakeBackend::locked(), cx);
-    backend.state(|state| state.session.stamp = Some("stamp-of-another-log-in".to_owned()));
+    backend.state(|state| state.session.stamp = Some(AccountStamp::new("stamp-of-another-log-in")));
     type_and_enter(PASSWORD, cx);
     assert_eq!(screen(&shell, cx), "unlock");
     assert!(!backend.state(|state| state.session.unlocked));
@@ -343,18 +391,28 @@ fn a_vault_whose_agent_is_gone_is_no_longer_shown_as_open(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn an_answer_asked_for_before_the_profile_changed_is_asked_for_again(cx: &mut TestAppContext) {
-    let (backend, shell, cx) = open(FakeBackend::locked(), cx);
+fn an_answer_asked_for_before_the_account_changed_is_not_taken_for_the_new_one(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(two_accounts(), cx);
+    assert_eq!(screen(&shell, cx), "vault");
     shell.update(cx, |shell, cx| {
         shell.poll(cx);
-        shell.profile = Some("work".to_owned());
-        shell.refresh(cx);
+        shell.switch(&named("work"), cx);
     });
     cx.run_until_parked();
-    let asked = backend.state(|state| state.asked.clone());
+    // The answer on its way said `unlocked`, of the account that was left.
+    assert_eq!(screen(&shell, cx), "unlock");
+    let sessions: Vec<Option<String>> = backend.state(|state| {
+        let asked = state.asked.iter();
+        asked
+            .filter(|(request, _)| *request == "session")
+            .map(|(_, profile)| profile.clone())
+            .collect()
+    });
     assert_eq!(
-        asked[asked.len() - 2..],
-        [("session", None), ("session", Some("work".to_owned()))]
+        sessions[sessions.len() - 2..],
+        [None, Some("work".to_owned())]
     );
 }
 
@@ -362,7 +420,7 @@ fn two_accounts() -> FakeBackend {
     let backend = FakeBackend::unlocked();
     let mut work = FakeBackend::locked().state(|state| state.session.clone());
     work.email = Some("work@example.test".to_owned());
-    work.stamp = Some("stamp-work".to_owned());
+    work.stamp = Some(AccountStamp::new("stamp-work"));
     backend.state(|state| state.other = Some(("work".to_owned(), work)));
     backend
 }
@@ -397,7 +455,7 @@ fn before_the_agent_knows_an_account_none_is_offered(cx: &mut TestAppContext) {
 fn choosing_an_account_shows_its_page_and_names_it_in_what_is_asked_next(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(two_accounts(), cx);
     assert_eq!(screen(&shell, cx), "vault");
-    shell.update(cx, |shell, cx| shell.switch("work", cx));
+    shell.update(cx, |shell, cx| shell.switch(&named("work"), cx));
     cx.run_until_parked();
     assert_eq!(screen(&shell, cx), "unlock");
     type_and_enter(PASSWORD, cx);
@@ -405,7 +463,7 @@ fn choosing_an_account_shows_its_page_and_names_it_in_what_is_asked_next(cx: &mu
     let last = backend.state(|state| state.asked.last().cloned());
     assert_eq!(last, Some(("item-list", Some("work".to_owned()))));
     // And back: the vault of the first account is read under no name.
-    shell.update(cx, |shell, cx| shell.switch("default", cx));
+    shell.update(cx, |shell, cx| shell.switch(&named("default"), cx));
     cx.run_until_parked();
     assert_eq!(screen(&shell, cx), "vault");
     let last = backend.state(|state| state.asked.last().cloned());
@@ -422,9 +480,9 @@ fn the_vault_of_one_account_is_not_kept_for_another(cx: &mut TestAppContext) {
     });
     let (_, shell, cx) = open(backend, cx);
     let first = vault(&shell, cx);
-    first.update(cx, |page, cx| page.choose("id-bank", cx));
+    first.update(cx, |page, cx| page.choose(&ItemId::new("id-bank"), cx));
     cx.run_until_parked();
-    shell.update(cx, |shell, cx| shell.switch("work", cx));
+    shell.update(cx, |shell, cx| shell.switch(&named("work"), cx));
     cx.run_until_parked();
     let second = vault(&shell, cx);
     assert_ne!(first, second);
@@ -457,12 +515,39 @@ fn one_more_account_is_logged_in_from_a_form_the_poll_does_not_take_away(cx: &mu
 }
 
 #[gpui::test]
+fn one_more_account_asked_for_under_the_profile_in_use_is_refused_in_its_form(
+    cx: &mut TestAppContext,
+) {
+    for name in ["", "default"] {
+        let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+        shell.update(cx, Shell::add_account);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("https://vault.example.test");
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("user@example.test");
+        cx.simulate_keystrokes("tab");
+        type_and_enter(PASSWORD, cx);
+        assert!(backend.requests().contains(&"sign-in"));
+        assert_eq!(screen(&shell, cx), "adding", "with the name {name:?}");
+        let form = sign_in(&shell, cx).read_with(cx, |page, _| page.form.clone());
+        form.read_with(cx, |form, cx| {
+            assert!(form.error().is_some_and(|error| error.contains("already")));
+            // The password the agent refused is not left in its field.
+            assert!(form.password(cx).is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn an_account_chosen_instead_of_adding_one_leaves_the_form(cx: &mut TestAppContext) {
     let (_, shell, cx) = open(two_accounts(), cx);
     shell.update(cx, Shell::add_account);
     cx.run_until_parked();
     assert_eq!(screen(&shell, cx), "adding");
-    shell.update(cx, |shell, cx| shell.switch("default", cx));
+    shell.update(cx, |shell, cx| shell.switch(&named("default"), cx));
     cx.run_until_parked();
     assert_eq!(screen(&shell, cx), "vault");
 }
@@ -550,12 +635,12 @@ fn another_account_under_the_profile_gets_another_page_and_none_of_what_was_show
     let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     let page = vault(&shell, cx);
     page.update(cx, |page, cx| {
-        page.choose("id-bank", cx);
+        page.choose(&ItemId::new("id-bank"), cx);
         page.toggle_password(cx);
     });
     cx.run_until_parked();
     // Logged out and in again as someone else, between two polls.
-    backend.state(|state| state.session.stamp = Some("stamp-of-another-log-in".to_owned()));
+    backend.state(|state| state.session.stamp = Some(AccountStamp::new("stamp-of-another-log-in")));
     wait_for_the_poll(cx);
     let other = vault(&shell, cx);
     assert_ne!(other, page);
@@ -568,7 +653,7 @@ fn another_account_under_the_profile_gets_another_page_and_none_of_what_was_show
 fn a_read_refused_because_the_vault_locked_brings_the_unlock_page_at_once(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     backend.state(|state| state.session.unlocked = false);
-    vault(&shell, cx).update(cx, |page, cx| page.choose("id-bank", cx));
+    vault(&shell, cx).update(cx, |page, cx| page.choose(&ItemId::new("id-bank"), cx));
     cx.run_until_parked();
     assert_eq!(screen(&shell, cx), "unlock");
 }

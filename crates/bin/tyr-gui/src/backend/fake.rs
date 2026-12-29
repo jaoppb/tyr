@@ -5,12 +5,20 @@ use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 use super::{
-    Backend, Code, ErrorCode, Failure, Item, ItemSummary, Listing, Profile, SecretBytes, Session,
-    SignIn, SignInFields, Synced,
+    AccountStamp, Backend, Code, Detail, ErrorCode, Failure, Item, ItemId, ItemSummary, Listing,
+    Profile, ProfileName, SecretBytes, Session, SignIn, SignInFields, Synced,
 };
 
 pub const PASSWORD: &str = "example-password";
 pub const CODE: &str = "123456";
+
+/// The profile `name` names. A test names only profiles.
+pub fn named(name: &str) -> ProfileName {
+    let Ok(name) = ProfileName::new(name) else {
+        panic!("{name} is no profile name");
+    };
+    name
+}
 
 /// One item of the vault of the account.
 #[derive(Clone, Default)]
@@ -80,9 +88,11 @@ pub struct State {
 }
 
 impl State {
-    fn of(&mut self, profile: Option<&str>) -> &mut Session {
+    fn of(&mut self, profile: Option<&ProfileName>) -> &mut Session {
         match &mut self.other {
-            Some((name, session)) if profile == Some(name.as_str()) => session,
+            Some((name, session)) if profile.map(ProfileName::as_str) == Some(name.as_str()) => {
+                session
+            }
             _ => &mut self.session,
         }
     }
@@ -120,7 +130,7 @@ impl FakeBackend {
         Self::with(Session {
             logged_in: true,
             unlocked: false,
-            stamp: Some("stamp-1".to_owned()),
+            stamp: Some(AccountStamp::new("stamp-1")),
             server: Some("https://vault.example.test".to_owned()),
             email: Some("user@example.test".to_owned()),
             last_sync: Some("2026-01-15T10:30:00Z".to_owned()),
@@ -152,7 +162,7 @@ impl FakeBackend {
     fn read<T>(
         &self,
         request: &'static str,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         answer: impl FnOnce(&State) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.ask(request, profile, |state| {
@@ -166,21 +176,23 @@ impl FakeBackend {
     fn ask<T>(
         &self,
         request: &'static str,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         answer: impl FnOnce(&mut State) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.state(|state| {
             if state.down {
                 return Err(Failure::NotRunning);
             }
-            state.asked.push((request, profile.map(str::to_owned)));
+            state
+                .asked
+                .push((request, profile.map(|name| name.as_str().to_owned())));
             answer(state)
         })
     }
 }
 
 impl Backend for FakeBackend {
-    fn session(&self, profile: Option<&str>) -> Result<Session, Failure> {
+    fn session(&self, profile: Option<&ProfileName>) -> Result<Session, Failure> {
         self.ask("session", profile, |state| Ok(state.of(profile).clone()))
     }
 
@@ -192,7 +204,7 @@ impl Backend for FakeBackend {
                 return Err(Failure::NotRunning);
             }
             let row = |name: &str, session: &Session| Profile {
-                name: name.to_owned(),
+                name: named(name),
                 email: session.email.clone(),
                 logged_in: session.logged_in,
                 unlocked: session.unlocked,
@@ -209,7 +221,7 @@ impl Backend for FakeBackend {
 
     fn sign_in(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         fields: &SignInFields,
         password: &SecretBytes,
         code: Option<&SecretBytes>,
@@ -224,10 +236,7 @@ impl Backend for FakeBackend {
                 .clone()
                 .or_else(|| state.of(profile).server.clone())
             else {
-                return Err(Failure::Refused {
-                    code: ErrorCode::Usage,
-                    detail: Some("server_required".to_owned()),
-                });
+                return Err(Failure::detailed(ErrorCode::Usage, Detail::ServerRequired));
             };
             if password.expose_bytes() != PASSWORD.as_bytes() {
                 return Err(Failure::refused(ErrorCode::WrongPassword));
@@ -242,7 +251,7 @@ impl Backend for FakeBackend {
             *state.of(profile) = Session {
                 logged_in: true,
                 unlocked: true,
-                stamp: Some("stamp-2".to_owned()),
+                stamp: Some(AccountStamp::new("stamp-2")),
                 server: Some(server),
                 email: fields.email.clone(),
                 last_sync: None,
@@ -262,17 +271,17 @@ impl Backend for FakeBackend {
 
     fn unlock(
         &self,
-        profile: Option<&str>,
+        profile: Option<&ProfileName>,
         password: &SecretBytes,
-        stamp: Option<&str>,
+        stamp: Option<&AccountStamp>,
     ) -> Result<(), Failure> {
         self.ask("unlock", profile, |state| {
             let session = state.of(profile);
-            if !session.logged_in || session.stamp.as_deref() != stamp {
-                return Err(Failure::Refused {
-                    code: ErrorCode::NotLoggedIn,
-                    detail: Some("account_changed".to_owned()),
-                });
+            if !session.logged_in || session.stamp.as_ref() != stamp {
+                return Err(Failure::detailed(
+                    ErrorCode::NotLoggedIn,
+                    Detail::AccountChanged,
+                ));
             }
             if password.expose_bytes() != PASSWORD.as_bytes() {
                 return Err(Failure::refused(ErrorCode::WrongPassword));
@@ -282,14 +291,14 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn lock(&self, profile: Option<&str>) -> Result<(), Failure> {
+    fn lock(&self, profile: Option<&ProfileName>) -> Result<(), Failure> {
         self.ask("lock", profile, |state| {
             state.of(profile).unlocked = false;
             Ok(())
         })
     }
 
-    fn sign_out(&self, profile: Option<&str>) -> Result<(), Failure> {
+    fn sign_out(&self, profile: Option<&ProfileName>) -> Result<(), Failure> {
         self.ask("sign-out", profile, |state| {
             state.of(profile).logged_in = false;
             state.of(profile).unlocked = false;
@@ -310,7 +319,7 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn sync(&self, profile: Option<&str>) -> Result<Synced, Failure> {
+    fn sync(&self, profile: Option<&ProfileName>) -> Result<Synced, Failure> {
         self.ask("sync", profile, |state| {
             state.of(profile).last_sync = Some("2026-01-15T11:00:00Z".to_owned());
             Ok(Synced {
@@ -320,13 +329,13 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn listing(&self, profile: Option<&str>, trash: bool) -> Result<Listing, Failure> {
+    fn listing(&self, profile: Option<&ProfileName>, trash: bool) -> Result<Listing, Failure> {
         self.read("item-list", profile, |state| {
             let items = state.items.iter().filter(|item| item.trashed == trash);
             Ok(Listing {
                 items: items
                     .map(|item| ItemSummary {
-                        id: item.id.to_owned(),
+                        id: ItemId::new(item.id),
                         name: item.name.to_owned(),
                         username: item.username.map(str::to_owned),
                         folder: item.folder.map(str::to_owned),
@@ -342,7 +351,7 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn item(&self, profile: Option<&str>, id: &str) -> Result<Item, Failure> {
+    fn item(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Item, Failure> {
         self.read("item-get", profile, |state| {
             let item = found(state, id)?;
             Ok(Item {
@@ -357,7 +366,11 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn password(&self, profile: Option<&str>, id: &str) -> Result<Zeroizing<String>, Failure> {
+    fn password(
+        &self,
+        profile: Option<&ProfileName>,
+        id: &ItemId,
+    ) -> Result<Zeroizing<String>, Failure> {
         self.read("item-get password", profile, |state| {
             found(state, id)?
                 .password
@@ -366,7 +379,7 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn code(&self, profile: Option<&str>, id: &str) -> Result<Code, Failure> {
+    fn code(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Code, Failure> {
         self.read("item-totp", profile, |state| {
             let (code, remaining_secs) = found(state, id)?
                 .code
@@ -380,10 +393,10 @@ impl Backend for FakeBackend {
     }
 }
 
-fn found<'a>(state: &'a State, id: &str) -> Result<&'a FakeItem, Failure> {
+fn found<'a>(state: &'a State, id: &ItemId) -> Result<&'a FakeItem, Failure> {
     state
         .items
         .iter()
-        .find(|item| item.id == id)
+        .find(|item| item.id == id.as_str())
         .ok_or_else(|| Failure::refused(ErrorCode::NoMatch))
 }
