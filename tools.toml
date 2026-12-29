@@ -111,23 +111,20 @@ heading = "Security status"
 until = "1.0.0"
 
 # The archive of one target (`tools release package`, #40): tyr-<tag>-<target>.tar.gz and its .sha256.
-# static = false until #96 adopts the per-target check (jaoppb/tools#243, available since v0.7.0):
-# the check would also run on the macOS binary, which is never static; the release workflow checks
-# the musl binaries itself (`just release-verify`).
+# The musl binaries must be static; the macOS binary never is.
 [release.package]
 name = "tyr"
 binaries = ["target/{target}/release/tyr", "target/{target}/release/tyr-agent", "target/{target}/release/tyr-agent-worker"]
 # share/ is filled by `just release-share` (#61).
 extra = ["LICENSE", "README.md", "share"]
-static = false
+static = ["*-linux-musl"]
 
 # The main ruleset: merge commits only, no force-push or deletion, and the three gates required.
 # Job names are the status check contexts reported by .github/workflows (frozen, see AGENTS.md).
-# `unmanaged = "warn"` because the `v*` tag ruleset (.github/rulesets/tags.json) is applied by
-# hand: tag rulesets are declarable since tools v0.7.0 (jaoppb/tools#242). #96 declares it here and
-# restores "error".
+# `release` gives the maintenance branches (#222) the rules of `main`; `tags` keeps release tags
+# immovable (TM-REL-6).
 [github.rulesets]
-unmanaged = "warn"
+unmanaged = "error"
 items = [
     { name = "main", include = ["~DEFAULT_BRANCH"], bypass_actors = [
         # The repository admin role: jaoppb is the only admin. Bypass only through a pull request.
@@ -139,4 +136,15 @@ items = [
         "Changelog Entry",
         "CLI Acceptance",
     ] } } },
+    { name = "release", include = ["refs/heads/release/*"], bypass_actors = [
+        # The repository admin role: jaoppb is the only admin. Bypass only through a pull request.
+        { actor_type = "RepositoryRole", actor_id = 5, bypass_mode = "pull_request" },
+    ], rules = { deletion = true, non_fast_forward = true, pull_request = { allowed_merge_methods = [
+        "merge",
+    ], required_approving_review_count = 0, dismiss_stale_reviews_on_push = true }, required_status_checks = { strict = false, checks = [
+        "Workspace Check & Test",
+        "Changelog Entry",
+        "CLI Acceptance",
+    ] } } },
+    { name = "tags", target = "tag", include = ["refs/tags/v*"], rules = { deletion = true, update = true, non_fast_forward = true } },
 ]

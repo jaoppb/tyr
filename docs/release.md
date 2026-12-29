@@ -19,12 +19,12 @@ A release is a merged version bump. Nobody pushes a tag or publishes a release b
 5. `Release` (`.github/workflows/release.yml`) builds three targets on native runners inside the Nix
    dev shell: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (both static) and
    `aarch64-apple-darwin`. Each build job checks `TM-CRYPTO-6` (no FIPS `aws-lc-rs`, no `ring`, no
-   CMake or Go), that the musl binaries are static and that `tyr`, `tyr-agent` and
+   CMake or Go) and that `tyr`, `tyr-agent` and
    `tyr-agent-worker` start (`just release-build`, `just release-verify`).
 6. `Release Attest` fills `share/` with `just release-share` (the `tyr` it built writes the
    completion scripts and man pages), then packages `tyr-<tag>-<target>.tar.gz` (holding `tyr`,
    `tyr-agent`, `tyr-agent-worker`, `LICENSE`, `README.md` and `share/`) with one `.sha256`
-   file each, attests the archives (build provenance) and verifies the attestations.
+   file each (packaging fails if a musl binary is not static), attests the archives (build provenance) and verifies the attestations.
    `Release Publish` then creates the GitHub release with the six assets, at once (not a draft). A
    release candidate (`-rc.N`) is a pre-release and never the latest.
 
@@ -36,7 +36,7 @@ When `main` already holds changes that a fix must not ship with, the fix is rele
 `release/<major>.<minor>` branch (`release/0.3` is the first, #222).
 
 1. Make the branch from the tag of the release to fix. That releases nothing. The `release` ruleset
-   protects `release/*` with the rules of `main`; it was added by hand and is not in `tools.toml`.
+   in `tools.toml` protects `release/*` with the rules of `main`.
 2. Open one PR into the branch with the backport, the version, its changelog section, the milestone
    and, if it is not there yet, the branch in the push trigger of `tag-release.yml`. That copy of the
    workflow is the branch's own: the one on `main` lists only `main`.
@@ -119,14 +119,7 @@ cp man/tyr-agent.1 ~/.local/share/man/man1/
 
 The scripts follow the `tyr` that wrote them: write them again after an upgrade.
 
-## The tag ruleset (one-time, by the maintainer)
+## The tag ruleset
 
-`.github/rulesets/tags.json` protects `refs/tags/v*`: no deletion, no update, no non-fast-forward
-and no bypass actor (`TM-REL-6`). `tools` cannot declare tag rulesets yet, so the ruleset is not
-in `tools.toml` (`[github.rulesets] unmanaged = "warn"`, so `tools repo check` shows one warning
-naming `tags`; #96 declares it and restores `error`). Apply it once, after the PR that adds it
-is merged and before the first release:
-
-```sh
-gh api --method POST repos/jaoppb/tyr/rulesets --input .github/rulesets/tags.json
-```
+The `tags` ruleset in `tools.toml` protects `refs/tags/v*`: no deletion, no update, no
+non-fast-forward and no bypass actor (`TM-REL-6`). `tools repo check` reports any drift.

@@ -92,7 +92,7 @@ jobs:
       - name: Build
         run: nix develop --command just release-build "$TARGET"
 
-      - name: Verify the build (TM-CRYPTO-6, static linking, the binaries start)
+      - name: Verify the build (TM-CRYPTO-6, the binaries start)
         run: nix develop --command just release-verify "$TARGET"
 
       - name: Upload the binaries
