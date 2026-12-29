@@ -40,10 +40,12 @@ pub fn start_agent() -> Result<(), Failure> {
     start_agent_beside(&own)
 }
 
-/// Whether the variable `name` tells the loader which libraries a program gets.
-fn is_of_the_loader(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name == "LD_LIBRARY_PATH" || name.starts_with("DYLD_"))
+/// The variable that tells the loader of Linux where the libraries of a program are.
+const LOADER_PATH: &str = "LD_LIBRARY_PATH";
+
+/// Whether the variable `name` tells the loader of macOS which libraries a program gets.
+fn is_of_dyld(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with("DYLD_"))
 }
 
 /// `tyr agent start` with the program `tyr`, in an environment that has the variables `inherited`.
@@ -57,8 +59,10 @@ fn command(tyr: &Path, inherited: impl IntoIterator<Item = OsString>) -> Command
         .args(["agent", "start"])
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    // Taken away whether it is set or not: nothing has to read the environment right for it.
+    command.env_remove(LOADER_PATH);
     for name in inherited {
-        if is_of_the_loader(&name) {
+        if is_of_dyld(&name) {
             command.env_remove(name);
         }
     }
@@ -158,6 +162,10 @@ mod tests {
                 (OsStr::new("LD_LIBRARY_PATH"), None)
             ]
         );
+        // The path of Linux is taken away also from an environment that was not told to have it.
+        let bare = super::command(Path::new("tyr"), []);
+        let changed: Vec<_> = bare.get_envs().collect();
+        assert_eq!(changed, [(OsStr::new("LD_LIBRARY_PATH"), None)]);
     }
 
     #[test]

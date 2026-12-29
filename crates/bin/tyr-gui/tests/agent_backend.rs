@@ -87,33 +87,36 @@ fn password() -> SecretBytes {
 
 #[test]
 fn the_session_is_the_status_and_the_account_of_the_profile_that_was_asked() {
-    let dir = scratch();
-    let agent = agent(
-        &dir,
-        vec![
-            json!({"ok": {"logged_in": true, "stamp": STAMP, "state": "locked",
-                "idle_timeout_secs": 900, "last_sync": "2026-01-15T10:30:00Z",
-                "background_sync": {"state": "off", "last_success": null, "last_failure": null},
-                "notifications": "off"}}),
-            json!({"ok": {"logged_in": true, "server": "https://vault.example.test",
-                "email": "user@example.test", "stamp": STAMP}}),
-        ],
-    );
-    let session = backend(&dir).session(Some(&work()));
-    let requests = agent.join().unwrap();
-    let expected = Session {
-        logged_in: true,
-        unlocked: false,
-        stamp: Some(AccountStamp::new(STAMP)),
-        server: Some("https://vault.example.test".to_owned()),
-        email: Some("user@example.test".to_owned()),
-        last_sync: Some("2026-01-15T10:30:00Z".to_owned()),
-    };
-    assert!(session == Ok(expected));
-    assert_eq!(requests[0]["type"], "status");
-    assert_eq!(requests[1]["type"], "account");
-    for request in &requests {
-        assert_eq!(request["profile"], "work");
+    for (state, unlocked) in [("locked", false), ("unlocked", true)] {
+        let dir = scratch();
+        let agent = agent(
+            &dir,
+            vec![
+                json!({"ok": {"logged_in": true, "stamp": STAMP, "state": state,
+                    "idle_timeout_secs": 900, "last_sync": "2026-01-15T10:30:00Z",
+                    "background_sync": {"state": "off", "last_success": null,
+                        "last_failure": null},
+                    "notifications": "off"}}),
+                json!({"ok": {"logged_in": true, "server": "https://vault.example.test",
+                    "email": "user@example.test", "stamp": STAMP}}),
+            ],
+        );
+        let session = backend(&dir).session(Some(&work()));
+        let requests = agent.join().unwrap();
+        let expected = Session {
+            logged_in: true,
+            unlocked,
+            stamp: Some(AccountStamp::new(STAMP)),
+            server: Some("https://vault.example.test".to_owned()),
+            email: Some("user@example.test".to_owned()),
+            last_sync: Some("2026-01-15T10:30:00Z".to_owned()),
+        };
+        assert!(session == Ok(expected), "{state}");
+        assert_eq!(requests[0]["type"], "status");
+        assert_eq!(requests[1]["type"], "account");
+        for request in &requests {
+            assert_eq!(request["profile"], "work");
+        }
     }
 }
 
