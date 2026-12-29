@@ -15,13 +15,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or a launchd agent (macOS), with socket activation and start at login. The unit templates are
   in every release archive under `share/tyr/units/`.
 - The agent has a `stop` request, announced as a capability; the protocol stays 2.
-- `tyr agent start`, `stop`, `restart` and `status` control the agent. `start` asks the service
-  manager when a unit is installed and otherwise starts the `tyr-agent` beside `tyr`, detached.
-  No other command starts the agent (#59).
-- `tyr agent install` and `uninstall` write and remove a systemd user socket and service (Linux)
-  or a launchd agent (macOS), with socket activation and start at login. The unit templates are
-  in every release archive under `share/tyr/units/`.
-- The agent has a `stop` request, announced as a capability; the protocol stays 2.
 - Every account now runs in a process of its own. `tyr-agent` is a supervisor that starts one
   `tyr-agent-worker` per profile; the commands, the socket and the one `tyr-agent` you start are
   the same. A fault in one account's process leaves the others unlocked, and a `tyr vault lock`

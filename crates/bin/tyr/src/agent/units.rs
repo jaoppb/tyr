@@ -79,7 +79,7 @@ pub fn launchd(values: Values<'_>) -> [(&'static str, String); 1] {
         "<!-- @ENVIRONMENT@ -->",
         &environment.join("\n    "),
     )
-    // The comment of the template names the placeholders, which are filled with the rest.
+    // The comment of the template names no placeholder: a path with `--` would end it.
     .replace("@TYR_AGENT@", &xml(values.agent))
     .replace("@SOCKET@", &xml(values.socket));
     // The XML declaration stays first.
@@ -182,6 +182,22 @@ mod tests {
             assert!(!untouched(&format!("{content}\n# mine\n")), "{name}");
         }
         assert!(!untouched(SERVICE_TEMPLATE), "a file tyr did not write");
+    }
+
+    /// `--` may not appear inside an XML comment, so no value is written into one.
+    #[test]
+    fn a_path_with_two_hyphens_reaches_no_comment_of_the_plist() {
+        let environment = [("XDG_STATE_HOME", "/s--state".to_owned())];
+        let [(_, plist)] = launchd(Values {
+            agent: "/opt/a--b/tyr-agent",
+            socket: "/Users/u--v/agent.sock",
+            environment: &environment,
+        });
+        assert!(plist.contains("<string>/opt/a--b/tyr-agent</string>"));
+        for comment in plist.split("<!--").skip(1) {
+            let (inside, _) = comment.split_once("-->").unwrap();
+            assert!(!inside.contains("--"), "{inside}");
+        }
     }
 
     #[test]

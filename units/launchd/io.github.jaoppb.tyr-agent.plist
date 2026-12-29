@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The tyr agent, a launchd agent. Replace @TYR_AGENT@ with the absolute path of tyr-agent and
-     @SOCKET@ with the socket path of the user, or let `tyr agent install` do it. -->
+<!-- The tyr agent, a launchd agent. Replace the two placeholders below, TYR_AGENT and SOCKET
+     between at signs, with the absolute path of tyr-agent and the socket path of the user, or let
+     `tyr agent install` do it. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
