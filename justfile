@@ -102,14 +102,16 @@ acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_
     tests/live/run.sh {{image}}
 
 # The window of `tyr-gui`. gpui opens Wayland and Vulkan at run time, so the dev shell's copies go
-# on the loader path of this one process
+# on the loader path of this one process. Vulkan then opens the graphics driver of the host by its
+# name: where the loader of the dev shell does not find it (a host that is not NixOS),
+# `TYR_GUI_HOST_LIBRARY_PATH` names its directory, `/usr/lib` on Arch
 gui:
-    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui
+    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}${TYR_GUI_HOST_LIBRARY_PATH:+:$TYR_GUI_HOST_LIBRARY_PATH}" cargo run --locked -p tyr-gui
 
 # The components of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`,
 # `molecules`, `vault`, `forms` or `editing`, or nothing for all of them
 gallery part="":
-    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui --example gallery -- {{part}}
+    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}${TYR_GUI_HOST_LIBRARY_PATH:+:$TYR_GUI_HOST_LIBRARY_PATH}" cargo run --locked -p tyr-gui --example gallery -- {{part}}
 
 # The strict form of the load test of `lock` (#269): 100 rounds on twice the cores of busy
 # processes, failing when more than 5 percent of the healthy workers were killed. It prints the
