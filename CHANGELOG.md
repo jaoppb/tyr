@@ -15,8 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   writes one man page per command. Release archives carry both under `share/`, with a
   `tyr-agent(1)` page. Item, folder and profile names are not completed (#61).
 - `tyr-gui`, a graphical client built on gpui, starts as a skeleton: a window that says whether an
-  agent answers on the socket. It reaches an account only through the agent, as `tyr` does, and no
-  release archive ships it.
+  agent answers on the socket, and the components its screens will be built from (a text field,
+  buttons, the list of items, one item, the log-in and unlock forms), which `just gallery` shows
+  with made-up data. It reaches an account only through the agent, as `tyr` does, and no release
+  archive ships it.
 
 ### Changed
 

@@ -121,13 +121,32 @@ gates of this workspace.
 
 | Path | Package | Kind | Side | Purpose |
 | :-- | :-- | :-- | :-- | :-- |
-| `crates/bin/tyr-gui` | `tyr-gui` (binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that says whether an agent answers on the socket. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
+| `crates/bin/tyr-gui` | `tyr-gui` (library `tyr_gui`, binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that says whether an agent answers on the socket. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
+
+Its library holds the components, in the layers of atomic design, each a module that uses only
+the ones before it:
+
+| Module | Layer | What is in it |
+| :-- | :-- | :-- |
+| `theme` | tokens | every colour and fixed size |
+| `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Label`, `TextInput` |
+| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `TotpCode` |
+| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `LoginForm`, `UnlockForm` |
+
+No component talks to the agent or knows a type of `tyr-ipc`: each draws what it is given and
+reports what the person did. The templates and the pages, which will join them to
+`tyr-agent-client`, do not exist yet. gpui ships no text field, so `TextInput` is the crate's own:
+a concealed one draws one mask per grapheme, gives its text to neither the clipboard nor the input
+method, and wipes its buffer on every edit (`TM-MEM-12`). What gpui keeps of a text it has drawn
+is not wiped, and no component offers to copy a field of an item: both wait for the threat model.
+The example `gallery` (`just gallery`) shows every component with made-up data.
 
 It may depend on `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`, and nothing else of the
 workspace. Two tree gates of `just lint` keep the agent-side crates and the TLS stack out of it, as
-they do for `tyr-cli`. `gpui` and `gpui_platform` are linked by this crate only. gpui links the
-system's graphics libraries, so the crate cannot be built for the static musl targets of the
-release (`docs/release.md`).
+they do for `tyr-cli`. `gpui`, `gpui_platform` and `unicode-segmentation` (the grapheme
+boundaries of `TextInput`) are linked by this crate only; its tests turn on gpui's `test-support`,
+which runs a window with no display. gpui links the system's graphics libraries, so the crate
+cannot be built for the static musl targets of the release (`docs/release.md`).
 
 ## 4. Dependency table
 

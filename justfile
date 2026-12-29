@@ -106,6 +106,11 @@ acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_
 gui:
     LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui
 
+# The components of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`,
+# `molecules`, `vault` or `forms`, or nothing for all of them
+gallery part="":
+    LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui --example gallery -- {{part}}
+
 # The strict form of the load test of `lock` (#269): 100 rounds on twice the cores of busy
 # processes, failing when more than 5 percent of the healthy workers were killed. It prints the
 # numbers. Not part of check, test or the hooks: it takes minutes and loads the machine

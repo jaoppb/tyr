@@ -1,0 +1,50 @@
+//! `tyr_gui`: the components of the graphical client, in the layers of atomic design. An atom is
+//! one control, a molecule joins a few atoms into one part of a form or a list, and an organism is
+//! a whole region of a window. None of them talks to the agent: each draws what it is given and
+//! reports what the person did.
+
+/// Declares unit actions as `gpui::actions!` does. That macro derives `PartialEq` without `Eq`,
+/// which the lints of this workspace refuse.
+macro_rules! unit_actions {
+    ($namespace:path, [ $( $(#[$attr:meta])* $name:ident ),* $(,)? ]) => {
+        $(
+            #[derive(Clone, PartialEq, Eq, Default, Debug, gpui::Action)]
+            #[action(namespace = $namespace)]
+            $(#[$attr])*
+            pub struct $name;
+        )*
+    };
+}
+
+pub mod atoms;
+pub mod molecules;
+pub mod organisms;
+pub mod theme;
+
+use gpui::{App, InteractiveElement, KeyBinding};
+
+unit_actions!(
+    tyr_gui,
+    [
+        /// Moves the focus to the next control.
+        FocusNext,
+        /// Moves the focus to the previous control.
+        FocusPrev
+    ]
+);
+
+/// Binds the keys of the components. Call it once, before the first window opens.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrev, None),
+    ]);
+    atoms::bind_keys(cx);
+}
+
+/// Makes `root` answer Tab and Shift-Tab by moving the focus through the controls under it.
+#[must_use]
+pub fn focus_cycle<E: InteractiveElement>(root: E) -> E {
+    root.on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
+}

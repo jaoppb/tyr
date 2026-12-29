@@ -11,9 +11,22 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "tyr_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tyr-gui"
+path = "src/main.rs"
+
 [dependencies]
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 tyr-agent-client.workspace = true
 tyr-hardening.workspace = true
 tyr-ipc.workspace = true
+unicode-segmentation.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

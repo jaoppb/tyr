@@ -1,0 +1,120 @@
+//! The middle column of the vault: the search field over the items it found.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, prelude::FluentBuilder, px, rgb, uniform_list,
+};
+
+use crate::atoms::{Divider, Label, TextInput};
+use crate::molecules::{ListRow, SearchField};
+use crate::theme;
+
+type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
+/// The width of the column, in pixels.
+const WIDTH: f32 = 300.0;
+
+/// One item of the list.
+#[derive(Clone)]
+pub struct ItemRow {
+    /// What a selection reports. Unique in the list.
+    pub id: SharedString,
+    /// The name of the item.
+    pub name: SharedString,
+    /// Its username, if it has one.
+    pub username: Option<SharedString>,
+}
+
+/// The list of items. It keeps no state and filters nothing: it draws `rows`, marks `selected`
+/// and reports the item a click asks for. Only the rows in view are built.
+#[derive(IntoElement)]
+pub struct ItemList {
+    search: Entity<TextInput>,
+    rows: Rc<[ItemRow]>,
+    selected: Option<SharedString>,
+    on_select: Option<OnSelect>,
+}
+
+impl ItemList {
+    /// A list under its search field, with nothing selected.
+    #[must_use]
+    pub const fn new(search: Entity<TextInput>, rows: Rc<[ItemRow]>) -> Self {
+        Self {
+            search,
+            rows,
+            selected: None,
+            on_select: None,
+        }
+    }
+
+    /// Marks the item with this id.
+    #[must_use]
+    pub fn selected(mut self, id: Option<SharedString>) -> Self {
+        self.selected = id;
+        self
+    }
+
+    /// Sets what runs on a click, with the id of the item.
+    #[must_use]
+    pub fn on_select(
+        mut self,
+        action: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_select = Some(Rc::new(action));
+        self
+    }
+}
+
+impl RenderOnce for ItemList {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let rows = self.rows;
+        let selected = self.selected;
+        let on_select = self.on_select;
+        let body = if rows.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Label::new("No items").muted())
+                .into_any_element()
+        } else {
+            uniform_list("items", rows.len(), move |range, _window, _cx| {
+                range
+                    .map(|index| {
+                        let row = &rows[index];
+                        let on_select = on_select.clone();
+                        let id = row.id.clone();
+                        ListRow::new(ElementId::Name(row.id.clone()), row.name.clone())
+                            .tall()
+                            .when_some(row.username.clone(), ListRow::subtitle)
+                            .selected(selected.as_ref() == Some(&row.id))
+                            .when_some(on_select, |row, action| {
+                                row.on_click(move |_, window, cx| action(&id, window, cx))
+                            })
+                    })
+                    .collect()
+            })
+            .flex_1()
+            .px_2()
+            .into_any_element()
+        };
+        div()
+            .w(px(WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .p_2()
+                    .child(SearchField::new("clear-search", self.search)),
+            )
+            .child(Divider)
+            .child(body)
+    }
+}
