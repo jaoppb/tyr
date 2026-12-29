@@ -89,6 +89,13 @@ tag_prefix = "v"
 [release.version]
 source = "builtin:cargo"
 
+# `tools release issue` files the issue a bump is made for (#279).
+[release.issue]
+labels = ["type:chore", "area:tooling"]
+title = "chore: release {tag}"
+body_file = ".github/release-issue.md"
+parent = 1
+
 [release.bump]
 branch = "chore/{issue}"
 title = "chore: bump version to {version} (#{issue})"
