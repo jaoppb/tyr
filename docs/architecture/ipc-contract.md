@@ -6,7 +6,7 @@ This document defines the contract between the `tyr` CLI and `tyr-agent`. It con
 examples use synthetic values only, and nothing is copied from `bitwarden/clients`,
 `bitwarden/sdk-internal`, or `vaultwarden`.
 
-Status: protocol version `2`, current through `v0.4.0` (designed in #192). Protocol version
+Status: protocol version `2`, current through `v0.5.0` (designed in #192). Protocol version
 `1` (`v0.1.0` to `v0.3.0`) is in the Git history of this file at the tag `v0.3.0`; what became of
 each of its requests is [section 6.24](#624-the-requests-of-protocol-1).
 
@@ -1274,7 +1274,7 @@ connection. Protocol 1 planned them as objects without a request `id`; nothing i
 subscribes to anything, no line without an `id` is ever sent, and their shape stays unspecified
 until a consumer exists (#67). Chunked answers (4.1) are not events: every line answers a request
 and carries its `id`. Also not part of it: a reload of the configuration, and the CLI starting
-the agent (#59).
+the agent, which `v0.5.0` added for `tyr agent` only (#59, section 8.1).
 
 Later: `v0.6.0` puts the SSH agent protocol on its own separate socket (`TM-SSH-1`); the tyr
 socket carries only tyr's protocol. The SSH agent protocol is specified in the IETF draft

@@ -805,7 +805,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 
 | ID | Protection | Tier | Platform | Delivered |
 | :-- | :-- | :-- | :-- | :-- |
-| `TM-ACTOR-8` | Pinentry only from the configured absolute path, checked before every start, no fallback | mandatory | Linux, macOS | `v0.2.0` |
+| `TM-ACTOR-8` | Pinentry only from the configured absolute path, checked before every start, no fallback; the `tyr-agent` and the worker that are started are checked the same way | mandatory | Linux, macOS | `v0.2.0`, widened `v0.5.0` |
 | `TM-ASSET-2` | Device identifier is random and local | mandatory | all | `v0.1.0` |
 | `TM-MEM-1` | Of the key hierarchy the agent keeps the user key only (from `v0.4.0` it also holds the tokens and the ciphertext cache) | mandatory | all | `v0.1.0`, restated `v0.4.0` |
 | `TM-MEM-2` | Idle timeout zeroizes the user key (15 minutes by default, one timer per profile) | mandatory | all | `v0.1.0`, restated `v0.4.0` |
@@ -845,7 +845,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-LEAK-2` | PRIVATE only in debug logs | mandatory | all | `v0.1.0` |
 | `TM-LEAK-3` | Unclassified data is SECRET | mandatory | all | `v0.1.0` |
 | `TM-LEAK-4` | No secret in argv or environment; from `v0.3.0` no item secret either | mandatory | all | `v0.1.0`, widened `v0.3.0` |
-| `TM-LEAK-5` | No secret to child processes through argv or environment | mandatory | all | `v0.1.0` |
+| `TM-LEAK-5` | No secret to child processes through argv or environment; a closed list of child processes | mandatory | all | `v0.1.0`, widened `v0.5.0` |
 | `TM-LEAK-6` | Decrypted values only on stdout of printing commands; from `v0.4.0` an answer carries only what its command prints | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-LEAK-7` | Synthetic fixtures only | mandatory | all | `v0.1.0` |
 | `TM-NET-1` | HTTPS with full validation | mandatory | all | `v0.1.0` |
@@ -875,7 +875,8 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-MEM-14` | a lock never waits on a worker: one silent for 1 second is killed |
 | `TM-DISK-11` | one supervisor per state directory holds the `lock` file; the rest of the row is per worker |
 | `TM-SOCK-1` to `TM-SOCK-7` | the private sockets too |
-| `TM-LEAK-5` | the supervisor starts `tyr-agent-worker` and nothing else, with no secret in arguments or environment |
+| `TM-SOCK-1`, `TM-SOCK-2`, `TM-SOCK-6` | under socket activation, checked on the socket the service manager passed, before it is used |
+| `TM-LEAK-5` | the supervisor starts `tyr-agent-worker` and nothing else; `tyr agent` starts `tyr-agent`, `systemctl` and `launchctl`; no secret in arguments or environment |
 
 **No worker outlives the supervisor** (`ipc-contract.md` section 11.4): on Linux without
 exception; on macOS except a hung worker of a killed supervisor, which is a recorded limit and
@@ -935,6 +936,7 @@ amended before the move as it required (#191).
   the workers open the files of their profiles and make every request to the server; the
   supervisor makes none, holds the `lock` file, moves the files of `default` at start without
   reading them and reads no state file, and reads `config.toml` (`TM-DISK-10`).
+  `TM-LEAK-5` of the table below reads as section 7 states it.
 
 | Rule | What it binds in the agent | What it stops binding in the CLI |
 | :-- | :-- | :-- |

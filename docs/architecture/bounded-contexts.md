@@ -7,7 +7,7 @@ that crate, module, and type names follow. It was written before any crate exist
 code and nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`, or `vaultwarden`.
 Crate names, paths, and dependency rules are in [crate-layout.md](crate-layout.md).
 
-Status: current through `v0.4.0`. It follows the decisions of the parent epics (#1, #2): layers
+Status: current through `v0.5.0`. It follows the decisions of the parent epics (#1, #2): layers
 are crates, a feature is organised by context, and the agent shipped in `v0.1.0` is minimal.
 Amended for `v0.4.0` (#44, designed in #191): all three contexts are hosted by the agent, and the
 CLI hosts none. The contexts themselves do not change.

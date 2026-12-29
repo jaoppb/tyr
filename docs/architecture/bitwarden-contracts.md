@@ -2,7 +2,7 @@
 
 ## 1. Scope, target server, and non-goals
 
-Status: current through `v0.4.0`.
+Status: current through `v0.5.0`.
 
 This document states the Bitwarden wire and cryptography contracts that `tyr` relies on. It has
 two target servers:
