@@ -40,7 +40,7 @@ Run everything inside the dev shell (`nix develop`, or direnv); `just` fails out
 | `just lint` | Lints (workflows and action pins, clippy, `arch-lint`, the live test scripts, and the dependency-tree gates that keep `tyr-crypto`, `tyr-otp`, `tyr-uri-match`, Keyring, `tyr-agent-server`, `tyr-key-bridge` and `ring` out of `tyr-cli`, the CLI-side crates and `ring` out of `tyr-agent`, the network, TLS, state-file and key crates out of `tyr-agent-supervisor`, the I/O adapters out of `tyr-agent-server` and `tyr-key-bridge`, the agent-side crates and the TLS stack out of `tyr-gui`, and `getrandom` and `tyr-random` out of `tyr-keyring`) |
 | `just test` | Tests and contracts (CLI schema, examples, acceptance script, the offline tests of the upstream and live-contract watchers, Rust tests and end-to-end script) |
 | `just gui` | Builds and opens the window of `tyr-gui`, the graphical client (gpui); needs a Wayland or X11 session; not part of `just check` |
-| `just gallery [part]` | Opens every component of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`, `molecules`, `vault` or `forms`; not part of `just check` |
+| `just gallery [part]` | Opens every component of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`, `molecules`, `vault`, `forms` or `editing`; not part of `just check` |
 | `just lock-load` | The strict load test of `lock` under the supervisor (#269): 100 rounds, failing above 5 percent of healthy workers killed; loads the machine for minutes; not part of `just check` |
 | `just deny` | Dependency audit with `cargo deny` (advisories, licenses, bans, sources); needs the network |
 | `just check-offline` | `fmt`, `lint`, `test`; no network, run by the pre-push hook |

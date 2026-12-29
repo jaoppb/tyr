@@ -22,6 +22,8 @@ pub const ACCENT_HOVER: u32 = 0x003f_7fea;
 pub const DANGER: u32 = 0x00c9_423e;
 /// A destroying action under the pointer.
 pub const DANGER_HOVER: u32 = 0x00d9_534f;
+/// Something unfinished, or to be careful with.
+pub const WARNING: u32 = 0x00d9_a441;
 /// The outline of the focused control and the cursor of a field.
 pub const FOCUS: u32 = 0x006e_a3ff;
 /// The selected text of a field: [`FOCUS`] at one third opacity, as `0xRRGGBBAA`.

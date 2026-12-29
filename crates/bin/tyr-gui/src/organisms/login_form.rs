@@ -1,5 +1,6 @@
-//! The form that signs an account in: the server, the email, the master password and, when the
-//! server asks for it, the code of the second factor.
+//! The form that signs an account in: the profile it is kept under, the server and its CA file,
+//! the email, the master password and, when the server asks for it, the code of the second factor
+//! (`ipc-contract.md` sections 6.1 and 6.7).
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
@@ -20,7 +21,9 @@ pub struct LoginSubmitted;
 /// The sign-in form. It checks nothing and signs nobody in: it holds what was typed and reports
 /// [`LoginSubmitted`].
 pub struct LoginForm {
+    profile: Entity<TextInput>,
     server: Entity<TextInput>,
+    ca_file: Entity<TextInput>,
     email: Entity<TextInput>,
     password: Entity<TextInput>,
     code: Entity<TextInput>,
@@ -35,11 +38,13 @@ impl LoginForm {
     /// An empty form.
     #[must_use]
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let profile = cx.new(|cx| TextInput::new(cx).placeholder("default"));
         let server = cx.new(|cx| TextInput::new(cx).placeholder("https://vault.example.test"));
+        let ca_file = cx.new(|cx| TextInput::new(cx).placeholder("/path/to/ca.pem"));
         let email = cx.new(|cx| TextInput::new(cx).placeholder("user@example.test"));
         let password = cx.new(|cx| TextInput::new(cx).concealed());
         let code = cx.new(|cx| TextInput::new(cx).placeholder("123456"));
-        for input in [&server, &email, &password, &code] {
+        for input in [&profile, &server, &ca_file, &email, &password, &code] {
             cx.subscribe(input, |form, _, event, cx| {
                 if *event == TextInputEvent::Submitted && !form.busy {
                     cx.emit(LoginSubmitted);
@@ -48,7 +53,9 @@ impl LoginForm {
             .detach();
         }
         Self {
+            profile,
             server,
+            ca_file,
             email,
             password,
             code,
@@ -56,6 +63,18 @@ impl LoginForm {
             error: None,
             busy: false,
         }
+    }
+
+    /// The name of the profile as typed. An empty one stands for the profile `default`.
+    #[must_use]
+    pub fn profile(&self, cx: &App) -> String {
+        self.profile.read(cx).text().to_owned()
+    }
+
+    /// The path of the CA file as typed. An empty one means the bundled roots alone.
+    #[must_use]
+    pub fn ca_file(&self, cx: &App) -> String {
+        self.ca_file.read(cx).text().to_owned()
     }
 
     /// The server as typed.
@@ -116,7 +135,12 @@ impl Render for LoginForm {
             .flex_col()
             .gap_3()
             .child(Label::new("Log in").heading())
+            .child(FormField::new("Profile", self.profile.clone()))
             .child(FormField::new("Server", self.server.clone()))
+            .child(FormField::new(
+                "CA certificate file (optional)",
+                self.ca_file.clone(),
+            ))
             .child(FormField::new("Email", self.email.clone()))
             .child(FormField::new("Master password", self.password.clone()))
             .when(self.code_asked, |form| {

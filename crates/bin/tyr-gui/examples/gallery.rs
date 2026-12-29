@@ -1,6 +1,7 @@
 //! A window with every component of `tyr_gui`, to look at them and try them with no agent:
-//! `just gallery`, or `just gallery atoms`, `molecules`, `vault` or `forms` for one part. Nothing
-//! here is real: the items are made up and the forms sign nobody in.
+//! `just gallery`, or `just gallery atoms`, `molecules`, `vault`, `forms` or `editing` for one
+//! part. Nothing here is real: the items are made up, and the forms sign nobody in and save
+//! nothing.
 
 use std::rc::Rc;
 
@@ -11,13 +12,39 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use tyr_gui::atoms::{Button, ButtonVariant, Checkbox, Divider, Label, TextInput, TextInputEvent};
-use tyr_gui::molecules::{FieldRow, FormField, ListRow, SearchField, TotpCode};
+use tyr_gui::atoms::{
+    Button, ButtonVariant, Checkbox, Divider, Icon, IconName, Label, TextInput, TextInputEvent,
+};
+use tyr_gui::molecules::{
+    Choice, FieldRow, FormField, ListRow, Notice, SearchField, Segmented, Select, TotpCode,
+};
 use tyr_gui::organisms::{
-    ItemDetail, ItemList, ItemRow, ItemView, LoginForm, LoginSubmitted, Sidebar, SidebarEntry,
-    SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
+    Confirm, FolderForm, FolderFormEvent, GenerateRequested, GeneratorForm, GeneratorOptions,
+    ItemDetail, ItemForm, ItemFormEvent, ItemList, ItemRow, ItemView, LoginForm, LoginSubmitted,
+    Sidebar, SidebarEntry, SidebarSection, TotpView, UnlockForm, UnlockSubmitted,
 };
 use tyr_gui::theme;
+use zeroize::Zeroizing;
+
+/// What every window of `tyr-gui` says until its screens reach the agent.
+const WORK_IN_PROGRESS: &str = "Work in progress: no screen is connected to the agent yet. \
+     Nothing typed here is sent or saved, and every value shown is made up.";
+
+const ICONS: [IconName; 13] = [
+    IconName::Check,
+    IconName::ChevronDown,
+    IconName::Eye,
+    IconName::EyeOff,
+    IconName::Folder,
+    IconName::LayoutGrid,
+    IconName::Pencil,
+    IconName::Plus,
+    IconName::RefreshCw,
+    IconName::Search,
+    IconName::Trash,
+    IconName::TriangleAlert,
+    IconName::X,
+];
 
 struct Gallery {
     plain: Entity<TextInput>,
@@ -25,6 +52,13 @@ struct Gallery {
     search: Entity<TextInput>,
     login: Entity<LoginForm>,
     unlock: Entity<UnlockForm>,
+    item_form: Entity<ItemForm>,
+    folder_form: Entity<FolderForm>,
+    generator: Entity<GeneratorForm>,
+    choice: Option<SharedString>,
+    choice_open: bool,
+    segment: SharedString,
+    answer: SharedString,
     items: Vec<ItemRow>,
     checked: bool,
     clicks: usize,
@@ -64,6 +98,44 @@ impl Gallery {
             });
         })
         .detach();
+        let item_form = cx.new(|cx| {
+            let mut form = ItemForm::new(cx);
+            form.set_folders(folders(), cx);
+            form
+        });
+        cx.subscribe(&item_form, |_, form, event: &ItemFormEvent, cx| {
+            form.update(cx, |form, cx| match event {
+                ItemFormEvent::GenerateRequested => {
+                    form.set_password("example-generated-value", cx);
+                }
+                ItemFormEvent::Submitted => {
+                    form.set_error(Some("The gallery saves nothing.".into()), cx);
+                }
+                ItemFormEvent::Cancelled => form.set_error(None, cx),
+            });
+        })
+        .detach();
+        let folder_form = cx.new(|cx| FolderForm::rename("Work", cx));
+        cx.subscribe(&folder_form, |_, form, event: &FolderFormEvent, cx| {
+            let message = (*event == FolderFormEvent::Submitted)
+                .then(|| "A folder with this name exists.".into());
+            form.update(cx, |form, cx| form.set_error(message, cx));
+        })
+        .detach();
+        let generator = cx.new(GeneratorForm::new);
+        cx.subscribe(&generator, |_, form, _: &GenerateRequested, cx| {
+            form.update(cx, |form, cx| match form.options(cx) {
+                Ok(options) => {
+                    form.set_error(None, cx);
+                    form.set_value(Some(made_up(&options)), cx);
+                }
+                Err(message) => {
+                    form.set_error(Some(message), cx);
+                    form.set_value(None, cx);
+                }
+            });
+        })
+        .detach();
         let items = (1..=200)
             .map(|number| ItemRow {
                 id: format!("item-{number}").into(),
@@ -77,6 +149,13 @@ impl Gallery {
             search,
             login,
             unlock,
+            item_form,
+            folder_form,
+            generator,
+            choice: Some("folder-work".into()),
+            choice_open: false,
+            segment: "password".into(),
+            answer: "Not answered yet".into(),
             items,
             checked: true,
             clicks: 0,
@@ -113,6 +192,8 @@ impl Gallery {
                     .child(Button::new("secondary", "Secondary"))
                     .child(Button::new("danger", "Danger").variant(ButtonVariant::Danger))
                     .child(Button::new("disabled", "Disabled").disabled(true))
+                    .child(Button::new("with-icon", "With an icon").icon(IconName::Plus))
+                    .child(Button::icon_only("icon-only", IconName::Pencil, "Edit"))
                     .child(Label::new(format!("Primary clicked {} times", self.clicks)).muted()),
             )
             .child(
@@ -135,6 +216,15 @@ impl Gallery {
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .gap_3()
+                    .children(ICONS.map(Icon::new))
+                    .child(Icon::new(IconName::Folder).muted())
+                    .child(Icon::new(IconName::TriangleAlert).color(theme::WARNING)),
+            )
+            .child(
+                div()
+                    .flex()
                     .gap_3()
                     .child(div().w(px(260.0)).child(self.plain.clone()))
                     .child(div().w(px(260.0)).child(self.concealed.clone())),
@@ -142,7 +232,7 @@ impl Gallery {
             .child(Divider)
     }
 
-    fn molecules(&self) -> impl IntoElement {
+    fn molecules(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -162,7 +252,30 @@ impl Gallery {
                                 FormField::new("Email", self.plain.clone())
                                     .error(Some("This field shows an error.".into())),
                             )
-                            .child(SearchField::new("gallery-clear", self.search.clone())),
+                            .child(SearchField::new("gallery-clear", self.search.clone()))
+                            .child(
+                                Select::new("gallery-select", folders(), "No folder")
+                                    .selected(self.choice.clone())
+                                    .open(self.choice_open)
+                                    .on_toggle(cx.listener(|gallery, open: &bool, _, cx| {
+                                        gallery.choice_open = *open;
+                                        cx.notify();
+                                    }))
+                                    .on_select(cx.listener(
+                                        |gallery, id: &Option<SharedString>, _, cx| {
+                                            gallery.choice.clone_from(id);
+                                            gallery.choice_open = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Segmented::new("gallery-segmented", kinds(), self.segment.clone())
+                                    .on_select(cx.listener(|gallery, id: &SharedString, _, cx| {
+                                        gallery.segment = id.clone();
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -174,7 +287,11 @@ impl Gallery {
                             .child(
                                 FieldRow::new("Password", "never drawn")
                                     .concealed(true)
-                                    .action(Button::new("row-show", "Show")),
+                                    .action(Button::icon_only(
+                                        "row-show",
+                                        IconName::Eye,
+                                        "Show the password",
+                                    )),
                             ),
                     )
                     .child(
@@ -183,7 +300,7 @@ impl Gallery {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(ListRow::new("row-one", "One line"))
+                            .child(ListRow::new("row-one", "One line").icon(IconName::Folder))
                             .child(
                                 ListRow::new("row-two", "Two lines, selected")
                                     .subtitle("user@example.test")
@@ -214,11 +331,21 @@ impl Gallery {
         let sections = vec![
             SidebarSection {
                 title: None,
-                entries: vec![entry("all", "All items"), entry("trash", "Trash")],
+                entries: vec![
+                    entry("all", "All items", IconName::LayoutGrid),
+                    entry("trash", "Trash", IconName::Trash),
+                ],
             },
             SidebarSection {
                 title: Some("Folders".into()),
-                entries: vec![entry("folder-work", "Work"), entry("folder-home", "Home")],
+                entries: folders()
+                    .into_iter()
+                    .map(|folder| SidebarEntry {
+                        id: folder.id,
+                        label: folder.label,
+                        icon: Some(IconName::Folder),
+                    })
+                    .collect(),
             },
         ];
         let shown = self
@@ -269,13 +396,79 @@ impl Gallery {
                 }))
             }))
     }
+
+    fn editing(&self, cx: &Context<Self>) -> impl IntoElement {
+        let answered = |answer: &'static str| {
+            cx.listener(move |gallery, _, _, cx| {
+                gallery.answer = answer.into();
+                cx.notify();
+            })
+        };
+        div()
+            .flex()
+            .items_start()
+            .gap_6()
+            .child(self.item_form.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(self.folder_form.clone())
+                    .child(
+                        Confirm::new(
+                            "Delete this item?",
+                            "example-001 moves to the trash, where it can be restored.",
+                            "Delete",
+                        )
+                        .danger()
+                        .on_confirm(answered("Answered: delete"))
+                        .on_cancel(answered("Answered: cancel")),
+                    )
+                    .child(Label::new(self.answer.clone()).muted()),
+            )
+            .child(self.generator.clone())
+    }
 }
 
-fn entry(id: &'static str, label: &'static str) -> SidebarEntry {
+fn entry(id: &'static str, label: &'static str, icon: IconName) -> SidebarEntry {
     SidebarEntry {
         id: id.into(),
         label: label.into(),
+        icon: Some(icon),
     }
+}
+
+fn choice(id: &'static str, label: &'static str) -> Choice {
+    Choice {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+
+fn folders() -> Vec<Choice> {
+    vec![choice("folder-work", "Work"), choice("folder-home", "Home")]
+}
+
+fn kinds() -> Vec<Choice> {
+    vec![
+        choice("password", "Password"),
+        choice("passphrase", "Passphrase"),
+    ]
+}
+
+/// A value with the shape the options ask for. It is not random: the gallery generates nothing.
+fn made_up(options: &GeneratorOptions) -> Zeroizing<String> {
+    Zeroizing::new(match options {
+        GeneratorOptions::Password { length, .. } => "example-generated-value-"
+            .chars()
+            .cycle()
+            .take(usize::from(*length))
+            .collect(),
+        GeneratorOptions::Passphrase {
+            words, separator, ..
+        } => vec!["example"; usize::from(*words)].join(separator),
+    })
 }
 
 impl Render for Gallery {
@@ -290,13 +483,17 @@ impl Render for Gallery {
                 .p_6()
                 .overflow_y_scroll()
                 .bg(rgb(theme::BACKGROUND))
+                .child(Notice::new(WORK_IN_PROGRESS))
                 .when(self.shows("atoms"), |gallery| gallery.child(self.atoms(cx)))
                 .when(self.shows("molecules"), |gallery| {
-                    gallery.child(self.molecules())
+                    gallery.child(self.molecules(cx))
                 })
-                .when(self.shows("vault") || self.shows("forms"), |gallery| {
-                    gallery.child(Label::new("Organisms").heading())
-                })
+                .when(
+                    self.only
+                        .as_deref()
+                        .is_none_or(|only| only != "atoms" && only != "molecules"),
+                    |gallery| gallery.child(Label::new("Organisms").heading()),
+                )
                 .when(self.shows("vault"), |gallery| gallery.child(self.vault(cx)))
                 .when(self.shows("forms"), |gallery| {
                     gallery.child(
@@ -306,6 +503,9 @@ impl Render for Gallery {
                             .child(self.login.clone())
                             .child(self.unlock.clone()),
                     )
+                })
+                .when(self.shows("editing"), |gallery| {
+                    gallery.child(self.editing(cx))
                 }),
         )
     }

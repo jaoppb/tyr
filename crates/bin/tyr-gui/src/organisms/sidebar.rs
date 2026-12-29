@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 
-use crate::atoms::Label;
+use crate::atoms::{IconName, Label};
 use crate::molecules::ListRow;
 use crate::theme;
 
@@ -23,6 +23,8 @@ pub struct SidebarEntry {
     pub id: SharedString,
     /// What the row shows.
     pub label: SharedString,
+    /// The icon before the label, if any.
+    pub icon: Option<IconName>,
 }
 
 /// A group of choices under an optional title.
@@ -99,6 +101,7 @@ impl RenderOnce for Sidebar {
                         let on_select = on_select.clone();
                         let id = entry.id.clone();
                         ListRow::new(ElementId::Name(entry.id.clone()), entry.label)
+                            .when_some(entry.icon, ListRow::icon)
                             .selected(selected.as_ref() == Some(&entry.id))
                             .when_some(on_select, |row, action| {
                                 row.on_click(move |_, window, cx| action(&id, window, cx))

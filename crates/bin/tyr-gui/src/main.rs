@@ -9,6 +9,13 @@ use gpui::{
 };
 use gpui_platform::application;
 use tyr_agent_client::BlockingAgent;
+use tyr_gui::atoms::Label;
+use tyr_gui::molecules::Notice;
+use tyr_gui::theme;
+
+/// What the window says until its screens exist and reach the agent.
+const WORK_IN_PROGRESS: &str = "Work in progress: tyr-gui has no screen yet. Its components are \
+     built, and none of them is connected to the agent.";
 
 struct Shell {
     agent: SharedString,
@@ -19,11 +26,14 @@ impl Render for Shell {
         div()
             .size_full()
             .flex()
+            .flex_col()
             .justify_center()
             .items_center()
-            .bg(rgb(0x0020_2020))
-            .text_color(rgb(0x00ff_ffff))
-            .child(self.agent.clone())
+            .gap_4()
+            .p_6()
+            .bg(rgb(theme::BACKGROUND))
+            .child(Notice::new(WORK_IN_PROGRESS))
+            .child(Label::new(self.agent.clone()))
     }
 }
 

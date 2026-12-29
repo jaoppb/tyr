@@ -6,6 +6,7 @@ use gpui::{
     px, rgb,
 };
 
+use crate::atoms::{Icon, IconName};
 use crate::theme;
 
 type OnToggle = Box<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -42,10 +43,6 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
-        let mark = div()
-            .size(px(8.0))
-            .rounded_xs()
-            .when(checked, |mark| mark.bg(rgb(theme::TEXT)));
         let frame = div()
             .size(px(16.0))
             .flex()
@@ -64,7 +61,9 @@ impl RenderOnce for Checkbox {
             } else {
                 theme::SURFACE
             }))
-            .child(mark);
+            .when(checked, |frame| {
+                frame.child(Icon::new(IconName::Check).small())
+            });
         div()
             .id(self.id)
             .role(Role::CheckBox)

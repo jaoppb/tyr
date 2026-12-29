@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
 };
 
-use crate::atoms::{Button, ButtonVariant, Divider, Label};
+use crate::atoms::{Button, ButtonVariant, Divider, IconName, Label};
 use crate::molecules::{FieldRow, TotpCode};
 use crate::theme;
 
@@ -64,7 +64,7 @@ impl ItemDetail {
         }
     }
 
-    /// Sets what `Show` and `Hide` of the password run.
+    /// Sets what the eye beside the password runs: show it, or hide it again.
     #[must_use]
     pub fn on_toggle_password(
         mut self,
@@ -107,7 +107,11 @@ impl RenderOnce for ItemDetail {
         let item = self.item;
         let password = item.has_password.then(|| {
             let revealed = item.password.is_some();
-            let toggle = Button::new("toggle-password", if revealed { "Hide" } else { "Show" });
+            let toggle = if revealed {
+                Button::icon_only("toggle-password", IconName::EyeOff, "Hide the password")
+            } else {
+                Button::icon_only("toggle-password", IconName::Eye, "Show the password")
+            };
             item.password
                 .map_or_else(
                     || FieldRow::new("Password", "").concealed(true),
@@ -155,9 +159,14 @@ impl RenderOnce for ItemDetail {
                 div()
                     .flex()
                     .gap_2()
-                    .child(wired(Button::new("edit-item", "Edit"), self.on_edit))
                     .child(wired(
-                        Button::new("delete-item", "Delete").variant(ButtonVariant::Danger),
+                        Button::new("edit-item", "Edit").icon(IconName::Pencil),
+                        self.on_edit,
+                    ))
+                    .child(wired(
+                        Button::new("delete-item", "Delete")
+                            .icon(IconName::Trash)
+                            .variant(ButtonVariant::Danger),
                         self.on_delete,
                     )),
             )

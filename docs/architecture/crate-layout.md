@@ -129,13 +129,28 @@ the ones before it:
 | Module | Layer | What is in it |
 | :-- | :-- | :-- |
 | `theme` | tokens | every colour and fixed size |
-| `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Label`, `TextInput` |
-| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `TotpCode` |
-| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `LoginForm`, `UnlockForm` |
+| `atoms` | one control | `Button`, `Checkbox`, `Divider`, `Icon`, `Label`, `TextInput` |
+| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Notice`, `Segmented`, `Select`, `TotpCode` |
+| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `LoginForm`, `UnlockForm`, `ItemForm`, `FolderForm`, `GeneratorForm` |
 
-No component talks to the agent or knows a type of `tyr-ipc`: each draws what it is given and
-reports what the person did. The templates and the pages, which will join them to
-`tyr-agent-client`, do not exist yet. gpui ships no text field, so `TextInput` is the crate's own:
+**Work in progress: nothing behind the forms is built.** No component talks to the agent or knows
+a type of `tyr-ipc`: each draws what it is given and reports what the person did. The templates and
+the pages, which will join them to `tyr-agent-client`, do not exist yet, so a form signs nobody in,
+saves nothing and generates nothing. The window of `tyr-gui` and the gallery say so in a `Notice`,
+which stays until the screens reach the agent.
+
+- The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7,
+  6.9, 6.18, 6.19 and 6.22), and `GeneratorForm` the options of `tyr password generate`
+  (`cli-surface.md` section 3.17). The generator is in `tyr-generator`, which this crate may not
+  depend on: where a generated value comes from is not decided.
+- `ItemForm` leaves out the match rule of a website, and its notes are one line: notes of several
+  lines are shown as not editable and come back unchanged, so they are never flattened.
+- The icons are files of `crates/bin/tyr-gui/assets/icons`, taken unchanged from Lucide
+  (`lucide-static` 1.96.0, <https://lucide.dev>) and compiled into the library. Their licence, ISC
+  with MIT for the icons that come from Feather, is the `LICENSE` beside them. No icon, string or
+  colour comes from a Bitwarden client.
+
+gpui ships no text field, so `TextInput` is the crate's own:
 a concealed one draws one mask per grapheme, gives its text to neither the clipboard nor the input
 method, and wipes its buffer on every edit (`TM-MEM-12`). What gpui keeps of a text it has drawn
 is not wiped, and no component offers to copy a field of an item: both wait for the threat model.

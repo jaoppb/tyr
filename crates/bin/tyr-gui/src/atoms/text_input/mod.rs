@@ -132,6 +132,12 @@ impl TextInput {
         self
     }
 
+    /// Hides the text of the field or shows it, as the eye beside a password does.
+    pub fn set_concealed(&mut self, concealed: bool, cx: &mut Context<Self>) {
+        self.concealed = concealed;
+        cx.notify();
+    }
+
     /// The text of the field.
     #[must_use]
     pub fn text(&self) -> &str {
@@ -144,10 +150,11 @@ impl TextInput {
         self.editor.text().is_empty()
     }
 
-    /// Replaces the whole text and puts the cursor at its end.
+    /// Replaces the whole text and puts the cursor at its end. The field holds one line: a line
+    /// break of `text` becomes a space, as when it is pasted.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.editor.clear();
-        self.editor.replace(None, text);
+        self.editor.replace(None, &text.replace(['\r', '\n'], " "));
         Self::changed(cx);
     }
 

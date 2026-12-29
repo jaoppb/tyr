@@ -16,9 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tyr-agent(1)` page. Item, folder and profile names are not completed (#61).
 - `tyr-gui`, a graphical client built on gpui, starts as a skeleton: a window that says whether an
   agent answers on the socket, and the components its screens will be built from (a text field,
-  buttons, the list of items, one item, the log-in and unlock forms), which `just gallery` shows
-  with made-up data. It reaches an account only through the agent, as `tyr` does, and no release
-  archive ships it.
+  buttons, icons, the list of items, one item, and the forms to log in, to unlock, to write an
+  item or a folder and to set the generator), which `just gallery` shows with made-up data. It is
+  work in progress: no form is connected to the agent yet, and its windows say so. It reaches an
+  account only through the agent, as `tyr` does, and no release archive ships it.
 
 ### Changed
 

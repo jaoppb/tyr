@@ -107,7 +107,7 @@ gui:
     LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui
 
 # The components of `tyr-gui` in one window, with made-up data and no agent; `part` is `atoms`,
-# `molecules`, `vault` or `forms`, or nothing for all of them
+# `molecules`, `vault`, `forms` or `editing`, or nothing for all of them
 gallery part="":
     LD_LIBRARY_PATH="${TYR_GUI_LIBRARY_PATH:-}" cargo run --locked -p tyr-gui --example gallery -- {{part}}
 

@@ -1,10 +1,11 @@
-//! A button: a label that runs one action.
+//! A button: a label, an icon or both, that runs one action.
 
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 
+use crate::atoms::{Icon, IconName};
 use crate::theme;
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -26,6 +27,8 @@ pub enum ButtonVariant {
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    icon: Option<IconName>,
+    icon_only: bool,
     variant: ButtonVariant,
     disabled: bool,
     on_click: Option<OnClick>,
@@ -38,10 +41,32 @@ impl Button {
         Self {
             id: id.into(),
             label: label.into(),
+            icon: None,
+            icon_only: false,
             variant: ButtonVariant::default(),
             disabled: false,
             on_click: None,
         }
+    }
+
+    /// A secondary button that draws `icon` alone. `label` is not drawn: it is the name of the
+    /// button for a screen reader.
+    #[must_use]
+    pub fn icon_only(
+        id: impl Into<ElementId>,
+        icon: IconName,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        let mut button = Self::new(id, label).icon(icon);
+        button.icon_only = true;
+        button
+    }
+
+    /// Draws an icon before the label.
+    #[must_use]
+    pub const fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Sets the look.
@@ -80,18 +105,25 @@ impl RenderOnce for Button {
             .id(self.id)
             .role(Role::Button)
             .h(px(theme::CONTROL_HEIGHT))
-            .px_3()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
+            .gap_2()
             .rounded_md()
             .border_1()
             .border_color(rgb(border))
             .bg(rgb(fill))
             .text_sm()
             .text_color(rgb(theme::TEXT))
-            .child(self.label)
+            .children(self.icon.map(Icon::new))
+            .map(|button| {
+                if self.icon_only {
+                    button.w(px(theme::CONTROL_HEIGHT)).aria_label(self.label)
+                } else {
+                    button.px_3().child(self.label)
+                }
+            })
             .map(|button| {
                 if self.disabled {
                     return button.opacity(0.5);
