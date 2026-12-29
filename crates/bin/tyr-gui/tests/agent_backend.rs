@@ -118,7 +118,7 @@ fn the_session_is_the_status_and_the_account_of_the_profile_that_was_asked() {
 }
 
 #[test]
-fn the_profiles_are_asked_under_no_name_and_one_that_cannot_be_read_is_told_as_logged_out() {
+fn the_profiles_are_asked_under_no_name_and_one_that_cannot_be_read_is_told_so() {
     let dir = scratch();
     let agent = agent(
         &dir,
@@ -142,6 +142,7 @@ fn the_profiles_are_asked_under_no_name_and_one_that_cannot_be_read_is_told_as_l
         email: email.map(str::to_owned),
         logged_in,
         unlocked,
+        unusable: name == "work",
     };
     assert!(
         profiles

@@ -176,15 +176,17 @@ be changed.
   (exit 2), the form before anything is sent. `default` typed in the form is no name, as the
   variable set to it is none. A log-in for a profile that is already logged in shows that
   profile.
-- The shell asks `profiles` with every poll (section 6.6; it restarts no idle timer) and, once
-  the agent knows a profile, lists them above the page: the name, the email and whether the
-  profile is logged out, locked or unlocked. Choosing one makes it the profile in use. No page
-  of the profile that is left is kept, nor what was copied from it, and an answer asked for
-  before the choice is asked for again. The first row of the list is the log-in of one more
-  account: a form that stays whatever the profile in use is, until its log-in or the choice of
-  an account. A list that did not come leaves the one on screen; when the agent answered for
-  the profile all the same, that is told above the page and logged. With no agent the list is
-  not asked for.
+- The shell asks `profiles` with every poll (section 6.6; it restarts no idle timer) and, once the
+  agent knows a profile, lists them above the page: the name, the email and whether the profile is
+  logged out, locked or unlocked, or that it cannot be read when the agent cannot use its state
+  (section 6.6). The list stays above a profile an agent that runs cannot tell of, which is
+  otherwise nowhere to leave. Choosing one makes it the profile in use. No page of the profile
+  that is left is kept, nor what was copied from it, and an answer asked for before the choice is
+  asked for again. The first row of the list is the log-in of one more account: a form that stays
+  whatever the profile in use is, until its log-in or the choice of an account; it takes what was
+  copied off the clipboard as another account does. A list that did not come leaves the one on
+  screen; when the agent answered for the profile all the same, that is told above the page and
+  logged. With no agent the list is not asked for.
 - A profile that is unlocked is shown without its password, whichever was on screen before: the
   keys are the agent's, and `tyr --profile` reads that profile with no password either. The
   window asks for a master password only where the agent does, for a log-in and an unlock

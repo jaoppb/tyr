@@ -56,10 +56,11 @@ const ACCOUNTS_WIDTH: f32 = 360.0;
 
 /// What the list of the accounts shows of `profile`.
 fn told(profile: &Profile) -> SharedString {
-    let state = match (profile.logged_in, profile.unlocked) {
-        (false, _) => "logged out",
-        (true, false) => "locked",
-        (true, true) => "unlocked",
+    let state = match (profile.unusable, profile.logged_in, profile.unlocked) {
+        (true, _, _) => "cannot be read",
+        (false, false, _) => "logged out",
+        (false, true, false) => "locked",
+        (false, true, true) => "unlocked",
     };
     let name = &profile.name;
     profile
@@ -169,8 +170,10 @@ impl Shell {
 
     /// Asks because the profile may have changed. A question already on its way was asked before
     /// that, so its answer is not used and the question is asked again.
-    fn refresh(&mut self, cx: &Context<Self>) {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
         self.by_person = true;
+        // The button that asks again says so, and is not pressed twice.
+        cx.notify();
         if self.asking {
             self.ask_again = true;
         } else {
@@ -479,11 +482,20 @@ impl Shell {
 
 impl Shell {
     /// Whether the accounts are offered: with a page of a profile, and once the agent knows one.
+    /// They are offered also over a profile an agent that runs cannot tell of, which would
+    /// otherwise be nowhere to leave.
     const fn offers_accounts(&self) -> bool {
         !self.profiles.is_empty()
             && matches!(
                 self.screen,
-                Screen::SignIn(_) | Screen::Adding(_) | Screen::Unlock(_) | Screen::Vault(_)
+                Screen::SignIn(_)
+                    | Screen::Adding(_)
+                    | Screen::Unlock(_)
+                    | Screen::Vault(_)
+                    | Screen::Unknown {
+                        startable: false,
+                        ..
+                    }
             )
     }
 
@@ -543,6 +555,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A list left open while the accounts stopped being offered would come back open, with
+        // the focus somewhere else.
+        if !self.offers_accounts() {
+            self.accounts = Accounts::Closed;
+        }
         let accounts = self.accounts(cx);
         let page = match &self.screen {
             Screen::Vault(page) => {

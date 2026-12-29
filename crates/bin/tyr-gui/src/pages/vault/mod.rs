@@ -957,20 +957,22 @@ impl Render for VaultPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::of(window.viewport_size().width);
         // In one column the places are a page of their own, reached from the name of the one
-        // the items are of.
-        let place = (layout == Layout::One && self.columns(layout).items)
-            .then_some(self.listing.as_ref())
-            .flatten()
-            .map(|_| {
-                div().flex().child(
-                    Button::new("places", self.place_name())
-                        .icon(IconName::Folder)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.show_places(cx);
-                            page.follow(Column::Items, window, cx);
-                        })),
-                )
-            });
+        // the items are of. The question before a log-out stands in for the items, and the way
+        // to the places is not drawn over it.
+        let place =
+            (layout == Layout::One && self.columns(layout).items && !self.confirming_log_out)
+                .then_some(self.listing.as_ref())
+                .flatten()
+                .map(|_| {
+                    div().flex().child(
+                        Button::new("places", self.place_name())
+                            .icon(IconName::Folder)
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.show_places(cx);
+                                page.follow(Column::Items, window, cx);
+                            })),
+                    )
+                });
         div()
             .size_full()
             .flex()

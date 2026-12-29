@@ -333,7 +333,9 @@ fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut 
     });
     backend.state(|state| state.down = false);
     page.update(cx, VaultPage::list);
-    page.read_with(cx, |page, _| assert_eq!(page.waiting(), "Reading the vault…"));
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.waiting(), "Reading the vault…");
+    });
     cx.run_until_parked();
     assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
 }

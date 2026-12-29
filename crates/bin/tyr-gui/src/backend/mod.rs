@@ -56,6 +56,8 @@ pub struct Profile {
     pub logged_in: bool,
     /// Whether the agent holds its key.
     pub unlocked: bool,
+    /// Whether the agent cannot use its state, and so tells nothing else of it.
+    pub unusable: bool,
 }
 
 /// One item as a list shows it.
@@ -319,6 +321,7 @@ impl Backend for AgentBackend {
                     email: row.email,
                     logged_in: row.logged_in == Some(true),
                     unlocked: row.state == Some(LockState::Unlocked),
+                    unusable: row.error.is_some(),
                 })
             })
             .collect())

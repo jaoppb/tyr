@@ -85,6 +85,8 @@ pub struct State {
     pub signed_in_with: Option<SignInFields>,
     /// A second profile, by its name, with what `session` answers for it.
     pub other: Option<(String, Session)>,
+    /// Why the agent cannot use the state of the second profile, if it cannot.
+    pub other_unusable: Option<Failure>,
     /// The vault of the account.
     pub items: Vec<FakeItem>,
     /// The names of its folders, as `folder-list` answers them.
@@ -192,6 +194,13 @@ impl FakeBackend {
             state
                 .asked
                 .push((request, profile.map(|name| name.as_str().to_owned())));
+            let other = state.other.as_ref().map(|(name, _)| name.as_str());
+            if let Some(failure) = &state.other_unusable
+                && other.is_some()
+                && profile.map(ProfileName::as_str) == other
+            {
+                return Err(failure.clone());
+            }
             answer(state)
         })
     }
@@ -218,13 +227,24 @@ impl Backend for FakeBackend {
                 email: session.email.clone(),
                 logged_in: session.logged_in,
                 unlocked: session.unlocked,
+                unusable: false,
             };
             let default =
                 Some(row("default", &state.session)).filter(|profile| profile.email.is_some());
             let other = state
                 .other
                 .as_ref()
-                .map(|(name, session)| row(name, session));
+                .map(|(name, session)| match state.other_unusable {
+                    None => row(name, session),
+                    // The agent tells the name of such a profile and nothing else.
+                    Some(_) => Profile {
+                        name: named(name),
+                        email: None,
+                        logged_in: false,
+                        unlocked: false,
+                        unusable: true,
+                    },
+                });
             Ok(default.into_iter().chain(other).collect())
         })
     }

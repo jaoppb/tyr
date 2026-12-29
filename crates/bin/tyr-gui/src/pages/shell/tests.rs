@@ -1,13 +1,13 @@
 //! Tests of the shell against the fake backend: which page is shown, and what is asked.
 
 use gpui::{
-    KeyUpEvent, Keystroke, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    point, px, size,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, PlatformInput, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 
 use super::*;
 use crate::backend::fake::{CODE, FakeBackend, FakeItem, PASSWORD, named};
-use crate::backend::{AccountStamp, ItemId, Unreachable};
+use crate::backend::{AccountStamp, ErrorCode, ItemId, Unreachable};
 use crate::pages::vault::{Layout, Place};
 
 fn open(
@@ -511,6 +511,11 @@ fn the_list_of_the_accounts_is_used_and_left_with_the_keyboard(cx: &mut TestAppC
     let profile = shell.read_with(cx, |shell, _| shell.profile.clone());
     assert_eq!(profile, Some(named("work")));
     assert!(!is_open(cx));
+    // The row above the accounts is the way to one more, and closes the list as well. The page
+    // of the account that was chosen has the focus in its field, one Tab after the select.
+    press("shift-tab space up up up enter", cx);
+    assert_eq!(screen(&shell, cx), "adding");
+    assert!(!is_open(cx));
 }
 
 #[gpui::test]
@@ -561,6 +566,16 @@ fn a_list_of_the_accounts_left_open_is_closed_when_its_page_goes_away(cx: &mut T
         !is_open(cx),
         "the list stayed open over the page that took the focus"
     );
+    // A page that stays while the accounts stop being offered, and are offered again.
+    press("shift-tab space", cx);
+    assert!(is_open(cx));
+    shell.update(cx, |shell, cx| {
+        shell.profiles.clear();
+        cx.notify();
+    });
+    wait_for_the_poll(cx);
+    assert_eq!(offered(&shell, cx).len(), 2);
+    assert!(!is_open(cx), "the list came back open");
 }
 
 #[gpui::test]
@@ -591,6 +606,37 @@ fn the_question_before_a_log_out_is_answered_with_the_keyboard(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_way_to_the_places_is_not_drawn_over_the_question_before_a_log_out(cx: &mut TestAppContext) {
+    let (_, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    cx.simulate_resize(size(px(500.0), px(800.0)));
+    cx.run_until_parked();
+    page.update_in(cx, |page, window, cx| page.ask_log_out(true, window, cx));
+    cx.run_until_parked();
+    // What comes before `Cancel` is `Log out`, which asks what is already asked.
+    press("shift-tab enter", cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.confirming_log_out);
+        assert!(!page.columns(Layout::One).places);
+    });
+    press("escape", cx);
+    page.read_with(cx, |page, _| assert!(!page.confirming_log_out));
+}
+
+#[gpui::test]
+fn a_vault_that_was_not_read_is_asked_for_again_with_its_button(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    backend.state(|state| state.lock_fails = Some(Failure::NoAnswer));
+    page.update(cx, VaultPage::lock);
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert!(page.rows().is_empty()));
+    // The last button of the page.
+    press("shift-tab enter", cx);
+    page.read_with(cx, |page, _| assert!(!page.rows().is_empty()));
+}
+
+#[gpui::test]
 fn the_accounts_the_agent_knows_are_told_with_what_each_is(cx: &mut TestAppContext) {
     let (_, shell, cx) = open(two_accounts(), cx);
     assert_eq!(
@@ -600,6 +646,67 @@ fn the_accounts_the_agent_knows_are_told_with_what_each_is(cx: &mut TestAppConte
             "work · work@example.test · locked"
         ]
     );
+}
+
+#[gpui::test]
+fn a_profile_the_agent_cannot_tell_of_is_left_for_another(cx: &mut TestAppContext) {
+    let backend = two_accounts();
+    let unreadable = Failure::refused(ErrorCode::StateUnreadable);
+    backend.state(|state| state.other_unusable = Some(unreadable));
+    let (_, shell, cx) = open(backend, cx);
+    assert_eq!(
+        offered(&shell, cx),
+        [
+            "default · user@example.test · unlocked",
+            "work · cannot be read"
+        ]
+    );
+    shell.update(cx, |shell, cx| shell.switch(&named("work"), cx));
+    cx.run_until_parked();
+    assert_eq!(screen(&shell, cx), "unknown");
+    // The accounts are still offered: the other profile is one choice away.
+    assert_eq!(offered(&shell, cx).len(), 2);
+    shell.update(cx, |shell, cx| shell.switch(&named("default"), cx));
+    cx.run_until_parked();
+    assert_eq!(screen(&shell, cx), "vault");
+}
+
+#[gpui::test]
+fn the_button_that_asks_again_is_not_pressed_twice_for_one_answer(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = with_no_agent(cx);
+    // The agent is back, and nobody has asked yet. The last button of the page asks.
+    backend.state(|state| state.down = false);
+    press("shift-tab", cx);
+    let enter = || Keystroke::parse("enter").expect("a key");
+    // Nothing runs between the two presses: the answer to the first has not come.
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            let down = KeyDownEvent {
+                keystroke: enter(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(PlatformInput::KeyDown(down), cx);
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter() }), cx);
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(backend.requests(), ["session"]);
+    assert_eq!(screen(&shell, cx), "unlock");
+}
+
+#[gpui::test]
+fn the_button_that_asks_again_is_free_after_an_answer_that_changes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = with_no_agent(cx);
+    press("shift-tab enter", cx);
+    assert_eq!(screen(&shell, cx), "unknown");
+    // The agent is back. The last button of the page is the one that asks, once more.
+    backend.state(|state| state.down = false);
+    press("shift-tab enter", cx);
+    assert_eq!(backend.requests(), ["session"]);
+    assert_eq!(screen(&shell, cx), "unlock");
 }
 
 #[gpui::test]
