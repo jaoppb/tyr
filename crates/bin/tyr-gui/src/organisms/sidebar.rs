@@ -47,6 +47,7 @@ pub struct SidebarSection {
 pub struct Sidebar {
     sections: Vec<SidebarSection>,
     selected: Option<SharedString>,
+    fills: bool,
     on_select: Option<OnSelect>,
 }
 
@@ -57,8 +58,17 @@ impl Sidebar {
         Self {
             sections,
             selected: None,
+            fills: false,
             on_select: None,
         }
+    }
+
+    /// Takes the width that is left instead of its own: for a window too narrow for a second
+    /// column beside it.
+    #[must_use]
+    pub const fn fills(mut self) -> Self {
+        self.fills = true;
+        self
     }
 
     /// Marks the entry with this id.
@@ -85,16 +95,23 @@ impl RenderOnce for Sidebar {
         let on_select = self.on_select;
         div()
             .id("sidebar")
-            .w(px(WIDTH))
             .h_full()
-            .flex_none()
+            .map(|sidebar| {
+                if self.fills {
+                    sidebar.flex_1().min_w_0()
+                } else {
+                    sidebar
+                        .w(px(WIDTH))
+                        .flex_none()
+                        .border_r_1()
+                        .border_color(rgb(theme::BORDER))
+                }
+            })
             .flex()
             .flex_col()
             .gap_3()
             .p_2()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(rgb(theme::BORDER))
             .children(self.sections.into_iter().map(|section| {
                 div()
                     .flex()

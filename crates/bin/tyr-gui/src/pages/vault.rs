@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Task, TaskExt, Window, div, prelude::FluentBuilder, rgb,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Styled, Task, TaskExt, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use zeroize::Zeroizing;
 
@@ -84,6 +84,50 @@ fn levels(name: &str) -> Vec<&str> {
     }
 }
 
+/// How many of the three columns of the vault the window has room for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Layout {
+    /// The places, the items and the item, side by side.
+    Three,
+    /// The places, and the items or the item chosen among them.
+    Two,
+    /// One at a time: the places, the items or the item.
+    One,
+}
+
+/// The width of the window from which the three columns fit, in pixels.
+const THREE_FROM: f32 = 900.0;
+/// The width of the window from which two columns fit, in pixels.
+const TWO_FROM: f32 = 600.0;
+
+impl Layout {
+    pub(super) fn of(width: Pixels) -> Self {
+        if width >= px(THREE_FROM) {
+            Self::Three
+        } else if width >= px(TWO_FROM) {
+            Self::Two
+        } else {
+            Self::One
+        }
+    }
+}
+
+/// What a window of one column shows while no item is chosen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Pane {
+    Items,
+    /// The person asked for the places.
+    Places,
+}
+
+/// The columns drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Columns {
+    pub(super) places: bool,
+    pub(super) items: bool,
+    pub(super) item: bool,
+}
+
 /// The vault page.
 pub struct VaultPage {
     backend: Arc<dyn Backend>,
@@ -99,6 +143,8 @@ pub struct VaultPage {
     confirming_log_out: bool,
     search: Entity<TextInput>,
     place: Place,
+    /// What a window of one column shows while no item is chosen.
+    pub(super) pane: Pane,
     /// The items were not asked for: the page was not opened by something the person did here.
     unread: bool,
     /// The items and the folders, once the agent answered.
@@ -148,6 +194,7 @@ impl VaultPage {
             confirming_log_out: false,
             search,
             place: Place::All,
+            pane: Pane::Items,
             unread: true,
             listing: None,
             lists: 0,
@@ -309,6 +356,7 @@ impl VaultPage {
     pub(super) fn go(&mut self, place: Place, cx: &mut Context<Self>) {
         let other_list = (place == Place::Trash) != (self.place == Place::Trash);
         self.place = place;
+        self.pane = Pane::Items;
         self.close_item();
         if other_list {
             if let Some(listing) = &mut self.listing {
@@ -316,6 +364,41 @@ impl VaultPage {
             }
             self.list(cx);
         }
+        cx.notify();
+    }
+
+    /// The columns a window of `layout` shows. With no room for all three, the item chosen takes
+    /// the place of the items, and in one column the places are shown only when asked for.
+    pub(super) const fn columns(&self, layout: Layout) -> Columns {
+        let item = self.chosen.is_some();
+        match layout {
+            Layout::Three => Columns {
+                places: true,
+                items: true,
+                item: true,
+            },
+            Layout::Two => Columns {
+                places: true,
+                items: !item,
+                item,
+            },
+            Layout::One => Columns {
+                places: !item && matches!(self.pane, Pane::Places),
+                items: !item && matches!(self.pane, Pane::Items),
+                item,
+            },
+        }
+    }
+
+    /// Shows the places in a window of one column. Choosing one shows the items again.
+    pub(super) fn show_places(&mut self, cx: &mut Context<Self>) {
+        self.pane = Pane::Places;
+        cx.notify();
+    }
+
+    /// Leaves the item for the items it was chosen among.
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+        self.close_item();
         cx.notify();
     }
 
@@ -538,6 +621,19 @@ impl VaultPage {
         ]
     }
 
+    /// What the sidebar calls the place the items are of.
+    fn place_name(&self, listing: &Listing) -> SharedString {
+        let id = self.place.id();
+        Self::sidebar(listing)
+            .into_iter()
+            .flat_map(|section| section.entries)
+            .find(|entry| entry.id == id)
+            .map_or_else(
+                || SharedString::new_static("All items"),
+                |entry| entry.label,
+            )
+    }
+
     fn view(&self, item: &Item) -> ItemView {
         let shown = |text: &Zeroizing<String>| SharedString::from(text.as_str().to_owned());
         ItemView {
@@ -618,7 +714,68 @@ impl VaultPage {
     }
 
     /// The question before a log-out, or the three columns, or what stands in for them.
-    fn body(&self, cx: &Context<Self>) -> AnyElement {
+    /// The columns of the vault that `layout` has room for.
+    fn columns_of(&self, listing: &Listing, layout: Layout, cx: &Context<Self>) -> AnyElement {
+        let columns = self.columns(layout);
+        let detail = self.item.as_ref().map_or_else(
+            || {
+                let hint = if self.chosen.is_some() {
+                    ""
+                } else {
+                    "Choose an item"
+                };
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Label::new(hint).muted())
+                    .into_any_element()
+            },
+            |item| {
+                ItemDetail::new(self.view(item))
+                    .when(layout != Layout::Three, |detail| {
+                        detail.on_back(cx.listener(|page, _, _, cx| page.back(cx)))
+                    })
+                    .on_copy_username(cx.listener(|page, _, _, cx| page.copy_username(cx)))
+                    .on_copy_password(cx.listener(|page, _, _, cx| page.copy_password(cx)))
+                    .on_toggle_password(cx.listener(|page, _, _, cx| page.toggle_password(cx)))
+                    .on_show_totp(cx.listener(|page, _, _, cx| page.show_code(cx)))
+                    .into_any_element()
+            },
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .when(columns.places, |body| {
+                body.child(
+                    Sidebar::new(Self::sidebar(listing))
+                        .selected(Some(self.place.id()))
+                        .when(layout == Layout::One, Sidebar::fills)
+                        .on_select(cx.listener(|page, id: &SharedString, _, cx| {
+                            page.go(Place::of(id), cx);
+                        })),
+                )
+            })
+            .when(columns.items, |body| {
+                body.child(
+                    ItemList::new(self.search.clone(), self.rows(cx).into())
+                        .selected(self.chosen.clone().map(Into::into))
+                        .when(layout != Layout::Three, ItemList::fills)
+                        .on_select(cx.listener(|page, id: &SharedString, _, cx| {
+                            page.choose(id, cx);
+                        })),
+                )
+            })
+            .when(columns.item, |body| body.child(detail))
+            .into_any_element()
+    }
+
+    fn body(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
         if self.confirming_log_out {
             div()
                 .flex_1()
@@ -638,53 +795,7 @@ impl VaultPage {
                 )
                 .into_any_element()
         } else if let Some(listing) = &self.listing {
-            let detail = self.item.as_ref().map_or_else(
-                || {
-                    let hint = if self.chosen.is_some() {
-                        ""
-                    } else {
-                        "Choose an item"
-                    };
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Label::new(hint).muted())
-                        .into_any_element()
-                },
-                |item| {
-                    ItemDetail::new(self.view(item))
-                        .on_copy_username(cx.listener(|page, _, _, cx| page.copy_username(cx)))
-                        .on_copy_password(cx.listener(|page, _, _, cx| page.copy_password(cx)))
-                        .on_toggle_password(cx.listener(|page, _, _, cx| page.toggle_password(cx)))
-                        .on_show_totp(cx.listener(|page, _, _, cx| page.show_code(cx)))
-                        .into_any_element()
-                },
-            );
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(theme::BORDER))
-                .child(
-                    Sidebar::new(Self::sidebar(listing))
-                        .selected(Some(self.place.id()))
-                        .on_select(cx.listener(|page, id: &SharedString, _, cx| {
-                            page.go(Place::of(id), cx);
-                        })),
-                )
-                .child(
-                    ItemList::new(self.search.clone(), self.rows(cx).into())
-                        .selected(self.chosen.clone().map(Into::into))
-                        .on_select(cx.listener(|page, id: &SharedString, _, cx| {
-                            page.choose(id, cx);
-                        })),
-                )
-                .child(detail)
-                .into_any_element()
+            self.columns_of(listing, layout, cx)
         } else if self.unread {
             div()
                 .flex_1()
@@ -721,7 +832,20 @@ impl VaultPage {
 }
 
 impl Render for VaultPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = Layout::of(window.viewport_size().width);
+        // In one column the places are a page of their own, reached from the name of the one
+        // the items are of.
+        let place = (layout == Layout::One && self.columns(layout).items)
+            .then_some(self.listing.as_ref())
+            .flatten()
+            .map(|listing| {
+                div().flex().child(
+                    Button::new("places", self.place_name(listing))
+                        .icon(IconName::Folder)
+                        .on_click(cx.listener(|page, _, _, cx| page.show_places(cx))),
+                )
+            });
         div()
             .size_full()
             .flex()
@@ -740,7 +864,8 @@ impl Render for VaultPage {
             .when_some(self.error.clone(), |page, error| {
                 page.child(Self::line(error, theme::DANGER_HOVER))
             })
-            .child(self.body(cx))
+            .children(place)
+            .child(self.body(layout, cx))
     }
 }
 
@@ -850,6 +975,49 @@ mod tests {
         );
         page.update(cx, VaultPage::toggle_password);
         assert!(page.read_with(cx, |page, _| page.password.is_none()));
+    }
+
+    #[test]
+    fn a_narrower_window_has_room_for_fewer_columns() {
+        assert_eq!(Layout::of(px(900.0)), Layout::Three);
+        assert_eq!(Layout::of(px(899.0)), Layout::Two);
+        assert_eq!(Layout::of(px(600.0)), Layout::Two);
+        assert_eq!(Layout::of(px(599.0)), Layout::One);
+    }
+
+    fn drawn(layout: Layout, page: &Entity<VaultPage>, cx: &VisualTestContext) -> [bool; 3] {
+        let columns = page.read_with(cx, |page, _| page.columns(layout));
+        [columns.places, columns.items, columns.item]
+    }
+
+    #[gpui::test]
+    fn with_no_room_for_three_columns_the_item_takes_the_place_of_the_items(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, page, cx) = open(cx);
+        assert_eq!(drawn(Layout::Three, &page, cx), [true, true, true]);
+        assert_eq!(drawn(Layout::Two, &page, cx), [true, true, false]);
+        assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
+        choose("id-bank", &page, cx);
+        assert_eq!(drawn(Layout::Three, &page, cx), [true, true, true]);
+        assert_eq!(drawn(Layout::Two, &page, cx), [true, false, true]);
+        assert_eq!(drawn(Layout::One, &page, cx), [false, false, true]);
+        page.update(cx, VaultPage::back);
+        assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
+        assert!(page.read_with(cx, |page, _| page.item.is_none() && page.password.is_none()));
+    }
+
+    #[gpui::test]
+    fn in_one_column_the_places_are_shown_when_asked_for_and_left_by_choosing_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, page, cx) = open(cx);
+        page.update(cx, VaultPage::show_places);
+        assert_eq!(drawn(Layout::One, &page, cx), [true, false, false]);
+        // The other layouts always show the places: asking for them changes nothing there.
+        assert_eq!(drawn(Layout::Two, &page, cx), [true, true, false]);
+        go(Place::Trash, &page, cx);
+        assert_eq!(drawn(Layout::One, &page, cx), [false, true, false]);
     }
 
     fn on_clipboard(cx: &VisualTestContext) -> Option<String> {

@@ -38,6 +38,7 @@ fn main() -> ExitCode {
             let window = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(420.0), px(480.0))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("tyr".into()),
                         ..Default::default()

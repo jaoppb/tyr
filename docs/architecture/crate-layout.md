@@ -195,6 +195,10 @@ changed.
   item is chosen, when the place changes and after a sync. A code is shown for the seconds it
   still holds and is not renewed, since asking for the next one by a clock would restart the idle
   timer for as long as the item is on screen.
+- The vault has three columns: the places, the items and the item. A window narrower than 900
+  pixels has room for two, and the item chosen takes the place of the items, with `Back` to
+  return to them. One narrower than 600 shows one column at a time, and the places are reached
+  from a button that names the one the items are of. The window is at least 420 by 480.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
   The password is asked for then, unless it is shown, and is not shown for that. `clipboard`
   clears the clipboard 30 seconds later if it still holds the value, whatever became of the page

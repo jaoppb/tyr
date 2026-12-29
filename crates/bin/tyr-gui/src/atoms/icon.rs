@@ -17,6 +17,8 @@ pub enum IconName {
     Check,
     /// An arrowhead that points down.
     ChevronDown,
+    /// An arrowhead that points left: back.
+    ChevronLeft,
     /// Two sheets, one over the other: copy.
     Copy,
     /// An open eye: show what is hidden.
@@ -48,6 +50,7 @@ impl IconName {
         match self {
             Self::Check => include_bytes!("../../assets/icons/check.svg"),
             Self::ChevronDown => include_bytes!("../../assets/icons/chevron-down.svg"),
+            Self::ChevronLeft => include_bytes!("../../assets/icons/chevron-left.svg"),
             Self::Copy => include_bytes!("../../assets/icons/copy.svg"),
             Self::Eye => include_bytes!("../../assets/icons/eye.svg"),
             Self::EyeOff => include_bytes!("../../assets/icons/eye-off.svg"),

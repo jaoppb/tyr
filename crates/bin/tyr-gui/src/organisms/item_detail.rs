@@ -46,10 +46,11 @@ pub struct ItemView {
 }
 
 /// One item. It keeps no state and asks for nothing: the buttons report what the person wants.
-/// The copy buttons, `Edit` and `Delete` are drawn only when they run something.
+/// `Back`, the copy buttons, `Edit` and `Delete` are drawn only when they run something.
 #[derive(IntoElement)]
 pub struct ItemDetail {
     item: ItemView,
+    on_back: Option<OnClick>,
     on_copy_username: Option<OnClick>,
     on_copy_password: Option<OnClick>,
     on_toggle_password: Option<OnClick>,
@@ -64,6 +65,7 @@ impl ItemDetail {
     pub const fn new(item: ItemView) -> Self {
         Self {
             item,
+            on_back: None,
             on_copy_username: None,
             on_copy_password: None,
             on_toggle_password: None,
@@ -71,6 +73,16 @@ impl ItemDetail {
             on_edit: None,
             on_delete: None,
         }
+    }
+
+    /// Sets what `Back` runs: for a window in which the item took the place of the list.
+    #[must_use]
+    pub fn on_back(
+        mut self,
+        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_back = Some(Box::new(action));
+        self
     }
 
     /// Sets what the button that copies the username runs.
@@ -211,6 +223,15 @@ impl RenderOnce for ItemDetail {
             .gap_3()
             .p_4()
             .overflow_y_scroll()
+            .when_some(self.on_back, |detail, action| {
+                detail.child(
+                    div().flex().child(
+                        Button::new("back", "Back")
+                            .icon(IconName::ChevronLeft)
+                            .on_click(action),
+                    ),
+                )
+            })
             .child(Label::new(item.name).heading())
             .when_some(item.username, |detail, username| {
                 detail.child(copied(

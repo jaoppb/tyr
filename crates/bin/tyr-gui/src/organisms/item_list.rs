@@ -34,6 +34,7 @@ pub struct ItemList {
     search: Entity<TextInput>,
     rows: Rc<[ItemRow]>,
     selected: Option<SharedString>,
+    fills: bool,
     on_select: Option<OnSelect>,
 }
 
@@ -45,8 +46,17 @@ impl ItemList {
             search,
             rows,
             selected: None,
+            fills: false,
             on_select: None,
         }
+    }
+
+    /// Takes the width that is left instead of its own: for a window too narrow for the item
+    /// beside the list.
+    #[must_use]
+    pub const fn fills(mut self) -> Self {
+        self.fills = true;
+        self
     }
 
     /// Marks the item with this id.
@@ -102,13 +112,19 @@ impl RenderOnce for ItemList {
             .into_any_element()
         };
         div()
-            .w(px(WIDTH))
             .h_full()
-            .flex_none()
+            .map(|list| {
+                if self.fills {
+                    list.flex_1().min_w_0()
+                } else {
+                    list.w(px(WIDTH))
+                        .flex_none()
+                        .border_r_1()
+                        .border_color(rgb(theme::BORDER))
+                }
+            })
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(rgb(theme::BORDER))
             .child(
                 div()
                     .p_2()
