@@ -316,7 +316,8 @@ code of a second factor is read on the screen and is a secret all the same: the 
 reads nothing back of it, and a copy of it leaves the clipboard as a copied value does. A shown
 text is the same, and takes no typing. A field is one line: a line break that is typed, pasted or
 composed is a space. What gpui keeps of a text it has drawn is not wiped, and neither is a value
-on the clipboard: the threat model has no rule for the first and `TM-LEAK-8` for the second.
+on the clipboard: both are the limit `threat-model.md` section 4 records, and `TM-LEAK-8` says when
+the clipboard is cleared.
 The example `gallery` (`just gallery`) shows every component with made-up data.
 
 It may depend on `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`, and nothing else of the

@@ -323,14 +323,17 @@ allocator, no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
 **Recorded limit: the window of `tyr-gui` (`v0.6.0`, #286).** What a person has shown or copied is
 in memory that nothing wipes, and this is a threat, not only a detail:
 
-- **What.** A password while it is shown, a verification code, the notes of an item, the code of a
-  second factor as it is typed, and a value that was copied.
+- **What.** A password while it is shown, a verification code, the notes of an item, a value that was
+  copied, and what is typed or pasted in a field: a master password and the code of a second
+  factor.
 - **Where.** The types of `tyr-gui` that hold these zeroize on drop (`TM-MEM-8`). To draw or copy a
   value they have to give gpui a copy, and gpui 0.3.0 keeps it in types that do not: `SharedString`
   (a `smol_str::SmolStr`), `ShapedLine` and the `LineLayoutCache` behind it, and the plain `String`
-  of a `ClipboardItem`. From there it goes to the memory of the GPU as glyphs, and to the display
-  server and whatever reads the clipboard. None of that can be zeroized from `tyr-gui`, nor in
-  gpui without changing those types.
+  of a `ClipboardItem`. What is typed reaches `tyr-gui` through the `Keystroke` of gpui and what is
+  pasted through a `ClipboardItem`, plain strings too: `TM-MEM-12` holds from the field on, not
+  before it. From gpui what is drawn or copied goes to the memory of the GPU as glyphs, and to the
+  display server and whatever reads the clipboard. None of that can be zeroized from `tyr-gui`, nor
+  in gpui without changing those types.
 - **For how long.** While the value is shown or held, and after that until the memory is reused.
   The agent keeps no decrypted value past its answer (`TM-MEM-15`); the window keeps one for as
   long as a person leaves it on screen.
@@ -623,19 +626,19 @@ Three classes. Anything not classified is treated as SECRET.
 - `TM-LEAK-7` (mandatory, `v0.1.0`): Fixtures, tests, docs, issues and PR text MUST use
   synthetic data only: no real credentials, tokens, device identifiers, emails or sync
   payloads. The same rule is #15's for its vectors.
-- `TM-LEAK-8` (mandatory, `v0.6.0`): The clipboard can be read by every program of the session,
-  and a clipboard manager may keep what passes through it. `tyr-gui` MUST put a decrypted value
-  on the clipboard only when a person asks for that value: the button of the value, or a copy of
-  what the person selected in a value that is shown. A secret that is typed and read on the
-  screen, the code of a second factor, is copied under the same rule. `tyr-gui` MUST clear the
-  clipboard 30 seconds later if it still holds what was copied, and at once when the vault is
-  left: a lock, a log-out, another account, the close of the window and the end of the program.
-  What was copied elsewhere since MUST be left alone. The clear is best effort. On Wayland a
-  window that is not in front cannot set the clipboard, so it is cleared when the window is next
-  in front. A value that a clipboard manager kept is not reached. A process that ends by a panic
-  or a signal clears nothing. The copied value is a plain string in gpui and in the display
-  server, which `TM-MEM-8` does not reach (section 4, "The window of `tyr-gui`"). `tyr` and the
-  agent MUST NOT touch the clipboard (#62 would amend this for `tyr`).
+- `TM-LEAK-8` (mandatory, `v0.6.0`): The clipboard can be read by every program of the session, and
+  a clipboard manager may keep what passes through it. `tyr-gui` MUST put a decrypted value on the
+  clipboard only when a person asks for that value: the button of the value, or a copy of what the
+  person selected in a value that is shown. A secret that is typed and read on the screen, the code
+  of a second factor, is copied under the same rule. `tyr-gui` MUST clear the clipboard 30 seconds
+  later if it still holds what was copied, and at once when the vault is left: a lock, a log-out,
+  another account, the close of the window and the end of the program. What was copied elsewhere
+  since MUST be left alone. The clear is best effort. On Wayland a window that is not in front
+  cannot set the clipboard, so it is cleared when the window is next in front; a copy that does not
+  take there leaves the one before it to its own time. A value that a clipboard manager kept is not
+  reached. A process that ends by a panic or a signal clears nothing. The copied value is a plain
+  string in gpui and in the display server, which `TM-MEM-8` does not reach (section 4, "The window
+  of `tyr-gui`"). `tyr` and the agent MUST NOT touch the clipboard (#62 would amend this for `tyr`).
 
 ## 8. Crypto crates
 
