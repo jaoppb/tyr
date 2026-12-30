@@ -95,6 +95,12 @@ impl SignInPage {
         self.form.read(cx).is_busy()
     }
 
+    /// Puts the focus in the field to type in next, with the next frame.
+    pub(super) fn take_focus(&mut self, cx: &mut Context<Self>) {
+        self.wants_focus = true;
+        cx.notify();
+    }
+
     fn submit(&self, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
         let typed = filled(form.profile(cx)).map(|name| ProfileName::new(&name));

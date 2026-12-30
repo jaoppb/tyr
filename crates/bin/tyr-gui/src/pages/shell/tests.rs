@@ -386,6 +386,46 @@ fn a_poll_the_agent_does_not_answer_keeps_the_form_and_what_was_typed_in_it(
 }
 
 #[gpui::test]
+fn a_form_kept_with_no_agent_offers_to_start_one_and_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::locked(), cx);
+    let (first, rest) = PASSWORD.split_at(4);
+    cx.simulate_input(first);
+    assert_eq!(cx.debug_bounds("start-agent"), None);
+    backend.state(|state| {
+        state.down = true;
+        state.start_fails = Some("made-up reason");
+    });
+    wait_for_the_poll(cx);
+    assert!(!backend.requests().contains(&"agent-start"));
+    // The button is over the form: the stop of Tab before its field. The first start fails, and
+    // why is told through the polls that still find no agent.
+    press("shift-tab enter", cx);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "unlock");
+    assert!(cx.debug_bounds("start-failed").is_some());
+    // A press gives the focus back to the form, which goes on where it was.
+    backend.state(|state| state.start_fails = None);
+    press("shift-tab enter", cx);
+    assert_eq!(count(&backend, "agent-start"), 2);
+    assert_eq!(cx.debug_bounds("start-agent"), None);
+    assert_eq!(cx.debug_bounds("start-failed"), None);
+    type_and_enter(rest, cx);
+    assert_eq!(screen(&shell, cx), "vault");
+}
+
+#[gpui::test]
+fn a_form_kept_through_an_agent_that_runs_and_does_not_answer_offers_no_start(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(FakeBackend::logged_out(), cx);
+    backend.state(|state| state.session_fails = Some(Failure::NoAnswer));
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "sign-in");
+    assert!(cx.debug_bounds("trouble").is_some());
+    assert_eq!(cx.debug_bounds("start-agent"), None);
+}
+
+#[gpui::test]
 fn a_vault_whose_agent_is_gone_is_no_longer_shown_as_open(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     backend.state(|state| state.down = true);
@@ -677,6 +717,11 @@ fn a_sync_on_its_way_holds_back_no_lock(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(backend.requests().contains(&"lock"));
     assert_eq!(screen(&shell, cx), "unlock");
+}
+
+fn count(backend: &FakeBackend, request: &str) -> usize {
+    let requests = backend.requests();
+    requests.iter().filter(|asked| **asked == request).count()
 }
 
 fn reads(backend: &FakeBackend) -> Vec<&'static str> {

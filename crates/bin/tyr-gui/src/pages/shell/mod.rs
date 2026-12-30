@@ -285,6 +285,49 @@ impl Shell {
             .child(why)
     }
 
+    /// Why the last press of the button that starts the agent started none.
+    fn start_failure(&self) -> Option<impl IntoElement + use<>> {
+        let Start::Failed(why) = &self.start else {
+            return None;
+        };
+        Some(
+            div()
+                .debug_selector(|| "start-failed".to_owned())
+                .text_sm()
+                .text_color(theme::WARNING)
+                .child(why.clone()),
+        )
+    }
+
+    /// The button that starts the agent, for a window that found none.
+    fn start_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let starting = self.start == Start::Running;
+        let label = if starting {
+            "Starting the agent…"
+        } else {
+            "Start the agent"
+        };
+        div().debug_selector(|| "start-agent".to_owned()).child(
+            Button::new("start-agent", label)
+                .variant(ButtonVariant::Primary)
+                .disabled(starting)
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.focus_form(cx);
+                    shell.start(cx);
+                })),
+        )
+    }
+
+    /// Gives the focus to the form on screen, if one is: the button that was pressed over it goes
+    /// away.
+    fn focus_form(&self, cx: &mut Context<Self>) {
+        match &self.screen {
+            Screen::SignIn(page) | Screen::Adding(page) => page.update(cx, SignInPage::take_focus),
+            Screen::Unlock(page) => page.update(cx, UnlockPage::take_focus),
+            Screen::Asking | Screen::Unknown { .. } | Screen::Vault(_) => {}
+        }
+    }
+
     /// Whether an answer the person asked for is on its way.
     const fn is_asked_by_person(&self) -> bool {
         self.asking && self.by_person
@@ -630,33 +673,12 @@ impl Render for Shell {
                 .items_start()
                 .gap_3()
                 .child(div().text_sm().text_color(theme::TEXT).child(why.clone()))
-                .when_some(
-                    match &self.start {
-                        Start::Failed(why) => Some(why.clone()),
-                        _ => None,
-                    },
-                    |column, why| {
-                        column.child(div().text_sm().text_color(theme::WARNING).child(why))
-                    },
-                )
+                .children(self.start_failure())
                 .child(
                     div()
                         .flex()
                         .gap_2()
-                        .when(*startable, |row| {
-                            let starting = self.start == Start::Running;
-                            let label = if starting {
-                                "Starting the agent…"
-                            } else {
-                                "Start the agent"
-                            };
-                            row.child(
-                                Button::new("start-agent", label)
-                                    .variant(ButtonVariant::Primary)
-                                    .disabled(starting)
-                                    .on_click(cx.listener(|shell, _, _, cx| shell.start(cx))),
-                            )
-                        })
+                        .when(*startable, |row| row.child(self.start_button(cx)))
                         .child({
                             let asking = self.is_asked_by_person();
                             let label = if asking { "Asking…" } else { "Try again" };
@@ -695,7 +717,21 @@ impl Render for Shell {
                     self.trouble
                         .clone()
                         .or_else(|| self.accounts_trouble())
-                        .map(|why| div().w_full().max_w(px(360.0)).child(Self::told(why))),
+                        .map(|why| {
+                            div()
+                                .w_full()
+                                .max_w(px(360.0))
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .gap_3()
+                                .child(Self::told(why))
+                                .when(self.agent == Agent::Absent, |column| {
+                                    column
+                                        .children(self.start_failure())
+                                        .child(self.start_button(cx))
+                                })
+                        }),
                 )
                 .child(page)
                 .into_any_element()

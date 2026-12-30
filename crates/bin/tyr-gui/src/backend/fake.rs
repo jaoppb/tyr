@@ -67,6 +67,8 @@ pub struct State {
     pub session: Session,
     /// Whether no agent answers.
     pub down: bool,
+    /// Why an agent that runs does not say what the profile is, if it does not.
+    pub session_fails: Option<Failure>,
     /// Why `profiles` gets no list from an agent that answers the rest, if it gets none.
     pub list_fails: Option<Failure>,
     /// How many times `profiles` was asked, of an agent or of none.
@@ -210,7 +212,12 @@ impl FakeBackend {
 
 impl Backend for FakeBackend {
     fn session(&self, profile: Option<&ProfileName>) -> Result<Session, Failure> {
-        self.ask("session", profile, |state| Ok(state.of(profile).clone()))
+        self.ask("session", profile, |state| {
+            state
+                .session_fails
+                .clone()
+                .map_or_else(|| Ok(state.of(profile).clone()), Err)
+        })
     }
 
     /// A profile exists once it signed in: `default` is listed for the email it keeps. The

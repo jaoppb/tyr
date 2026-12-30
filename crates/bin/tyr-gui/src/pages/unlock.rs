@@ -57,6 +57,12 @@ impl UnlockPage {
         self.stamp.as_ref()
     }
 
+    /// Puts the focus in the field to type in next, with the next frame.
+    pub(super) fn take_focus(&mut self, cx: &mut Context<Self>) {
+        self.wants_focus = true;
+        cx.notify();
+    }
+
     fn submit(&self, cx: &mut Context<Self>) {
         let password = secret(self.form.read(cx).password(cx));
         self.form.update(cx, |form, cx| {
