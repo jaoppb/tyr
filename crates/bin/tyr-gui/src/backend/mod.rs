@@ -257,10 +257,18 @@ fn by_id(id: &ItemId) -> ItemSelector {
 
 /// The text of a value the agent answered. The agent passes the bytes on as they are stored, and
 /// one that is no text is a damaged item (section 6.2): it is not shown altered.
-fn text(bytes: &SecretBytes) -> Result<String, Failure> {
+fn utf8(bytes: &SecretBytes) -> Result<&str, Failure> {
     std::str::from_utf8(bytes.expose_bytes())
-        .map(str::to_owned)
         .map_err(|_| Failure::detailed(ErrorCode::Internal, Detail::ItemUndecryptable))
+}
+
+fn text(bytes: &SecretBytes) -> Result<String, Failure> {
+    utf8(bytes).map(str::to_owned)
+}
+
+/// [`text`] of a SECRET, which is wiped when it is dropped (`TM-MEM-8`).
+fn secret_text(bytes: &SecretBytes) -> Result<Zeroizing<String>, Failure> {
+    utf8(bytes).map(|text| Zeroizing::new(text.to_owned()))
 }
 
 fn optional(bytes: Option<&SecretBytes>) -> Result<Option<String>, Failure> {
@@ -448,7 +456,7 @@ impl Backend for AgentBackend {
             has_totp: item.has_totp,
             uris: item.uris.iter().map(text).collect::<Result<_, _>>()?,
             folder: optional(item.folder.as_ref())?,
-            notes: optional(item.notes.as_ref())?.map(Zeroizing::new),
+            notes: item.notes.as_ref().map(secret_text).transpose()?,
         })
     }
 
@@ -467,7 +475,7 @@ impl Backend for AgentBackend {
         let ItemGetOk::Value { value, .. } = answer else {
             return Err(Failure::NoAnswer);
         };
-        Ok(Zeroizing::new(text(&value)?))
+        secret_text(&value)
     }
 
     fn code(&self, profile: Option<&ProfileName>, id: &ItemId) -> Result<Code, Failure> {
@@ -486,7 +494,7 @@ impl Backend for AgentBackend {
             return Err(Failure::NoAnswer);
         };
         Ok(Code {
-            code: Zeroizing::new(text(&code)?),
+            code: secret_text(&code)?,
             period,
             remaining_secs,
         })
