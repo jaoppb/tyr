@@ -252,18 +252,20 @@ be changed.
   opens with the focus on `Cancel`, Escape cancels it, and a question that is cancelled gives the
   focus back to `Log out`. A value shown of an item is no stop of Tab: selecting it takes the
   pointer, and the username and the password have their buttons.
-- The username and the password of the item shown have a button that copies them (`TM-LEAK-8`).
-  The password is asked for then, unless it is shown, and is not shown for that. `clipboard` is
-  the one file that puts a value of the vault on the clipboard: the only other write is the copy
-  of a selection in a plain field, which holds what the person typed. It clears it 30 seconds
-  later if it still holds the value, and at once for a lock, a log-out, another account, the form
-  of one more account, the close of the window and the end of the program. Only the last copy is
-  cleared, and once it is cleared or seen to be gone nothing waits to clear it: the same text
-  copied elsewhere later is left alone. All of it is best effort: a clipboard manager may have
-  kept the value, a panic ends the process with no clear, and on Wayland gpui sets the clipboard
-  only from a window in front and says nothing when it does not, so a clear that did not take is
-  logged and tried again every second, for as long as the process lives. The verification code has
-  no such button yet (#290).
+- The username and the password of the item shown have a button that copies them (`TM-LEAK-8`). The
+  password is asked for then, unless it is shown, and is not shown for that. `clipboard` is the one
+  file that puts a value of the vault on the clipboard: the only other write is the copy of a
+  selection in a plain field, which holds what the person typed. It clears it 30 seconds later if it
+  still holds the value, and at once for a lock, a log-out, another account, the form of one more
+  account, the close of the window and the end of the program. Only the last copy is cleared, unless
+  it may not have been taken, which is when the one before it can still be read: then whichever of
+  them is there is cleared when the time of the first is over, and the page says that the value may
+  not have been copied. Once a copy is cleared or seen to be gone nothing waits to clear it: the
+  same text copied elsewhere later is left alone. All of it is best effort: a clipboard manager may
+  have kept the value, a panic ends the process with no clear, and on Wayland gpui sets the
+  clipboard only from a window in front and says nothing when it does not, so a clear that did not
+  take is logged and tried again every second, for as long as the process lives. The verification
+  code has no such button yet (#290).
 - The username, the password while it is shown, the addresses and the folder of the item are
   shown texts: `TextInput::shown`, a field that nothing edits. A click selects in one, two
   select all of it, and the copy of a selection leaves the clipboard as a copied field does.
@@ -275,14 +277,14 @@ be changed.
   agent could not decrypt are counted above the list (`skipped`, section 6.12); when no folder
   can be decrypted, `folder-list` is refused (section 6.16) and the items are shown with no
   folder.
-- What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the item,
-  a password and a code. The copies made of a password on its way to the clipboard, by the page
-  and by `clipboard`, which holds one until the clipboard is cleared or something else is copied,
-  are wiped the same way; the views a render
-  fills (`ItemView`, `TotpView`) are not `Clone`. What gpui draws is another matter: each render
-  copies the notes, and a password or a code while it is shown, into text gpui holds and does not
-  wipe. That is a limit the threat model records (`threat-model.md` section 4, "The window of
-  `tyr-gui`"). A field that is emptied drops the line that was drawn of it at once.
+- What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the item, a
+  password and a code. The copies made of a password on its way to the clipboard, by the page and by
+  `clipboard`, are wiped the same way, the latter once the clipboard is cleared or a later copy is
+  known to have taken their place; the views a render fills (`ItemView`, `TotpView`) are not
+  `Clone`. What gpui draws is another matter: each render copies the notes, and a password or a code
+  while it is shown, into text gpui holds and does not wipe. That is a limit the threat model
+  records (`threat-model.md` section 4, "The window of `tyr-gui`"). A field that is emptied drops
+  the line that was drawn of it at once.
 - The binary takes `--help` and `--version` and nothing else, as `tyr-agent` does: any other
   argument is a usage error, exit 2, and no window opens.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one

@@ -18,8 +18,8 @@ struct Copies {
     /// it while it is not known which of them the clipboard has. They are held here alone: what
     /// waits to clear them holds no copy, so the next copy and [`forget`] wipe them at once.
     held: Vec<Zeroizing<String>>,
-    /// What waits to clear it. Another one takes its place and so ends it: only the last copy
-    /// is waited for, and one time only.
+    /// What waits to clear them. Another one takes its place and so ends it: one time only is
+    /// waited for, that of the first value held.
     clearing: Option<Task<()>>,
 }
 
@@ -62,7 +62,7 @@ pub fn forget(cx: &mut App) {
     cx.default_global::<Copies>().clearing = clearing;
 }
 
-/// Clears the last copy once `wait` is over. On Wayland a window that is not in front cannot set
+/// Clears what is held once `wait` is over. On Wayland a window that is not in front cannot set
 /// the clipboard, and gpui says nothing of it: the clear is tried again until it takes.
 fn clear_after(wait: Duration, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
