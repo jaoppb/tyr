@@ -731,16 +731,18 @@ Read on **2026-12-30** from `cargo tree -p tyr-gui -e normal --locked`, with `--
 - **Not counted.** The parts the crates above are built from hold no primitive of their own:
   `digest`, `block-buffer`, `block-padding`, `cipher`, `crypto-common`, `inout`, `ctutils`, `cmov`,
   `const-oid`, `cpubits`, `hybrid-array` and `typenum`, which the worker links too, and
-  `ppv-lite86`, the vector code of `rand_chacha`. `ahash`, `const-random`, `foldhash`, `rustc-hash`,
-  `seahash`, `siphasher` and `fastrand` serve hash tables and scheduling, and `adler2`,
-  `simd-adler32` and `crc32fast` are checksums of compressed data: none is cryptography. On macOS
-  `gpui_platform_apple` links `objc2-security` 0.3.2, the bindings to the keychain of the system and
-  the counterpart of `oo7`: it holds no primitive, gpui calls it only to store, read and delete
-  credentials, and `tyr-gui` asks for none of these. `zeroize` and `base64ct` are on the allowlist
-  and are used as it says.
-- **What stays enforced.** `crypto-in-kernel-only` of `arch-lint.toml` refuses an import of a
-  primitive in `crates/bin/**`, and the two tree gates of `tyr-gui` refuse the agent-side crates
-  and the TLS stack (`crate-layout.md` section 4).
+  `ppv-lite86`, the vector code of `rand_chacha`. `ahash`, `const-random`, `foldhash`, `hash32`,
+  `rustc-hash`, `seahash`, `siphasher` and `fastrand` serve hash tables and scheduling, and
+  `adler2`, `simd-adler32` and `crc32fast` are checksums of compressed data: none is cryptography.
+  On macOS `gpui_platform_apple` links `objc2-security` 0.3.2, the bindings to the keychain of the
+  system and the counterpart of `oo7`: it holds no primitive, gpui calls it only to store, read and
+  delete credentials, and `tyr-gui` asks for none of these. `zeroize` and `base64ct` are on the
+  allowlist and are used as it says.
+- **What stays enforced.** `crypto-in-kernel-only` of `arch-lint.toml` refuses an import in
+  `crates/bin/**` of the primitives it names, of this table `aes`, `cbc`, `hkdf`, `hmac`, `pbkdf2`
+  and `sha2`. It does not name the others: to import one, `tyr-gui` would need a new line in its
+  `Cargo.toml`, which a review sees. The two tree gates of `tyr-gui` refuse the agent-side crates
+  and the TLS stack (`crate-layout.md` section 3, "The graphical client").
 - **What changes the list.** An update of gpui or of any dependency that adds a crypto or random
   crate to this tree, or changes the version of one, MUST amend this table in the same PR
   (`TM-REL-2`). Until #313 adds a gate to `just lint`, the check is the command above, for each

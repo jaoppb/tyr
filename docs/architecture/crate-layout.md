@@ -10,7 +10,7 @@ into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwa
 or `vaultwarden`.
 
 Status: current through `v0.5.0` (the split of the agent, section 3, and `tyr agent`, section 7),
-with what `v0.6.0` has added so far: `tyr-gui` (#285), in sections 3, 5 and 7.
+with what `v0.6.0` has added so far: `tyr-gui` (#285), in sections 3, 4, 5 and 7.
 `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate

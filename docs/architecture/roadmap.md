@@ -414,7 +414,7 @@ Decided in the review of #284 (2026-12-30): #287 to #290 and #313 stay in `v0.6.
 and #286, and the milestone closes with all of them.
 Recorded constraints: `TM-LEAK-8` for the clipboard, `TM-LEAK-5` and `TM-ACTOR-8` for the start of
 the agent, `TM-CRYPTO-1` for the crates gpui brings and the limit of `TM-MEM-8` for what the window
-shows (`threat-model.md`), and the tree gates of `tyr-gui` (`crate-layout.md` section 4).
+shows (`threat-model.md`), and the tree gates of `tyr-gui` (`crate-layout.md` section 3).
 
 ## 9. `v0.7.0`: more vault content
 
