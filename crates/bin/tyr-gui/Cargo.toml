@@ -20,6 +20,7 @@ name = "tyr-gui"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
 gpui.workspace = true
 # `runtime_shaders`: on macOS the build script of gpui otherwise compiles its Metal shaders with
 # `xcrun metal`, which the dev shell does not have. With it they are compiled when the window opens.

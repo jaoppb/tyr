@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use clap::Parser;
 use gpui::{
     App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
@@ -11,6 +12,12 @@ use gpui_platform::application;
 use tracing_subscriber::filter::LevelFilter;
 use tyr_gui::backend::{AgentBackend, PROFILE_VARIABLE, ProfileName};
 use tyr_gui::pages::Shell;
+
+/// The graphical client of `tyr`: a window that reaches an account through `tyr-agent`, as `tyr`
+/// does. The profile it opens on is the one `TYR_PROFILE` names.
+#[derive(Debug, Parser)]
+#[command(name = "tyr-gui", version)]
+struct Args {}
 
 /// Level from `TYR_LOG`; an invalid value gives the default and one warning. gpui writes to the
 /// `log` crate, which nothing here reads.
@@ -45,6 +52,7 @@ fn main() -> ExitCode {
         eprintln!("tyr-gui: cannot disable core dumps");
         return ExitCode::from(1);
     }
+    let Args {} = Args::parse();
     init_logging();
     // The message of a panic can repeat what a field held: only a fixed line is printed, and
     // where the panic was is logged without what it said (`TM-LEAK-1`).
