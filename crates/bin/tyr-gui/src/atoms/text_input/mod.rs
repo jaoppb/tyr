@@ -203,12 +203,14 @@ impl TextInput {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.editor.clear();
         self.editor.replace(None, text);
+        self.last_layout = None;
         Self::changed(cx);
     }
 
-    /// Empties the field.
+    /// Empties the field. The line that was drawn of it goes at once, and not with the next frame.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.editor.clear();
+        self.last_layout = None;
         Self::changed(cx);
     }
 
@@ -637,6 +639,22 @@ mod tests {
         });
         cx.simulate_input("er");
         assert_eq!(text(&input, cx), "shorter");
+    }
+
+    #[gpui::test]
+    fn a_text_that_is_cleared_or_replaced_leaves_no_line_that_was_drawn_of_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field_of(Mode::Sensitive, cx);
+        let replace = |input: &mut TextInput, cx: &mut Context<TextInput>| input.set_text("", cx);
+        for forget in [TextInput::clear, replace] {
+            cx.simulate_input("123456");
+            input.update(cx, |input, cx| {
+                assert!(input.last_layout.is_some(), "the field was not drawn");
+                forget(input, cx);
+                assert!(input.last_layout.is_none(), "the line is kept");
+            });
+        }
     }
 
     #[gpui::test]

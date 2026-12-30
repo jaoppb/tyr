@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{App, ClipboardItem, Global};
+use gpui::{App, ClipboardItem, Global, Task};
 use zeroize::Zeroizing;
 
 /// How long a copied value stays on the clipboard.
@@ -14,11 +14,12 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// What this window put on the clipboard and has not taken off it.
 #[derive(Default)]
 struct Copies {
-    /// The number of the last copy, which is the only one cleared, or a number no copy has once
-    /// that one is cleared or seen to be gone: what waits to clear it then clears nothing.
-    count: u64,
-    /// The last value copied, until it is cleared or seen to be gone.
+    /// The last value copied, until it is cleared or seen to be gone. It is held here alone:
+    /// what waits to clear it holds no copy, so the next copy and [`forget`] wipe it at once.
     held: Option<Zeroizing<String>>,
+    /// What waits to clear it. Another one takes its place and so ends it: only the last copy
+    /// is waited for, and one time only.
+    clearing: Option<Task<()>>,
 }
 
 impl Global for Copies {}
@@ -32,43 +33,34 @@ pub fn copy(value: Zeroizing<String>, cx: &mut App) {
     if value.is_empty() {
         return;
     }
-    let copies = cx.default_global::<Copies>();
-    copies.count += 1;
-    copies.held = Some(value.clone());
-    let copy = copies.count;
     cx.write_to_clipboard(ClipboardItem::new_string(value.as_str().to_owned()));
-    clear_after(HOLDS, copy, value, cx);
+    let clearing = clear_after(HOLDS, cx);
+    let copies = cx.default_global::<Copies>();
+    copies.held = Some(value);
+    copies.clearing = Some(clearing);
 }
 
 /// Clears the clipboard at once if it still holds what this window copied: for a lock, a
 /// log-out, another account and the end of the window. Best effort, as the clear after
 /// [`HOLDS`] is (`TM-LEAK-8`).
 pub fn forget(cx: &mut App) {
-    let copies = cx.default_global::<Copies>();
-    let Some(value) = copies.held.clone() else {
-        return;
-    };
-    let copy = copies.count;
-    if clear(copy, &value, cx) {
-        clear_after(AGAIN, copy, value, cx);
-    }
+    let clearing = clear(cx).then(|| clear_after(AGAIN, cx));
+    cx.default_global::<Copies>().clearing = clearing;
 }
 
-/// Clears the copy numbered `copy` once `wait` is over. On Wayland a window that is not in front
-/// cannot set the clipboard, and gpui says nothing of it: the clear is tried again until it
-/// takes.
-fn clear_after(wait: Duration, copy: u64, value: Zeroizing<String>, cx: &App) {
+/// Clears the last copy once `wait` is over. On Wayland a window that is not in front cannot set
+/// the clipboard, and gpui says nothing of it: the clear is tried again until it takes.
+fn clear_after(wait: Duration, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
         let mut told = false;
-        while cx.update(|cx| clear(copy, &value, cx)) {
+        while cx.update(clear) {
             if !std::mem::replace(&mut told, true) {
                 tracing::warn!("the clipboard was not cleared; trying again until it is");
             }
             cx.background_executor().timer(AGAIN).await;
         }
     })
-    .detach();
 }
 
 fn holds(value: &str, cx: &App) -> bool {
@@ -78,22 +70,27 @@ fn holds(value: &str, cx: &App) -> bool {
         .is_some_and(|text| text.as_str() == value)
 }
 
-/// Clears the clipboard if it still holds `value`, the copy numbered `copy`. Says whether the
-/// value is still there afterwards.
-fn clear(copy: u64, value: &str, cx: &mut App) -> bool {
-    if cx.default_global::<Copies>().count != copy {
+fn empty(cx: &App) {
+    #[cfg(test)]
+    if cx.has_global::<tests::Behind>() {
+        return;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+}
+
+/// Clears the clipboard if it still holds the last copy. Says whether the value is still there
+/// afterwards. Once it is not, the clipboard is not this window's any more: the same text copied
+/// elsewhere later is left alone.
+fn clear(cx: &mut App) -> bool {
+    let Some(value) = cx.default_global::<Copies>().held.take() else {
         return false;
+    };
+    if holds(&value, cx) {
+        empty(cx);
     }
-    if holds(value, cx) {
-        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-    }
-    let still = holds(value, cx);
-    if !still {
-        // The clipboard is not this window's any more: the same text copied elsewhere later is
-        // left alone by the clear that still waits for this copy.
-        let copies = cx.default_global::<Copies>();
-        copies.held = None;
-        copies.count += 1;
+    let still = holds(&value, cx);
+    if still {
+        cx.default_global::<Copies>().held = Some(value);
     }
     still
 }
@@ -103,6 +100,15 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    /// The window is behind another one, as a window of Wayland that cannot set the clipboard.
+    pub struct Behind;
+
+    impl Global for Behind {}
+
+    fn is_held(cx: &TestAppContext) -> bool {
+        cx.update(|cx| cx.default_global::<Copies>().held.is_some())
+    }
 
     fn put(value: &str, cx: &TestAppContext) {
         cx.update(|cx| copy(Zeroizing::new(value.to_owned()), cx));
@@ -131,6 +137,7 @@ mod tests {
         put("example-value-1", cx);
         cx.update(forget);
         assert_eq!(held(cx), None);
+        assert!(!is_held(cx), "the value is kept after it was cleared");
     }
 
     #[gpui::test]
@@ -183,5 +190,34 @@ mod tests {
         assert_eq!(held(cx).as_deref(), Some("example-value-1"));
         wait(Duration::from_secs(10), cx);
         assert_eq!(held(cx), None);
+    }
+
+    #[gpui::test]
+    fn the_time_of_a_copy_does_not_clear_the_one_that_took_its_place(cx: &TestAppContext) {
+        put("example-value-1", cx);
+        wait(Duration::from_secs(20), cx);
+        put("example-value-2", cx);
+        wait(Duration::from_secs(20), cx);
+        assert_eq!(held(cx).as_deref(), Some("example-value-2"));
+        wait(Duration::from_secs(10), cx);
+        assert_eq!(held(cx), None);
+        assert!(!is_held(cx), "the value is kept after it was cleared");
+    }
+
+    #[gpui::test]
+    fn a_clear_that_did_not_take_is_tried_again_until_it_does(cx: &TestAppContext) {
+        put("example-value-1", cx);
+        cx.update(|cx| cx.set_global(Behind));
+        wait(HOLDS, cx);
+        assert_eq!(held(cx).as_deref(), Some("example-value-1"));
+        cx.update(forget);
+        wait(AGAIN * 3, cx);
+        assert_eq!(held(cx).as_deref(), Some("example-value-1"));
+        cx.update(|cx| {
+            cx.remove_global::<Behind>();
+        });
+        wait(AGAIN, cx);
+        assert_eq!(held(cx), None);
+        assert!(!is_held(cx), "the value is kept after it was cleared");
     }
 }
