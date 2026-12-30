@@ -266,6 +266,21 @@ pub mod tests {
     }
 
     #[gpui::test]
+    fn a_clear_at_once_that_did_not_take_does_not_wait_for_the_time_of_the_copy(
+        cx: &TestAppContext,
+    ) {
+        put("example-value-1", cx);
+        cx.update(|cx| cx.set_global(Behind));
+        cx.update(forget);
+        cx.update(|cx| {
+            cx.remove_global::<Behind>();
+        });
+        assert_eq!(held(cx).as_deref(), Some("example-value-1"));
+        wait(AGAIN, cx);
+        assert_eq!(held(cx), None);
+    }
+
+    #[gpui::test]
     fn a_clear_that_did_not_take_is_tried_again_until_it_does(cx: &TestAppContext) {
         put("example-value-1", cx);
         cx.update(|cx| cx.set_global(Behind));
