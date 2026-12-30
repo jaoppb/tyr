@@ -105,11 +105,12 @@ acceptance image=`jq -r '"vaultwarden/server:" + (.references[] | select(.short_
     cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker
     tests/live/run.sh {{image}}
 
-# The window of `tyr-gui`. gpui opens Wayland and Vulkan at run time, so the dev shell's copies go
-# on the loader path of this one process. Vulkan then opens the graphics driver of the host by its
-# name: where the loader of the dev shell does not find it (a host that is not NixOS),
+# The window of `tyr-gui`. On Linux, gpui opens Wayland and Vulkan at run time, so the dev shell's
+# copies go on the loader path of this one process. Vulkan then opens the graphics driver of the host
+# by its name: where the loader of the dev shell does not find it (a host that is not NixOS),
 # `TYR_GUI_HOST_LIBRARY_PATH` names its directory, `/usr/lib` on Arch. The window starts the agent
-# with the `tyr` beside it, which starts the `tyr-agent` beside itself: the three are built first
+# with the `tyr` beside it, which starts the `tyr-agent` beside itself, and that one its worker: the
+# four are built first
 gui: && (_gui-run "target/debug/tyr-gui")
     cargo build --locked -p tyr-cli -p tyr-agent -p tyr-agent-worker -p tyr-gui
 
@@ -120,21 +121,30 @@ gallery part="": && (_gui-run "target/debug/examples/gallery" part)
 
 # Runs a built program of `tyr-gui` with the loader path of the window. Only that process gets
 # it: `cargo`, `rustc` and the build scripts ran before, without it. The two lists of directories
-# are joined with no empty entry, which the loader reads as the working directory
+# are joined with no empty entry, which the loader reads as the working directory, and an entry that
+# is not absolute, which it reads from there, is refused. The loader splits a list at `;` as at `:`
+[positional-arguments]
 _gui-run program *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    IFS=: read -ra entries <<< "${TYR_GUI_LIBRARY_PATH:-}:${TYR_GUI_HOST_LIBRARY_PATH:-}"
+    IFS=':;' read -ra entries <<< "${TYR_GUI_LIBRARY_PATH:-}:${TYR_GUI_HOST_LIBRARY_PATH:-}"
     path=""
     for entry in "${entries[@]}"; do
-        if [ -n "$entry" ]; then path="${path:+$path:}$entry"; fi
+        case "$entry" in
+            "") ;;
+            /*) path="${path:+$path:}$entry" ;;
+            *)
+                echo "TYR_GUI_LIBRARY_PATH and TYR_GUI_HOST_LIBRARY_PATH take absolute directories only" >&2
+                exit 1
+                ;;
+        esac
     done
     if [ -n "$path" ]; then
         export LD_LIBRARY_PATH="$path"
     else
         unset LD_LIBRARY_PATH
     fi
-    exec '{{program}}' {{args}}
+    exec "$@"
 
 # The strict form of the load test of `lock` and `auth list` (#269, #240): 100 rounds on twice
 # the cores of busy processes, failing when more than 5 percent of the healthy workers were killed
