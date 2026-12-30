@@ -399,7 +399,7 @@ password again to move between profiles that are already unlocked.
 
 Children:
 
-- #286: the client that reads and changes nothing of a vault: sign-in, unlock, lock, sync and
+- #286: the client that reads a vault and changes nothing of it: sign-in, unlock, lock, sync and
   sign-out, the vault and its items, the copy of a username and a password (`TM-LEAK-8`), the
   accounts the agent knows, and the start of the agent.
 - #287: create, edit, delete and restore login items.
