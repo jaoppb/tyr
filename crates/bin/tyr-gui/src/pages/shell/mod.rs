@@ -60,6 +60,15 @@ enum Agent {
     Absent,
 }
 
+/// Where the question for the accounts is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Rest,
+    Asked,
+    /// Asked for once more while it was on its way: the accounts may have changed since.
+    AskAgain,
+}
+
 /// The width of the list of the accounts, in pixels: a name, an email and a state in one line.
 const ACCOUNTS_WIDTH: f32 = 360.0;
 
@@ -99,6 +108,7 @@ pub struct Shell {
     profile: Option<ProfileName>,
     /// The profiles the agent knows, as its last answer told them.
     profiles: Vec<Profile>,
+    list: List,
     accounts: Accounts,
     accounts_focus: SelectFocus,
     screen: Screen,
@@ -113,7 +123,7 @@ pub struct Shell {
     warning: Option<SharedString>,
     /// Why the last question got no answer, while a form stays on screen through it.
     trouble: Option<SharedString>,
-    /// Why the accounts were not listed by an agent that answered for the profile in use.
+    /// Why the last list of the accounts did not come, from an agent that runs.
     accounts_trouble: Option<SharedString>,
     start: Start,
     /// Where the focus rests when no control has it.
@@ -145,6 +155,7 @@ impl Shell {
             backend,
             profile: profile.filter(|name| !name.is_default()),
             profiles: Vec::new(),
+            list: List::Rest,
             accounts: Accounts::Closed,
             accounts_focus: SelectFocus::new(cx),
             screen: Screen::Asking,
@@ -192,59 +203,58 @@ impl Shell {
         }
     }
 
+    /// Asks what the profile is, and for the accounts at the same time. Neither answer waits for
+    /// the other.
     fn ask(&mut self, cx: &Context<Self>) {
         self.asking = true;
         let profile = self.profile.clone();
         let backend = self.backend.clone();
         let session = cx.background_spawn(async move { backend.session(profile.as_ref()) });
-        let backend = self.backend.clone();
-        let list = async move { backend.profiles() };
-        // The two are asked at the same time. Where no agent ran there is most likely nobody to
-        // ask for the list either, and it waits for an answer that says otherwise.
-        let (listing, waiting) = if self.agent == Agent::Absent {
-            (None, Some(list))
-        } else {
-            (Some(cx.background_spawn(list)), None)
-        };
         cx.spawn(async move |shell, cx| {
             let answer = session.await;
-            let listing = match waiting {
-                Some(list) if !matches!(answer, Err(Failure::NotRunning)) => {
-                    Some(cx.background_spawn(list))
-                }
-                _ => listing,
-            };
-            let profiles = match listing {
-                Some(listing) => Some(listing.await),
-                None => None,
-            };
-            shell.update(cx, |shell, cx| {
-                shell.listed(profiles, answer.is_ok(), cx);
-                shell.answered(answer, cx);
-            })
+            shell.update(cx, |shell, cx| shell.answered(answer, cx))
+        })
+        .detach_and_log_err(cx);
+        // Where no agent ran there is most likely nobody to ask for the list either: it is asked
+        // for once an answer says otherwise.
+        if self.agent != Agent::Absent {
+            self.ask_list(cx);
+        }
+    }
+
+    /// Asks for the accounts. One question at a time is on its way: a request blocks a thread,
+    /// and an agent that does not answer would take one more with every poll.
+    fn ask_list(&mut self, cx: &Context<Self>) {
+        if self.list != List::Rest {
+            self.list = List::AskAgain;
+            return;
+        }
+        self.list = List::Asked;
+        let backend = self.backend.clone();
+        let request = cx.background_spawn(async move { backend.profiles() });
+        cx.spawn(async move |shell, cx| {
+            let profiles = request.await;
+            shell.update(cx, |shell, cx| shell.listed(profiles, cx))
         })
         .detach_and_log_err(cx);
     }
 
-    /// Takes the list of the accounts. A list that did not come leaves the one on screen. When
-    /// the agent `answered` for the profile, nothing else says that the list is not current: it
-    /// is told here.
-    fn listed(
-        &mut self,
-        profiles: Option<Result<Vec<Profile>, Failure>>,
-        answered: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Takes the list of the accounts. A list that did not come leaves the one on screen. With no
+    /// agent there is none to tell of: the answer for the profile says so.
+    fn listed(&mut self, profiles: Result<Vec<Profile>, Failure>, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.list, List::Rest) == List::AskAgain {
+            self.ask_list(cx);
+        }
         let trouble = match profiles {
-            Some(Ok(profiles)) => {
+            Ok(profiles) => {
                 if profiles != self.profiles {
                     self.profiles = profiles;
                     cx.notify();
                 }
                 None
             }
-            Some(Err(failure)) if answered => Some(failure.message()),
-            _ => None,
+            Err(Failure::NotRunning) => None,
+            Err(failure) => Some(failure.message()),
         };
         if trouble == self.accounts_trouble {
             return;
@@ -256,8 +266,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// What to tell of a list of the accounts that did not come.
+    /// What to tell of a list of the accounts that did not come. Until the agent answers for the
+    /// profile, the page tells what is wrong, or that it asks.
     fn accounts_trouble(&self) -> Option<SharedString> {
+        if matches!(self.screen, Screen::Asking | Screen::Unknown { .. }) {
+            return None;
+        }
         let why = self.accounts_trouble.as_ref()?;
         Some(format!("The accounts could not be listed. {why}").into())
     }
@@ -365,13 +379,18 @@ impl Shell {
 
     fn answered(&mut self, answer: Result<Session, Failure>, cx: &mut Context<Self>) {
         self.asking = false;
-        self.agent = if matches!(answer, Err(Failure::NotRunning)) {
+        let agent = if matches!(answer, Err(Failure::NotRunning)) {
             Agent::Absent
         } else {
             Agent::MayRun
         };
+        let found =
+            std::mem::replace(&mut self.agent, agent) == Agent::Absent && agent == Agent::MayRun;
         if std::mem::take(&mut self.ask_again) {
             return self.ask(cx);
+        }
+        if found {
+            self.ask_list(cx);
         }
         if answer.is_ok() && self.start != Start::Running {
             self.start = Start::NotAsked;

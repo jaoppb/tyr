@@ -469,7 +469,7 @@ fn with_no_agent_the_accounts_are_asked_of_nobody(cx: &mut TestAppContext) {
     assert_eq!(screen(&shell, cx), "unknown");
     assert_eq!(backend.state(|state| state.lists), lists + 1);
     // What is wrong is told once, by the page.
-    assert!(shell.read_with(cx, |shell, _| shell.accounts_trouble.is_none()));
+    assert!(shell.read_with(cx, |shell, _| shell.accounts_trouble().is_none()));
     let lists = backend.state(|state| state.lists);
     wait_for_the_poll(cx);
     assert_eq!(backend.state(|state| state.lists), lists);
@@ -491,6 +491,36 @@ fn with_no_agent_the_accounts_are_asked_of_nobody(cx: &mut TestAppContext) {
     backend.state(|state| state.down = false);
     wait_for_the_poll(cx);
     assert_eq!(backend.state(|state| state.lists), lists + 1);
+}
+
+#[gpui::test]
+fn a_list_of_the_accounts_that_does_not_come_holds_back_nothing_else(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(two_accounts(), cx);
+    // A list was asked for and its answer never comes.
+    shell.update(cx, |shell, _| shell.list = List::Asked);
+    let lists = backend.state(|state| {
+        state.session.unlocked = false;
+        state.lists
+    });
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "unlock");
+    // Each would hold a thread as the first does.
+    wait_for_the_poll(cx);
+    assert_eq!(backend.state(|state| state.lists), lists);
+}
+
+#[gpui::test]
+fn a_list_of_the_accounts_asked_for_before_a_change_is_asked_for_again(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(two_accounts(), cx);
+    let lists = backend.state(|state| state.lists);
+    shell.update(cx, |shell, cx| {
+        shell.ask_list(cx);
+        shell.ask_list(cx);
+        shell.ask_list(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(backend.state(|state| state.lists), lists + 2);
+    shell.read_with(cx, |shell, _| assert!(shell.list == List::Rest));
 }
 
 #[gpui::test]
