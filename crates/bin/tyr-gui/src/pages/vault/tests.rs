@@ -305,6 +305,19 @@ fn only_a_vault_that_was_left_offers_to_be_read_when_it_is_shown_again(cx: &mut 
     });
 }
 
+#[gpui::test]
+fn a_vault_whose_lock_failed_is_not_told_as_unlocked_from_elsewhere(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.lock_fails = Some(Failure::NoAnswer));
+    page.update(cx, VaultPage::lock);
+    cx.run_until_parked();
+    page.update(cx, |page, _| {
+        page.shown_again();
+        assert!(page.error.is_some());
+        assert!(!page.unread);
+    });
+}
+
 // A sync asked for before the vault was left ends before the lock in some seeds and after it in
 // others, and the lock is refused or not.
 #[gpui::test(iterations = 20)]

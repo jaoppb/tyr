@@ -301,9 +301,10 @@ impl VaultPage {
     }
 
     /// For a page that was kept while nothing showed it. One the person had left holds nothing
-    /// of the vault, which was unlocked again from elsewhere: it offers to read it.
+    /// of the vault, which was unlocked again from elsewhere: it offers to read it. One whose
+    /// lock or log-out failed was never locked, and tells that and offers to read it already.
     pub(super) fn shown_again(&mut self) {
-        if self.stay == Stay::Leaving {
+        if self.stay == Stay::Leaving && self.error.is_none() {
             self.unread = true;
         }
     }
