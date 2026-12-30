@@ -51,6 +51,15 @@ enum Accounts {
     Open,
 }
 
+/// What the last answer said of the agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Agent {
+    /// It answered, or may run and did not, or was not asked yet.
+    MayRun,
+    /// None runs.
+    Absent,
+}
+
 /// The width of the list of the accounts, in pixels: a name, an email and a state in one line.
 const ACCOUNTS_WIDTH: f32 = 360.0;
 
@@ -95,6 +104,7 @@ pub struct Shell {
     screen: Screen,
     /// A question is on its way.
     asking: bool,
+    agent: Agent,
     /// The session changed while a question was on its way: its answer is of no use.
     ask_again: bool,
     /// The question follows something the person did in this window, and is not of the timer.
@@ -139,6 +149,7 @@ impl Shell {
             accounts_focus: SelectFocus::new(cx),
             screen: Screen::Asking,
             asking: false,
+            agent: Agent::MayRun,
             ask_again: false,
             // Opening the window is asking to see the vault.
             by_person: true,
@@ -183,17 +194,30 @@ impl Shell {
 
     fn ask(&mut self, cx: &Context<Self>) {
         self.asking = true;
-        let backend = self.backend.clone();
         let profile = self.profile.clone();
-        let request = cx.background_spawn(async move {
-            let answer = backend.session(profile.as_ref());
-            // With no agent there is nobody to ask for the list either.
-            let nobody = matches!(answer, Err(Failure::NotRunning));
-            let profiles = (!nobody).then(|| backend.profiles());
-            (answer, profiles)
-        });
+        let backend = self.backend.clone();
+        let session = cx.background_spawn(async move { backend.session(profile.as_ref()) });
+        let backend = self.backend.clone();
+        let list = async move { backend.profiles() };
+        // The two are asked at the same time. Where no agent ran there is most likely nobody to
+        // ask for the list either, and it waits for an answer that says otherwise.
+        let (listing, waiting) = if self.agent == Agent::Absent {
+            (None, Some(list))
+        } else {
+            (Some(cx.background_spawn(list)), None)
+        };
         cx.spawn(async move |shell, cx| {
-            let (answer, profiles) = request.await;
+            let answer = session.await;
+            let listing = match waiting {
+                Some(list) if !matches!(answer, Err(Failure::NotRunning)) => {
+                    Some(cx.background_spawn(list))
+                }
+                _ => listing,
+            };
+            let profiles = match listing {
+                Some(listing) => Some(listing.await),
+                None => None,
+            };
             shell.update(cx, |shell, cx| {
                 shell.listed(profiles, answer.is_ok(), cx);
                 shell.answered(answer, cx);
@@ -341,6 +365,11 @@ impl Shell {
 
     fn answered(&mut self, answer: Result<Session, Failure>, cx: &mut Context<Self>) {
         self.asking = false;
+        self.agent = if matches!(answer, Err(Failure::NotRunning)) {
+            Agent::Absent
+        } else {
+            Agent::MayRun
+        };
         if std::mem::take(&mut self.ask_again) {
             return self.ask(cx);
         }
@@ -573,28 +602,10 @@ impl Render for Shell {
         }
         let accounts = self.accounts(cx);
         let page = match &self.screen {
-            Screen::Vault(page) => {
-                return crate::focus_cycle(
-                    div().size_full().track_focus(&self.focus).child(
-                        Full::new().notice(WORK_IN_PROGRESS).child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .children(accounts)
-                                .children(
-                                    self.accounts_trouble()
-                                        .map(|why| div().px_4().child(Self::told(why))),
-                                )
-                                .child(div().flex_1().min_h_0().child(page.clone())),
-                        ),
-                    ),
-                );
-            }
             Screen::Asking => Label::new("Asking the agent…").muted().into_any_element(),
             Screen::Unknown { why, startable, .. } => div()
-                .w(px(360.0))
+                .w_full()
+                .max_w(px(360.0))
                 .flex()
                 .flex_col()
                 .items_start()
@@ -638,21 +649,39 @@ impl Render for Shell {
                 .into_any_element(),
             Screen::SignIn(page) | Screen::Adding(page) => page.clone().into_any_element(),
             Screen::Unlock(page) => page.clone().into_any_element(),
+            Screen::Vault(page) => page.clone().into_any_element(),
         };
-        crate::focus_cycle(
-            div().size_full().track_focus(&self.focus).child(
-                Centered::new()
-                    .notice(WORK_IN_PROGRESS)
-                    .children(accounts)
-                    .children(
-                        self.trouble
-                            .clone()
-                            .or_else(|| self.accounts_trouble())
-                            .map(|why| div().w(px(360.0)).child(Self::told(why))),
-                    )
-                    .child(page),
-            ),
-        )
+        let window = if matches!(self.screen, Screen::Vault(_)) {
+            Full::new()
+                .notice(WORK_IN_PROGRESS)
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .children(accounts)
+                        .children(
+                            self.accounts_trouble()
+                                .map(|why| div().px_4().child(Self::told(why))),
+                        )
+                        .child(div().flex_1().min_h_0().child(page)),
+                )
+                .into_any_element()
+        } else {
+            Centered::new()
+                .notice(WORK_IN_PROGRESS)
+                .children(accounts)
+                .children(
+                    self.trouble
+                        .clone()
+                        .or_else(|| self.accounts_trouble())
+                        .map(|why| div().w_full().max_w(px(360.0)).child(Self::told(why))),
+                )
+                .child(page)
+                .into_any_element()
+        };
+        crate::focus_cycle(div().size_full().track_focus(&self.focus).child(window))
     }
 }
 
