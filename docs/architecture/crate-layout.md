@@ -253,7 +253,8 @@ be changed.
   focus back to `Log out`. A value shown of an item is no stop of Tab: selecting it takes the
   pointer, and the username and the password have their buttons.
 - The username and the password of the item shown have a button that copies them (`TM-LEAK-8`). The
-  password is asked for then, unless it is shown, and is not shown for that. `clipboard` is the one
+  password is asked for then, unless it is shown, and is not shown for that. One that another client
+  stored empty is told as empty, and the clipboard is left as it was. `clipboard` is the one
   file that puts a value of the vault on the clipboard: the only other write is the copy of a
   selection in a plain field, which holds what the person typed. It clears it 30 seconds later if it
   still holds the value, and at once for a lock, a log-out, another account, the form of one more

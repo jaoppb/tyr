@@ -232,6 +232,32 @@ fn a_password_the_clipboard_may_not_have_taken_is_not_said_to_be_copied(cx: &mut
 }
 
 #[gpui::test]
+fn an_empty_username_or_password_is_not_said_to_be_copied(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    // Another client may store an empty text in either.
+    backend.state(|state| {
+        state.items[1].username = Some("");
+        state.items[1].password = Some("");
+    });
+    choose("id-mail", &page, cx);
+    let message = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| page.message.clone())
+            .unwrap_or_default()
+    };
+    page.update(cx, VaultPage::copy_username);
+    cx.run_until_parked();
+    assert_eq!(message(cx), "Username is empty; nothing to copy.");
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    assert_eq!(message(cx), "Password is empty; nothing to copy.");
+    // What was copied before is still there, and is cleared at its own time.
+    assert_eq!(on_clipboard(cx).as_deref(), Some("example-value-1"));
+}
+
+#[gpui::test]
 fn a_password_that_is_shown_is_copied_without_asking_for_it_again(cx: &mut TestAppContext) {
     let (backend, page, cx) = open(cx);
     choose("id-bank", &page, cx);

@@ -570,6 +570,10 @@ impl VaultPage {
     }
 
     fn copied(&mut self, what: &str, value: Zeroizing<String>, cx: &mut Context<Self>) {
+        if value.is_empty() {
+            self.message = Some(format!("{what} is empty; nothing to copy.").into());
+            return cx.notify();
+        }
         if !clipboard::copy(value, cx) {
             self.message = Some(
                 format!("{what} may not have been copied. Try again with this window in front.")
