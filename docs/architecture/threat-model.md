@@ -634,11 +634,12 @@ Three classes. Anything not classified is treated as SECRET.
   later if it still holds what was copied, and at once when the vault is left: a lock, a log-out,
   another account, the close of the window and the end of the program. What was copied elsewhere
   since MUST be left alone. The clear is best effort. On Wayland a window that is not in front
-  cannot set the clipboard, so it is cleared when the window is next in front; a copy that does not
-  take there leaves the one before it to its own time. A value that a clipboard manager kept is not
-  reached. A process that ends by a panic or a signal clears nothing. The copied value is a plain
-  string in gpui and in the display server, which `TM-MEM-8` does not reach (section 4, "The window
-  of `tyr-gui`"). `tyr` and the agent MUST NOT touch the clipboard (#62 would amend this for `tyr`).
+  cannot set the clipboard, so it is cleared when the window is next in front; when a copy may not
+  have taken there, it and the one before it are both cleared when the time of the first is over. A
+  value that a clipboard manager kept is not reached. A process that ends by a panic or a signal
+  clears nothing. The copied value is a plain string in gpui and in the display server, which
+  `TM-MEM-8` does not reach (section 4, "The window of `tyr-gui`"). `tyr` and the agent MUST NOT
+  touch the clipboard (#62 would amend this for `tyr`).
 
 ## 8. Crypto crates
 

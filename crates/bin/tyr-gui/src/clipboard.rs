@@ -14,9 +14,10 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// What this window put on the clipboard and has not taken off it.
 #[derive(Default)]
 struct Copies {
-    /// The last value copied, until it is cleared or seen to be gone. It is held here alone:
-    /// what waits to clear it holds no copy, so the next copy and [`forget`] wipe it at once.
-    held: Option<Zeroizing<String>>,
+    /// The last value copied, until it is cleared or seen to be gone, and with it the ones before
+    /// it while it is not known which of them the clipboard has. They are held here alone: what
+    /// waits to clear them holds no copy, so the next copy and [`forget`] wipe them at once.
+    held: Vec<Zeroizing<String>>,
     /// What waits to clear it. Another one takes its place and so ends it: only the last copy
     /// is waited for, and one time only.
     clearing: Option<Task<()>>,
@@ -30,22 +31,25 @@ impl Global for Copies {}
 ///
 /// No text is nothing to copy, and is how the clipboard is cleared: it is not written.
 ///
-/// Says `false` when the clipboard did not take the value and still has the copy before it, which
-/// is then left to its own time. That is all that can be told: on Wayland what another program
-/// copied can still be read for a moment after a write that took.
+/// Says `false` when the copy before it can still be read, so that the clipboard may not have
+/// taken the value. On Wayland that is no proof: what another program copied, which may be the
+/// same text, can be read for a moment after a write that took. Both are held then, and the one
+/// that is there is cleared when the time of the first is over.
 pub fn copy(value: Zeroizing<String>, cx: &mut App) -> bool {
     if value.is_empty() {
         return true;
     }
     write(value.as_str().to_owned(), cx);
-    let last = cx.default_global::<Copies>().held.take();
-    if let Some(last) = last.filter(|last| *last != value && holds(last, cx)) {
-        cx.default_global::<Copies>().held = Some(last);
+    let mut held = std::mem::take(&mut cx.default_global::<Copies>().held);
+    held.retain(|last| *last != value);
+    if holds_any(&held, cx) {
+        held.push(value);
+        cx.default_global::<Copies>().held = held;
         return false;
     }
     let clearing = clear_after(HOLDS, cx);
     let copies = cx.default_global::<Copies>();
-    copies.held = Some(value);
+    copies.held = vec![value];
     copies.clearing = Some(clearing);
     true
 }
@@ -73,11 +77,18 @@ fn clear_after(wait: Duration, cx: &App) -> Task<()> {
     })
 }
 
-fn holds(value: &str, cx: &App) -> bool {
-    cx.read_from_clipboard()
-        .and_then(|item| item.text())
+fn holds_any(values: &[Zeroizing<String>], cx: &App) -> bool {
+    read(cx)
         .map(Zeroizing::new)
-        .is_some_and(|text| text.as_str() == value)
+        .is_some_and(|text| values.contains(&text))
+}
+
+fn read(cx: &App) -> Option<String> {
+    #[cfg(test)]
+    if let Some(tests::Late(text)) = cx.try_global() {
+        return Some((*text).to_owned());
+    }
+    cx.read_from_clipboard().and_then(|item| item.text())
 }
 
 fn write(text: String, cx: &App) {
@@ -88,19 +99,17 @@ fn write(text: String, cx: &App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
-/// Clears the clipboard if it still holds the last copy. Says whether the value is still there
+/// Clears the clipboard if it still holds what was copied. Says whether the value is still there
 /// afterwards. Once it is not, the clipboard is not this window's any more: the same text copied
 /// elsewhere later is left alone.
 fn clear(cx: &mut App) -> bool {
-    let Some(value) = cx.default_global::<Copies>().held.take() else {
-        return false;
-    };
-    if holds(&value, cx) {
+    let held = std::mem::take(&mut cx.default_global::<Copies>().held);
+    if holds_any(&held, cx) {
         write(String::new(), cx);
     }
-    let still = holds(&value, cx);
+    let still = holds_any(&held, cx);
     if still {
-        cx.default_global::<Copies>().held = Some(value);
+        cx.default_global::<Copies>().held = held;
     }
     still
 }
@@ -116,8 +125,14 @@ pub mod tests {
 
     impl Global for Behind {}
 
+    /// What is read of the clipboard is this text of another program, whatever was written since,
+    /// as on Wayland until the compositor tells of the write.
+    pub struct Late(pub &'static str);
+
+    impl Global for Late {}
+
     fn is_held(cx: &TestAppContext) -> bool {
-        cx.update(|cx| cx.default_global::<Copies>().held.is_some())
+        cx.update(|cx| !cx.default_global::<Copies>().held.is_empty())
     }
 
     fn put(value: &str, cx: &TestAppContext) -> bool {
@@ -226,6 +241,28 @@ pub mod tests {
         assert_eq!(held(cx).as_deref(), Some("example-value-1"));
         wait(Duration::from_secs(10), cx);
         assert_eq!(held(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_copy_that_took_is_cleared_also_when_the_one_before_it_was_read_after_it(
+        cx: &TestAppContext,
+    ) {
+        for by_a_lock in [false, true] {
+            put("example-value-1", cx);
+            cx.update(|cx| cx.set_global(Late("example-value-1")));
+            assert!(!put("example-value-2", cx));
+            cx.update(|cx| {
+                cx.remove_global::<Late>();
+            });
+            assert_eq!(held(cx).as_deref(), Some("example-value-2"));
+            if by_a_lock {
+                cx.update(forget);
+            } else {
+                wait(HOLDS, cx);
+            }
+            assert_eq!(held(cx), None);
+            assert!(!is_held(cx), "a value is kept after it was cleared");
+        }
     }
 
     #[gpui::test]

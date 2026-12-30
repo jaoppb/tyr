@@ -571,8 +571,10 @@ impl VaultPage {
 
     fn copied(&mut self, what: &str, value: Zeroizing<String>, cx: &mut Context<Self>) {
         if !clipboard::copy(value, cx) {
-            self.message =
-                Some(format!("{what} not copied. Try again with this window in front.").into());
+            self.message = Some(
+                format!("{what} may not have been copied. Try again with this window in front.")
+                    .into(),
+            );
             return cx.notify();
         }
         self.message = Some(
