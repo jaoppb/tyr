@@ -498,6 +498,19 @@ fn a_list_of_the_accounts_that_did_not_come_is_told_while_the_profile_answers(
 }
 
 #[gpui::test]
+fn an_agent_that_answers_nothing_is_told_of_once(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(two_accounts(), cx);
+    backend.state(|state| {
+        state.session_fails = Some(Failure::NoAnswer);
+        state.list_fails = Some(Failure::NoAnswer);
+    });
+    wait_for_the_poll(cx);
+    // The page says it, and no line over the page says it of the accounts.
+    assert_eq!(screen(&shell, cx), "unknown");
+    assert_eq!(cx.debug_bounds("trouble"), None);
+}
+
+#[gpui::test]
 fn with_no_agent_the_accounts_are_asked_of_nobody(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(two_accounts(), cx);
     let lists = backend.state(|state| {
@@ -509,7 +522,7 @@ fn with_no_agent_the_accounts_are_asked_of_nobody(cx: &mut TestAppContext) {
     assert_eq!(screen(&shell, cx), "unknown");
     assert_eq!(backend.state(|state| state.lists), lists + 1);
     // What is wrong is told once, by the page.
-    assert!(shell.read_with(cx, |shell, _| shell.accounts_trouble().is_none()));
+    assert!(shell.read_with(cx, |shell, _| shell.accounts_trouble.is_none()));
     let lists = backend.state(|state| state.lists);
     wait_for_the_poll(cx);
     assert_eq!(backend.state(|state| state.lists), lists);
