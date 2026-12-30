@@ -77,13 +77,20 @@ fn clear_after(wait: Duration, cx: &App) -> Task<()> {
     })
 }
 
+/// Whether the clipboard has one of `values`. With none to look for it is not read: a read waits
+/// for the program that copied last.
 fn holds_any(values: &[Zeroizing<String>], cx: &App) -> bool {
-    read(cx)
-        .map(Zeroizing::new)
-        .is_some_and(|text| values.contains(&text))
+    !values.is_empty()
+        && read(cx)
+            .map(Zeroizing::new)
+            .is_some_and(|text| values.contains(&text))
 }
 
 fn read(cx: &App) -> Option<String> {
+    #[cfg(test)]
+    if let Some(tests::Reads(count)) = cx.try_global() {
+        count.set(count.get() + 1);
+    }
     #[cfg(test)]
     if let Some(tests::Late(text)) = cx.try_global() {
         return Some((*text).to_owned());
@@ -104,9 +111,10 @@ fn write(text: String, cx: &App) {
 /// elsewhere later is left alone.
 fn clear(cx: &mut App) -> bool {
     let held = std::mem::take(&mut cx.default_global::<Copies>().held);
-    if holds_any(&held, cx) {
-        write(String::new(), cx);
+    if !holds_any(&held, cx) {
+        return false;
     }
+    write(String::new(), cx);
     let still = holds_any(&held, cx);
     if still {
         cx.default_global::<Copies>().held = held;
@@ -116,6 +124,8 @@ fn clear(cx: &mut App) -> bool {
 
 #[cfg(test)]
 pub mod tests {
+    use std::cell::Cell;
+
     use gpui::TestAppContext;
 
     use super::*;
@@ -130,6 +140,11 @@ pub mod tests {
     pub struct Late(pub &'static str);
 
     impl Global for Late {}
+
+    /// How many times the clipboard was read.
+    pub struct Reads(pub Cell<usize>);
+
+    impl Global for Reads {}
 
     fn is_held(cx: &TestAppContext) -> bool {
         cx.update(|cx| !cx.default_global::<Copies>().held.is_empty())
@@ -188,6 +203,22 @@ pub mod tests {
         cx.write_to_clipboard(ClipboardItem::new_string("from another program".to_owned()));
         put("", cx);
         assert_eq!(held(cx).as_deref(), Some("from another program"));
+    }
+
+    /// A read asks another program for what it copied, and the window waits for the answer.
+    #[gpui::test]
+    fn the_clipboard_is_read_only_while_something_of_this_window_may_be_on_it(cx: &TestAppContext) {
+        cx.update(|cx| cx.set_global(Reads(Cell::new(0))));
+        let reads = || cx.read_global(|Reads(count), _| count.get());
+        cx.update(forget);
+        put("example-value-1", cx);
+        put("example-value-1", cx);
+        assert_eq!(reads(), 0, "read with nothing of this window to look for");
+        cx.write_to_clipboard(ClipboardItem::new_string("from another program".to_owned()));
+        cx.update(forget);
+        assert_eq!(reads(), 1, "read again after the value was seen to be gone");
+        cx.update(forget);
+        assert_eq!(reads(), 1, "read for a value that is not held any more");
     }
 
     #[gpui::test]
