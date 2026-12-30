@@ -795,6 +795,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_cut_the_clipboard_may_not_have_taken_leaves_the_text_in_a_sensitive_field(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field_of(Mode::Sensitive, cx);
+        cx.simulate_input("123456");
+        cx.dispatch_action(SelectAll);
+        cx.dispatch_action(CopySelection);
+        cx.simulate_input("654321");
+        cx.dispatch_action(SelectAll);
+        cx.update(|_, cx| cx.set_global(clipboard::tests::Behind));
+        cx.dispatch_action(Cut);
+        assert_eq!(clipboard(cx).as_deref(), Some("123456"));
+        assert_eq!(text(&input, cx), "654321");
+    }
+
+    #[gpui::test]
     fn what_a_plain_field_copies_stays_on_the_clipboard(cx: &mut TestAppContext) {
         let (_, cx) = focused_field(cx, false);
         cx.simulate_input("public");

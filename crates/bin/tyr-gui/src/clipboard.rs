@@ -317,7 +317,6 @@ pub mod tests {
         cx.update(|cx| cx.set_global(Behind));
         wait(HOLDS, cx);
         assert_eq!(held(cx).as_deref(), Some("example-value-1"));
-        cx.update(forget);
         wait(AGAIN * 3, cx);
         assert_eq!(held(cx).as_deref(), Some("example-value-1"));
         cx.update(|cx| {
