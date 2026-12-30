@@ -9,7 +9,8 @@ set that checks them. It was first written before any crate existed; the rule se
 into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`,
 or `vaultwarden`.
 
-Status: current through `v0.5.0` (the split of the agent, section 3, and `tyr agent`, section 7).
+Status: current through `v0.5.0` (the split of the agent, section 3, and `tyr agent`, section 7),
+with what `v0.6.0` has added so far: `tyr-gui` (#285), in sections 3, 5 and 7.
 `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
@@ -176,17 +177,18 @@ be changed.
   (exit 2), the form before anything is sent. `default` typed in the form is no name, as the
   variable set to it is none. A log-in for a profile that is already logged in shows that
   profile.
-- The shell asks `profiles` with every poll (section 6.6; it restarts no idle timer) and, once the
-  agent knows a profile, lists them above the page: the name, the email and whether the profile is
-  logged out, locked or unlocked, or that it cannot be read when the agent cannot use its state
-  (section 6.6). The list stays above a profile an agent that runs cannot tell of, which is
-  otherwise nowhere to leave. Choosing one makes it the profile in use. No page of the profile
-  that is left is kept, nor what was copied from it, and an answer asked for before the choice is
-  asked for again. The first row of the list is the log-in of one more account: a form that stays
-  whatever the profile in use is, until its log-in or the choice of an account; it takes what was
-  copied off the clipboard as another account does. A list that did not come leaves the one on
-  screen; when the agent answered for the profile all the same, that is told above the page and
-  logged. With no agent the list is not asked for.
+- The shell asks `profiles` with every poll, at the same time as the session of the profile in use
+  (section 6.6; it restarts no idle timer) and, once the agent knows a profile, lists them above the
+  page: the name, the email and whether the profile is logged out, locked or unlocked, or that it
+  cannot be read when the agent cannot use its state (section 6.6). The list stays above a profile
+  an agent that runs cannot tell of, which is otherwise nowhere to leave. Choosing one makes it the
+  profile in use. No page of the profile that is left is kept, nor what was copied from it, and an
+  answer asked for before the choice is asked for again. The first row of the list is the log-in of
+  one more account: a form that stays whatever the profile in use is, until its log-in or the choice
+  of an account; it takes what was copied off the clipboard as another account does. A list that did
+  not come leaves the one on screen; when the agent answered for the profile all the same, that is
+  told above the page and logged. While no agent runs the list is not asked for: it waits for an
+  answer that finds one.
 - A profile that is unlocked is shown without its password, whichever was on screen before: the
   keys are the agent's, and `tyr --profile` reads that profile with no password either. The
   window asks for a master password only where the agent does, for a log-in and an unlock
@@ -275,10 +277,14 @@ be changed.
   folder.
 - What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the item,
   a password and a code. The copies made of a password on its way to the clipboard, by the page
-  and by `clipboard` until the clipboard is cleared, are wiped the same way; the views a render
+  and by `clipboard`, which holds one until the clipboard is cleared or something else is copied,
+  are wiped the same way; the views a render
   fills (`ItemView`, `TotpView`) are not `Clone`. What gpui draws is another matter: each render
   copies the notes, and a password or a code while it is shown, into text gpui holds and does not
-  wipe. The threat model has no rule yet for what a graphical client shows.
+  wipe. That is a limit the threat model records (`threat-model.md` section 4, "The window of
+  `tyr-gui`"). A field that is emptied drops the line that was drawn of it at once.
+- The binary takes `--help` and `--version` and nothing else, as `tyr-agent` does: any other
+  argument is a usage error, exit 2, and no window opens.
 - Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
   fixed line for a panic, never its message (`TM-LEAK-1`). It logs to stderr at the level of
   `TYR_LOG`, `warn` by default: where a panic was, at `debug`; a list of accounts that did not
@@ -462,7 +468,8 @@ This is the layout of `v0.3.0`; it held until #196.
   terminal, line-stdin and pinentry code (the dialog texts are `pinentry-protocol.md` section 5.3).
   This is the allowed edge `tyr-prompt` to Vault (`tyr-vault-domain`, `tyr-vault`) of `v0.3.0`.
   `tyr-prompt` stayed the only crate that started a child process until `v0.5.0` (section 7 names
-  the other two places), and the `no-child-process` and `http-in-api-only` rules were unchanged.
+  the other three places: `tyr-agent`, `tyr-cli` and, from `v0.6.0`, `tyr-gui`), and the
+  `no-child-process` and `http-in-api-only` rules were unchanged.
 - **From `v0.4.0` both prompt ports go.** A use case that runs in the agent cannot ask the person:
   the CLI prompts first and the value arrives in the request. Identity's credential-prompt port
   goes with #194 and Vault's item-secret input port with #196; the use cases take the values as

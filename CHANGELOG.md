@@ -14,14 +14,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   trash, one item, and its password and verification code when asked for. The username and the
   password can be copied by a button, and the username, a password that is shown, a website and
   the folder by selecting them with the pointer. The clipboard is cleared 30 seconds later, and at
-  once for a lock, a log-out, another account and the close of the window. That is best effort
-  (`TM-LEAK-8`): only a value that is still on the clipboard unchanged is cleared, on Wayland only
-  while the window is in front, and a clipboard manager may have kept it. The accounts the agent
+  once for a lock, a log-out, another account, the close of the window and the exit of the program.
+  That is best effort (`TM-LEAK-8`): only a value that is still on the clipboard unchanged is
+  cleared, on Wayland when the window is next in front, a clipboard manager may have kept it, and a
+  program that ends by a panic or a signal clears nothing. The accounts the agent
   knows are listed, to move between them and to log one more in. A narrow window shows fewer
   columns of the vault at a time, and every control is reached with the keyboard. A `/` in the
   name of a folder puts it under another in the sidebar, and a folder shows the items of the
   folders under it too. With no agent running, the window offers to start one, as
-  `tyr agent start` does. It logs to stderr at the level of `TYR_LOG`. It is work in progress, and
+  `tyr agent start` does. It takes `--help` and `--version`, and logs to stderr at the level of
+  `TYR_LOG`. It is work in progress, and
   its windows say so: nothing of a vault can be changed from it yet. `just gallery` shows every
   component with made-up data. It reaches an account only through the agent, as `tyr` does, and no
   release archive ships it.

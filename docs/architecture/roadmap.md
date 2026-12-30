@@ -7,7 +7,8 @@ user can do when it ships, not a date: the roadmap is ordered, not scheduled, an
 a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
 `bitwarden/sdk-internal`.
 
-Status: current through `v0.5.0` (section 7). The milestones are
+Status: current through `v0.5.0` (section 7), with `v0.6.0` amended for the graphical client
+(#285, section 8). The milestones are
 declared in `tools.toml` (`[github.milestones]`) and applied with `tools repo sync`. Each later
 milestone is refined when it starts; until then its epic holds only scope and non-goals.
 
@@ -405,12 +406,15 @@ Children:
 - #288: create, rename and delete folders.
 - #289: generate passwords and passphrases.
 - #290: a button that copies the verification code, and folders that fold.
-- #291 (spike): gpui or iced, and how the client is packaged for Linux outside musl and for macOS.
+- #291 (spike): gpui or iced, how the client is packaged for Linux outside musl and for macOS, and
+  whether it can deny inspection (`TM-MEM-7`).
+- #313: a gate of `just lint` for the crypto crates gpui brings (`TM-CRYPTO-1`), after #286.
 
-Whether #287 to #290 stay in `v0.6.0` or move to `Backlog` or to a later milestone is an open
-question of #285. Recorded constraints: `TM-LEAK-8` for the clipboard, `TM-LEAK-5` and
-`TM-ACTOR-8` for the start of the agent (`threat-model.md`), and the tree gates of `tyr-gui`
-(`crate-layout.md` section 4).
+Decided in the review of #284 (2026-12-30): #287 to #290 and #313 stay in `v0.6.0`, beside #45
+and #286, and the milestone closes with all of them.
+Recorded constraints: `TM-LEAK-8` for the clipboard, `TM-LEAK-5` and `TM-ACTOR-8` for the start of
+the agent, `TM-CRYPTO-1` for the crates gpui brings and the limit of `TM-MEM-8` for what the window
+shows (`threat-model.md`), and the tree gates of `tyr-gui` (`crate-layout.md` section 4).
 
 ## 9. `v0.7.0`: more vault content
 
@@ -444,6 +448,8 @@ waits on them. They are listed by title; their issues are created once the miles
 - Add clipboard support to `tyr` (#62). The window of `tyr-gui` has its own, which is not this
   item (`TM-LEAK-8`, #286)
 - Design one architecture for translated messages in `tyr` and `tyr-gui` (#292, a spike)
+- Let each user of `tyr-gui` choose whether a folder that does not exist is shown over the ones named
+  under it (#312)
 - Support Windows
 - Support self-hosted official Bitwarden servers
 - Publish to crates.io and distro packages
