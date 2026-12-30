@@ -166,7 +166,7 @@ fn warn_restart(key: Key, globals: Globals, stderr: &mut impl Write) {
     if matches!(key, Key::Agent(_)) {
         warn(
             "restart tyr-agent for this to take effect",
-            globals.profile,
+            globals.selected(),
             globals.json,
             globals.colors.err,
             stderr,
@@ -203,7 +203,7 @@ pub fn config_set(
     {
         warn(
             &format!("{variable} is set and overrides the configuration file"),
-            globals.profile,
+            globals.selected(),
             globals.json,
             globals.colors.err,
             stderr,

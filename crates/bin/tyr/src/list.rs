@@ -38,7 +38,7 @@ pub(crate) fn warn_skipped(skipped: Skipped, globals: Globals, stderr: &mut impl
     if skipped.items > 0 {
         warn(
             &skipped_items_message(count(skipped.items)),
-            globals.profile,
+            globals.selected(),
             json,
             color,
             stderr,
@@ -47,7 +47,7 @@ pub(crate) fn warn_skipped(skipped: Skipped, globals: Globals, stderr: &mut impl
     if skipped.folders > 0 {
         warn(
             &skipped_folders_message(count(skipped.folders)),
-            globals.profile,
+            globals.selected(),
             json,
             color,
             stderr,
@@ -56,7 +56,7 @@ pub(crate) fn warn_skipped(skipped: Skipped, globals: Globals, stderr: &mut impl
     if skipped.uris > 0 {
         warn(
             &unchecked_uris_message(count(skipped.uris)),
-            globals.profile,
+            globals.selected(),
             json,
             color,
             stderr,

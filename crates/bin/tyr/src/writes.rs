@@ -119,7 +119,7 @@ pub fn warn_unverified(count: usize, globals: Globals, stderr: &mut impl Write) 
         );
         warn(
             &message,
-            globals.profile,
+            globals.selected(),
             globals.json,
             globals.colors.err,
             stderr,
@@ -132,7 +132,7 @@ pub fn warn_stale(cache: CacheState, globals: Globals, stderr: &mut impl Write) 
     if cache == CacheState::Stale {
         warn(
             CACHE_STALE_MESSAGE,
-            globals.profile,
+            globals.selected(),
             globals.json,
             globals.colors.err,
             stderr,

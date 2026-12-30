@@ -42,7 +42,7 @@ pub(crate) fn connect(
         from_connect_error(&error)
     });
     connected.map(|mut agent| {
-        agent.set_profile(globals.profile.map(str::to_owned));
+        agent.set_profile(globals.profile.cloned());
         agent
     })
 }

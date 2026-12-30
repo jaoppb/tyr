@@ -295,7 +295,7 @@ impl AgentBackend {
 
     fn connect(&self, profile: Option<&ProfileName>) -> Result<BlockingAgent, Failure> {
         let mut agent = BlockingAgent::connect(&self.socket)?;
-        agent.set_profile(profile.map(|name| name.as_str().to_owned()));
+        agent.set_profile(profile.cloned());
         Ok(agent)
     }
 }

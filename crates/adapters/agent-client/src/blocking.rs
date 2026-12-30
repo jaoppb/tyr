@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use tokio::runtime::{Builder, Runtime};
+use tyr_ipc::ProfileName;
 
 use crate::{
     AccountOk, Agent, AgentStatus, CheckOk, ConnectError, FolderRow, ItemGetOk, ItemGetRequest,
@@ -182,7 +183,7 @@ impl BlockingAgent {
     }
 
     /// As [`Agent::set_profile`].
-    pub fn set_profile(&mut self, profile: Option<String>) {
+    pub fn set_profile(&mut self, profile: Option<ProfileName>) {
         self.agent.set_profile(profile);
     }
 
