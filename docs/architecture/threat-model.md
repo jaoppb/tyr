@@ -288,6 +288,8 @@ holds the user key.
   From `v0.5.0`, `TM-MEM-9` and `TM-MEM-10` bind the workers only: the supervisor has no key page.
 - `TM-MEM-11` (mandatory, `v0.1.0`): The CLI process handles secrets briefly. It MUST obey
   `TM-MEM-6` and `TM-MEM-8` too; it MUST disable core dumps.
+  From `v0.6.0` it binds `tyr-gui` as well, for its own types: what gpui holds is the recorded
+  limit "The window of `tyr-gui`" below. `TM-MEM-7` binds neither `tyr` nor `tyr-gui`.
 - `TM-MEM-13` (mandatory, `v0.1.0`): A release MUST be able to state which of the protections
   above are absent on each platform. The protection table (section 10) lists each with its tier
   and platform.
@@ -317,6 +319,30 @@ token in the request headers that the HTTP library (`ureq`) and the WebSocket li
 those copies can stay in freed memory until it is reused. Core dumps are prevented for the whole
 process by `TM-MEM-6` and `TM-MEM-7`; what remains is swap during that window. There is no secret
 allocator, no `mlockall` and no raise of `RLIMIT_MEMLOCK`.
+
+**Recorded limit: the window of `tyr-gui` (`v0.6.0`, #286).** What a person has shown or copied is
+in memory that nothing wipes, and this is a threat, not only a detail:
+
+- **What.** A password while it is shown, a verification code, the notes of an item, the code of a
+  second factor as it is typed, and a value that was copied.
+- **Where.** The types of `tyr-gui` that hold these zeroize on drop (`TM-MEM-8`). To draw or copy a
+  value they have to give gpui a copy, and gpui 0.3.0 keeps it in types that do not: `SharedString`
+  (a `smol_str::SmolStr`), `ShapedLine` and the `LineLayoutCache` behind it, and the plain `String`
+  of a `ClipboardItem`. From there it goes to the memory of the GPU as glyphs, and to the display
+  server and whatever reads the clipboard. None of that can be zeroized from `tyr-gui`, nor in
+  gpui without changing those types.
+- **For how long.** While the value is shown or held, and after that until the memory is reused.
+  The agent keeps no decrypted value past its answer (`TM-MEM-15`); the window keeps one for as
+  long as a person leaves it on screen.
+- **What bounds it.** A secret is asked for only when the person asks to see or copy it, the notes
+  when the item is chosen; `tyr-gui` drops its own copies, and the lines it drew of a field it
+  empties, at once; a lock or a log-out takes the item off the screen (`crate-layout.md`,
+  "The graphical client").
+- **Who can read it.** `tyr-gui` disables core dumps (`TM-MEM-11`), so no core file has it. It does
+  not deny inspection: `TM-MEM-7` is not applied, so a process of the same user that may attach a
+  debugger reads it. That process is outside the promise (`TM-ACTOR-5`) and can ask the agent for
+  the same values. Whether `tyr-gui` can apply `TM-MEM-7` beside the drivers of the GPU is a
+  question of #291. Swap is as for the other transient copies.
 
 **`RLIMIT_MEMLOCK`** binds each process by itself. A slot is smaller than a page, so a worker
 locks at most 2 pages. A test runs the agent with 8 profiles under 64 KiB, and with one under 0, on
@@ -530,7 +556,7 @@ asks. It shows a profile that is unlocked without the master password, whichever
 screen before, as `tyr --profile` reads one: the keys are the agent's, and a password asked by
 the window would keep nothing from a process of the same user, which asks the agent itself
 (`TM-ACTOR-5`). Accepted. What the window adds to the leak paths is the clipboard (`TM-LEAK-8`)
-and what it draws, for which there is no rule yet (`crate-layout.md`, "The graphical client").
+and what it draws, which stays in memory that is not wiped (section 4, "The window of `tyr-gui`").
 
 `ipc-contract.md` lists the requests one by one, with these risks beside them (#192).
 
@@ -608,13 +634,15 @@ Three classes. Anything not classified is treated as SECRET.
   window that is not in front cannot set the clipboard, so it is cleared when the window is next
   in front. A value that a clipboard manager kept is not reached. A process that ends by a panic
   or a signal clears nothing. The copied value is a plain string in gpui and in the display
-  server, which `TM-MEM-8` does not reach. `tyr` and the agent MUST NOT touch the clipboard
-  (#62 would amend this for `tyr`).
+  server, which `TM-MEM-8` does not reach (section 4, "The window of `tyr-gui`"). `tyr` and the
+  agent MUST NOT touch the clipboard (#62 would amend this for `tyr`).
 
 ## 8. Crypto crates
 
 - `TM-CRYPTO-1` (mandatory, `v0.1.0`): The crates in the table below are a closed allowlist. A
-  crate that is not on it MUST NOT be used until this document is amended.
+  crate that is not on it MUST NOT be used until this document is amended. One exemption, for
+  `tyr-gui` only: the crates named in "What gpui brings to `tyr-gui`" below, which it links and
+  MUST NOT import or call.
 - `TM-CRYPTO-2` (mandatory, `v0.1.0`): Primitives MUST come from the RustCrypto organisation,
   plus `subtle` for constant-time comparison (maintained by the `dalek-cryptography`
   organisation and used throughout RustCrypto) and `getrandom` for the OS random source. TLS is
@@ -666,6 +694,48 @@ Notes:
 - The advisory status is a snapshot. `just deny` re-checks it in CI (#3).
 - A "none found" audit entry means a search of the repository, crates.io and the web found
   none. It does not mean the code is unsound.
+
+### What gpui brings to `tyr-gui`
+
+`tyr-gui` (`v0.6.0`, #286) links crypto and random crates that gpui 0.3.0 and its platform crates
+depend on. **No code of `tyr-gui` imports or calls one of them**: the window has no key and does no
+cryptography, and it reaches an account through the agent only. They are exempt from `TM-CRYPTO-1`
+by this exact list, for `tyr-gui` and for no other package.
+
+Read on **2026-12-30** from `cargo tree -p tyr-gui -e normal --locked`, with `--target` for
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (the same list) and `aarch64-apple-darwin`:
+
+| Crate | Version | Comes through | Linux | macOS |
+| :-- | :-- | :-- | :-- | :-- |
+| `md-5` | 0.11.0 | `oo7`, a client of the Secret Service that no feature of gpui turns off | yes | no |
+| `num-bigint-dig` | 0.9.1 | `oo7` | yes | no |
+| `aes` | 0.9.4 | `oo7` | yes | no |
+| `cbc` | 0.2.1 | `oo7` | yes | no |
+| `hkdf` | 0.13.0 | `oo7` | yes | no |
+| `pbkdf2` | 0.13.0 | `oo7` | yes | no |
+| `hmac` | 0.13.0 | `hkdf` and `pbkdf2` | yes | no |
+| `sha2` | 0.11.3 | `oo7` | yes | no |
+| `subtle` | 2.6.1 | `oo7` | yes | no |
+| `sha1_smol` | 1.0.1 | `uuid` | yes | no |
+| `tiny-keccak` | 2.0.2 | `const-random-macro`, which runs in the build only, for `const-random`, `ahash` and `zed-xim` | yes | no |
+| `rand` | 0.9.5 | `gpui` and `gpui_scheduler`; on Linux also `num-bigint-dig` | yes | yes |
+| `rand_chacha` | 0.9.0 | `rand` | yes | yes |
+| `rand_core` | 0.9.5 | `rand` and `rand_chacha` | yes | yes |
+| `getrandom` | 0.3.4 | `rand_core` | yes | yes |
+| `getrandom` | 0.4.4 | `uuid`; on Linux also `ashpd`, `oo7` and `const-random-macro` | yes | yes |
+
+- **Not counted.** The parts the crates above are built from hold no primitive of their own:
+  `digest`, `block-buffer`, `block-padding`, `cipher`, `crypto-common`, `inout`, `ctutils` and
+  `cmov`, which the worker links too, and `ppv-lite86`, the vector code of `rand_chacha`. `ahash`,
+  `siphasher` and `fastrand` serve hash tables and scheduling, not cryptography. `zeroize` and
+  `base64ct` are on the allowlist and are used as it says.
+- **What stays enforced.** `crypto-in-kernel-only` of `arch-lint.toml` refuses an import of a
+  primitive in `crates/bin/**`, and the two tree gates of `tyr-gui` refuse the agent-side crates
+  and the TLS stack (`crate-layout.md` section 4).
+- **What changes the list.** An update of gpui or of any dependency that adds a crypto or random
+  crate to this tree, or changes the version of one, MUST amend this table in the same PR
+  (`TM-REL-2`). Until #313 adds a gate to `just lint`, the check is the command above, for each
+  target.
 
 ### Parsing a blob cipher (#152)
 
@@ -839,10 +909,10 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-MEM-5` | Exit zeroizes like lock, and the tokens in memory | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-MEM-6` | Core dumps disabled; refuse to start otherwise | mandatory | Linux, macOS | `v0.1.0` |
 | `TM-MEM-7` | Non-dumpable and no debugger attach; refuse to start otherwise | mandatory | Linux, macOS (tested on macOS 26.7.3, see section 4) | `v0.1.0` |
-| `TM-MEM-8` | Secret types zeroize on drop, no exposing traits | mandatory | all | `v0.1.0` |
+| `TM-MEM-8` | Secret types zeroize on drop, no exposing traits; what `tyr-gui` shows or copies is also in memory of gpui and of the display server that is not wiped (section 4) | mandatory | all | `v0.1.0`, limit recorded `v0.6.0` |
 | `TM-MEM-9` | `mlock` on key pages | best-effort | Linux, macOS | `v0.1.0` |
 | `TM-MEM-10` | `MADV_DONTDUMP` on key pages | best-effort | Linux (absent on macOS) | `v0.1.0` |
-| `TM-MEM-11` | CLI disables core dumps and obeys the type rule | mandatory | Linux, macOS | `v0.1.0` |
+| `TM-MEM-11` | CLI disables core dumps and obeys the type rule; `tyr-gui` too, without `TM-MEM-7` (#291) | mandatory | Linux, macOS | `v0.1.0`, widened `v0.6.0` |
 | `TM-MEM-12` | Master password buffers, item plaintext, generated values, and from `v0.4.0` every secret of a use-case request or answer (the TOTP code of a sign-in, decrypted values) zeroized on both ends | mandatory | all | `v0.1.0`, widened `v0.3.0` and `v0.4.0` |
 | `TM-MEM-14` | Lock, idle timeout and exit never wait for the network or the disk | mandatory | all | `v0.4.0` |
 | `TM-MEM-15` | No decrypted value kept by the agent after its request is answered | mandatory | all | `v0.4.0` |
@@ -870,7 +940,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-LEAK-2` | PRIVATE only in debug logs | mandatory | all | `v0.1.0` |
 | `TM-LEAK-3` | Unclassified data is SECRET | mandatory | all | `v0.1.0` |
 | `TM-LEAK-4` | No secret in argv or environment; from `v0.3.0` no item secret either | mandatory | all | `v0.1.0`, widened `v0.3.0` |
-| `TM-LEAK-5` | No secret to child processes through argv or environment; a closed list of child processes | mandatory | all | `v0.1.0`, widened `v0.5.0` |
+| `TM-LEAK-5` | No secret to child processes through argv or environment; a closed list of child processes | mandatory | all | `v0.1.0`, widened `v0.5.0`, `v0.6.0` |
 | `TM-LEAK-6` | Decrypted values only on stdout of printing commands; from `v0.4.0` an answer carries only what its command prints | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-LEAK-7` | Synthetic fixtures only | mandatory | all | `v0.1.0` |
 | `TM-LEAK-8` | `tyr-gui`, which no release ships: a value goes to the clipboard only when a person copies it, and is cleared 30 seconds later and when the vault is left, best effort | mandatory | Linux, macOS | `v0.6.0` |
@@ -882,7 +952,7 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-NET-6` | Bundled `webpki-roots` trust roots | mandatory | all | `v0.1.0` |
 | `TM-NET-7` | Every server answer bounded in size and in time | mandatory | all | `v0.4.0` |
 | `TM-NET-8` | A notification only schedules a sync; debounce, minimum gap and backoff | mandatory | all | `v0.4.0` |
-| `TM-CRYPTO-1` | Closed allowlist of crypto crates | mandatory | all | `v0.1.0`, widened `v0.4.0` |
+| `TM-CRYPTO-1` | Closed allowlist of crypto crates; `tyr-gui` also links a closed list that gpui brings and never calls it (section 8) | mandatory | all | `v0.1.0`, widened `v0.4.0`, `v0.6.0` |
 | `TM-CRYPTO-2` | Primitives from RustCrypto, plus `subtle` and `getrandom` | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` (AES-256-GCM of blob ciphers included from `v0.3.0`) | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-4` | RSA, organisation and SSH signature crates unvetted, not used | mandatory | all | `v0.1.0` |
