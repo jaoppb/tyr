@@ -660,11 +660,12 @@ impl VaultPage {
     /// What to tell of the entries that are left out of the list.
     pub(super) fn left_out(&self) -> Option<SharedString> {
         let count = self.listing.as_ref()?.unreadable;
+        if count == 0 {
+            return None;
+        }
         let entries = counted(count, "entry", "entries");
         let are = if count == 1 { "is" } else { "are" };
-        (count > 0).then(|| {
-            format!("{entries} of the vault cannot be decrypted and {are} left out.").into()
-        })
+        Some(format!("{entries} of the vault cannot be decrypted and {are} left out.").into())
     }
 
     fn sidebar(listing: &Listing) -> Vec<SidebarSection<Place>> {
