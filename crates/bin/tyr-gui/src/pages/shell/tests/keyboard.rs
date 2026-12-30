@@ -157,6 +157,20 @@ fn a_vault_that_was_not_read_is_asked_for_again_with_its_button(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_place_that_was_not_read_is_asked_for_again_with_the_keyboard(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    // The places are the fifth stop of Tab. The sidebar goes with the list that did not come.
+    press("tab tab tab tab tab down enter", cx);
+    page.read_with(cx, |page, _| assert_eq!(page.place, Place::Trash));
+    backend.state(|state| state.listing_fails = None);
+    // The last button of the page.
+    press("shift-tab enter", cx);
+    page.read_with(cx, |page, _| assert_eq!(page.rows().len(), 1));
+}
+
+#[gpui::test]
 fn the_button_that_asks_again_is_not_pressed_twice_for_one_answer(cx: &mut TestAppContext) {
     let (backend, shell, cx) = with_no_agent(cx);
     // The agent is back, and nobody has asked yet. The last button of the page asks.

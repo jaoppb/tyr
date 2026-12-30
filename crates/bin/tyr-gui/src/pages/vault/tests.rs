@@ -604,6 +604,39 @@ fn only_the_last_list_asked_for_is_shown_whatever_the_order_of_the_answers(
 }
 
 #[gpui::test]
+fn a_list_that_did_not_come_for_another_place_is_not_told_as_an_empty_one(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    let fail = |failure| backend.state(|state| state.listing_fails = failure);
+    for (place, there) in [
+        (Place::Trash, vec!["example-old"]),
+        (Place::Folder("Work".to_owned()), vec!["example-bank"]),
+    ] {
+        fail(Some(Failure::NoAnswer));
+        go(place.clone(), &page, cx);
+        page.read_with(cx, |page, _| {
+            assert!(page.error.is_some());
+            // With no list the page offers to read the vault again.
+            assert!(page.listing.is_none(), "an empty {place:?} is shown");
+        });
+        fail(None);
+        page.update(cx, VaultPage::list);
+        cx.run_until_parked();
+        assert_eq!(names(&page, cx), there);
+    }
+}
+
+#[gpui::test]
+fn a_list_that_did_not_come_after_a_sync_leaves_the_one_of_the_same_place(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    go(Place::Trash, &page, cx);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |page, _| page.error.is_some()));
+    assert_eq!(names(&page, cx), ["example-old"]);
+}
+
+#[gpui::test]
 fn two_folders_of_one_name_are_one_entry_of_the_sidebar(cx: &mut TestAppContext) {
     let (backend, page, cx) = open(cx);
     backend.state(|state| state.folders = vec!["Home", "Work", "Work"]);

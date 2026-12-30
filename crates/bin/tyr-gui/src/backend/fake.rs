@@ -71,6 +71,8 @@ pub struct State {
     pub list_fails: Option<Failure>,
     /// How many times `profiles` was asked, of an agent or of none.
     pub lists: usize,
+    /// Why the items are not listed, if they are not.
+    pub listing_fails: Option<Failure>,
     /// What a lock is answered instead of being done, if it is not done.
     pub lock_fails: Option<Failure>,
     /// Why the agent cannot be started, if it cannot.
@@ -364,6 +366,9 @@ impl Backend for FakeBackend {
 
     fn listing(&self, profile: Option<&ProfileName>, trash: bool) -> Result<Listing, Failure> {
         self.read("item-list", profile, |state| {
+            if let Some(failure) = state.listing_fails.clone() {
+                return Err(failure);
+            }
             let items = state.items.iter().filter(|item| item.trashed == trash);
             Ok(Listing {
                 items: items

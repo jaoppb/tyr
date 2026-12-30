@@ -49,6 +49,15 @@ enum Stay {
     Leaving,
 }
 
+/// Whose the items of the list are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Items {
+    /// The ones of the place chosen, or none was read.
+    OfPlace,
+    /// They were dropped when the trash was opened or left, and the others have not come.
+    Awaited,
+}
+
 /// A column of the vault.
 #[derive(Clone, Copy)]
 enum Column {
@@ -96,6 +105,7 @@ pub struct VaultPage {
     unread: bool,
     /// The items and the folders, once the agent answered.
     listing: Option<Listing>,
+    listed: Items,
     /// The sidebar of `listing`, built when it comes and not at every frame.
     sections: Rc<[SidebarSection<Place>]>,
     /// The items of `listing` that the place and the search leave, kept until one of the three
@@ -161,6 +171,7 @@ impl VaultPage {
             pane: Pane::Items,
             unread: true,
             listing: None,
+            listed: Items::OfPlace,
             sections: Rc::new([]),
             rows: Rc::new([]),
             places: Cursor::new(cx),
@@ -356,7 +367,14 @@ impl VaultPage {
                         }
                         page.read(Some(listing), cx);
                     }
-                    Err(failure) => page.failed(&failure, cx),
+                    Err(failure) => {
+                        // An empty list would say that the place has no items. With none the
+                        // page offers to read the vault again.
+                        if page.listed == Items::Awaited {
+                            page.read(None, cx);
+                        }
+                        page.failed(&failure, cx);
+                    }
                 }
             },
         );
@@ -373,6 +391,7 @@ impl VaultPage {
             if let Some(listing) = &mut self.listing {
                 listing.items.clear();
             }
+            self.listed = Items::Awaited;
             self.list(cx);
         }
         self.filter(cx);
@@ -391,6 +410,7 @@ impl VaultPage {
     fn read(&mut self, listing: Option<Listing>, cx: &App) {
         self.sections = listing.as_ref().map_or_else(Vec::new, Self::sidebar).into();
         self.listing = listing;
+        self.listed = Items::OfPlace;
         self.filter(cx);
     }
 
