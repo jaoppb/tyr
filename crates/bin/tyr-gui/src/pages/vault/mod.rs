@@ -11,26 +11,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Styled, Task, TaskExt,
-    Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, ScrollStrategy,
+    SharedString, Task, TaskExt, UniformListScrollHandle, Window,
 };
 use zeroize::Zeroizing;
 
-use crate::atoms::{Button, ButtonVariant, IconName, Label, TextInput, TextInputEvent};
+use crate::atoms::{IconName, TextInput, TextInputEvent};
 use crate::backend::{
     AccountStamp, Backend, Code, ErrorCode, Failure, Item, ItemId, Listing, ProfileName, Session,
 };
 use crate::clipboard;
 use crate::molecules::Cursor;
-use crate::organisms::{
-    Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
-    SidebarSection, TotpView, back_button,
-};
+use crate::organisms::{ItemRow, SidebarEntry, SidebarSection};
 use crate::pages::SessionChanged;
-use crate::theme;
 
 mod place;
+mod view;
 
 use place::levels;
 pub(super) use place::{Columns, Layout, Pane, Place};
@@ -59,6 +55,17 @@ enum Column {
     Places,
     Items,
     Item,
+}
+
+/// The values shown of the chosen item, each as a text that can be selected.
+#[derive(Default)]
+struct Texts {
+    username: Option<Entity<TextInput>>,
+    /// Only while the password is shown.
+    password: Option<Entity<TextInput>>,
+    /// In the stored order.
+    uris: Vec<Entity<TextInput>>,
+    folder: Option<Entity<TextInput>>,
 }
 
 /// The vault page.
@@ -95,8 +102,8 @@ pub struct VaultPage {
     /// changes.
     rows: Rc<[ItemRow]>,
     /// Where the keyboard is among the places, and among the items.
-    places: Cursor,
-    pub(super) items: Cursor,
+    places: Cursor<ScrollHandle>,
+    pub(super) items: Cursor<UniformListScrollHandle>,
     /// How many lists were asked for. Only the answer to the last one is shown.
     lists: u64,
     /// How many times the chosen item changed. An answer for an earlier choice is dropped, also
@@ -108,8 +115,7 @@ pub struct VaultPage {
     pub(super) item: Option<Item>,
     /// Its password, while the person has it shown.
     pub(super) password: Option<Zeroizing<String>>,
-    /// What is shown of the item as texts that can be selected.
-    texts: Selectable,
+    texts: Texts,
     /// Its one-time code, while it holds.
     pub(super) code: Option<Code>,
     countdown: Option<Task<()>>,
@@ -164,7 +170,7 @@ impl VaultPage {
             chosen: None,
             item: None,
             password: None,
-            texts: Selectable::default(),
+            texts: Texts::default(),
             code: None,
             countdown: None,
         };
@@ -259,8 +265,8 @@ impl VaultPage {
                         page.message = Some(
                             format!(
                                 "Synced: {}, {}.",
-                                counted(synced.items, "item"),
-                                counted(synced.folders, "folder")
+                                counted(synced.items, "item", "items"),
+                                counted(synced.folders, "folder", "folders")
                             )
                             .into(),
                         );
@@ -340,13 +346,11 @@ impl VaultPage {
                 match answer {
                     Ok(listing) => {
                         // A folder that a sync took away shows nothing and is nowhere to leave.
-                        let gone = matches!(
-                            &page.place,
-                            Place::Folder(name) if !listing
+                        let gone = matches!(page.place, Place::Folder(_))
+                            && !listing
                                 .folders
                                 .iter()
-                                .any(|folder| Place::Folder(name.clone()).holds(Some(folder)))
-                        );
+                                .any(|folder| page.place.holds(Some(folder)));
                         if gone {
                             page.place = Place::All;
                         }
@@ -455,7 +459,7 @@ impl VaultPage {
         self.revealing = Reveal::Rest;
         self.chosen = None;
         self.item = None;
-        self.texts = Selectable::default();
+        self.texts = Texts::default();
         self.password = None;
         self.code = None;
         self.countdown = None;
@@ -506,7 +510,7 @@ impl VaultPage {
             |backend, profile, id| backend.item(profile, id),
             |page, item, cx| {
                 let mut text = |value: &str| cx.new(|cx| TextInput::shown(value, cx));
-                page.texts = Selectable {
+                page.texts = Texts {
                     username: item.username.as_deref().map(&mut text),
                     password: None,
                     uris: item.uris.iter().map(|uri| text(uri)).collect(),
@@ -625,7 +629,7 @@ impl VaultPage {
         // Another list: it is shown from its top, and the keyboard starts at its first row.
         self.items.set(0);
         self.items
-            .uniform
+            .scroll
             .scroll_to_item_strict(0, ScrollStrategy::Top);
         let needle = self.search.read(cx).text().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&needle);
@@ -645,63 +649,61 @@ impl VaultPage {
 
     /// What to tell of the entries that are left out of the list.
     pub(super) fn left_out(&self) -> Option<SharedString> {
-        match self.listing.as_ref()?.unreadable {
-            0 => None,
-            1 => Some("1 entry of the vault cannot be decrypted and is left out.".into()),
-            more => Some(
-                format!("{more} entries of the vault cannot be decrypted and are left out.").into(),
-            ),
-        }
+        let count = self.listing.as_ref()?.unreadable;
+        let entries = counted(count, "entry", "entries");
+        let are = if count == 1 { "is" } else { "are" };
+        (count > 0).then(|| {
+            format!("{entries} of the vault cannot be decrypted and {are} left out.").into()
+        })
     }
 
     fn sidebar(listing: &Listing) -> Vec<SidebarSection<Place>> {
-        let entry = |place: Place, label: &'static str, icon| SidebarEntry {
+        let entry = |place: Place, icon| SidebarEntry {
+            label: place.name(),
             id: place,
-            label: label.into(),
             icon: Some(icon),
             depth: 0,
         };
         // Every level is an entry, also one that no folder is named after: `a/b` alone is `b`
         // under `a`. The list tells the folder of an item by its name, so two folders of one name
         // are one entry.
-        let mut paths: BTreeSet<Vec<&str>> = BTreeSet::new();
+        //
+        // A folder is followed by the ones under it, and the ones of a level are in the order the
+        // agent gives the folders: whatever the case, then by the name as written. That is the
+        // order of the set, for each level is held in lower case and then as written.
+        let mut paths: BTreeSet<Vec<(String, &str)>> = BTreeSet::new();
         for name in &listing.folders {
-            let levels: Vec<&str> = levels(name).collect();
-            for depth in 1..=levels.len() {
-                if !paths.contains(&levels[..depth]) {
-                    paths.insert(levels[..depth].to_vec());
+            let path: Vec<_> = levels(name)
+                .map(|level| (level.to_lowercase(), level))
+                .collect();
+            for depth in 1..=path.len() {
+                if !paths.contains(&path[..depth]) {
+                    paths.insert(path[..depth].to_vec());
                 }
             }
         }
-        // A folder is followed by the ones under it, and the ones of a level are in the order the
-        // agent gives the folders: whatever the case, then by the name as written.
-        let mut paths: Vec<Vec<&str>> = paths.into_iter().collect();
-        paths.sort_by_cached_key(|path| {
-            path.iter()
-                .map(|level| (level.to_lowercase(), (*level).to_owned()))
-                .collect::<Vec<_>>()
-        });
         let mut folders: Vec<SidebarEntry<Place>> = paths
             .into_iter()
-            .filter_map(|path| {
-                let (label, over) = path.split_last()?;
-                Some(SidebarEntry {
-                    id: Place::Folder(path.join("/")),
-                    label: SharedString::new(*label),
+            .map(|path| {
+                let path: Vec<&str> = path.into_iter().map(|(_, level)| level).collect();
+                let place = Place::Folder(path.join("/"));
+                SidebarEntry {
+                    label: place.name(),
+                    id: place,
                     icon: Some(IconName::Folder),
                     // A name of more levels than `u16` counts is drawn at the deepest.
                     // arch-lint: allow(no-silent-result-drop)
-                    depth: u16::try_from(over.len()).unwrap_or(u16::MAX),
-                })
+                    depth: u16::try_from(path.len() - 1).unwrap_or(u16::MAX),
+                }
             })
             .collect();
-        folders.push(entry(Place::Unfiled, "No folder", IconName::Folder));
+        folders.push(entry(Place::Unfiled, IconName::Folder));
         vec![
             SidebarSection {
                 title: None,
                 entries: vec![
-                    entry(Place::All, "All items", IconName::LayoutGrid),
-                    entry(Place::Trash, "Trash", IconName::Trash),
+                    entry(Place::All, IconName::LayoutGrid),
+                    entry(Place::Trash, IconName::Trash),
                 ],
             },
             SidebarSection {
@@ -710,292 +712,10 @@ impl VaultPage {
             },
         ]
     }
-
-    /// What the sidebar calls the place the items are of.
-    fn place_name(&self) -> SharedString {
-        self.sections
-            .iter()
-            .flat_map(|section| &section.entries)
-            .find(|entry| entry.id == self.place)
-            .map_or_else(
-                || SharedString::new_static("All items"),
-                |entry| entry.label.clone(),
-            )
-    }
-
-    fn view(&self, item: &Item) -> ItemView {
-        let shown = |text: &Zeroizing<String>| SharedString::from(text.as_str().to_owned());
-        ItemView {
-            name: item.name.clone().into(),
-            username: item.username.clone().map(Into::into),
-            has_password: item.has_password,
-            password: self.password.as_ref().map(shown),
-            has_totp: item.has_totp,
-            totp: self.code.as_ref().map(|code| TotpView {
-                code: shown(&code.code),
-                remaining_secs: code.remaining_secs,
-                period: code.period,
-            }),
-            uris: item.uris.iter().cloned().map(Into::into).collect(),
-            folder: item.folder.clone().map(Into::into),
-            notes: item.notes.as_ref().map(shown),
-        }
-    }
-
-    fn line(text: impl Into<SharedString>, color: theme::Rgb) -> impl IntoElement {
-        div().text_sm().text_color(color).child(text.into())
-    }
 }
 
-fn counted(count: u64, of: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {of}{plural}")
-}
-
-impl VaultPage {
-    /// Whose vault it is and when it was synced, and what can be done to all of it.
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let session = &self.session;
-        let account = [session.email.clone(), session.server.clone()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let synced = session.last_sync.as_ref().map_or_else(
-            || "Never synced".to_owned(),
-            |at| format!("Last sync: {at}"),
-        );
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(Label::new(account))
-                    .child(Label::new(synced).muted()),
-            )
-            .child(
-                Button::new("sync", "Sync")
-                    .icon(IconName::RefreshCw)
-                    .disabled(self.syncing)
-                    .on_click(cx.listener(|page, _, _, cx| page.sync(cx))),
-            )
-            .child(
-                Button::new("lock", "Lock")
-                    .variant(ButtonVariant::Primary)
-                    .on_click(cx.listener(|page, _, _, cx| page.lock(cx))),
-            )
-            .child(
-                Button::new("log-out", "Log out")
-                    .variant(ButtonVariant::Danger)
-                    .focus(self.log_out.clone())
-                    .on_click(
-                        cx.listener(|page, _, window, cx| page.ask_log_out(true, window, cx)),
-                    ),
-            )
-    }
-
-    /// The columns of the vault that `layout` has room for.
-    fn columns_of(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
-        let columns = self.columns(layout);
-        let back = || {
-            cx.listener(|page, _: &ClickEvent, window, cx| {
-                page.back(cx);
-                page.follow(Column::Item, window, cx);
-            })
-        };
-        let detail = self.item.as_ref().map_or_else(
-            || {
-                if self.chosen.is_some() && layout != Layout::Three {
-                    // The item has not come, and took the place of the list: the way back to
-                    // the list is there before it.
-                    return div()
-                        .flex_1()
-                        .p_4()
-                        .child(back_button(Some(self.back.clone()), Rc::new(back())))
-                        .into_any_element();
-                }
-                let hint = if self.chosen.is_some() {
-                    ""
-                } else {
-                    "Choose an item"
-                };
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Label::new(hint).muted())
-                    .into_any_element()
-            },
-            |item| {
-                ItemDetail::new(self.view(item))
-                    .selectable(self.texts.clone())
-                    .when(layout != Layout::Three, |detail| {
-                        detail.back_focus(self.back.clone()).on_back(back())
-                    })
-                    .on_copy_username(cx.listener(|page, _, _, cx| page.copy_username(cx)))
-                    .on_copy_password(cx.listener(|page, _, _, cx| page.copy_password(cx)))
-                    .on_toggle_password(cx.listener(|page, _, _, cx| page.toggle_password(cx)))
-                    .on_show_totp(cx.listener(|page, _, _, cx| page.show_code(cx)))
-                    .into_any_element()
-            },
-        );
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::BORDER)
-            .when(columns.places, |body| {
-                body.child(
-                    Sidebar::new(self.sections.clone())
-                        .cursor(self.places.clone())
-                        .selected(Some(self.place.clone()))
-                        .when(layout == Layout::One, Sidebar::fills)
-                        .on_select(cx.listener(|page, place: &Place, window, cx| {
-                            page.go(place.clone(), cx);
-                            page.follow(Column::Places, window, cx);
-                        })),
-                )
-            })
-            .when(columns.items, |body| {
-                body.child(
-                    ItemList::new(self.search.clone(), self.rows())
-                        .cursor(self.items.clone())
-                        .selected(
-                            self.chosen
-                                .as_ref()
-                                .map(|id| SharedString::new(id.as_str())),
-                        )
-                        .when(layout != Layout::Three, ItemList::fills)
-                        .on_select(cx.listener(|page, id: &SharedString, window, cx| {
-                            page.choose(&ItemId::new(id.as_ref()), cx);
-                            page.follow(Column::Items, window, cx);
-                        })),
-                )
-            })
-            .when(columns.item, |body| body.child(detail))
-            .into_any_element()
-    }
-
-    /// The question before a log-out, or the columns, or what stands in for them.
-    fn body(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
-        if self.confirming_log_out {
-            div()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .pt_8()
-                .child(
-                    Confirm::new(
-                        "Log out?",
-                        "The session and the copy of the vault kept on this computer are \
-                         deleted. The account on the server is not touched.",
-                        "Log out",
-                    )
-                    .danger()
-                    .on_confirm(cx.listener(|page, _, _, cx| page.log_out(cx)))
-                    .cancel_focus(self.cancel.clone())
-                    .on_cancel(
-                        cx.listener(|page, _, window, cx| page.ask_log_out(false, window, cx)),
-                    ),
-                )
-                .into_any_element()
-        } else if self.listing.is_some() {
-            self.columns_of(layout, cx)
-        } else if self.unread {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_3()
-                .pt_8()
-                .child(
-                    Label::new(
-                        "This vault was unlocked outside this window. Showing it restarts the \
-                         idle timer of the agent.",
-                    )
-                    .muted()
-                    .wrapped(),
-                )
-                .child(
-                    Button::new("show-vault", "Show the vault")
-                        .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(|page, _, _, cx| page.list(cx))),
-                )
-                .into_any_element()
-        } else if self.error.is_some() {
-            // The error is told above; the vault that was not read can be asked for again.
-            div()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .pt_8()
-                .child(
-                    Button::new("read-again", "Read the vault again")
-                        .on_click(cx.listener(|page, _, _, cx| page.list(cx))),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .pt_8()
-                .child(Label::new(self.waiting()).muted())
-                .into_any_element()
-        }
-    }
-}
-
-impl Render for VaultPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::of(window.viewport_size().width);
-        // In one column the places are a page of their own, reached from the name of the one
-        // the items are of. The question before a log-out stands in for the items, and the way
-        // to the places is not drawn over it.
-        let place =
-            (layout == Layout::One && self.columns(layout).items && !self.confirming_log_out)
-                .then_some(self.listing.as_ref())
-                .flatten()
-                .map(|_| {
-                    div().flex().child(
-                        Button::new("places", self.place_name())
-                            .icon(IconName::Folder)
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.show_places(cx);
-                                page.follow(Column::Items, window, cx);
-                            })),
-                    )
-                });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.header(cx))
-            .when_some(self.warning.clone(), |page, warning| {
-                page.child(Self::line(warning, theme::WARNING))
-            })
-            .when_some(self.left_out(), |page, left_out| {
-                page.child(Self::line(left_out, theme::WARNING))
-            })
-            .when_some(self.message.clone(), |page, message| {
-                page.child(Self::line(message, theme::TEXT))
-            })
-            .when_some(self.error.clone(), |page, error| {
-                page.child(Self::line(error, theme::DANGER_TEXT))
-            })
-            .children(place)
-            .child(self.body(layout, cx))
-    }
+fn counted(count: u64, one: &str, more: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { more })
 }
 
 #[cfg(test)]

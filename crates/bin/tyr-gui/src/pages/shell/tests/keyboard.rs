@@ -298,7 +298,7 @@ fn the_keyboard_reaches_the_items_and_the_places_that_are_out_of_view(cx: &mut T
     // first of them.
     press("shift-tab shift-tab enter", cx);
     page.read_with(cx, |page, _| {
-        let scroll = page.items.uniform.0.borrow().base_handle.clone();
+        let scroll = page.items.scroll.0.borrow().base_handle.clone();
         assert_eq!(
             scroll.offset().y,
             px(0.0),

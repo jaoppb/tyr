@@ -183,7 +183,7 @@ const fn sentence(
         (ErrorCode::SyncFailed, _) => "The sync failed.",
         (ErrorCode::StateBusy, _) => "The agent is busy with this profile. Try again.",
         (ErrorCode::StateUnsafe | ErrorCode::StateUnreadable, _) => {
-            "The files of this profile cannot be used. `tyr auth status` says why."
+            "The files of this profile cannot be used. To see why, run: tyr auth list"
         }
         (ErrorCode::Locked, _) => "The vault is locked.",
         (ErrorCode::NotSynced, _) => "The vault was never synced. Sync it first.",

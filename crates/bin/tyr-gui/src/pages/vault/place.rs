@@ -1,6 +1,6 @@
 //! What the sidebar chose for the list, and how many columns the window has room for.
 
-use gpui::{Pixels, px};
+use gpui::{Pixels, SharedString, px};
 
 /// What the sidebar chose for the list.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -14,6 +14,18 @@ pub(in crate::pages) enum Place {
 }
 
 impl Place {
+    /// What the sidebar calls it: a folder by its own level, without the ones over it.
+    pub(super) fn name(&self) -> SharedString {
+        match self {
+            Self::All => SharedString::new_static("All items"),
+            Self::Unfiled => SharedString::new_static("No folder"),
+            Self::Folder(name) => levels(name)
+                .last()
+                .map_or_else(SharedString::default, SharedString::new),
+            Self::Trash => SharedString::new_static("Trash"),
+        }
+    }
+
     pub(super) fn holds(&self, folder: Option<&str>) -> bool {
         match self {
             Self::All | Self::Trash => true,

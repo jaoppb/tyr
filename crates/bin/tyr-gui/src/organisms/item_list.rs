@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollStrategy, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
-    transparent_black, uniform_list,
+    ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, px, transparent_black, uniform_list,
 };
 
 use crate::Handler;
@@ -38,7 +38,7 @@ pub struct ItemList {
     rows: Rc<[ItemRow]>,
     selected: Option<SharedString>,
     fills: bool,
-    cursor: Option<Cursor>,
+    cursor: Option<Cursor<UniformListScrollHandle>>,
     on_select: Option<Handler<SharedString>>,
 }
 
@@ -66,7 +66,7 @@ impl ItemList {
 
     /// Sets where the keyboard is in the list.
     #[must_use]
-    pub fn cursor(mut self, cursor: Cursor) -> Self {
+    pub fn cursor(mut self, cursor: Cursor<UniformListScrollHandle>) -> Self {
         self.cursor = Some(cursor);
         self
     }
@@ -149,7 +149,7 @@ impl RenderOnce for ItemList {
             .px_2();
             match cursor {
                 Some(cursor) => {
-                    let scroll = cursor.uniform.clone();
+                    let scroll = cursor.scroll.clone();
                     cursor
                         .over(
                             list.track_scroll(&scroll),

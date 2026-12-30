@@ -9,25 +9,38 @@ use crate::atoms::{Button, Label, TextInput};
 /// What a concealed value shows. Its length is fixed, so it says nothing of the value's.
 const CONCEALED: &str = "••••••••";
 
+/// The value of a field, as it is drawn.
+#[derive(Clone)]
+pub enum Value {
+    /// A line of text.
+    Text(SharedString),
+    /// A shown text ([`TextInput::shown`]), which holds the value: it can be selected and copied.
+    Selectable(Entity<TextInput>),
+}
+
+impl<T: Into<SharedString>> From<T> for Value {
+    fn from(text: T) -> Self {
+        Self::Text(text.into())
+    }
+}
+
 /// A named value, with the buttons at its right.
 #[derive(IntoElement)]
 pub struct FieldRow {
     label: SharedString,
-    value: SharedString,
+    value: Value,
     concealed: bool,
-    selectable: Option<Entity<TextInput>>,
     actions: Vec<Button>,
 }
 
 impl FieldRow {
     /// A named value.
     #[must_use]
-    pub fn new(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+    pub fn new(label: impl Into<SharedString>, value: impl Into<Value>) -> Self {
         Self {
             label: label.into(),
             value: value.into(),
             concealed: false,
-            selectable: None,
             actions: Vec::new(),
         }
     }
@@ -36,14 +49,6 @@ impl FieldRow {
     #[must_use]
     pub const fn concealed(mut self, concealed: bool) -> Self {
         self.concealed = concealed;
-        self
-    }
-
-    /// Draws `text`, a shown text that holds the value, in place of the value: it can be selected
-    /// and copied. A concealed row still draws its mask.
-    #[must_use]
-    pub fn selectable(mut self, text: Option<Entity<TextInput>>) -> Self {
-        self.selectable = text;
         self
     }
 
@@ -57,10 +62,10 @@ impl FieldRow {
 
 impl RenderOnce for FieldRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let value = match self.selectable {
+        let value = match self.value {
             _ if self.concealed => Label::new(CONCEALED).into_any_element(),
-            Some(text) => text.into_any_element(),
-            None => Label::new(self.value).into_any_element(),
+            Value::Selectable(text) => text.into_any_element(),
+            Value::Text(text) => Label::new(text).into_any_element(),
         };
         div()
             .w_full()

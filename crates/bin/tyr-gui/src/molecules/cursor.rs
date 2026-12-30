@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, FocusHandle, InteractiveElement, ScrollHandle, UniformListScrollHandle, Window};
+use gpui::{App, FocusHandle, InteractiveElement, Window};
 
 use crate::{RowChoose, RowDown, RowUp};
 
@@ -13,19 +13,20 @@ use crate::{RowChoose, RowDown, RowUp};
 /// A list keeps nothing between two frames, so whoever keeps what it shows keeps its cursor. A
 /// stop of Tab on each row would leave out the rows a long list does not build, the ones out of
 /// view, and gpui brings no row into view for the focus it takes.
+///
+/// `Scroll` is what scrolls the list: a `ScrollHandle` for one that builds every row, and a
+/// `UniformListScrollHandle` for one that builds only the rows in view.
 #[derive(Clone)]
-pub struct Cursor {
+pub struct Cursor<Scroll> {
     focus: FocusHandle,
     row: Rc<Cell<usize>>,
     /// Whether the list had the focus when it was last drawn.
     focused: Rc<Cell<bool>>,
-    /// The scroll of a list that builds every row.
-    pub scroll: ScrollHandle,
-    /// The scroll of a list that builds only the rows in view.
-    pub uniform: UniformListScrollHandle,
+    /// The scroll of the list.
+    pub scroll: Scroll,
 }
 
-impl Cursor {
+impl<Scroll: Clone + Default + 'static> Cursor<Scroll> {
     /// A cursor on the first row of a list.
     #[must_use]
     pub fn new(cx: &App) -> Self {
@@ -34,8 +35,7 @@ impl Cursor {
             focus: cx.focus_handle().tab_stop(true),
             row: Rc::default(),
             focused: Rc::default(),
-            scroll: ScrollHandle::new(),
-            uniform: UniformListScrollHandle::new(),
+            scroll: Scroll::default(),
         }
     }
 

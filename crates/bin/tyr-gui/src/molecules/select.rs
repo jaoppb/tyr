@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    MouseButton, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder,
     px,
 };
@@ -23,7 +23,7 @@ pub struct SelectFocus {
     /// The select itself, closed or open.
     pub trigger: FocusHandle,
     /// Where the keyboard is in the open list.
-    pub menu: Cursor,
+    pub menu: Cursor<ScrollHandle>,
 }
 
 impl SelectFocus {

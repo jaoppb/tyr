@@ -10,7 +10,7 @@ mod select;
 mod totp_code;
 
 pub use cursor::Cursor;
-pub use field_row::FieldRow;
+pub use field_row::{FieldRow, Value};
 pub use form_field::FormField;
 pub use list_row::ListRow;
 pub use notice::Notice;

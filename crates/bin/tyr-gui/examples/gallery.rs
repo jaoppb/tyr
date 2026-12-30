@@ -5,9 +5,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, QuitMode, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, div,
+    prelude::FluentBuilder, px, size,
 };
 use gpui_platform::application;
 use tyr_gui::atoms::{
@@ -15,11 +16,11 @@ use tyr_gui::atoms::{
 };
 use tyr_gui::molecules::{
     Choice, Cursor, FieldRow, FormField, ListRow, Notice, SearchField, Select, SelectFocus,
-    TotpCode,
+    TotpCode, Value,
 };
 use tyr_gui::organisms::{
-    Confirm, ItemDetail, ItemList, ItemRow, ItemView, Selectable, Sidebar, SidebarEntry,
-    SidebarSection, SignInForm, SignInSubmitted, TotpView, UnlockForm, UnlockSubmitted,
+    Confirm, ItemDetail, ItemList, ItemRow, ItemView, Sidebar, SidebarEntry, SidebarSection,
+    SignInForm, SignInSubmitted, TotpView, UnlockForm, UnlockSubmitted,
 };
 use tyr_gui::theme;
 
@@ -51,8 +52,8 @@ struct Gallery {
     choice: Option<SharedString>,
     choice_open: bool,
     choice_focus: SelectFocus,
-    places: Cursor,
-    rows: Cursor,
+    places: Cursor<ScrollHandle>,
+    rows: Cursor<UniformListScrollHandle>,
     answer: SharedString,
     items: Vec<ItemRow>,
     clicks: usize,
@@ -62,6 +63,8 @@ struct Gallery {
     website: Entity<TextInput>,
     folder: Entity<TextInput>,
     only: Option<String>,
+    /// Where the focus rests while no control has it: Tab is heard only where the focus is.
+    focus: FocusHandle,
 }
 
 impl Gallery {
@@ -121,6 +124,7 @@ impl Gallery {
             website: cx.new(|cx| TextInput::shown("https://example.test/login", cx)),
             folder: cx.new(|cx| TextInput::shown("Work", cx)),
             only,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -307,7 +311,7 @@ impl Gallery {
             .and_then(|id| self.items.iter().find(|row| row.id == *id));
         let detail = shown.map(|row| ItemView {
             name: row.name.clone(),
-            username: row.username.clone(),
+            username: row.username.clone().map(Value::Text),
             has_password: true,
             password: self.revealed.then(|| "example-password".into()),
             has_totp: true,
@@ -316,8 +320,8 @@ impl Gallery {
                 remaining_secs: 21,
                 period: 30,
             }),
-            uris: vec!["https://example.test/login".into()],
-            folder: Some("Work".into()),
+            uris: vec![Value::Selectable(self.website.clone())],
+            folder: Some(Value::Selectable(self.folder.clone())),
             notes: Some("Made up for the gallery.\nA second line of notes.".into()),
         });
         div()
@@ -347,11 +351,6 @@ impl Gallery {
             )
             .children(detail.map(|item| {
                 ItemDetail::new(item)
-                    .selectable(Selectable {
-                        uris: vec![self.website.clone()],
-                        folder: Some(self.folder.clone()),
-                        ..Selectable::default()
-                    })
                     .on_toggle_password(cx.listener(|gallery, _, _, cx| {
                         gallery.revealed = !gallery.revealed;
                         cx.notify();
@@ -411,6 +410,7 @@ impl Render for Gallery {
         tyr_gui::focus_cycle(
             div()
                 .id("gallery")
+                .track_focus(&self.focus)
                 .size_full()
                 .flex()
                 .flex_col()
@@ -460,9 +460,11 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let gallery = cx.new(|cx| Gallery::new(std::env::args().nth(1), cx));
-                    let first_field = gallery.read(cx).plain.focus_handle(cx);
-                    window.focus(&first_field, cx);
+                    // `just gallery` with no part gives an empty one.
+                    let part = std::env::args().nth(1).filter(|part| !part.is_empty());
+                    let gallery = cx.new(|cx| Gallery::new(part, cx));
+                    let focus = gallery.read(cx).focus.clone();
+                    window.focus(&focus, cx);
                     gallery
                 },
             );

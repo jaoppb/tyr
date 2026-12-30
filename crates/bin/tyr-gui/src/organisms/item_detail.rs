@@ -3,14 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    App, ClickEvent, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::Handler;
-use crate::atoms::{Button, IconName, Label, TextInput};
-use crate::molecules::{FieldRow, TotpCode};
+use crate::atoms::{Button, IconName, Label};
+use crate::molecules::{FieldRow, TotpCode, Value};
 use crate::theme;
 
 type OnClick = Handler<ClickEvent>;
@@ -42,35 +41,21 @@ pub struct ItemView {
     /// Its name.
     pub name: SharedString,
     /// Its username, if it has one.
-    pub username: Option<SharedString>,
+    pub username: Option<Value>,
     /// Whether it has a password. The row is drawn for it even while the password is not known.
     pub has_password: bool,
     /// The password, once the person asked to see it.
-    pub password: Option<SharedString>,
+    pub password: Option<Value>,
     /// Whether it has a one-time code. The row is drawn for it even while no code is known.
     pub has_totp: bool,
     /// The one-time code, once the person asked for it.
     pub totp: Option<TotpView>,
     /// Its addresses, in the stored order.
-    pub uris: Vec<SharedString>,
+    pub uris: Vec<Value>,
     /// The name of its folder, if it is in one.
-    pub folder: Option<SharedString>,
+    pub folder: Option<Value>,
     /// Its notes, if it has any.
     pub notes: Option<SharedString>,
-}
-
-/// The values of an item as shown texts, which can be selected and copied. Each stands for the
-/// value of the same name of the [`ItemView`] it is drawn with.
-#[derive(Clone, Default)]
-pub struct Selectable {
-    /// The username.
-    pub username: Option<Entity<TextInput>>,
-    /// The password, while it is shown.
-    pub password: Option<Entity<TextInput>>,
-    /// The addresses, in the order of the view.
-    pub uris: Vec<Entity<TextInput>>,
-    /// The name of the folder.
-    pub folder: Option<Entity<TextInput>>,
 }
 
 /// One item. It keeps no state and asks for nothing: the buttons report what the person wants.
@@ -78,7 +63,6 @@ pub struct Selectable {
 #[derive(IntoElement)]
 pub struct ItemDetail {
     item: ItemView,
-    selectable: Selectable,
     on_back: Option<OnClick>,
     back: Option<FocusHandle>,
     on_copy_username: Option<OnClick>,
@@ -93,12 +77,6 @@ impl ItemDetail {
     pub const fn new(item: ItemView) -> Self {
         Self {
             item,
-            selectable: Selectable {
-                username: None,
-                password: None,
-                uris: Vec::new(),
-                folder: None,
-            },
             on_back: None,
             back: None,
             on_copy_username: None,
@@ -106,13 +84,6 @@ impl ItemDetail {
             on_toggle_password: None,
             on_show_totp: None,
         }
-    }
-
-    /// Draws the values `texts` holds as texts that can be selected.
-    #[must_use]
-    pub fn selectable(mut self, texts: Selectable) -> Self {
-        self.selectable = texts;
-        self
     }
 
     /// Sets what `Back` runs: for a window in which the item took the place of the list.
@@ -191,8 +162,6 @@ fn copied(
 impl RenderOnce for ItemDetail {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let item = self.item;
-        let texts = self.selectable;
-        let mut uris = texts.uris.into_iter();
         let password = item.has_password.then(|| {
             let revealed = item.password.is_some();
             let toggle = if revealed {
@@ -202,7 +171,7 @@ impl RenderOnce for ItemDetail {
             };
             let row = item.password.map_or_else(
                 || FieldRow::new("Password", "").concealed(true),
-                |password| FieldRow::new("Password", password).selectable(texts.password),
+                |password| FieldRow::new("Password", password),
             );
             copied(
                 row.action(toggle.wired(self.on_toggle_password)),
@@ -242,7 +211,7 @@ impl RenderOnce for ItemDetail {
             .child(Label::new(item.name).heading())
             .when_some(item.username, |detail, username| {
                 detail.child(copied(
-                    FieldRow::new("Username", username).selectable(texts.username),
+                    FieldRow::new("Username", username),
                     "copy-username",
                     "Copy the username",
                     self.on_copy_username,
@@ -253,10 +222,10 @@ impl RenderOnce for ItemDetail {
             .children(
                 item.uris
                     .into_iter()
-                    .map(|uri| FieldRow::new("Website", uri).selectable(uris.next())),
+                    .map(|uri| FieldRow::new("Website", uri)),
             )
             .when_some(item.folder, |detail, folder| {
-                detail.child(FieldRow::new("Folder", folder).selectable(texts.folder))
+                detail.child(FieldRow::new("Folder", folder))
             })
             .when_some(item.notes, |detail, notes| {
                 detail.child(

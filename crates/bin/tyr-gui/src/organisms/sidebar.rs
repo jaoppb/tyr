@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
@@ -51,7 +51,7 @@ pub struct Sidebar<Id: Clone + PartialEq + 'static> {
     sections: Rc<[SidebarSection<Id>]>,
     selected: Option<Id>,
     fills: bool,
-    cursor: Option<Cursor>,
+    cursor: Option<Cursor<ScrollHandle>>,
     on_select: Option<Handler<Id>>,
 }
 
@@ -78,7 +78,7 @@ impl<Id: Clone + PartialEq + 'static> Sidebar<Id> {
 
     /// Sets where the keyboard is in the sidebar.
     #[must_use]
-    pub fn cursor(mut self, cursor: Cursor) -> Self {
+    pub fn cursor(mut self, cursor: Cursor<ScrollHandle>) -> Self {
         self.cursor = Some(cursor);
         self
     }
