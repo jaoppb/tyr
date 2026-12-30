@@ -460,10 +460,14 @@ fn a_list_of_the_accounts_that_did_not_come_is_told_while_the_profile_answers(
 #[gpui::test]
 fn with_no_agent_the_accounts_are_asked_of_nobody(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(two_accounts(), cx);
-    backend.state(|state| state.down = true);
-    // The poll that finds the agent gone asks both at once, as it did while one ran.
+    let lists = backend.state(|state| {
+        state.down = true;
+        state.lists
+    });
+    // The poll that finds the agent gone asks both at once: the list does not wait for an answer.
     wait_for_the_poll(cx);
     assert_eq!(screen(&shell, cx), "unknown");
+    assert_eq!(backend.state(|state| state.lists), lists + 1);
     // What is wrong is told once, by the page.
     assert!(shell.read_with(cx, |shell, _| shell.accounts_trouble.is_none()));
     let lists = backend.state(|state| state.lists);

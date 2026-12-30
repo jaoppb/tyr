@@ -29,15 +29,25 @@ impl Global for Copies {}
 /// keep the value there. [`forget`] clears it sooner.
 ///
 /// No text is nothing to copy, and is how the clipboard is cleared: it is not written.
-pub fn copy(value: Zeroizing<String>, cx: &mut App) {
+///
+/// Says `false` when the clipboard did not take the value and still has the copy before it, which
+/// is then left to its own time. That is all that can be told: on Wayland what another program
+/// copied can still be read for a moment after a write that took.
+pub fn copy(value: Zeroizing<String>, cx: &mut App) -> bool {
     if value.is_empty() {
-        return;
+        return true;
     }
-    cx.write_to_clipboard(ClipboardItem::new_string(value.as_str().to_owned()));
+    write(value.as_str().to_owned(), cx);
+    let last = cx.default_global::<Copies>().held.take();
+    if let Some(last) = last.filter(|last| *last != value && holds(last, cx)) {
+        cx.default_global::<Copies>().held = Some(last);
+        return false;
+    }
     let clearing = clear_after(HOLDS, cx);
     let copies = cx.default_global::<Copies>();
     copies.held = Some(value);
     copies.clearing = Some(clearing);
+    true
 }
 
 /// Clears the clipboard at once if it still holds what this window copied: for a lock, a
@@ -70,12 +80,12 @@ fn holds(value: &str, cx: &App) -> bool {
         .is_some_and(|text| text.as_str() == value)
 }
 
-fn empty(cx: &App) {
+fn write(text: String, cx: &App) {
     #[cfg(test)]
     if cx.has_global::<tests::Behind>() {
         return;
     }
-    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
 /// Clears the clipboard if it still holds the last copy. Says whether the value is still there
@@ -86,7 +96,7 @@ fn clear(cx: &mut App) -> bool {
         return false;
     };
     if holds(&value, cx) {
-        empty(cx);
+        write(String::new(), cx);
     }
     let still = holds(&value, cx);
     if still {
@@ -96,7 +106,7 @@ fn clear(cx: &mut App) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use gpui::TestAppContext;
 
     use super::*;
@@ -110,8 +120,8 @@ mod tests {
         cx.update(|cx| cx.default_global::<Copies>().held.is_some())
     }
 
-    fn put(value: &str, cx: &TestAppContext) {
-        cx.update(|cx| copy(Zeroizing::new(value.to_owned()), cx));
+    fn put(value: &str, cx: &TestAppContext) -> bool {
+        cx.update(|cx| copy(Zeroizing::new(value.to_owned()), cx))
     }
 
     fn held(cx: &TestAppContext) -> Option<String> {
@@ -202,6 +212,20 @@ mod tests {
         wait(Duration::from_secs(10), cx);
         assert_eq!(held(cx), None);
         assert!(!is_held(cx), "the value is kept after it was cleared");
+    }
+
+    #[gpui::test]
+    fn a_copy_that_did_not_take_leaves_the_one_before_it_to_its_own_time(cx: &TestAppContext) {
+        assert!(put("example-value-1", cx));
+        wait(Duration::from_secs(20), cx);
+        cx.update(|cx| cx.set_global(Behind));
+        assert!(!put("example-value-2", cx));
+        cx.update(|cx| {
+            cx.remove_global::<Behind>();
+        });
+        assert_eq!(held(cx).as_deref(), Some("example-value-1"));
+        wait(Duration::from_secs(10), cx);
+        assert_eq!(held(cx), None);
     }
 
     #[gpui::test]

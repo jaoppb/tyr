@@ -216,6 +216,22 @@ fn the_password_is_copied_without_being_shown_and_leaves_the_clipboard_by_itself
 }
 
 #[gpui::test]
+fn a_password_the_clipboard_did_not_take_is_not_said_to_be_copied(cx: &mut TestAppContext) {
+    let (_, page, cx) = open(cx);
+    choose("id-bank", &page, cx);
+    page.update(cx, VaultPage::copy_username);
+    cx.update(|_, cx| cx.set_global(clipboard::tests::Behind));
+    page.update(cx, VaultPage::copy_password);
+    cx.run_until_parked();
+    assert_eq!(on_clipboard(cx).as_deref(), Some("alice"));
+    let message = page.read_with(cx, |page, _| page.message.clone());
+    assert_eq!(
+        message.as_deref(),
+        Some("Password not copied. Try again with this window in front.")
+    );
+}
+
+#[gpui::test]
 fn a_password_that_is_shown_is_copied_without_asking_for_it_again(cx: &mut TestAppContext) {
     let (backend, page, cx) = open(cx);
     choose("id-bank", &page, cx);

@@ -315,10 +315,10 @@ impl TextInput {
         let selected = self.editor.selected_text().to_owned();
         if self.mode == Mode::Plain {
             cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            true
         } else {
-            clipboard::copy(Zeroizing::new(selected), cx);
+            clipboard::copy(Zeroizing::new(selected), cx)
         }
-        true
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -626,11 +626,12 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (input, cx) = focused_field(cx, false);
-        cx.simulate_input("a text much longer than the one that follows it");
+        let long = "a text much longer than the one that follows it";
+        cx.simulate_input(long);
         input.update_in(cx, |input, window, cx| {
             let end = input.last_bounds.expect("the field was drawn").top_right();
             // Before the next frame, as a click that comes between an edit and its drawing.
-            input.set_text("short", cx);
+            input.replace_text_in_range(Some(0..long.len()), "short", window, cx);
             let click = MouseDownEvent {
                 position: end,
                 ..MouseDownEvent::default()

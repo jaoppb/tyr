@@ -570,7 +570,11 @@ impl VaultPage {
     }
 
     fn copied(&mut self, what: &str, value: Zeroizing<String>, cx: &mut Context<Self>) {
-        clipboard::copy(value, cx);
+        if !clipboard::copy(value, cx) {
+            self.message =
+                Some(format!("{what} not copied. Try again with this window in front.").into());
+            return cx.notify();
+        }
         self.message = Some(
             format!(
                 "{what} copied. The clipboard is cleared after {} seconds, or when this window \
