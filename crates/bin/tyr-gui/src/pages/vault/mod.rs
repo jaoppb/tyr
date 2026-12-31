@@ -321,6 +321,9 @@ impl VaultPage {
         self.close_item();
         self.lists += 1;
         self.settled = self.lists;
+        // With nothing read there are no places to choose another from, should the trash be the
+        // one that cannot be read.
+        self.place = Place::All;
         self.read(None, cx);
         clipboard::forget(cx);
     }

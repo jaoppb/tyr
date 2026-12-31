@@ -409,6 +409,18 @@ fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut 
 }
 
 #[gpui::test]
+fn a_trash_that_could_not_be_left_with_a_lock_is_not_what_is_read_again(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    go(Place::Trash, &page, cx);
+    backend.state(|state| state.lock_fails = Some(Failure::NoAnswer));
+    page.update(cx, VaultPage::lock);
+    cx.run_until_parked();
+    page.update(cx, VaultPage::list);
+    cx.run_until_parked();
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
+}
+
+#[gpui::test]
 fn an_item_that_could_not_be_read_is_not_left_chosen_with_no_way_back(cx: &mut TestAppContext) {
     let (_, page, cx) = open(cx);
     choose("id-of-no-item", &page, cx);

@@ -207,7 +207,8 @@ be changed.
   lock and a log-out forget at once what the page read of the vault, the list included, and take
   what was copied off the clipboard, whatever the agent answers and whenever it does: a sync that
   ends after that reads nothing of the vault. If the agent refused, the page says so and offers to
-  read the vault again.
+  read the vault again, from all its items: with none of the places there, a trash that cannot be
+  read could not be left.
 - `VaultPage` reads the vault when the person asks for something, never by a clock: every read
   restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
   vault unlocked. The items are asked for when the page follows something done in the window
