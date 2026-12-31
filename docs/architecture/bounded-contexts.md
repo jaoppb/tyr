@@ -10,7 +10,8 @@ Crate names, paths, and dependency rules are in [crate-layout.md](crate-layout.m
 Status: current through `v0.5.0`. It follows the decisions of the parent epics (#1, #2): layers
 are crates, a feature is organised by context, and the agent shipped in `v0.1.0` is minimal.
 Amended for `v0.4.0` (#44, designed in #191): all three contexts are hosted by the agent, and the
-CLI hosts none. The contexts themselves do not change.
+CLI hosts none. The contexts themselves do not change. Amended for `v0.6.0` (#285): `tyr-gui`, a
+second client, hosts none either.
 
 In scope for `v0.1.0`: three contexts (Identity, Vault, Keyring), a shared kernel of three crates,
 and the glossary. Out of scope: contexts for later milestones, the IPC protocol (#5, merged), the
@@ -46,8 +47,9 @@ crates outside the contexts. Binaries are composition roots. The terms *port*, *
                                   |  agent socket: use-case requests (tyr-ipc),
                                   |  relayed by tyr-agent, the supervisor (no context)
                                   |
-                        tyr-cli (CLI process)
+               tyr-cli (CLI process)        tyr-gui (window process, from v0.6.0)
         tyr-agent-client  tyr-prompt  tyr-config  tyr-generator: no context
+        (of these, tyr-gui links tyr-agent-client alone)
 
         Shared kernel, used by the layers above: tyr-cipherstring, tyr-crypto, tyr-otp,
         tyr-generator
@@ -57,7 +59,8 @@ Until `v0.3.0` the picture had two halves: Identity and Vault with `tyr-api`, `t
 `tyr-prompt` and `tyr-agent-client` under `tyr-cli`, and Keyring with `tyr-agent-server` under
 `tyr-agent`. From `v0.4.0` the agent composes all three contexts and the CLI is flags, prompts
 and rendering over the protocol. From `v0.5.0` the composition is `tyr-agent-worker`'s, one
-process per account, and `tyr-agent` is the supervisor that relays to it.
+process per account, and `tyr-agent` is the supervisor that relays to it. From `v0.6.0` the socket
+has a second client, `tyr-gui` (#285): pages and components over the same protocol.
 
 Rules of the map:
 
@@ -115,6 +118,7 @@ use cases of Vault testable with a fake.
 | Vault    | CLI            | agent: sync, the cache, selection, the read view, the writes, the background sync |
 | Keyring  | agent          | agent                                                             |
 | (none)   |                | CLI: flags, prompts, the generator, rendering                     |
+| (none)   |                | from `v0.6.0`, `tyr-gui`: the window, its pages and the clipboard |
 
 Until `v0.3.0` the agent decrypted and had no network and no disk, and the user key never existed
 in the CLI (`ipc-contract.md`, #5). In `v0.4.0` sync, the tokens, the cache and the use cases of
@@ -123,6 +127,10 @@ changes where it is composed, not what it is: no use case changes its meaning, t
 the contexts stay ports, and the user key still never exists in the CLI. What changes is who
 calls: a use case is started by a use-case request from the socket or by the background sync,
 never by a command line.
+
+`tyr-gui` (`v0.6.0`, #285) is hosted as the CLI is: it composes no context, a press in its window
+becomes a use-case request on the socket, and the user key never exists in it. It adds no use
+case and no port (`crate-layout.md` section 3, "The graphical client").
 
 The move landed in three stories and `main` worked after each: #194 hosted Identity and the sync of
 Vault in the agent, #195 the reads of Vault, #196 its writes. Until #196 the CLI still composed

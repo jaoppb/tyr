@@ -7,7 +7,8 @@ user can do when it ships, not a date: the roadmap is ordered, not scheduled, an
 a time box. It contains no code, and nothing is copied from `bitwarden/clients`, `vaultwarden`, or
 `bitwarden/sdk-internal`.
 
-Status: current through `v0.5.0` (section 7). The milestones are
+Status: current through `v0.5.0` (section 7), with `v0.6.0` amended for the graphical client
+(#285, section 8). The milestones are
 declared in `tools.toml` (`[github.milestones]`) and applied with `tools repo sync`. Each later
 milestone is refined when it starts; until then its epic holds only scope and non-goals.
 
@@ -20,11 +21,12 @@ milestone is refined when it starts; until then its epic holds only scope and no
 | `v0.3.0` | Write and edit vault items | #43 | Login items and folders can be created, edited, and deleted |
 | `v0.4.0` | Background sync and notifications | #44 | The agent owns the state, sync, reads and writes, re-syncs on a timer and on server notifications, and holds several accounts as profiles |
 | `v0.5.0` | One process per account, and easier daily use | #236 | Each account runs in its own process behind one start, one socket and the same commands |
-| `v0.6.0` | SSH agent | #45 | SSH keys in the vault are served on a separate socket |
+| `v0.6.0` | SSH agent and graphical client | #45, #285 | SSH keys in the vault are served on a separate socket; `tyr-gui` shows a vault through the agent |
 | `v0.7.0` | More vault content | #246 | Other item types, custom fields and attachments can be read, written and deleted |
 | `Backlog` | Unscheduled | none | Not applicable |
 
 Each epic is a sub-issue of #1 and depends on the previous milestone's epic (`v0.2.0` on #4).
+`v0.6.0` is the one milestone with two epics: #45 and #285, each a sub-issue of #1.
 
 ## 3. `v0.1.0`
 
@@ -369,7 +371,9 @@ The work started with the pin bump (#251), then the design of the supervisor in 
 #230, #231, #240, #241, #242, #257, #59, #61 -> #252 close-out
 ```
 
-## 8. `v0.6.0`: SSH agent
+## 8. `v0.6.0`: SSH agent and graphical client
+
+### SSH agent
 
 Epic: #45. Scope: read the SSH-key item type; serve identities and signatures on a separate
 socket; refuse while locked; optional per-key confirmation, off by default; a `tyr ssh` noun;
@@ -382,6 +386,35 @@ Children: none yet, apart from the spike on servers that refuse a client offerin
 First step: the pin bump, then amend the threat model and vet the signature crates. #72 is answered
 before the contract of the SSH agent is written. Recorded constraints: `TM-SSH-1` to `TM-SSH-5`
 and `TM-CRYPTO-4` (`threat-model.md` section 11).
+
+### Graphical client
+
+Epic: #285. Scope: `tyr-gui`, a graphical client beside `tyr`. It reaches an account only through
+`tyr-agent-client` and holds no user key, no state file and no network code (`crate-layout.md`
+section 3, "The graphical client").
+
+Non-goals: shipping `tyr-gui` in the release archives or building it for the static musl targets;
+changing the clipboard behaviour of `tyr` (#62) or its English output; asking for the master
+password again to move between profiles that are already unlocked.
+
+Children:
+
+- #286: the client that reads a vault and changes nothing of it: sign-in, unlock, lock, sync and
+  sign-out, the vault and its items, the copy of a username and a password (`TM-LEAK-8`), the
+  accounts the agent knows, and the start of the agent.
+- #287: create, edit, delete and restore login items.
+- #288: create, rename and delete folders.
+- #289: generate passwords and passphrases.
+- #290: a button that copies the verification code, and folders that fold.
+- #291 (spike): gpui or iced, how the client is packaged for Linux outside musl and for macOS, and
+  whether it can deny inspection (`TM-MEM-7`).
+- #313: a gate of `just lint` for the crypto crates gpui brings (`TM-CRYPTO-1`), after #286.
+
+Decided in the review of #284 (2026-12-30): #287 to #290 and #313 stay in `v0.6.0`, beside #45
+and #286, and the milestone closes with all of them.
+Recorded constraints: `TM-LEAK-8` for the clipboard, `TM-LEAK-5` and `TM-ACTOR-8` for the start of
+the agent, `TM-CRYPTO-1` for the crates gpui brings and the limit of `TM-MEM-8` for what the window
+shows (`threat-model.md`), and the tree gates of `tyr-gui` (`crate-layout.md` section 3).
 
 ## 9. `v0.7.0`: more vault content
 
@@ -412,7 +445,11 @@ waits on them. They are listed by title; their issues are created once the miles
 - Support SSO login
 - Support API-key login
 - Store the refresh token in the OS keyring (`TM-DISK-8`)
-- Add clipboard support
+- Add clipboard support to `tyr` (#62). The window of `tyr-gui` has its own, which is not this
+  item (`TM-LEAK-8`, #286)
+- Design one architecture for translated messages in `tyr` and `tyr-gui` (#292, a spike)
+- Let each user of `tyr-gui` choose whether a folder that does not exist is shown over the ones named
+  under it (#312)
 - Support Windows
 - Support self-hosted official Bitwarden servers
 - Publish to crates.io and distro packages

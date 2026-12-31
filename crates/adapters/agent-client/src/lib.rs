@@ -7,6 +7,8 @@
 //! caller owns the password and drops it (`TM-MEM-12`).
 
 mod blocking;
+mod ca_file;
+mod refusal;
 
 use std::future::Future;
 use std::path::Path;
@@ -20,12 +22,14 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 use tyr_ipc::{
     Expect, Id, LineBuffer, LineReader, LineTooLong, MAX_CHUNK_LINES, Outcome, PROTOCOL_VERSION,
-    Payload, Request, RequestKind, Response, SafetyError, SignIn, Step, check_socket_dir,
-    check_socket_file, decode_response, encode_request, encode_sign_in, encode_unlock,
-    encode_write, socket_dir,
+    Payload, ProfileName, Request, RequestKind, Response, SafetyError, SignIn, Step,
+    check_socket_dir, check_socket_file, decode_response, encode_request, encode_sign_in,
+    encode_unlock, encode_write, socket_dir,
 };
 
 pub use blocking::BlockingAgent;
+pub use ca_file::{NotACaFilePath, ca_file_path};
+pub use refusal::{Answering, Detail, Unsupported};
 pub use tyr_ipc::{
     AccountOk, BackgroundState, BackgroundSync, CacheState, CandidatesOk, CheckOk, ClearField,
     EditSet, ErrorBody, ErrorCode, FieldName, FolderCreateBody, FolderDeleteBody, FolderRenameBody,
@@ -136,6 +140,17 @@ pub enum RequestError {
     Unconfirmed,
 }
 
+impl RequestError {
+    /// The detail of a refusal of the agent, when it is one the code has.
+    #[must_use]
+    pub fn detail(&self) -> Option<Detail> {
+        match self {
+            Self::Agent { code, detail, .. } => Detail::of(*code, detail.as_deref()),
+            _ => None,
+        }
+    }
+}
+
 /// The further fields of a refused read (`ipc-contract.md` section 7).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refusal {
@@ -191,7 +206,7 @@ pub struct Agent {
     broken: bool,
     notice: Option<Notice>,
     /// The profile every request names; `None` for the default one.
-    profile: Option<String>,
+    profile: Option<ProfileName>,
     /// The build the agent reported in `hello`.
     build: String,
     /// Whether the agent announced `stop`.
@@ -302,7 +317,7 @@ impl Agent {
     }
 
     /// Name `profile` in every request from now on, but `profiles` and those with `all`.
-    pub fn set_profile(&mut self, profile: Option<String>) {
+    pub fn set_profile(&mut self, profile: Option<ProfileName>) {
         self.profile = profile;
     }
 
@@ -320,7 +335,7 @@ impl Agent {
             | RequestKind::Stop
             | RequestKind::Lock { all: true }
             | RequestKind::SignOut { all: true } => None,
-            _ => self.profile.clone(),
+            _ => self.profile.as_ref().map(|name| name.as_str().to_owned()),
         };
         let line = encode_request(&Request {
             id: id.clone(),
@@ -635,8 +650,12 @@ impl Agent {
             totp_code: code.map(copy),
             check: password.is_none(),
         };
-        let line = encode_sign_in(&id, &request, self.profile.as_deref())
-            .map_err(|_| RequestError::Oversized)?;
+        let line = encode_sign_in(
+            &id,
+            &request,
+            self.profile.as_ref().map(ProfileName::as_str),
+        )
+        .map_err(|_| RequestError::Oversized)?;
         Ok((id, line))
     }
 
@@ -788,8 +807,13 @@ impl Agent {
         stamp: Option<&str>,
     ) -> Result<(), RequestError> {
         let id = self.take_id();
-        let line = encode_unlock(&id, password, stamp, self.profile.as_deref())
-            .map_err(|_| RequestError::Oversized)?;
+        let line = encode_unlock(
+            &id,
+            password,
+            stamp,
+            self.profile.as_ref().map(ProfileName::as_str),
+        )
+        .map_err(|_| RequestError::Oversized)?;
         match self
             .exchange((id, line), Expect::Empty, KDF_TIMEOUT)
             .await?
@@ -822,7 +846,7 @@ impl Agent {
     /// [`RequestError`].
     pub async fn check_write(&mut self, request: &WriteRequest) -> Result<CheckOk, RequestError> {
         let id = self.take_id();
-        let line = encode_write(&id, request, self.profile.as_deref())
+        let line = encode_write(&id, request, self.profile.as_ref().map(ProfileName::as_str))
             .map_err(|_| RequestError::Oversized)?;
         match self
             .exchange((id, line), Expect::Check, LOCAL_TIMEOUT)
@@ -844,7 +868,7 @@ impl Agent {
             return Err(RequestError::Closed);
         }
         let id = self.take_id();
-        let line = encode_write(&id, request, self.profile.as_deref())
+        let line = encode_write(&id, request, self.profile.as_ref().map(ProfileName::as_str))
             .map_err(|_| RequestError::Oversized)?;
         // A line that could not be written whole is not a request the agent reads.
         self.send(line, NETWORK_TIMEOUT).await.map_err(|error| {

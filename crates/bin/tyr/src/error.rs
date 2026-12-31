@@ -14,8 +14,10 @@ use std::fmt;
 use std::io::Write;
 
 use serde::Serialize;
-use tyr_agent_client::{ConnectError, Refusal, RequestError};
+use tyr_agent_client::{ConnectError, Detail, Refusal, RequestError, Unsupported};
 use tyr_prompt::{ItemSecretError, PromptError};
+
+pub use tyr_agent_client::Answering;
 
 use crate::globals::name_profile;
 use crate::style::{ERROR, paint};
@@ -729,22 +731,6 @@ pub fn from_connect_error(error: &ConnectError) -> CliError {
     }
 }
 
-/// Which request an answer is for, where one code of the agent means two things
-/// (`ipc-contract.md` section 7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answering {
-    /// Any request without a case of its own.
-    Request,
-    /// `sign-in`, its check included.
-    SignIn,
-    /// `unlock`.
-    Unlock,
-    /// `sync`.
-    Sync,
-    /// The first sync of a `sign-in`: the login is kept.
-    FirstSync,
-}
-
 /// Map a failed request on a connected agent to an error. The cause and the agent's message are
 /// never forwarded (`TM-LEAK-3`).
 #[must_use]
@@ -826,30 +812,31 @@ pub fn from_agent_error(
     detail: Option<&str>,
 ) -> CliError {
     use tyr_ipc::ErrorCode as Code;
+    let detail = Detail::of(code, detail);
     match code {
         Code::AgentVersionMismatch => CliError::agent_upgraded(),
         Code::Locked => CliError::vault_locked(),
         Code::WrongPassword => CliError::wrong_password(),
         // A key derivation the agent does not support, or a request it does not implement.
-        Code::Unsupported => match answering {
-            Answering::SignIn | Answering::Unlock => CliError::unsupported(),
-            Answering::Request | Answering::Sync | Answering::FirstSync => {
-                CliError::agent_version_mismatch()
-            }
+        Code::Unsupported => match answering.unsupported() {
+            Unsupported::Account => CliError::unsupported(),
+            Unsupported::Request => CliError::agent_version_mismatch(),
         },
-        Code::Internal if detail == Some("undecryptable") => CliError::undecryptable(),
-        Code::Internal if detail == Some("item_undecryptable") => CliError::item_undecryptable(),
+        Code::Internal if detail == Some(Detail::Undecryptable) => CliError::undecryptable(),
+        Code::Internal if detail == Some(Detail::ItemUndecryptable) => {
+            CliError::item_undecryptable()
+        }
         // A selection with several matches carries its IDs, which the read reads itself.
         Code::InvalidRequest | Code::TooLarge | Code::Internal | Code::AmbiguousMatch => {
             CliError::agent_internal()
         }
         Code::NotSynced => CliError::not_synced(),
-        Code::NoMatch if detail == Some("id_not_cached") => CliError::no_match_unsynced(),
+        Code::NoMatch if detail == Some(Detail::IdNotCached) => CliError::no_match_unsynced(),
         Code::NoMatch => CliError::no_match(),
         Code::FieldAbsent => CliError::field_absent(),
         Code::TotpUnsupported => CliError::totp_unsupported(),
         Code::Usage => usage_of(detail),
-        Code::NotLoggedIn if detail == Some("account_changed") => CliError::account_changed(),
+        Code::NotLoggedIn if detail == Some(Detail::AccountChanged) => CliError::account_changed(),
         Code::NotLoggedIn => CliError::not_logged_in(),
         Code::AlreadyLoggedIn => CliError::already_logged_in(),
         Code::WrongTotpCode => CliError::wrong_totp_code(),
@@ -880,22 +867,22 @@ pub fn from_agent_error(
     }
 }
 
-fn usage_of(detail: Option<&str>) -> CliError {
+fn usage_of(detail: Option<Detail>) -> CliError {
     match detail {
-        Some("server_required") => CliError::server_required(),
-        Some("server_invalid") => CliError::server_url_invalid(),
-        Some("email_required" | "email_invalid") => CliError::email_invalid(),
-        Some("ca_file_invalid") => CliError::ca_file_invalid(),
-        Some("too_many_profiles") => CliError::too_many_profiles(),
+        Some(Detail::ServerRequired) => CliError::server_required(),
+        Some(Detail::ServerInvalid) => CliError::server_url_invalid(),
+        Some(Detail::EmailRequired | Detail::EmailInvalid) => CliError::email_invalid(),
+        Some(Detail::CaFileInvalid) => CliError::ca_file_invalid(),
+        Some(Detail::TooManyProfiles) => CliError::too_many_profiles(),
         _ => CliError::usage_default(),
     }
 }
 
-fn unreachable_of(answering: Answering, detail: Option<&str>) -> CliError {
+fn unreachable_of(answering: Answering, detail: Option<Detail>) -> CliError {
     match (answering, detail) {
         (Answering::FirstSync, _) => CliError::first_sync_unreachable(),
-        (_, Some("certificate")) => CliError::certificate_rejected(),
-        (Answering::SignIn, Some("not_understood")) => CliError::answer_not_understood(),
+        (_, Some(Detail::Certificate)) => CliError::certificate_rejected(),
+        (Answering::SignIn, Some(Detail::NotUnderstood)) => CliError::answer_not_understood(),
         (Answering::SignIn, _) => CliError::login_unreachable(),
         _ => CliError::server_unreachable(),
     }
@@ -936,25 +923,26 @@ pub fn from_write_error(error: &RequestError) -> CliError {
     else {
         return from_request_error(error);
     };
-    let detail = detail.as_deref();
+    let text = detail.as_deref();
+    let detail = Detail::of(*code, text);
     let none = Refusal::default();
     // A refusal with no further field says nothing more.
     // arch-lint: allow(no-silent-result-drop)
     let refusal = refusal.as_deref().unwrap_or(&none);
-    let folder = detail == Some("folder");
+    let folder = detail == Some(Detail::Folder);
     match code {
         Code::WriteRejected if refusal.synced == Some(true) => CliError::write_rejected_synced(),
         Code::NoMatch if folder => CliError::no_folder_match(),
         Code::AmbiguousMatch => ambiguous(&refusal.candidates, folder),
-        Code::ServerUnreachable if detail == Some("certificate") => {
+        Code::ServerUnreachable if detail == Some(Detail::Certificate) => {
             CliError::certificate_rejected()
         }
         Code::ServerUnreachable => CliError::write_unreachable(),
         Code::RateLimited => CliError::write_rate_limited(),
         Code::TotpUnsupported => CliError::totp_unsupported_write(),
-        Code::Usage if detail == Some("empty") => CliError::empty_value(),
-        Code::Usage if detail == Some("no_edit") => crate::item_input::nothing_to_edit(),
-        Code::Usage if detail == Some("permanent_by_url") => crate::usage::permanent_by_url(),
-        _ => from_agent_error(Answering::Request, *code, detail),
+        Code::Usage if detail == Some(Detail::Empty) => CliError::empty_value(),
+        Code::Usage if detail == Some(Detail::NoEdit) => crate::item_input::nothing_to_edit(),
+        Code::Usage if detail == Some(Detail::PermanentByUrl) => crate::usage::permanent_by_url(),
+        _ => from_agent_error(Answering::Request, *code, text),
     }
 }

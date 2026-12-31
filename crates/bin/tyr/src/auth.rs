@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use tyr_agent_client::{
-    BlockingAgent, ErrorCode, RequestError, SecretBytes, SignInFields, SignInOk, SyncOk,
+    BlockingAgent, Detail, RequestError, SecretBytes, SignInFields, SignInOk, SyncOk, ca_file_path,
 };
 use tyr_prompt::CredentialPrompt;
 
@@ -112,13 +112,7 @@ impl std::fmt::Debug for LoginOptions {
 fn login_fields(options: LoginOptions) -> Result<SignInFields, CliError> {
     let ca_file = options
         .ca_file
-        .map(|path| {
-            // The path crosses as text.
-            match std::path::absolute(path).map(|path| path.into_os_string().into_string()) {
-                Ok(Ok(path)) => Ok(path),
-                Ok(Err(_)) | Err(_) => Err(CliError::ca_file_invalid()),
-            }
-        })
+        .map(|path| ca_file_path(&path).map_err(|_| CliError::ca_file_invalid()))
         .transpose()?;
     Ok(SignInFields {
         server: options.server,
@@ -134,10 +128,7 @@ fn check(
     fields: &mut SignInFields,
     prompt: &mut Prompter,
 ) -> Result<(), CliError> {
-    let missing_email = |error: &RequestError| {
-        matches!(error, RequestError::Agent { code: ErrorCode::Usage, detail: Some(detail), .. }
-            if detail == "email_required")
-    };
+    let missing_email = |error: &RequestError| error.detail() == Some(Detail::EmailRequired);
     match agent.check_sign_in(fields) {
         Err(error) if missing_email(&error) => {
             let text = prompt.email().map_err(from_prompt_error)?;

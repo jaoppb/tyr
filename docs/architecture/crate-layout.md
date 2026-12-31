@@ -9,7 +9,8 @@ set that checks them. It was first written before any crate existed; the rule se
 into `arch-lint.toml` by #12. Nothing is copied from `bitwarden/clients`, `bitwarden/sdk-internal`,
 or `vaultwarden`.
 
-Status: current through `v0.5.0` (the split of the agent, section 3, and `tyr agent`, section 7).
+Status: current through `v0.5.0` (the split of the agent, section 3, and `tyr agent`, section 7),
+with what `v0.6.0` has added so far: `tyr-gui` (#285), in sections 3, 4, 5 and 7.
 `v0.3.0` (#131) adds three crates (`tyr-generator`, `tyr-random`,
 `tyr-cipher-json`), their edges and rules, and restates the CLI-side rule on seeds; #132 adds the
 edge `tyr-prompt` to Vault and decides where `--stdin-json` is parsed; #152 adds one crate
@@ -111,6 +112,236 @@ Designed in #237 (`ipc-contract.md` section 11) and delivered by #238, #239 and 
 is the supervisor; `tyr-agent-worker` is installed beside it, so the release archives,
 `release-verify` and packages carry a third binary.
 
+### The graphical client
+
+One more crate, outside the count above: the graphical client of `v0.6.0` (epic #285). Its first
+slice (#286) changes nothing of a vault. No release archive ships it: it is built from source or
+with Nix, since gpui cannot be linked for the static musl targets, and whether it stays on gpui
+and how it is packaged is the spike #291.
+
+| Path | Package | Kind | Side | Purpose |
+| :-- | :-- | :-- | :-- | :-- |
+| `crates/bin/tyr-gui` | `tyr-gui` (library `tyr_gui`, binary `tyr-gui`) | binary | CLI | composition root of the graphical client, on gpui: a window that logs a profile in, unlocks it, shows its vault, locks it, syncs it and logs it out. Like `tyr-cli` it reaches an account through `tyr-agent-client` only |
+
+Its library is in the layers of atomic design, each a module that uses only the ones before
+it:
+
+| Module | Layer | What is in it |
+| :-- | :-- | :-- |
+| `theme` | tokens | every colour and fixed size |
+| `atoms` | one control | `Button`, `Divider`, `Icon`, `Label`, `TextInput` |
+| `molecules` | a part of a form or a list | `FormField`, `SearchField`, `FieldRow`, `ListRow`, `Cursor`, `Notice`, `Select`, `TotpCode` |
+| `organisms` | a region of a window | `Sidebar`, `ItemList`, `ItemDetail`, `Confirm`, and the forms: `SignInForm`, `UnlockForm` |
+| `templates` | a window with nothing of an account in it | `Centered`, `Full` |
+| `pages` | a template filled, and joined to the agent | `Shell`, `SignInPage`, `UnlockPage`, `VaultPage` |
+
+Beside the layers, `backend` is what a page asks of the agent: the trait `Backend`, and
+`AgentBackend`, which opens one connection of `tyr-agent-client` for each request, as each command
+of `tyr` does. A request blocks, so a page sends it from a background thread. No atom, molecule or
+organism talks to the agent or knows a type of `tyr-ipc`: each draws what it is given and reports
+what the person did.
+
+What the two clients must read alike is shared, and neither keeps a copy: the name of a profile
+and the reading of `TYR_PROFILE` are `ProfileName` of `tyr-ipc`, and the check of a CA file path
+and the detail of a refusal (`Detail`, a closed list for each code) are `tyr-agent-client`'s. The
+words stay each client's own: `tyr` prints the ones it printed before, and a translation of
+either is the spike #292. In `backend`, the ID of an item and the stamp of an account are types
+of their own (`ItemId`, `AccountStamp`), so that neither is passed where the other is asked for.
+
+**Work in progress.** What reaches the agent today is `status`, `account` and `profiles`, `sign-in`
+with its second request for the code, `unlock`, `lock`, `sync` and `sign-out`, and the reads of the
+vault: `item-list`, `folder-list`, `item-get` and `item-totp` (`ipc-contract.md` sections 6.4 to
+6.16). Nothing is written: the forms that change an item or a folder and the generator are not in
+this slice (#287, #288, #289). Every window says so in a `Notice`, which stays until the vault can
+be changed.
+
+- `Shell` asks the agent what the profile is and shows the page for it: the log-in, the unlock or
+  the vault. The agent tells a client nothing by itself, so the shell asks again every 5 seconds
+  and whenever a page says the profile changed (a log-in, an unlock, a lock, a sync, a log-out);
+  `status` and `account` restart no idle timer. A page that still fits is kept, with what was
+  typed in it. A form is also kept through an agent that does not answer, with the reason beside
+  it; a vault is not: with no answer it is no longer shown as open.
+- With no agent running, the window says so and offers to start one. The button runs
+  `tyr agent start` with the `tyr` beside `tyr-gui`, found and checked as the pinentry is
+  (`TM-ACTOR-8`), and waits for it. The `tyr` gets the environment of the window without the
+  variables of the loader (`LD_LIBRARY_PATH`, every `DYLD_*`): `just gui` sets a loader path for
+  the window alone, and the agent and its workers must not run with it (`TM-LEAK-5`). The press
+  is the consent that typing the command is, and
+  nothing else of the window starts the agent (`cli-surface.md` section 4). Whether the service
+  manager or `tyr` starts the agent, and where it logs, is that command's to decide. Why a start
+  failed stays on screen through the polls that still find no agent. The button is also over a form
+  that is kept while no agent runs, and a press gives the focus back to the form. A page that
+  finds no agent, a form that is sent or a vault asked for something, has the shell ask at once. It
+  says so itself until the shell finds none either, and not after that: it would still say so after
+  the start. An agent that runs and cannot be asked, one of another version, is not offered a start.
+  `launcher` is the one file of the crate that starts a process (`no-child-process`, `TM-LEAK-5`).
+- The profile is `TYR_PROFILE`, as for `tyr`, until a log-in names another in its form. A name
+  that is no profile name is refused by the client, as section 6.1 asks: the variable at start
+  (exit 2), the form before anything is sent. `default` typed in the form is no name, as the
+  variable set to it is none. A log-in for a profile that is already logged in shows that
+  profile.
+- The shell asks `profiles` with every poll, at the same time as the session of the profile in use
+  (section 6.6; it restarts no idle timer). Neither answer waits for the other, and one list at a
+  time is on its way. Once the agent knows a profile, the shell lists them above the
+  page: the name, the email and whether the profile is logged out, locked or unlocked, or that it
+  cannot be read when the agent cannot use its state (section 6.6). The list stays above a profile
+  an agent that runs cannot tell of, which is otherwise nowhere to leave. Choosing one makes it the
+  profile in use. No page of the profile that is left is kept, nor what was copied from it, and an
+  answer asked for before the choice is asked for again. The first row of the list is the log-in of
+  one more account: a form that stays whatever the profile in use is, until its log-in or the choice
+  of an account; it takes what was copied off the clipboard as another account does. A list that did
+  not come from an agent that runs leaves the one on screen and is logged; when the agent answered
+  for the profile all the same, that is told above the page. While no agent runs the list is not
+  asked for: it waits for an answer that finds one.
+- A profile that is unlocked is shown without its password, whichever was on screen before: the
+  keys are the agent's, and `tyr --profile` reads that profile with no password either. The
+  window asks for a master password only where the agent does, for a log-in and an unlock
+  (`threat-model.md` section 6, `TM-ACTOR-5`).
+- `SignInPage` names the server only when it was changed in the form, so that the agent keeps the
+  CA file stored with it (`cli-surface.md` section 3.1, "Reuse"). The agent answers no CA file
+  path (section 6.5), so the form cannot show the stored one: from the window it can be replaced,
+  and is dropped only by a log-in that names another server.
+- `UnlockPage` gives back the account stamp of the session it was made for (section 6.9), and
+  empties the field of the password as it sends it (`TM-MEM-12`).
+- On `VaultPage` a sync on its way holds back neither the lock nor the log-out (`TM-MEM-14`). A
+  lock and a log-out forget at once what the page read of the vault, the list included, and take
+  what was copied off the clipboard, whatever the agent answers and whenever it does: a sync that
+  ends after that reads nothing of the vault. If the agent refused, the page says so and offers to
+  read the vault again, from all its items: with none of the places there, a trash that cannot be
+  read could not be left.
+- `VaultPage` reads the vault when the person asks for something, never by a clock: every read
+  restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
+  vault unlocked. The items are asked for when the page follows something done in the window
+  (opening it, an unlock, a log-in), after a sync from the window, when the trash is opened or
+  left, and when a place is chosen, or the button that asks again pressed, after the list did not
+  come. A sync the agent runs by itself changes the `last sync` on screen and not the list.
+- The timer of the shell reads nothing of the vault. A vault it finds unlocked from elsewhere
+  gets a page that waits behind `Show the vault`. When the agent does not answer a poll, the
+  vault page is kept out of sight, with its list and without the item it showed, its notes, its
+  password and its code. It comes back with the answer that finds the same stamp unlocked, with
+  no read.
+- A vault page is for one stamp, as an unlock page is: another account under the profile gets
+  another page, and nothing of the first stays on screen.
+- A folder of the sidebar and the search field narrow the items already read, by the name of the
+  folder and by what the name or the username holds, whatever its case; they are not the filters
+  of `item-list`. `item-list` tells the folder of an item by its name, so two folders of one name
+  are one entry of the sidebar.
+- A `/` in the name of a folder puts it under another, which is how the Bitwarden clients write a
+  folder in a folder; the vault has no other record of it. The sidebar draws every level as an
+  entry, also one that no folder is named after (`a/b` alone is `b` under `a`), each folder
+  followed by the ones under it. An entry shows its items and those of the folders under it. A
+  name with an empty level (`a//b`) is one level, whole. No level folds yet (#290). The sidebar
+  is built when a list comes, and the rows of the items when the list, the place or the search
+  changes: a render builds neither.
+- An item is asked for by its ID, in the view that decrypts no password. The password is asked for
+  when the eye is pressed, and the verification code likewise; both leave the page when another
+  item is chosen, when the place changes and after a sync. A code is shown for the seconds it
+  still holds and is not renewed, since asking for the next one by a clock would restart the idle
+  timer for as long as the item is on screen. A second press of the eye before the password came
+  takes the first one back. An item that could not be read is not left chosen, so that a narrow
+  window shows the items again.
+- The vault has three columns: the places, the items and the item. A window narrower than 900
+  pixels has room for two, and the item chosen takes the place of the items, with `Back` to
+  return to them. One narrower than 600 shows one column at a time, and the places are reached
+  from a button that names the one the items are of. The window is at least 420 by 480.
+- Every control is reached with the keyboard. Tab stops at each of them, and once at the places
+  and once at the items. In them Up and Down move from a row to the next, as far as the first and
+  the last, and Enter or Space chooses the row they are on. That row is brought into view when the
+  keyboard comes to the list and for each key the list answers, also one of a list too long to be
+  built whole: the list answers the keys, not its rows (`molecules::Cursor`). A column that takes
+  the place of the one a choice was made in takes the focus too: the items, the places, or `Back`,
+  which is drawn as soon as an item is chosen and before it has come. The focus is moved with the
+  choice: gpui draws no frame for a focus given when one is found lost. An open list of accounts
+  takes the focus, on the account in use, and gives it back to the select when it closes, for a
+  choice, Escape or Tab; a press on the select or outside the list closes it as well, and so does
+  another page that takes the place of the one it was open over. The question before a log-out
+  opens with the focus on `Cancel`, Escape cancels it, and a question that is cancelled gives the
+  focus back to `Log out`. A value shown of an item is no stop of Tab: selecting it takes the
+  pointer, and the username and the password have their buttons.
+- The username and the password of the item shown have a button that copies them (`TM-LEAK-8`). The
+  password is asked for then, unless it is shown, and is not shown for that. One that another client
+  stored empty is told as empty, and the clipboard is left as it was. `clipboard` is the one
+  file that puts a value of the vault on the clipboard: the only other write is the copy of a
+  selection in a plain field, which holds what the person typed. It clears it 30 seconds later if it
+  still holds the value, and at once for a lock, a log-out, another account, the form of one more
+  account, the close of the window and the end of the program. Only the last copy is cleared, unless
+  it may not have been taken, which is when the one before it can still be read: then whichever of
+  them is there is cleared when the time of the first is over, and the page says that the value may
+  not have been copied. Once a copy is cleared or seen to be gone nothing waits to clear it: the
+  same text copied elsewhere later is left alone. All of it is best effort: a clipboard manager may
+  have kept the value, a panic ends the process with no clear, and on Wayland gpui sets the
+  clipboard only from a window in front and says nothing when it does not, so a clear that did not
+  take is logged and tried again every second, for as long as the process lives. The verification
+  code has no such button yet (#290).
+- The username, the password while it is shown, the addresses and the folder of the item are
+  shown texts: `TextInput::shown`, a field that nothing edits. A click selects in one, two
+  select all of it, and the copy of a selection leaves the clipboard as a copied field does.
+  A shown text takes no typing and no input method, and Tab does not stop at it. The name and
+  the notes are plain text: a shown text is one line, and the notes wrap.
+- Only the answer to the last list asked for is shown, and an answer for an item is dropped once
+  the choice changed, also when the same item was chosen again since. The trash is another list of
+  the agent, and the page keeps with a list which of the two it is: until the one of the place
+  chosen comes, nothing is told of the other but its folders. The items say that they are being
+  read or, when the list did not come, a button that reads the vault again stands in for them: an
+  empty list would say that the place has none. The places stay, so that a trash that cannot be read
+  is left for another. A list that does not come after a sync leaves the one on screen, which is of
+  the same place.
+- A value that is not UTF-8 is a damaged item and is not shown altered (section 6.2). Entries the
+  agent could not decrypt are counted above the list (`skipped`, section 6.12); when no folder
+  can be decrypted, `folder-list` is refused (section 6.16) and the items are shown with no
+  folder.
+- What the page holds of a SECRET is wiped when it is dropped (`TM-MEM-8`): the notes of the item, a
+  password and a code. The copies made of a password on its way to the clipboard, by the page and by
+  `clipboard`, are wiped the same way, the latter once the clipboard is cleared or a later copy is
+  known to have taken their place; the views a render fills (`ItemView`, `TotpView`) are not
+  `Clone`. What gpui draws is another matter: each render copies the notes, and a password or a code
+  while it is shown, into text gpui holds and does not wipe. That is a limit the threat model
+  records (`threat-model.md` section 4, "The window of `tyr-gui`"). A field that is emptied drops
+  the line that was drawn of it at once.
+- The binary takes `--help` and `--version` and nothing else, as `tyr-agent` does: any other
+  argument is a usage error, exit 2, and no window opens.
+- Like `tyr`, the binary turns core dumps off before anything else (`TM-MEM-11`) and prints one
+  fixed line for a panic, never its message (`TM-LEAK-1`). It logs to stderr at the level of
+  `TYR_LOG`, `warn` by default: where a panic was, at `debug`; a list of accounts that did not
+  come; a `tyr` that could not be run or did not start the agent, by the kind of the error and
+  with no path (`TM-LEAK-2`); an answer of the agent that was none; a clipboard that was not
+  cleared. gpui writes to the `log` crate, which nothing here reads.
+- A window that cannot open is said on stderr, with the reason gpui gives, and the process ends
+  with 1: gpui only logs it, and nothing reads its log. No field exists at that point, so the
+  reason holds nothing of an account.
+- The messages are the client's own, chosen by the error code, its detail and what was asked: no
+  typed value and no message of the agent is shown, and neither is the text of an error of the
+  connection, which can hold a path. `unsupported` is a request the agent does not know or, for
+  a log-in and an unlock, a key derivation it does not support; `not_logged_in` with
+  `account_changed` is another account under the profile, and not a log-out; an agent of
+  another version is told with `tyr agent restart`. An error under a field, or under a form,
+  goes on in the next line where the window is narrow.
+- The forms hold the fields of the requests they are for (`ipc-contract.md` sections 6.1, 6.7
+  and 6.9).
+- The icons are files of `crates/bin/tyr-gui/assets/icons`, taken unchanged from Lucide
+  (`lucide-static` 1.96.0, <https://lucide.dev>) and compiled into the library. Their licence, ISC
+  with MIT for the icons that come from Feather, is the `LICENSE` beside them. No icon, string or
+  colour comes from a Bitwarden client.
+
+gpui ships no text field, so `TextInput` is the crate's own. What a field holds decides what
+leaves it. A plain one (a server, an email, the search) is copied as any text is and is read by
+the input method. A concealed one, a password, draws one mask per grapheme, gives its text to
+neither the clipboard nor the input method, and wipes its buffer on every edit (`TM-MEM-12`). The
+code of a second factor is read on the screen and is a secret all the same: the input method
+reads nothing back of it, and a copy of it leaves the clipboard as a copied value does. A shown
+text is the same, and takes no typing. A field is one line: a line break that is typed, pasted or
+composed is a space. What gpui keeps of a text it has drawn is not wiped, and neither is a value
+on the clipboard: both are the limit `threat-model.md` section 4 records, and `TM-LEAK-8` says when
+the clipboard is cleared.
+The example `gallery` (`just gallery`) shows every component with made-up data.
+
+It may depend on `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`, and nothing else of the
+workspace. Two tree gates of `just lint` keep the agent-side crates and the TLS stack out of it, as
+they do for `tyr-cli`. `gpui`, `gpui_platform` and `unicode-segmentation` (the grapheme
+boundaries of `TextInput`) are linked by this crate only; its tests turn on gpui's `test-support`,
+which runs a window with no display. gpui links the system's graphics libraries, so the crate
+cannot be built for the static musl targets of the release (`docs/release.md`).
+
 ## 4. Dependency table
 
 Anything not listed is forbidden. In the table, "Identity", "Vault", and "Keyring" each mean both
@@ -151,6 +382,7 @@ records which rows were already final after #194 and what the others held until 
 | `tyr-agent-server` | `tyr-ipc`, Identity, Vault, Keyring, `tyr-key-bridge`, `tyr-cipherstring` |
 | `tyr-supervisor` | `tyr-ipc`, `tyr-state-dir` |
 | `tyr-cli` | `tyr-config`, `tyr-config-file`, `tyr-prompt`, `tyr-ipc`, `tyr-agent-client`, `tyr-hardening`, `tyr-generator`, `tyr-random` |
+| `tyr-gui` | `tyr-agent-client`, `tyr-hardening`, `tyr-ipc` |
 | `tyr-agent` | `tyr-supervisor`, `tyr-config-file`, `tyr-hardening`, `tyr-ipc` |
 | `tyr-agent-worker` | Identity, Vault, Keyring, `tyr-agent-server`, `tyr-api`, `tyr-store`, `tyr-cipher-json`, `tyr-ipc`, `tyr-hardening`, `tyr-cipherstring`, `tyr-random` |
 
@@ -252,7 +484,8 @@ This is the layout of `v0.3.0`; it held until #196.
   terminal, line-stdin and pinentry code (the dialog texts are `pinentry-protocol.md` section 5.3).
   This is the allowed edge `tyr-prompt` to Vault (`tyr-vault-domain`, `tyr-vault`) of `v0.3.0`.
   `tyr-prompt` stayed the only crate that started a child process until `v0.5.0` (section 7 names
-  the other two places), and the `no-child-process` and `http-in-api-only` rules were unchanged.
+  the other three places: `tyr-agent`, `tyr-cli` and, from `v0.6.0`, `tyr-gui`), and the
+  `no-child-process` and `http-in-api-only` rules were unchanged.
 - **From `v0.4.0` both prompt ports go.** A use case that runs in the agent cannot ask the person:
   the CLI prompts first and the value arrives in the request. Identity's credential-prompt port
   goes with #194 and Vault's item-secret input port with #196; the use cases take the values as
@@ -434,6 +667,10 @@ Shared by both: `tyr-ipc`, `tyr-hardening`, `tyr-random` and `tyr-config-file`. 
 context-free and depend on no `tyr-*` crate. `tyr-cipherstring` is no longer shared: the CLI
 holds no ciphertext.
 
+From `v0.6.0` the CLI side has a second binary, `tyr-gui` (#285, section 3), which links three of
+the crates of the first row: `tyr-agent-client`, `tyr-hardening` and `tyr-ipc`. Every rule below
+on what the CLI side never links binds it too, through its own allow-list and its two tree gates.
+
 **From `v0.5.0` there are three sides** (#237): the CLI, unchanged; the supervisor; and the
 worker. One rule is new and durable: **the supervisor side links no network, TLS or HTTP crate and
 no `tyr-api`**, enforced by its allow-list and by a tree gate of its binary. The rules of the table
@@ -586,6 +823,10 @@ How #12 uses it:
   `relay-reads-no-secret`. `no-child-process` excepts the pinentry module of `tyr-prompt` and the
   one module of `tyr-agent` that starts the worker, `crates/bin/tyr-agent/src/process.rs`
   (`TM-LEAK-5`).
+- **`tyr-gui` (`v0.6.0`, #286)** added the scope `tyr-gui` and its allow-list (`tyr-agent-client`,
+  `tyr-hardening`, `tyr-ipc`), and the sources of the crate to the file list of
+  `no-child-process`, all but `crates/bin/tyr-gui/src/launcher.rs`: the one file of the window
+  that starts a process, `tyr agent start` for its button (`TM-LEAK-5`, `TM-ACTOR-8`).
 
 ```toml
 # arch-lint.toml for tyr (arch-lint-cli 0.12.0). Scope names are package names.
@@ -709,6 +950,10 @@ paths = ["crates/adapters/supervisor/**"]
 [[scopes]]
 name = "tyr-cli"
 paths = ["crates/bin/tyr/**"]
+
+[[scopes]]
+name = "tyr-gui"
+paths = ["crates/bin/tyr-gui/**"]
 
 [[scopes]]
 name = "tyr-agent"
@@ -855,6 +1100,11 @@ from = "tyr-cli"
 to = ["tyr-config", "tyr-config-file", "tyr-prompt", "tyr-ipc", "tyr-agent-client", "tyr-hardening", "tyr-generator", "tyr-random"]
 name = "allow-dep:tyr-cli"
 
+[[allow-dep]]
+from = "tyr-gui"
+to = ["tyr-agent-client", "tyr-hardening", "tyr-ipc"]
+name = "allow-dep:tyr-gui"
+
 # The last six are the tests', which seed a state directory as `tyr-store` writes it.
 [[allow-dep]]
 from = "tyr-agent"
@@ -900,14 +1150,15 @@ message = "The HTTP client and TLS stack may be used only in crates/adapters/api
 
 # The child processes are the configured pinentry, in one module of `tyr-prompt` (TM-LEAK-5,
 # TM-ACTOR-8; pinentry-protocol.md section 4), the workers of the supervisor, in one file of its
-# binary (ipc-contract.md section 11.4), and tyr-agent, systemctl and launchctl for `tyr agent`, in
-# one file of tyr-cli (cli-surface.md section 3.31). Every source directory is listed except those
-# three: a new crate or file must be added here.
+# binary (ipc-contract.md section 11.4), tyr-agent, systemctl and launchctl for `tyr agent`, in
+# one file of tyr-cli (cli-surface.md section 3.31), and `tyr agent start` for the button of the
+# window, in one file of tyr-gui. Every source file or directory is listed except those four: a
+# new crate or file must be added here.
 [[restrict-use]]
 name = "no-child-process"
-files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/auth.rs", "crates/bin/tyr/src/cli.rs", "crates/bin/tyr/src/completion.rs", "crates/bin/tyr/src/config.rs", "crates/bin/tyr/src/error.rs", "crates/bin/tyr/src/folder.rs", "crates/bin/tyr/src/globals.rs", "crates/bin/tyr/src/item.rs", "crates/bin/tyr/src/item_create.rs", "crates/bin/tyr/src/item_delete.rs", "crates/bin/tyr/src/item_edit.rs", "crates/bin/tyr/src/item_input.rs", "crates/bin/tyr/src/item_repair.rs", "crates/bin/tyr/src/lib.rs", "crates/bin/tyr/src/list.rs", "crates/bin/tyr/src/lock.rs", "crates/bin/tyr/src/logging.rs", "crates/bin/tyr/src/main.rs", "crates/bin/tyr/src/man.rs", "crates/bin/tyr/src/model.rs", "crates/bin/tyr/src/output.rs", "crates/bin/tyr/src/panic.rs", "crates/bin/tyr/src/password.rs", "crates/bin/tyr/src/preflight.rs", "crates/bin/tyr/src/prompter.rs", "crates/bin/tyr/src/status.rs", "crates/bin/tyr/src/style.rs", "crates/bin/tyr/src/usage.rs", "crates/bin/tyr/src/vault.rs", "crates/bin/tyr/src/writes.rs", "crates/bin/tyr/src/agent/mod.rs", "crates/bin/tyr/src/agent/manager.rs", "crates/bin/tyr/src/agent/units.rs", "crates/bin/tyr-agent/src/activation.rs", "crates/bin/tyr-agent/src/main.rs", "crates/bin/tyr-agent/src/settings.rs", "crates/bin/tyr-agent-worker/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/launchd.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
+files = ["crates/kernel/**/src/**", "crates/identity/**/src/**", "crates/vault/**/src/**", "crates/keyring/**/src/**", "crates/bin/tyr/src/auth.rs", "crates/bin/tyr/src/cli.rs", "crates/bin/tyr/src/completion.rs", "crates/bin/tyr/src/config.rs", "crates/bin/tyr/src/error.rs", "crates/bin/tyr/src/folder.rs", "crates/bin/tyr/src/globals.rs", "crates/bin/tyr/src/item.rs", "crates/bin/tyr/src/item_create.rs", "crates/bin/tyr/src/item_delete.rs", "crates/bin/tyr/src/item_edit.rs", "crates/bin/tyr/src/item_input.rs", "crates/bin/tyr/src/item_repair.rs", "crates/bin/tyr/src/lib.rs", "crates/bin/tyr/src/list.rs", "crates/bin/tyr/src/lock.rs", "crates/bin/tyr/src/logging.rs", "crates/bin/tyr/src/main.rs", "crates/bin/tyr/src/man.rs", "crates/bin/tyr/src/model.rs", "crates/bin/tyr/src/output.rs", "crates/bin/tyr/src/panic.rs", "crates/bin/tyr/src/password.rs", "crates/bin/tyr/src/preflight.rs", "crates/bin/tyr/src/prompter.rs", "crates/bin/tyr/src/status.rs", "crates/bin/tyr/src/style.rs", "crates/bin/tyr/src/usage.rs", "crates/bin/tyr/src/vault.rs", "crates/bin/tyr/src/writes.rs", "crates/bin/tyr/src/agent/mod.rs", "crates/bin/tyr/src/agent/manager.rs", "crates/bin/tyr/src/agent/units.rs", "crates/bin/tyr-gui/src/atoms/**", "crates/bin/tyr-gui/src/molecules/**", "crates/bin/tyr-gui/src/organisms/**", "crates/bin/tyr-gui/src/templates/**", "crates/bin/tyr-gui/src/pages/**", "crates/bin/tyr-gui/src/backend/**", "crates/bin/tyr-gui/src/clipboard.rs", "crates/bin/tyr-gui/src/lib.rs", "crates/bin/tyr-gui/src/main.rs", "crates/bin/tyr-gui/src/theme.rs", "crates/bin/tyr-gui/examples/**", "crates/bin/tyr-agent/src/activation.rs", "crates/bin/tyr-agent/src/main.rs", "crates/bin/tyr-agent/src/settings.rs", "crates/bin/tyr-agent-worker/src/**", "crates/adapters/ipc/src/**", "crates/adapters/agent-server/src/**", "crates/adapters/supervisor/src/**", "crates/adapters/agent-client/src/**", "crates/adapters/state-dir/src/**", "crates/adapters/store/src/**", "crates/adapters/cipher-json/src/**", "crates/adapters/config-file/src/**", "crates/adapters/config/src/**", "crates/adapters/api/src/**", "crates/adapters/key-bridge/src/**", "crates/adapters/hardening/src/lib.rs", "crates/adapters/hardening/src/launchd.rs", "crates/adapters/hardening/src/pages.rs", "crates/adapters/hardening/src/program.rs", "crates/adapters/hardening/src/system.rs", "crates/adapters/hardening/src/tests.rs", "crates/adapters/random/src/**", "crates/adapters/prompt/src/lib.rs", "crates/adapters/prompt/src/line.rs", "crates/adapters/prompt/src/stdin.rs", "crates/adapters/prompt/src/terminal.rs"]
 deny = ["std::process::Command", "std::process::Command::**", "std::process::Child", "std::process::Child::**", "tokio::process::**"]
-message = "A child process may be started only by the pinentry module of tyr-prompt, the launcher of the supervisor and the process module of tyr agent (TM-LEAK-5, TM-ACTOR-8)."
+message = "A child process may be started only by the pinentry module of tyr-prompt, the launcher of the supervisor, the process module of tyr agent and the launcher of tyr-gui (TM-LEAK-5, TM-ACTOR-8)."
 
 # `unsafe` and the raw memory and process calls live in `tyr-hardening` only (TM-MEM-9,
 # TM-MEM-10; crate-layout.md section 6).

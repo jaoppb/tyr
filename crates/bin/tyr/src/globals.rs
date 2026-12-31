@@ -4,6 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use tyr_ipc::ProfileName;
+
 use crate::error::CliError;
 use crate::model::DefaultMatch;
 use crate::usage;
@@ -25,7 +27,7 @@ pub struct Globals {
     pub picker: Picker,
     /// The profile `--profile` or `TYR_PROFILE` selected; `None` with no selector, which means
     /// the default one.
-    pub profile: Option<&'static str>,
+    pub profile: Option<&'static ProfileName>,
 }
 
 impl Globals {
@@ -34,7 +36,13 @@ impl Globals {
     pub fn profile_name(&self) -> &'static str {
         // No selector means the default profile.
         // arch-lint: allow(no-silent-result-drop)
-        self.profile.unwrap_or("default")
+        self.selected().unwrap_or(tyr_ipc::DEFAULT_PROFILE)
+    }
+
+    /// The name `--profile` or `TYR_PROFILE` selected, for the hints of [`name_profile`].
+    #[must_use]
+    pub fn selected(&self) -> Option<&'static str> {
+        self.profile.map(ProfileName::as_str)
     }
 }
 
@@ -70,22 +78,15 @@ pub fn select_profile(
     flag: Option<&str>,
     env: Option<&OsStr>,
     uses: bool,
-) -> Result<Option<String>, CliError> {
+) -> Result<Option<ProfileName>, CliError> {
     if let Some(name) = flag {
-        if !tyr_ipc::is_profile_name(name) {
-            return Err(usage::invalid_profile_flag());
-        }
-        return Ok(uses.then(|| name.to_owned()));
+        let name = ProfileName::new(name).map_err(|_| usage::invalid_profile_flag())?;
+        return Ok(uses.then_some(name));
     }
-    env.filter(|value| uses && !value.is_empty())
-        .map(|value| {
-            value
-                .to_str()
-                .filter(|name| tyr_ipc::is_profile_name(name))
-                .map(str::to_owned)
-                .ok_or_else(usage::invalid_profile_env)
-        })
-        .transpose()
+    if !uses {
+        return Ok(None);
+    }
+    ProfileName::from_variable(env).map_err(|_| usage::invalid_profile_env())
 }
 
 /// What `item get` and `item totp` may offer in the picker.
@@ -209,7 +210,11 @@ mod tests {
         let work = OsString::from("work");
         let bad = OsString::from("Not A Name");
         let empty = OsString::new();
-        let of = |flag, env, uses| select_profile(flag, env, uses).map_err(|e| e.exit_code());
+        let of = |flag, env, uses| {
+            select_profile(flag, env, uses)
+                .map(|name| name.map(ProfileName::into_string))
+                .map_err(|e| e.exit_code())
+        };
         assert_eq!(of(None, None, true), Ok(None));
         assert_eq!(of(None, Some(&work), true), Ok(Some("work".to_owned())));
         assert_eq!(

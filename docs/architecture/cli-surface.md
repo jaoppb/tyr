@@ -1281,7 +1281,8 @@ The user starts the agent by running `tyr-agent`. It stays in the foreground, lo
 (level from `TYR_LOG`, default `info`), and exits on `SIGTERM` (`TM-MEM-5`: exit zeroizes like
 lock, and waits for no network or disk operation, `TM-MEM-14`). The CLI never spawns it
 (`ipc-contract.md` section 8.1) except for `tyr agent start` and `restart`, which a person typed
-for that ([section 3.31](#331-tyr-agent)). Every profile starts
+for that ([section 3.31](#331-tyr-agent)). The window of `tyr-gui` has a button for it, which runs
+`tyr agent start` and nothing of its own (`crate-layout.md`). Every profile starts
 locked; one that is logged in starts its background sync at once
 ([section 9](#9-network-and-cache-behaviour)).
 

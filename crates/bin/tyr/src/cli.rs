@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tyr_agent_client::FieldName as Field;
+use tyr_ipc::ProfileName;
 
 use crate::model::DefaultMatch;
 use crate::writes;
@@ -925,14 +926,14 @@ fn load_configuration(
 
 /// The profile the command acts on, or the usage error of its selection. `--all` excludes
 /// `--profile`; a command that reaches every profile, or none, does not read `TYR_PROFILE`.
-fn selection(cli: &Cli) -> Result<Option<String>, CliError> {
+fn selection(cli: &Cli) -> Result<Option<ProfileName>, CliError> {
     let all = acts_on_all(cli);
     if all && cli.profile.is_some() {
         return Err(usage::from_kind(clap::error::ErrorKind::ArgumentConflict));
     }
     select_profile(
         cli.profile.as_deref(),
-        std::env::var_os("TYR_PROFILE").as_deref(),
+        std::env::var_os(tyr_ipc::PROFILE_VARIABLE).as_deref(),
         uses_selection(cli),
     )
 }
@@ -1184,11 +1185,11 @@ pub fn run_with(
         Err(error) => return report_color(&error, cli.json, globals.colors.err, stderr),
     };
     // Kept for the life of the process, as the prompts' settings are.
-    globals.profile = selected.map(|name| &*name.leak());
+    globals.profile = selected.map(|name| &*Box::leak(Box::new(name)));
     let stdout_is_terminal = std::io::stdout().is_terminal();
     // Usage is checked; now the configuration (`cli-surface.md` section 13.4).
     if let Err(error) = load_configuration(&cli.command, &mut globals, stderr) {
-        let error = error.for_profile(globals.profile);
+        let error = error.for_profile(globals.selected());
         return report_color(&error, cli.json, globals.colors.err, stderr);
     }
     let result: Result<(), CliError> = match cli.command {
@@ -1243,7 +1244,7 @@ pub fn run_with(
             if one_profile && globals.profile_name() == "default" && error.is_not_logged_in() {
                 error = error.with_other_logins(&other_logins());
             }
-            let error = error.for_profile(globals.profile);
+            let error = error.for_profile(globals.selected());
             report_color(&error, globals.json, globals.colors.err, stderr)
         }
     }

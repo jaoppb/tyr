@@ -46,7 +46,7 @@ pub fn warn_sync(report: &SyncOk, globals: Globals, stderr: &mut impl Write) {
     if report.skipped > 0 {
         warn(
             &dropped_message(report.skipped),
-            globals.profile,
+            globals.selected(),
             globals.json,
             globals.colors.err,
             stderr,
@@ -55,7 +55,7 @@ pub fn warn_sync(report: &SyncOk, globals: Globals, stderr: &mut impl Write) {
     if report.unreadable > 0 {
         warn(
             &blob_message(report.unreadable),
-            globals.profile,
+            globals.selected(),
             globals.json,
             globals.colors.err,
             stderr,
