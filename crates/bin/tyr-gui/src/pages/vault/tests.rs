@@ -393,14 +393,13 @@ fn a_sync_that_ends_after_the_vault_was_left_reads_nothing_of_it(cx: &mut TestAp
 #[gpui::test]
 fn a_vault_that_could_not_be_left_shows_nothing_until_it_is_read_again(cx: &mut TestAppContext) {
     let (backend, page, cx) = open(cx);
-    backend.state(|state| state.down = true);
+    backend.state(|state| state.lock_fails = Some(Failure::NoAnswer));
     page.update(cx, VaultPage::lock);
     cx.run_until_parked();
     page.read_with(cx, |page, _| {
         assert!(page.listing.is_none());
         assert!(page.error.is_some());
     });
-    backend.state(|state| state.down = false);
     page.update(cx, VaultPage::list);
     page.read_with(cx, |page, _| {
         assert_eq!(page.waiting(), "Reading the vault…");
@@ -707,6 +706,10 @@ fn a_vault_that_was_not_read_is_offered_during_a_sync_and_not_once_the_person_le
     page.update(cx, VaultPage::sync);
     assert!(cx.debug_bounds("not-read").is_some());
     assert_eq!(cx.debug_bounds("waiting"), None);
+    // Not while it is being read, which is no offer to read it once more.
+    page.update(cx, VaultPage::list);
+    assert!(cx.debug_bounds("waiting").is_some());
+    assert_eq!(cx.debug_bounds("not-read"), None);
 }
 
 #[gpui::test]

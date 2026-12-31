@@ -912,9 +912,9 @@ fn the_vault_page_locks_syncs_and_logs_out_through_the_agent(cx: &mut TestAppCon
 fn a_request_the_agent_refuses_is_told_on_the_vault_page_which_stays(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     let page = vault(&shell, cx);
-    backend.state(|state| state.down = true);
-    page.update(cx, VaultPage::sync);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    page.update(cx, VaultPage::list);
     cx.run_until_parked();
-    let error = page.read_with(cx, |page, _| page.error.clone());
-    assert!(error.is_some_and(|error| error.contains("is not running")));
+    assert_eq!(screen(&shell, cx), "vault");
+    assert!(page.read_with(cx, |page, _| page.error.is_some()));
 }

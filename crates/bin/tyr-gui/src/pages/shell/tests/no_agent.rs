@@ -83,3 +83,19 @@ fn an_unlock_sent_with_no_agent_offers_to_start_one_and_says_nothing_of_it_after
     assert_eq!(cx.debug_bounds("trouble"), None);
     assert!(form.read_with(cx, |form, _| form.error().is_none()));
 }
+
+#[gpui::test]
+fn a_vault_asked_for_something_with_no_agent_gives_way_to_the_button_that_starts_one(
+    cx: &mut TestAppContext,
+) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    backend.state(|state| state.down = true);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    // At once, with no poll.
+    assert_eq!(screen(&shell, cx), "unknown");
+    assert!(cx.debug_bounds("start-agent").is_some());
+    // A vault that comes back does not say it any more.
+    assert!(page.read_with(cx, |page, _| page.error.is_none()));
+}

@@ -237,10 +237,15 @@ impl VaultPage {
     }
 
     /// Tells a refusal. One that says the vault is not open any more has the shell ask what the
-    /// profile is now, without waiting for its timer.
+    /// profile is now, without waiting for its timer. That no agent runs is for the shell to tell,
+    /// with the button that starts one: here it would stay after the start.
     fn failed(&mut self, failure: &Failure, cx: &mut Context<Self>) {
-        self.error = Some(failure.message());
         self.revealing = Reveal::Rest;
+        if *failure == Failure::NotRunning {
+            cx.emit(SessionChanged);
+            return;
+        }
+        self.error = Some(failure.message());
         if matches!(
             failure,
             Failure::Refused {
