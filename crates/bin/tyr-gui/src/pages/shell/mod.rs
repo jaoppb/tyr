@@ -391,6 +391,8 @@ impl Shell {
             shell.refresh(cx);
         })
         .detach();
+        cx.subscribe(&page, |shell, _, _: &SessionChanged, cx| shell.refresh(cx))
+            .detach();
         page
     }
 

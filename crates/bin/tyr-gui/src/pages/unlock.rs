@@ -20,7 +20,7 @@ pub struct UnlockPage {
     backend: Arc<dyn Backend>,
     profile: Option<ProfileName>,
     stamp: Option<AccountStamp>,
-    form: Entity<UnlockForm>,
+    pub(super) form: Entity<UnlockForm>,
     wants_focus: bool,
 }
 
@@ -84,9 +84,13 @@ impl UnlockPage {
     }
 
     fn answered(&self, answer: &Result<(), Failure>, cx: &mut Context<Self>) {
+        // For the shell to tell: in the form it would stay after the agent was started.
+        let no_agent = matches!(answer, Err(Failure::NotRunning));
         self.form.update(cx, |form, cx| {
             form.set_busy(false, cx);
-            if let Err(failure) = answer {
+            if let Err(failure) = answer
+                && !no_agent
+            {
                 form.set_error(Some(failure.message()), cx);
             }
         });
@@ -98,7 +102,7 @@ impl UnlockPage {
                 ..
             })
         );
-        if answer.is_ok() || stale {
+        if answer.is_ok() || stale || no_agent {
             cx.emit(SessionChanged);
         }
     }

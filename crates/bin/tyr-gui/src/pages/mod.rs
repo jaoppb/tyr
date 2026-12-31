@@ -17,7 +17,7 @@ pub use unlock::UnlockPage;
 pub use vault::VaultPage;
 
 /// A page changed the state of the profile, or found that it changed: lock, log-out, unlock, a
-/// sync. What the profile is now has to be asked again.
+/// sync. Or it found no agent. What the profile is now has to be asked again.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionChanged;
 

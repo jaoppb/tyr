@@ -58,6 +58,12 @@ impl UnlockForm {
         cx.notify();
     }
 
+    /// What the form tells of the last attempt.
+    #[must_use]
+    pub const fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
     /// While busy, the form reports no [`UnlockSubmitted`] and its button is disabled.
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;

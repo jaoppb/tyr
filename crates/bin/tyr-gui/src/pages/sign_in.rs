@@ -12,7 +12,7 @@ use crate::backend::{
     Backend, Detail, ErrorCode, Failure, ProfileName, Session, SignIn, SignInFields, ca_file_path,
 };
 use crate::organisms::{SignInForm, SignInSubmitted};
-use crate::pages::{filled, secret};
+use crate::pages::{SessionChanged, filled, secret};
 
 /// The profile is logged in: by this page, or already before it asked.
 #[derive(Clone, Debug)]
@@ -56,6 +56,7 @@ const NOT_A_PROFILE_NAME: &str = "A profile name is 1 to 32 characters of a-z, 0
      starting with a letter or a digit.";
 
 impl EventEmitter<SignedIn> for SignInPage {}
+impl EventEmitter<SessionChanged> for SignInPage {}
 
 impl SignInPage {
     /// A page for `profile`, with the server and the email the agent keeps from the last log-in.
@@ -161,6 +162,8 @@ impl SignInPage {
             match &answer {
                 Ok(SignIn::CodeRequired) => form.ask_code(cx),
                 Ok(SignIn::Done { .. }) => form.clear_secrets(cx),
+                // For the shell to tell: here it would stay after the agent was started.
+                Err(Failure::NotRunning) => {}
                 Err(failure) => {
                     match failure {
                         Failure::Refused {
@@ -209,6 +212,7 @@ impl SignInPage {
                 warning: None,
                 by: By::AnotherClient,
             }),
+            Err(Failure::NotRunning) => cx.emit(SessionChanged),
             Err(_) => {}
         }
     }
