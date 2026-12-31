@@ -656,6 +656,60 @@ fn a_list_that_did_not_come_after_a_sync_leaves_the_one_of_the_same_place(cx: &m
 }
 
 #[gpui::test]
+fn a_list_on_its_way_is_not_asked_for_again_by_the_places_it_is_of(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    let lists = count(&backend, "item-list");
+    // As a key held down on the place does.
+    page.update(cx, |page, cx| {
+        for _ in 0..3 {
+            page.go(Place::Trash, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(count(&backend, "item-list"), lists + 1);
+    page.update(cx, |page, cx| {
+        page.go(Place::All, cx);
+        page.go(Place::Folder("Work".to_owned()), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(count(&backend, "item-list"), lists + 2);
+    assert_eq!(names(&page, cx), ["example-bank"]);
+}
+
+#[gpui::test]
+fn a_sync_does_not_change_what_is_told_of_a_list(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    go(Place::Trash, &page, cx);
+    page.update(cx, |page, cx| {
+        page.sync(cx);
+        // It takes the error away, and brings no list until it ends.
+        assert!(page.error.is_none());
+        assert_eq!(page.absent(), Some(Absent::Failed));
+        page.list(cx);
+        page.failed(&Failure::NoAnswer, cx);
+        assert_eq!(page.absent(), Some(Absent::Awaited));
+    });
+}
+
+#[gpui::test]
+fn a_vault_that_was_not_read_is_offered_during_a_sync_and_not_once_the_person_leaves(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    // A lock that is refused leaves the page with nothing read.
+    backend.state(|state| state.lock_fails = Some(Failure::NoAnswer));
+    page.update(cx, VaultPage::lock);
+    assert!(cx.debug_bounds("waiting").is_some());
+    assert_eq!(cx.debug_bounds("not-read"), None);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("not-read").is_some());
+    page.update(cx, VaultPage::sync);
+    assert!(cx.debug_bounds("not-read").is_some());
+    assert_eq!(cx.debug_bounds("waiting"), None);
+}
+
+#[gpui::test]
 fn until_the_list_of_another_place_comes_nothing_is_told_of_the_one_that_was_left(
     cx: &mut TestAppContext,
 ) {

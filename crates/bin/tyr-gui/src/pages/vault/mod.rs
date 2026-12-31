@@ -122,6 +122,8 @@ pub struct VaultPage {
     pub(super) items: Cursor<UniformListScrollHandle>,
     /// How many lists were asked for. Only the answer to the last one is shown.
     lists: u64,
+    /// The last of `lists` that is not on its way any more: it was answered, or the person left.
+    settled: u64,
     /// How many times the chosen item changed. An answer for an earlier choice is dropped, also
     /// when the same item was chosen again since.
     choices: u64,
@@ -182,6 +184,7 @@ impl VaultPage {
             places: Cursor::new(cx),
             items: Cursor::new(cx),
             lists: 0,
+            settled: 0,
             choices: 0,
             chosen: None,
             item: None,
@@ -312,6 +315,7 @@ impl VaultPage {
         self.stay = Stay::Leaving;
         self.close_item();
         self.lists += 1;
+        self.settled = self.lists;
         self.read(None, cx);
         clipboard::forget(cx);
     }
@@ -359,6 +363,7 @@ impl VaultPage {
                 if page.lists != asked {
                     return;
                 }
+                page.settled = asked;
                 match answer {
                     Ok(listing) => {
                         // A folder that a sync took away shows nothing and is nowhere to leave.
@@ -379,13 +384,14 @@ impl VaultPage {
     }
 
     /// Shows what the sidebar chose. A folder narrows the items already read; only the trash is
-    /// another question to the agent.
+    /// another question to the agent. A list that did not come is asked for again, and one on its
+    /// way is not: a key held down on a place would ask at every repeat.
     pub(super) fn go(&mut self, place: Place, cx: &mut Context<Self>) {
         let other_list = place.source() != self.place.source();
         self.place = place;
         self.pane = Pane::Items;
         self.close_item();
-        if other_list || self.absent().is_some() {
+        if other_list || self.absent() == Some(Absent::Failed) {
             self.list(cx);
         }
         self.filter(cx);
@@ -404,11 +410,17 @@ impl VaultPage {
     fn absent(&self) -> Option<Absent> {
         if self.of_place().is_some() {
             None
-        } else if self.error.is_some() {
-            Some(Absent::Failed)
-        } else {
+        } else if self.awaiting() {
             Some(Absent::Awaited)
+        } else {
+            Some(Absent::Failed)
         }
+    }
+
+    /// Whether a list is on its way. What the page tells as wrong does not say it: that may be of
+    /// a sync, which clears it too.
+    const fn awaiting(&self) -> bool {
+        self.lists != self.settled
     }
 
     /// What the page says while it shows nothing of the vault and waits for the agent.

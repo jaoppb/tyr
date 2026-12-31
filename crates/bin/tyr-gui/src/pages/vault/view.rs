@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
 use zeroize::Zeroizing;
 
-use super::{Absent, Column, Layout, Place, VaultPage};
+use super::{Absent, Column, Layout, Place, Stay, VaultPage};
 use crate::atoms::{Button, ButtonVariant, IconName, Label};
 use crate::backend::{Item, ItemId};
 use crate::molecules::Value;
@@ -230,25 +230,27 @@ impl VaultPage {
                         .on_click(cx.listener(|page, _, _, cx| page.list(cx))),
                 )
                 .into_any_element()
-        } else if self.error.is_some() {
-            // The error is told above; the vault that was not read can be asked for again.
+        } else if self.awaiting() || (self.stay == Stay::Leaving && self.error.is_none()) {
             div()
                 .flex_1()
                 .flex()
                 .justify_center()
                 .pt_8()
+                .debug_selector(|| "waiting".to_owned())
+                .child(Label::new(self.waiting()).muted())
+                .into_any_element()
+        } else {
+            // What went wrong is told above; the vault that was not read can be asked for again.
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .pt_8()
+                .debug_selector(|| "not-read".to_owned())
                 .child(
                     Button::new("read-again", "Read the vault again")
                         .on_click(cx.listener(|page, _, _, cx| page.list(cx))),
                 )
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .pt_8()
-                .child(Label::new(self.waiting()).muted())
                 .into_any_element()
         }
     }

@@ -209,8 +209,9 @@ be changed.
 - `VaultPage` reads the vault when the person asks for something, never by a clock: every read
   restarts the idle timer of the agent (section 8.4), and a window left open must not keep a
   vault unlocked. The items are asked for when the page follows something done in the window
-  (opening it, an unlock, a log-in), after a sync from the window and when the trash is opened or
-  left. A sync the agent runs by itself changes the `last sync` on screen and not the list.
+  (opening it, an unlock, a log-in), after a sync from the window, when the trash is opened or
+  left, and when a place is chosen, or the button that asks again pressed, after the list did not
+  come. A sync the agent runs by itself changes the `last sync` on screen and not the list.
 - The timer of the shell reads nothing of the vault. A vault it finds unlocked from elsewhere
   gets a page that waits behind `Show the vault`. When the agent does not answer a poll, the
   vault page is kept out of sight, with its list and without the item it showed, its notes, its
