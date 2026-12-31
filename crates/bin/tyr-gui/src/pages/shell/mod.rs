@@ -440,6 +440,9 @@ impl Shell {
         if answer.is_ok() && self.start != Start::Running {
             self.start = Start::NotAsked;
         }
+        if agent == Agent::Absent {
+            self.tell_of_no_agent(cx);
+        }
         let by_person = std::mem::take(&mut self.by_person);
         let (trouble, next) = match answer {
             Ok(session) => (None, self.page_for(session, by_person, cx)),
@@ -489,6 +492,22 @@ impl Shell {
         }
         self.trouble = trouble;
         cx.notify();
+    }
+
+    /// Takes over from the page what it says of an agent it did not find. A page keeps that until
+    /// the shell finds none either: a request that failed is told by one of the two.
+    fn tell_of_no_agent(&self, cx: &mut Context<Self>) {
+        match &self.screen {
+            Screen::SignIn(page) | Screen::Adding(page) => {
+                page.update(cx, |page, cx| page.no_agent_is_told(cx));
+            }
+            Screen::Unlock(page) => page.update(cx, |page, cx| page.no_agent_is_told(cx)),
+            Screen::Vault(page)
+            | Screen::Unknown {
+                vault: Some(page), ..
+            } => page.update(cx, |page, _| page.no_agent_is_told()),
+            Screen::Asking | Screen::Unknown { vault: None, .. } => {}
+        }
     }
 
     /// What goes with the vault on screen when `next` takes its place. A vault that is not open

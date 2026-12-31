@@ -171,10 +171,10 @@ be changed.
   manager or `tyr` starts the agent, and where it logs, is that command's to decide. Why a start
   failed stays on screen through the polls that still find no agent. The button is also over a form
   that is kept while no agent runs, and a press gives the focus back to the form. A page that
-  finds no agent, a form that is sent or a vault asked for something, has the shell ask at once, and
-  says nothing of that itself: it would still say so after the start. An agent that runs and cannot
-  be asked, one of another version, is not offered a start. `launcher` is the one file of the crate
-  that starts a process (`no-child-process`, `TM-LEAK-5`).
+  finds no agent, a form that is sent or a vault asked for something, has the shell ask at once. It
+  says so itself until the shell finds none either, and not after that: it would still say so after
+  the start. An agent that runs and cannot be asked, one of another version, is not offered a start.
+  `launcher` is the one file of the crate that starts a process (`no-child-process`, `TM-LEAK-5`).
 - The profile is `TYR_PROFILE`, as for `tyr`, until a log-in names another in its form. A name
   that is no profile name is refused by the client, as section 6.1 asks: the variable at start
   (exit 2), the form before anything is sent. `default` typed in the form is no name, as the

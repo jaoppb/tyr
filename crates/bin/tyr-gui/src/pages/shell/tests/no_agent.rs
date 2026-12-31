@@ -99,3 +99,37 @@ fn a_vault_asked_for_something_with_no_agent_gives_way_to_the_button_that_starts
     // A vault that comes back does not say it any more.
     assert!(page.read_with(cx, |page, _| page.error.is_none()));
 }
+
+#[gpui::test]
+fn a_request_that_alone_found_no_agent_is_told_by_the_page_that_sent_it(cx: &mut TestAppContext) {
+    let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
+    let page = vault(&shell, cx);
+    // The vault is still open, and the page neither says that it is being left nor keeps quiet.
+    backend.state(|state| state.missed = Some("lock"));
+    page.update(cx, VaultPage::lock);
+    wait_for_the_poll(cx);
+    assert_eq!(screen(&shell, cx), "vault");
+    assert!(page.read_with(cx, |page, _| page.error.is_some()));
+    assert!(cx.debug_bounds("not-read").is_some());
+
+    backend.state(|state| {
+        state.session.unlocked = false;
+        state.missed = Some("unlock");
+    });
+    wait_for_the_poll(cx);
+    let form = shell.read_with(cx, |shell, cx| match &shell.screen {
+        Screen::Unlock(page) => page.read(cx).form.clone(),
+        _ => panic!("the unlock is not on screen"),
+    });
+    type_and_enter(PASSWORD, cx);
+    assert!(form.read_with(cx, |form, _| form.error().is_some()));
+
+    backend.state(|state| {
+        state.session.logged_in = false;
+        state.missed = Some("sign-in");
+    });
+    wait_for_the_poll(cx);
+    let form = sign_in(&shell, cx).read_with(cx, |page, _| page.form.clone());
+    type_and_enter(PASSWORD, cx);
+    assert!(form.read_with(cx, |form, _| form.error().is_some()));
+}

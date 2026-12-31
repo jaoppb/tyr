@@ -102,6 +102,16 @@ impl SignInPage {
         cx.notify();
     }
 
+    /// The shell found no agent and tells it: the form does not, or it would still say so after
+    /// the agent was started.
+    pub(super) fn no_agent_is_told(&self, cx: &mut Context<Self>) {
+        self.form.update(cx, |form, cx| {
+            if form.error() == Some(&Failure::NotRunning.message()) {
+                form.set_error(None, cx);
+            }
+        });
+    }
+
     fn submit(&self, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
         let typed = filled(form.profile(cx)).map(|name| ProfileName::new(&name));
@@ -162,8 +172,6 @@ impl SignInPage {
             match &answer {
                 Ok(SignIn::CodeRequired) => form.ask_code(cx),
                 Ok(SignIn::Done { .. }) => form.clear_secrets(cx),
-                // For the shell to tell: here it would stay after the agent was started.
-                Err(Failure::NotRunning) => {}
                 Err(failure) => {
                     match failure {
                         Failure::Refused {

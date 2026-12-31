@@ -237,21 +237,17 @@ impl VaultPage {
     }
 
     /// Tells a refusal. One that says the vault is not open any more has the shell ask what the
-    /// profile is now, without waiting for its timer. That no agent runs is for the shell to tell,
-    /// with the button that starts one: here it would stay after the start.
+    /// profile is now, without waiting for its timer, as one that found no agent has.
     fn failed(&mut self, failure: &Failure, cx: &mut Context<Self>) {
-        self.revealing = Reveal::Rest;
-        if *failure == Failure::NotRunning {
-            cx.emit(SessionChanged);
-            return;
-        }
         self.error = Some(failure.message());
+        self.revealing = Reveal::Rest;
         if matches!(
             failure,
-            Failure::Refused {
-                code: ErrorCode::Locked | ErrorCode::NotLoggedIn | ErrorCode::SessionExpired,
-                ..
-            }
+            Failure::NotRunning
+                | Failure::Refused {
+                    code: ErrorCode::Locked | ErrorCode::NotLoggedIn | ErrorCode::SessionExpired,
+                    ..
+                }
         ) {
             cx.emit(SessionChanged);
         }
@@ -332,6 +328,14 @@ impl VaultPage {
     pub(super) fn put_away(&mut self, cx: &mut Context<Self>) {
         self.close_item();
         cx.notify();
+    }
+
+    /// The shell found no agent and tells it: a vault that comes back does not, or it would still
+    /// say so after the agent was started.
+    pub(super) fn no_agent_is_told(&mut self) {
+        if self.error == Some(Failure::NotRunning.message()) {
+            self.error = None;
+        }
     }
 
     /// For a page that was kept while nothing showed it. One the person had left holds nothing

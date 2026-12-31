@@ -67,6 +67,8 @@ pub struct State {
     pub session: Session,
     /// Whether no agent answers.
     pub down: bool,
+    /// The one request that finds no agent, though the others do.
+    pub missed: Option<&'static str>,
     /// Why an agent that runs does not say what the profile is, if it does not.
     pub session_fails: Option<Failure>,
     /// Why `profiles` gets no list from an agent that answers the rest, if it gets none.
@@ -192,7 +194,7 @@ impl FakeBackend {
         answer: impl FnOnce(&mut State) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.state(|state| {
-            if state.down {
+            if state.down || state.missed == Some(request) {
                 return Err(Failure::NotRunning);
             }
             state

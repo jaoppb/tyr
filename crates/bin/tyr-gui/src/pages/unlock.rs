@@ -63,6 +63,16 @@ impl UnlockPage {
         cx.notify();
     }
 
+    /// The shell found no agent and tells it: the form does not, or it would still say so after
+    /// the agent was started.
+    pub(super) fn no_agent_is_told(&self, cx: &mut Context<Self>) {
+        self.form.update(cx, |form, cx| {
+            if form.error() == Some(&Failure::NotRunning.message()) {
+                form.set_error(None, cx);
+            }
+        });
+    }
+
     fn submit(&self, cx: &mut Context<Self>) {
         let password = secret(self.form.read(cx).password(cx));
         self.form.update(cx, |form, cx| {
@@ -84,25 +94,23 @@ impl UnlockPage {
     }
 
     fn answered(&self, answer: &Result<(), Failure>, cx: &mut Context<Self>) {
-        // For the shell to tell: in the form it would stay after the agent was started.
-        let no_agent = matches!(answer, Err(Failure::NotRunning));
         self.form.update(cx, |form, cx| {
             form.set_busy(false, cx);
-            if let Err(failure) = answer
-                && !no_agent
-            {
+            if let Err(failure) = answer {
                 form.set_error(Some(failure.message()), cx);
             }
         });
-        // An account that is gone or changed is no longer what this page was made for.
+        // An account that is gone or changed is no longer what this page was made for, and with
+        // no agent the shell offers to start one.
         let stale = matches!(
             answer,
-            Err(Failure::Refused {
-                code: ErrorCode::NotLoggedIn,
-                ..
-            })
+            Err(Failure::NotRunning
+                | Failure::Refused {
+                    code: ErrorCode::NotLoggedIn,
+                    ..
+                })
         );
-        if answer.is_ok() || stale || no_agent {
+        if answer.is_ok() || stale {
             cx.emit(SessionChanged);
         }
     }
