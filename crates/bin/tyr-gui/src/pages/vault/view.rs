@@ -8,7 +8,7 @@ use gpui::{
 };
 use zeroize::Zeroizing;
 
-use super::{Column, Layout, Place, VaultPage};
+use super::{Absent, Column, Layout, Place, VaultPage};
 use crate::atoms::{Button, ButtonVariant, IconName, Label};
 use crate::backend::{Item, ItemId};
 use crate::molecules::Value;
@@ -165,6 +165,14 @@ impl VaultPage {
                                 .map(|id| SharedString::new(id.as_str())),
                         )
                         .when(layout != Layout::Three, ItemList::fills)
+                        .map(|list| match self.absent() {
+                            // An empty list would say that the place has no items.
+                            Some(Absent::Awaited) => list.awaited(self.waiting()),
+                            Some(Absent::Failed) => {
+                                list.on_read_again(cx.listener(|page, _, _, cx| page.list(cx)))
+                            }
+                            None => list,
+                        })
                         .on_select(cx.listener(|page, id: &SharedString, window, cx| {
                             page.choose(&ItemId::new(id.as_ref()), cx);
                             page.follow(Column::Items, window, cx);

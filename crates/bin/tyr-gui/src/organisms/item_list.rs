@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder, px, transparent_black, uniform_list,
+    App, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, ScrollStrategy, SharedString, Styled, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder, px, transparent_black, uniform_list,
 };
 
 use crate::Handler;
-use crate::atoms::{Divider, Label, TextInput};
+use crate::atoms::{Button, Divider, Label, TextInput};
 use crate::molecules::{Cursor, ListRow, SearchField};
 use crate::theme;
 
@@ -40,6 +40,9 @@ pub struct ItemList {
     fills: bool,
     cursor: Option<Cursor<UniformListScrollHandle>>,
     on_select: Option<Handler<SharedString>>,
+    /// What is said in the place of the rows when there are none.
+    no_rows: SharedString,
+    on_read_again: Option<Handler<ClickEvent>>,
 }
 
 impl ItemList {
@@ -53,6 +56,8 @@ impl ItemList {
             fills: false,
             cursor: None,
             on_select: None,
+            no_rows: SharedString::new_static("No items"),
+            on_read_again: None,
         }
     }
 
@@ -87,6 +92,34 @@ impl ItemList {
         self.on_select = Some(Rc::new(action));
         self
     }
+
+    /// Says `why` there are no rows yet, in the place of "No items".
+    #[must_use]
+    pub fn awaited(mut self, why: impl Into<SharedString>) -> Self {
+        self.no_rows = why.into();
+        self
+    }
+
+    /// Draws a button that asks for the items in the place of a list with no rows, for items that
+    /// did not come: "No items" would be untrue.
+    #[must_use]
+    pub fn on_read_again(
+        mut self,
+        action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_read_again = Some(Rc::new(action));
+        self
+    }
+}
+
+/// What stands in for items that did not come. The button has the focus of the list, which it
+/// keeps for the rows when they do.
+fn read_again(focus: Option<FocusHandle>, action: Handler<ClickEvent>) -> impl IntoElement {
+    div().flex_1().flex().items_center().justify_center().child(
+        Button::new("read-again", "Read the vault again")
+            .when_some(focus, Button::focus)
+            .wired(Some(action)),
+    )
 }
 
 impl RenderOnce for ItemList {
@@ -94,7 +127,10 @@ impl RenderOnce for ItemList {
         let rows = self.rows;
         let selected = self.selected;
         let on_select = self.on_select;
-        let body = if rows.is_empty() {
+        let missing = self.on_read_again.filter(|_| rows.is_empty());
+        let body = if let Some(action) = missing {
+            read_again(self.cursor.map(|cursor| cursor.handle()), action).into_any_element()
+        } else if rows.is_empty() {
             let empty = div()
                 .flex_1()
                 .flex()
@@ -105,7 +141,8 @@ impl RenderOnce for ItemList {
                 .border_1()
                 .border_color(transparent_black())
                 .focus_visible(|style| style.border_color(theme::FOCUS))
-                .child(Label::new("No items").muted());
+                .debug_selector(|| self.no_rows.to_string())
+                .child(Label::new(self.no_rows.clone()).muted());
             // A list with no rows keeps its stop of Tab: the rows may be on their way, and the
             // keyboard is on the first of them when they come.
             match &self.cursor {

@@ -44,6 +44,12 @@ impl<Scroll: Clone + Default + 'static> Cursor<Scroll> {
         window.focus(&self.focus, cx);
     }
 
+    /// The focus of the list, for what stands in for its rows and has to keep it.
+    #[must_use]
+    pub fn handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     /// The row the cursor is on.
     #[must_use]
     pub fn row(&self) -> usize {

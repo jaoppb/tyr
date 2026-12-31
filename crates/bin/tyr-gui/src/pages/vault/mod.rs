@@ -28,8 +28,8 @@ use crate::pages::SessionChanged;
 mod place;
 mod view;
 
-use place::levels;
 pub(super) use place::{Columns, Layout, Pane, Place};
+use place::{ListSource, levels};
 
 /// Whether the password of the chosen item was asked for to be shown.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -49,13 +49,19 @@ enum Stay {
     Leaving,
 }
 
-/// Whose the items of the list are.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Items {
-    /// The ones of the place chosen, or none was read.
-    OfPlace,
-    /// They were dropped when the trash was opened or left, and the others have not come.
+/// What the agent answered, and which of its lists it is.
+struct VaultListing {
+    source: ListSource,
+    listing: Listing,
+}
+
+/// Why the items of the place chosen are not on the page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Absent {
+    /// Their list is on its way.
     Awaited,
+    /// It did not come.
+    Failed,
 }
 
 /// A column of the vault.
@@ -103,9 +109,9 @@ pub struct VaultPage {
     pub(super) pane: Pane,
     /// The items were not asked for: the page was not opened by something the person did here.
     unread: bool,
-    /// The items and the folders, once the agent answered.
-    listing: Option<Listing>,
-    listed: Items,
+    /// The last list that came, which may be of a place that was left: its folders stay in the
+    /// sidebar, and [`Self::of_place`] gives the rest of it only for its own places.
+    listing: Option<VaultListing>,
     /// The sidebar of `listing`, built when it comes and not at every frame.
     sections: Rc<[SidebarSection<Place>]>,
     /// The items of `listing` that the place and the search leave, kept until one of the three
@@ -171,7 +177,6 @@ impl VaultPage {
             pane: Pane::Items,
             unread: true,
             listing: None,
-            listed: Items::OfPlace,
             sections: Rc::new([]),
             rows: Rc::new([]),
             places: Cursor::new(cx),
@@ -346,10 +351,10 @@ impl VaultPage {
         self.stay = Stay::Here;
         self.lists += 1;
         let asked = self.lists;
-        let trash = self.place == Place::Trash;
+        let source = self.place.source();
         self.run(
             cx,
-            move |backend, profile| backend.listing(profile, trash),
+            move |backend, profile| backend.listing(profile, source == ListSource::Trash),
             move |page, answer, cx| {
                 if page.lists != asked {
                     return;
@@ -365,16 +370,9 @@ impl VaultPage {
                         if gone {
                             page.place = Place::All;
                         }
-                        page.read(Some(listing), cx);
+                        page.read(Some(VaultListing { source, listing }), cx);
                     }
-                    Err(failure) => {
-                        // An empty list would say that the place has no items. With none the
-                        // page offers to read the vault again.
-                        if page.listed == Items::Awaited {
-                            page.read(None, cx);
-                        }
-                        page.failed(&failure, cx);
-                    }
+                    Err(failure) => page.failed(&failure, cx),
                 }
             },
         );
@@ -383,19 +381,34 @@ impl VaultPage {
     /// Shows what the sidebar chose. A folder narrows the items already read; only the trash is
     /// another question to the agent.
     pub(super) fn go(&mut self, place: Place, cx: &mut Context<Self>) {
-        let other_list = (place == Place::Trash) != (self.place == Place::Trash);
+        let other_list = place.source() != self.place.source();
         self.place = place;
         self.pane = Pane::Items;
         self.close_item();
-        if other_list {
-            if let Some(listing) = &mut self.listing {
-                listing.items.clear();
-            }
-            self.listed = Items::Awaited;
+        if other_list || self.absent().is_some() {
             self.list(cx);
         }
         self.filter(cx);
         cx.notify();
+    }
+
+    /// The list that came, if it is the one the place chosen is of.
+    fn of_place(&self) -> Option<&Listing> {
+        self.listing
+            .as_ref()
+            .filter(|listed| listed.source == self.place.source())
+            .map(|listed| &listed.listing)
+    }
+
+    /// Why the items of the place chosen are not here, if they are not.
+    fn absent(&self) -> Option<Absent> {
+        if self.of_place().is_some() {
+            None
+        } else if self.error.is_some() {
+            Some(Absent::Failed)
+        } else {
+            Some(Absent::Awaited)
+        }
     }
 
     /// What the page says while it shows nothing of the vault and waits for the agent.
@@ -407,10 +420,12 @@ impl VaultPage {
     }
 
     /// Takes `listing` as what the vault holds, or nothing of it.
-    fn read(&mut self, listing: Option<Listing>, cx: &App) {
-        self.sections = listing.as_ref().map_or_else(Vec::new, Self::sidebar).into();
+    fn read(&mut self, listing: Option<VaultListing>, cx: &App) {
+        self.sections = listing
+            .as_ref()
+            .map_or_else(Vec::new, |listed| Self::sidebar(&listed.listing))
+            .into();
         self.listing = listing;
-        self.listed = Items::OfPlace;
         self.filter(cx);
     }
 
@@ -664,8 +679,8 @@ impl VaultPage {
         let needle = self.search.read(cx).text().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&needle);
         self.rows = self
-            .listing
-            .iter()
+            .of_place()
+            .into_iter()
             .flat_map(|listing| &listing.items)
             .filter(|item| self.place.holds(item.folder.as_deref()))
             .filter(|item| has(&item.name) || item.username.as_deref().is_some_and(has))
@@ -679,7 +694,7 @@ impl VaultPage {
 
     /// What to tell of the entries that are left out of the list.
     pub(super) fn left_out(&self) -> Option<SharedString> {
-        let count = self.listing.as_ref()?.unreadable;
+        let count = self.of_place()?.unreadable;
         if count == 0 {
             return None;
         }

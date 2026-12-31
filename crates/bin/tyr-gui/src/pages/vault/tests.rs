@@ -604,8 +604,15 @@ fn only_the_last_list_asked_for_is_shown_whatever_the_order_of_the_answers(
 }
 
 #[gpui::test]
-fn a_list_that_did_not_come_for_another_place_is_not_told_as_an_empty_one(cx: &mut TestAppContext) {
+fn a_list_that_did_not_come_for_another_place_is_asked_for_again_and_is_not_told_as_empty(
+    cx: &mut TestAppContext,
+) {
     let (backend, page, cx) = open(cx);
+    let missing = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.absent() == Some(Absent::Failed) && page.error.is_some()
+        })
+    };
     let fail = |failure| backend.state(|state| state.listing_fails = failure);
     for (place, there) in [
         (Place::Trash, vec!["example-old"]),
@@ -613,16 +620,27 @@ fn a_list_that_did_not_come_for_another_place_is_not_told_as_an_empty_one(cx: &m
     ] {
         fail(Some(Failure::NoAnswer));
         go(place.clone(), &page, cx);
-        page.read_with(cx, |page, _| {
-            assert!(page.error.is_some());
-            // With no list the page offers to read the vault again.
-            assert!(page.listing.is_none(), "an empty {place:?} is shown");
-        });
-        fail(None);
+        assert!(missing(cx), "an empty {place:?} is shown");
         page.update(cx, VaultPage::list);
         cx.run_until_parked();
+        assert!(missing(cx), "an empty {place:?} is shown the second time");
+        fail(None);
+        // The place chosen once more, as the button does.
+        go(place, &page, cx);
         assert_eq!(names(&page, cx), there);
+        assert!(!missing(cx));
     }
+}
+
+#[gpui::test]
+fn a_trash_that_cannot_be_read_is_left_for_the_other_places(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    go(Place::Trash, &page, cx);
+    assert_eq!(folders(&page, cx), [("Work".to_owned(), 0)]);
+    backend.state(|state| state.listing_fails = None);
+    go(Place::All, &page, cx);
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
 }
 
 #[gpui::test]
@@ -633,7 +651,47 @@ fn a_list_that_did_not_come_after_a_sync_leaves_the_one_of_the_same_place(cx: &m
     page.update(cx, VaultPage::sync);
     cx.run_until_parked();
     assert!(page.read_with(cx, |page, _| page.error.is_some()));
+    assert_eq!(page.read_with(cx, |page, _| page.absent()), None);
     assert_eq!(names(&page, cx), ["example-old"]);
+}
+
+#[gpui::test]
+fn until_the_list_of_another_place_comes_nothing_is_told_of_the_one_that_was_left(
+    cx: &mut TestAppContext,
+) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.unreadable = 3);
+    page.update(cx, VaultPage::sync);
+    cx.run_until_parked();
+    let told = |page: &VaultPage| (page.absent(), page.left_out().is_some(), page.rows().len());
+    assert_eq!(page.read_with(cx, |page, _| told(page)), (None, true, 2));
+    let awaited = (Some(Absent::Awaited), false, 0);
+    // The answer comes only once the test lets the page wait for it.
+    page.update(cx, |page, cx| {
+        page.go(Place::Trash, cx);
+        assert_eq!(told(page), awaited);
+    });
+    assert!(cx.debug_bounds("Reading the vault…").is_some());
+    assert_eq!(cx.debug_bounds("No items"), None);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    cx.run_until_parked();
+    let failed = (Some(Absent::Failed), false, 0);
+    assert_eq!(page.read_with(cx, |page, _| told(page)), failed);
+    page.update(cx, |page, cx| {
+        page.list(cx);
+        assert_eq!(told(page), awaited, "the second time");
+    });
+}
+
+#[gpui::test]
+fn the_place_that_was_left_for_a_trash_that_did_not_come_is_still_there(cx: &mut TestAppContext) {
+    let (backend, page, cx) = open(cx);
+    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
+    go(Place::Trash, &page, cx);
+    // It is asked for again, for it may have changed, and shown meanwhile and if that fails.
+    go(Place::All, &page, cx);
+    assert!(page.read_with(cx, |page, _| page.error.is_some()));
+    assert_eq!(names(&page, cx), ["example-bank", "example-mail"]);
 }
 
 #[gpui::test]

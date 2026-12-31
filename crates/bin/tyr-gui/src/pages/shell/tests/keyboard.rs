@@ -160,14 +160,28 @@ fn a_vault_that_was_not_read_is_asked_for_again_with_its_button(cx: &mut TestApp
 fn a_place_that_was_not_read_is_asked_for_again_with_the_keyboard(cx: &mut TestAppContext) {
     let (backend, shell, cx) = open(FakeBackend::unlocked(), cx);
     let page = vault(&shell, cx);
-    backend.state(|state| state.listing_fails = Some(Failure::NoAnswer));
-    // The places are the fifth stop of Tab. The sidebar goes with the list that did not come.
+    let fail = |failure| backend.state(|state| state.listing_fails = failure);
+    let names = |cx: &VisualTestContext| -> Vec<String> {
+        page.read_with(cx, |page, _| {
+            let rows = page.rows();
+            rows.iter().map(|row| row.name.to_string()).collect()
+        })
+    };
+    fail(Some(Failure::NoAnswer));
+    // The places are the fifth stop of Tab, and keep the focus. After them come the search field
+    // and the button that stands in for the items.
     press("tab tab tab tab tab down enter", cx);
-    page.read_with(cx, |page, _| assert_eq!(page.place, Place::Trash));
-    backend.state(|state| state.listing_fails = None);
-    // The last button of the page.
-    press("shift-tab enter", cx);
-    page.read_with(cx, |page, _| assert_eq!(page.rows().len(), 1));
+    fail(None);
+    press("tab tab enter", cx);
+    assert_eq!(names(cx), ["example-old"]);
+    // In one column the items take the place of the places, and the button has their focus.
+    cx.simulate_resize(size(px(500.0), px(800.0)));
+    cx.run_until_parked();
+    fail(Some(Failure::NoAnswer));
+    press("shift-tab shift-tab enter up enter", cx);
+    fail(None);
+    press("enter", cx);
+    assert_eq!(names(cx), ["example-bank", "example-mail"]);
 }
 
 #[gpui::test]

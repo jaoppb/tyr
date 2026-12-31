@@ -275,10 +275,13 @@ be changed.
   A shown text takes no typing and no input method, and Tab does not stop at it. The name and
   the notes are plain text: a shown text is one line, and the notes wrap.
 - Only the answer to the last list asked for is shown, and an answer for an item is dropped once
-  the choice changed, also when the same item was chosen again since. When the list of the trash,
-  or the one that follows it, does not come, the page shows no list and offers to read the vault
-  again: an empty one would say that the place has no items. A list that does not come after a sync
-  leaves the one on screen, which is of the same place.
+  the choice changed, also when the same item was chosen again since. The trash is another list of
+  the agent, and the page keeps with a list which of the two it is: until the one of the place
+  chosen comes, nothing is told of the other but its folders. The items say that they are being
+  read or, when the list did not come, a button that reads the vault again stands in for them: an
+  empty list would say that the place has none. The places stay, so that a trash that cannot be read
+  is left for another. A list that does not come after a sync leaves the one on screen, which is of
+  the same place.
 - A value that is not UTF-8 is a damaged item and is not shown altered (section 6.2). Entries the
   agent could not decrypt are counted above the list (`skipped`, section 6.12); when no folder
   can be decrypted, `folder-list` is refused (section 6.16) and the items are shown with no

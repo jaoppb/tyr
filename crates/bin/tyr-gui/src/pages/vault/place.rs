@@ -13,7 +13,21 @@ pub(in crate::pages) enum Place {
     Trash,
 }
 
+/// The list of the agent that has the items of a place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ListSource {
+    Vault,
+    Trash,
+}
+
 impl Place {
+    pub(super) const fn source(&self) -> ListSource {
+        match self {
+            Self::All | Self::Unfiled | Self::Folder(_) => ListSource::Vault,
+            Self::Trash => ListSource::Trash,
+        }
+    }
+
     /// What the sidebar calls it: a folder by its own level, without the ones over it.
     pub(super) fn name(&self) -> SharedString {
         match self {
