@@ -41,6 +41,7 @@ items = [
     { name = "area:pinentry", color = "fbca04", description = "Pinentry protocol and master password prompting" },
     { name = "area:tooling", color = "c5def5", description = "Flake, Nix, Just, CI, Cargo, and repository config" },
     { name = "area:docs", color = "0075ca", description = "Documentation, changelog, and contributor guides" },
+    { name = "area:gui", color = "006b75", description = "tyr-gui graphical client, UI components, and desktop UX" },
     { name = "epic", color = "3e4b9e", description = "Parent issue that groups sub-issues" },
     { name = "accessibility", color = "f143ab", description = "Barrier affecting people with disabilities" },
     { name = "skip-changelog", color = "ededed", description = "Pull request that needs no CHANGELOG.md entry" },
@@ -55,7 +56,7 @@ items = [
     { title = "v0.3.1", description = "Keep the URIs tyr writes in official clients", state = "closed" },
     { title = "v0.4.0", description = "Background sync and notifications", state = "closed" },
     { title = "v0.5.0", description = "One process per account, and easier daily use", state = "closed" },
-    { title = "v0.6.0", description = "SSH agent", state = "open" },
+    { title = "v0.6.0", description = "SSH agent and graphical client", state = "open" },
     { title = "v0.7.0", description = "More vault content", state = "open" },
     { title = "Backlog", description = "Unscheduled features, not committed to a release", state = "open" },
 ]

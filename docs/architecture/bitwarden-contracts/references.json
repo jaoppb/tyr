@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified": "2026-12-26",
+  "verified": "2027-01-02",
   "document": "docs/architecture/bitwarden-contracts.md",
   "references": [
     {
@@ -193,8 +193,8 @@
     {
       "short_name": "CL",
       "repo": "bitwarden/clients",
-      "tag": "web-v2026.11.5",
-      "sha": "d1b0353cbc60759b0638baaf8b37241b436d3a7f",
+      "tag": "web-v2026.11.6",
+      "sha": "ac1849dba356e1e10116b56f9cab726541f30193",
       "licence_used": "GPL-3.0 parts",
       "cited_paths": [
         {
