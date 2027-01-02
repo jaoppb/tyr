@@ -46,6 +46,77 @@ wildcards = "deny"
 # Workspace path dependencies carry no version; they are not published.
 allow-wildcard-paths = true
 highlight = "all"
+# The crypto and SSH crates of `threat-model.md` section 8 (`TM-CRYPTO-1`, `TM-CRYPTO-4`). Each may
+# be pulled in only by the crates named as its `wrappers`: a new dependent fails until it is added
+# here, with the table of section 8 in the same change. The entries without `wrappers` are not
+# vetted and always fail. This is not an allow list of the tree: a crypto crate named nowhere here
+# is caught by review only. The utilities `subtle`, `zeroize`, `base64ct`, `getrandom` and
+# `rand_core` are not gated, as most of the tree uses them.
+deny = [
+    # Key derivation, ciphers, hashes.
+    { crate = "pbkdf2", wrappers = ["tyr-crypto", "bcrypt-pbkdf", "pkcs5", "scrypt"] },
+    { crate = "argon2", wrappers = ["tyr-crypto"] },
+    { crate = "hkdf", wrappers = ["tyr-crypto"] },
+    { crate = "aes", wrappers = ["tyr-crypto", "aes-gcm", "pkcs5", "ssh-cipher"] },
+    { crate = "aes-gcm", wrappers = ["tyr-crypto", "pkcs5", "ssh-cipher"] },
+    { crate = "cbc", wrappers = ["tyr-crypto", "pkcs5"] },
+    { crate = "hmac", wrappers = ["tyr-crypto", "hkdf", "pbkdf2", "rfc6979", "rsa"] },
+    { crate = "sha2", wrappers = ["tyr-crypto", "tyr-generator", "tyr-uri-checksum", "bcrypt-pbkdf", "ed25519-dalek", "p256", "p384", "p521", "pkcs5", "rsa", "scrypt", "ssh-key"] },
+    { crate = "sha1", wrappers = ["tyr-crypto", "tungstenite"] },
+    { crate = "rand", wrappers = ["proptest", "tungstenite"] },
+    { crate = "chacha20", wrappers = ["proptest", "rand", "ssh-cipher"] },
+    { crate = "poly1305", wrappers = ["ssh-cipher"] },
+    { crate = "salsa20", wrappers = ["scrypt"] },
+    { crate = "scrypt", wrappers = ["pkcs5"] },
+    { crate = "blowfish", wrappers = ["bcrypt-pbkdf"] },
+    { crate = "bcrypt-pbkdf", wrappers = ["ssh-key"] },
+    # TLS.
+    { crate = "rustls", wrappers = ["tyr-api", "tyr-cli", "ureq"] },
+    { crate = "rustls-webpki", wrappers = ["rustls"] },
+    { crate = "aws-lc-rs", wrappers = ["rcgen", "rustls", "rustls-webpki", "x509-parser"] },
+    { crate = "aws-lc-sys", wrappers = ["aws-lc-rs"] },
+    { crate = "webpki-roots", wrappers = ["tyr-api", "ureq"] },
+    # SSH keys, signatures and key files (`v0.6.0`). `tyr-crypto` alone calls them (`TM-CRYPTO-3`).
+    { crate = "ssh-key", wrappers = ["tyr-crypto"] },
+    { crate = "ssh-encoding", wrappers = ["ssh-cipher", "ssh-key"] },
+    { crate = "ssh-cipher", wrappers = ["ssh-key"] },
+    { crate = "pkcs8", wrappers = ["tyr-crypto", "ed25519", "rsa"] },
+    { crate = "pkcs5", wrappers = ["pkcs8"] },
+    { crate = "pkcs1", wrappers = ["rsa"] },
+    { crate = "ed25519-dalek", wrappers = ["tyr-crypto", "ssh-key"] },
+    { crate = "curve25519-dalek", wrappers = ["ed25519-dalek", "ssh-key"] },
+    { crate = "ed25519", wrappers = ["ed25519-dalek"] },
+    { crate = "rsa", wrappers = ["tyr-crypto", "ssh-key"] },
+    { crate = "p256", wrappers = ["tyr-crypto", "ssh-key"] },
+    { crate = "p384", wrappers = ["tyr-crypto", "ssh-key"] },
+    { crate = "p521", wrappers = ["tyr-crypto", "ssh-key"] },
+    { crate = "ecdsa", wrappers = ["p256", "p384", "p521"] },
+    { crate = "rfc6979", wrappers = ["ecdsa"] },
+    { crate = "elliptic-curve", wrappers = ["ecdsa", "p256", "p384", "p521", "primeorder"] },
+    { crate = "primeorder", wrappers = ["p256", "p384", "p521"] },
+    { crate = "primefield", wrappers = ["p256", "p384", "p521", "primeorder", "wnaf"] },
+    { crate = "crypto-bigint", wrappers = ["crypto-primes", "elliptic-curve", "primefield", "rfc6979", "rsa", "ssh-encoding"] },
+    { crate = "crypto-primes", wrappers = ["rsa"] },
+    { crate = "fiat-crypto", wrappers = ["curve25519-dalek", "p384"] },
+    # Not vetted.
+    { crate = "ring" },
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+    { crate = "libsodium-sys" },
+    { crate = "libsodium-sys-stable" },
+    { crate = "sodiumoxide" },
+    { crate = "dsa" },
+    { crate = "k256" },
+    { crate = "secp256k1" },
+    { crate = "ed25519-compact" },
+    { crate = "osshkeys" },
+    { crate = "russh" },
+    { crate = "russh-keys" },
+    { crate = "thrussh" },
+    { crate = "ssh2" },
+    { crate = "libssh2-sys" },
+]
 
 [sources]
 unknown-registry = "deny"

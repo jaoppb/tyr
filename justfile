@@ -21,9 +21,10 @@ lint: workflows rust-lint live-lint
 # Tests and contract checks
 test: cli-contract units-lint upstream-watch live-contract-watch release-changelog-check rust-test
 
-# Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network
+# Dependency audit: advisories, licenses, bans and sources (deny.toml). Needs the network.
+# `unused-wrapper` is allowed because the crates of `TM-CRYPTO-4` are gated before they are used
 deny:
-    cargo deny --locked check
+    cargo deny --locked check --allow unused-wrapper
 
 # Everything that runs without the network (the pre-push hook)
 check-offline: fmt lint test

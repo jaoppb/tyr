@@ -8,7 +8,7 @@ write the rest ([section 7](#7-owned-by-later-issues-of-45)). No code implements
 
 The decisions of #72 were confirmed by the maintainer on 2027-01-02. They do not change
 [`threat-model.md`](threat-model.md): [section 6](#6-threat-model-amendments-this-contract-needs)
-lists the amendments they need, and none of them is in force until that document holds it.
+lists the amendments they need. #321 wrote them into that document, which is now the rule.
 
 Examples and identifiers use synthetic data only (`TM-LEAK-7`). `bitwarden/clients`,
 `bitwarden/server`, `bitwarden/sdk-internal`, `vaultwarden` and OpenSSH are read to understand
@@ -179,8 +179,8 @@ socket; a key becomes a block with `IdentityFile` and `IdentitiesOnly yes`.
 
 ## 6. Threat-model amendments this contract needs
 
-The amendment issue of #45 (`TM-SSH-5`) writes these into `threat-model.md` and decides the final
-wording and numbers. The rules below are proposals.
+The amendment issue of #45 (`TM-SSH-5`, #321) wrote these into `threat-model.md`, which holds the
+final wording and numbers. The rules below are the proposals as #72 made them.
 
 | Subject | Rules touched | Proposed rule |
 | :-- | :-- | :-- |
