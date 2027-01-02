@@ -104,7 +104,8 @@ Common to every command below: exit code 0 on success; the error exit codes in
 **The agent rule** (D13 of #44, `v0.4.0`). Every command that touches an account needs a running
 `tyr-agent` and fails with exit 11 when none answers and with exit 12 when it speaks another
 protocol version: the `auth`, `vault`, `item` and `folder` nouns, all of them, `vault sync`,
-`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. No
+`vault status`, `auth status` and `auth logout` included, which needed none until `v0.3.0`. From
+`v0.6.0` the `ssh` noun is such a noun too, `ssh socket` excepted, which works alone. No
 command but `tyr agent start` and `tyr agent restart` starts the agent. The `agent` noun works
 without one, and six other things work alone: `tyr password generate`, the `config` noun, `tyr
 completion generate`, `tyr man generate`, `--help` and `--version`. The CLI opens nothing in the
@@ -167,6 +168,11 @@ agent exited, or 300 seconds passed), a write command whose request was already 
 | `tyr password generate` | Print a generated password or passphrase | `--length <N>`, `--no-lowercase`, `--no-uppercase`, `--no-digits`, `--no-symbols`; `--passphrase`, `--words <N>`, `--separator <TEXT>`, `--capitalize`, `--include-digit`; `--newline`, `--no-newline` |
 | `tyr completion generate <shell>` | Print the completion script of `bash`, `zsh` or `fish` | none |
 | `tyr man generate <dir>` | Write the man pages into a directory | none |
+| `tyr ssh list` | List the SSH keys the agent can serve (`v0.6.0`) | `--folder <NAME or ID>`, `--name <NAME>` |
+| `tyr ssh public-key <item>` | Print one public key (`v0.6.0`) | `--folder <NAME or ID>` |
+| `tyr ssh socket` | Print the SSH socket path of the profile (`v0.6.0`) | none |
+| `tyr ssh generate <name>` | Create a new SSH key item (`v0.6.0`) | `--type <ed25519 or rsa>`, `--folder <NAME or ID>` |
+| `tyr ssh import <name> [<file>]` | Create an SSH key item from a private key (`v0.6.0`) | `--folder <NAME or ID>`, `--passphrase-stdin` |
 | `tyr agent start` | Start the agent | none ([section 3.31](#331-tyr-agent)) |
 | `tyr agent stop` | Stop the agent | none |
 | `tyr agent restart` | Stop it, then start it | none |
@@ -412,6 +418,9 @@ notifications: connected
   (`local-state.md` section 3): the personal, untrashed login items. The agent selects, decrypts
   names and usernames and answers the rows (`item-list`, `ipc-contract.md` section 6.12). Nothing
   else is decrypted: no password, TOTP seed or notes, and a URI only under `--uri`.
+- From `v0.6.0` personal, untrashed SSH key items are listed too, with an empty username, no URI
+  (`--uri` never keeps one) and, under `--json`, `type` `ssh_key` (a login has `login`). The item
+  counts of `auth login` and `vault sync` include them.
 - Check order, after usage and the configuration: (1) the agent: 11 or 12 (never started by
   `tyr`); (2) the `item-list` request, in which the agent decides, in this order: an unsafe or
   unreadable state is exit 22, no session is `not_logged_in` (3), no cache, or one of version 1 or
@@ -513,6 +522,17 @@ tyr item get <item> [--field <FIELD>] [--username <NAME>] [--folder <NAME or ID>
   never masked, then the newline rule below. Fields: `id`, `name`, `username`, `password`, `uri`
   (the first URI), `notes`, `folder`. The TOTP secret is not a field and is never printed; the
   code comes from `item totp`.
+
+- **SSH key items** (`v0.6.0`) are selected like logins, by ID or name; a URL or `--uri` never
+  matches one. The human view is `id`, `name`, `type: ssh_key`, `public_key`, `fingerprint`,
+  `private_key: ********`, `folder`, `notes`. `--field` takes `id`, `name`, `notes`, `folder` and
+  three more that only an SSH key item has: `private-key`, `public-key` and `fingerprint`;
+  `password`, `username` and `uri` are exit 13 on it. The JSON `item_get` of an SSH key item has
+  `username` and `password` `null`, `uris` `[]`, `has_totp` `false`, `type` `ssh_key` and
+  `ssh_key` with `private_key`, `public_key` and `fingerprint`. The private key follows the rules
+  of a password (`TM-SSH-6`): it is decrypted only for `--json` and `--field private-key`, and no
+  command writes it to a file. No re-prompt rule guards a password at the command line today, so
+  none guards it.
 
 - `--field` is exit 13 when the item has none: `username`, `password` or `notes` absent; `uri`
   with no URI; `folder` when the folder is `null` (no folder, a folder missing from the cache, or
@@ -699,7 +719,8 @@ Example-Words-Here-Only
 
 `v0.3.0` (#43, designed in #132); run by the agent from `v0.4.0` (D3 of #44, #196). Eight commands
 change the vault on the server: `tyr folder create`, `tyr folder rename`, `tyr folder delete`,
-`tyr item create`, `tyr item edit`, `tyr item delete`, `tyr item restore` and `tyr item repair`. The
+`tyr item create`, `tyr item edit`, `tyr item delete`, `tyr item restore` and `tyr item repair`
+(from `v0.6.0` also `tyr ssh generate` and `tyr ssh import`, [section 3.32](#332-tyr-ssh-v060)). The
 CLI validates its command line, asks the secrets and generates a password when asked; the agent
 selects, applies the refusals, encrypts, sends the request and updates the cache (`ipc-contract.md`
 sections 6.17 to 6.22, `local-state.md` section 7). Each command is specified in its own section
@@ -990,6 +1011,12 @@ tyr item edit <item> [--username <NAME>] [--folder <NAME or ID>] [--uri <URL>] -
   the retry is the user's (`bitwarden-contracts.md` section 21.8, D4).
 - **Output.** `item_edit`: `{"id": "<uuid>", "changed": true}`. Human: `edited <id>`, or
   `unchanged <id>` when `changed` is false.
+- **SSH key items** (`v0.6.0`). `item edit` changes the name, the folder and the notes of one
+  (`--set-name`, `--set-folder`, `--clear-folder`, `--notes`, `--notes-stdin`, `--clear-notes`,
+  and the same keys of `--stdin-json`) and keeps `sshKey` byte for byte
+  (`bitwarden-contracts.md` section 24.4). A flag or key that only a login has is exit 19
+  `not_a_login`. `item delete` and `item restore` take an SSH key item like a login; `item repair`
+  does not. The other refusals of the write commands apply.
 - Exit codes: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18, 19, 20, 21, 22, 130, 1. JSON:
   `item_edit`.
 
@@ -1275,6 +1302,67 @@ no service manager (exit 1). Under `--json`: `start` and `restart` print `{"runn
 - Exit codes: 2, 11, 12, 1. JSON: `agent_start`, `agent_stop`, `agent_status`, `agent_install`,
   `agent_uninstall`.
 
+### 3.32 `tyr ssh` (`v0.6.0`)
+
+Designed in #322; the contract of the keys and sockets is
+[`ssh-agent-contract.md`](ssh-agent-contract.md). `list`, `public-key`, `generate` and `import`
+need the agent and follow the check order of section 3, the unlock prompt included. No
+command prints a private key; `item get` does (section 3.9).
+
+```text
+tyr ssh list [--folder <NAME or ID>] [--name <NAME>]
+tyr ssh public-key <item> [--folder <NAME or ID>]
+tyr ssh socket
+tyr ssh generate <name> [--type ed25519|rsa] [--folder <NAME or ID>]
+tyr ssh import <name> [<file>] [--folder <NAME or ID>] [--passphrase-stdin]
+```
+
+- **`list`** prints the keys of the profile that the agent can serve: `<id>  <fingerprint>
+  <type>  <name>  <folder>`, two spaces between columns, type `ed25519` or `rsa`, ordered as the
+  identity list. `--name` and `--folder` are those of `item list`. SSH key items of an
+  unsupported type are left out, with one warning on stderr with their count. An empty result is
+  exit 0.
+
+- **`public-key`** prints `<ssh type> <base64> <item name>` and a newline, the line OpenSSH reads
+  in a `.pub` file, control characters of the name as `?`. `<item>` is an ID or a name among SSH
+  key items (section 6, no URL, no picker). No match is exit 8, several are exit 9. An
+  unsupported key type is exit 19 `key_unsupported`.
+
+- **`socket`** prints the SSH socket path of the selected profile
+  (`ssh-agent-contract.md` section 8) and a newline. It needs no agent and does not look for one.
+  It loads the configuration (exit 16); when `agent.ssh.enabled` is `false` it prints the path
+  and one warning on stderr.
+
+  ```sh
+  export SSH_AUTH_SOCK="$(tyr ssh socket)"
+  ```
+
+- **`generate`** has the agent make the key: `--type ed25519` (default) or `rsa` (4096 bits).
+
+- **`import`** reads an OpenSSH or PKCS#8 private key, encrypted or not, from `<file>`, or from
+  stdin when `<file>` is absent or `-`. The CLI reads at most 64 KiB and does not parse it
+  (`TM-SSH-7`). A file that is not a regular file is exit 2; one that group or others can read,
+  checked on the opened file, is exit 19 `key_file_unsafe`; a larger one is exit 2. The file is
+  not changed or removed. A key that does not parse or whose type is not supported is exit 19
+  `key_unsupported`.
+  - **Passphrase.** The agent says when the key needs one. The CLI then asks pinentry or the
+    terminal, up to 3 attempts, or reads line 1 of stdin under `--passphrase-stdin`, which needs a
+    `<file>` (else exit 2). A wrong passphrase is exit 5 `wrong_passphrase`; no prompt possible is
+    exit 10. It is never taken from argv or the environment.
+
+- **`generate` and `import` are writes** (section 3.18): they need the network and an unlocked
+  vault, follow its check order, and create a personal item (`bitwarden-contracts.md` section
+  24.4). Names are not unique; a second item of the same name or key is not refused. Output is the
+  ID alone (`TM-LEAK-6`): human `created <id>`, JSON `ssh_generate` or `ssh_import`
+  (`{"id": "<uuid>"}`, `null` only for an unreadable `2xx`). `tyr ssh public-key <id>` then prints
+  the public key.
+
+- Delete, restore, rename, notes and folder moves are the `item` commands (3.21 to 3.23).
+
+- Exit codes: `list` and `public-key` 2, 3, 4, 5, 8, 9, 11, 12, 14, 16, 17, 19, 22, 130, 1;
+  `socket` 2, 16, 1; `generate` and `import` also 6, 7, 10, 18, 20, 21. JSON: `ssh_list`,
+  `ssh_public_key`, `ssh_socket`, `ssh_generate`, `ssh_import`.
+
 ## 4. Starting the agent
 
 The user starts the agent by running `tyr-agent`. It stays in the foreground, logs to stderr
@@ -1405,16 +1493,20 @@ A unit's environment is not the shell's: `tyr agent install` records `XDG_STATE_
 - By default `tyr` prompts on the controlling terminal with echo off. Prompt text goes to the
   terminal, never to stdout, so `tyr item get x --field password | cmd` can still prompt. This
   follows the prompting guidance of the Command Line Interface Guidelines (<https://clig.dev>).
-- **Who asks.** Only the CLI prompts. The agent asks nobody and starts no child process to ask
-  (`TM-LEAK-5`): the CLI asks first and the value travels in the request, base64 and zeroized on
-  both ends (`ipc-contract.md` section 6.2). A dialogue that takes several requests (a login with
+- **Who asks.** For a command, only the CLI prompts. From `v0.6.0` a worker starts pinentry for
+  a request on an SSH socket, which no command takes part in
+  ([`ssh-agent-contract.md`](ssh-agent-contract.md) section 10). For a command, the agent asks
+  nobody (`TM-LEAK-5`): the CLI asks first and the value travels in the request, base64 and zeroized
+  on both ends (`ipc-contract.md` section 6.2). A dialogue that takes several requests (a login with
   a second factor, an unlock retry, a write) keeps nothing in the agent between them
   (`ipc-contract.md` section 6.23).
 - **Pinentry is opt-in.** When `pinentry.program` is set ([section 13.2](#132-keys)) the master
   password and the TOTP code are asked through that program, always, with or without a terminal,
-  and there is no fallback to the terminal. The email is not a secret and is never asked through
-  pinentry: it is asked on the terminal, or comes from `--email`. The protocol, the check of the
-  program and the child process are in [`pinentry-protocol.md`](pinentry-protocol.md).
+  and there is no fallback to the terminal. From `v0.6.0` `pinentry.program` may name one
+  program for a terminal and one for a display (section 13.2). The email is not a secret and is
+  never asked through pinentry: it is asked on the terminal, or comes from `--email`. The protocol,
+  the check of the program and the child process are in
+  [`pinentry-protocol.md`](pinentry-protocol.md).
 - The scripted path is `--password-stdin`, on `auth login` and `vault unlock` only, after the
   precedent of `docker login --password-stdin`. Line 1 of stdin is the master password. On
   `auth login`, line 2 is the TOTP code, read only when the server asks for a second factor. (The
@@ -1593,6 +1685,10 @@ say. With both off, selection is exactly the rules above.
   | `item repair` | `item_repair`: `dry_run`, `items` of `id`, `missing`, `unverified`, `result` |
   | `folder create` | `folder_create`: `id` (`null` only for an unreadable `2xx`) |
   | `folder rename`, `folder delete` | `folder_rename`, `folder_delete`: `id` |
+  | `ssh list` (`v0.6.0`) | `ssh_list`: array of `id`, `name`, `folder`, `type`, `public_key`, `fingerprint` |
+  | `ssh public-key` (`v0.6.0`) | `ssh_public_key`: `id`, `public_key`, `fingerprint` |
+  | `ssh socket` (`v0.6.0`) | `ssh_socket`: `path`, `enabled` |
+  | `ssh generate`, `ssh import` (`v0.6.0`) | `ssh_generate`, `ssh_import`: `id` |
   | `config list` | `config_list`: array of `key`, `value`, `source` (`default`, `file`, `env`; `profile` from #66) |
   | `config get` | `config_get`: `key`, `value`, `source` |
   | `config set` | `config_set`: `key`, `value` (a string or an array of strings, as the key) |
@@ -1662,6 +1758,10 @@ Schema and examples:
   old one and removed the old branch of the schema. No error `code` was added or removed in
   `v0.4.0`.
 
+- `v0.6.0` adds the codes `wrong_passphrase`, `key_unsupported` and `key_file_unsafe` to the
+  schema (#322). Their `error-exit-*` examples come with the story that raises them, since a
+  contract test matches every such example to an error the CLI can raise.
+
 ## 8. Errors
 
 The exit codes are fixed. `sysexits(3)` is not used: it has no slot for locked, not logged in, or
@@ -1674,7 +1774,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 2 | Usage error | `usage`, `already_logged_in` | Bad flags or arguments |
 | 3 | Not logged in | `not_logged_in` | Any command that needs an account |
 | 4 | Vault locked | `vault_locked` | A read or a write needs the key and no prompt is possible; the vault locked again between the unlock and the request |
-| 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor` | Login or unlock |
+| 5 | Authentication failed | `wrong_password`, `wrong_totp_code`, `unsupported_two_factor`, `wrong_passphrase` | Login or unlock; the passphrase of an imported key (`v0.6.0`) |
 | 6 | Session expired | `session_expired` | Refresh token rejected; log in again |
 | 7 | Server unreachable, rate limited or sync failed | `server_unreachable`, `rate_limited`, `sync_failed` | `auth login`, `vault sync`, and every write command before its request was sent or when the server limits it (the table of the server's answers below) |
 | 8 | No item matches | `no_match` | `item get`, `item totp`, `item edit`, `item delete`, `item restore`, `item repair`, a folder selector (3.18) |
@@ -1688,7 +1788,7 @@ ambiguous, and its codes (64 and up) cannot carry the distinctions scripts need 
 | 16 | Configuration unusable | `config_unsafe`, `config_invalid` | Any command that loads the configuration file ([section 13](#13-the-configuration-file)); `config set` and `config unset` on a file `tyr` must not rewrite. `tyr-agent` exits with the same number when it refuses the file at start ([section 4](#4-starting-the-agent)) |
 | 17 | Pinentry unusable | `pinentry_unsafe`, `pinentry_failed` | A command that has to ask through the configured pinentry: `auth login`, `vault unlock`, `item list`, `item get`, `item totp`, `folder list`, and the write commands that unlock or ask an item secret ([`pinentry-protocol.md`](pinentry-protocol.md)) |
 | 18 | State busy | `state_busy` | `vault sync` and the write commands, when the agent kept the request waiting 45 seconds behind another sync or write of the same profile. It changed nothing and is safe to run again unchanged (`local-state.md` section 6, `ipc-contract.md` section 8.3). From `v0.4.0` no other command answers it: a login, a logout, an unlock, a lock and the reads never wait |
-| 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | A write that `tyr` refuses before any request (below). Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
+| 19 | Write refused | `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists`, `key_unsupported`, `key_file_unsafe` | A write that `tyr` refuses before any request (below); `key_unsupported` also from `ssh public-key`. Reason for a number of its own: repeating never helps, and it is neither a usage error, a server fault nor an internal one, so a script must tell it from 20 and 21 |
 | 20 | Write rejected | `write_rejected` | The server answered a write with a JSON `400` or `422`: not applied; the command synced and failed. Reason: the one failure where "run it again" is right after a sync, unlike 19 and 21 |
 | 21 | Outcome unknown | `outcome_unknown` | A write whose request was sent and got no usable answer, or a `3xx`, a `5xx` or an answer over 1 MiB: the change may have been applied. From `v0.4.0` also a write that a logout interrupted after it was sent, and a write command that lost the agent after it sent its request. Reason: the only failure that must not be repeated blindly, a create would duplicate |
 | 22 | State unusable | `state_unsafe`, `state_unreadable` | Any command that needs the state, when the agent finds that the state directory or a file in it fails the ownership and mode rules (`state_unsafe`) or cannot be read (`state_unreadable`, `local-state.md` section 5). Reason for a number of its own (#43 D13): the user has to act on the state directory; it is neither a `tyr` bug, as `internal` suggests, nor something to run again |
@@ -1755,6 +1855,7 @@ The cases the issue names:
 | Vault not synced | 14 | `tyr: the vault has not been synced. Run: tyr vault sync` |
 | State busy | 18 | `tyr: the agent is busy with another sync or change of this vault. Run the command again.` (until `v0.3.0`: `another tyr command is changing the state`) |
 | Waiting, not an error | | `waiting for the server...` on stderr after 5 seconds, on a terminal only (section 3) |
+| Wrong passphrase of a key (`v0.6.0`) | 5 | `tyr: wrong passphrase of the key. Run the command again.` |
 | Too many profiles (#66) | 2 | `tyr: this agent already holds 8 profiles. Log in under an existing one.` |
 | Write interrupted by a logout, after it was sent | 21 | `tyr: the account was logged out while the change was being sent; it may have been applied. Log in, then check before running the command again.` |
 | Agent lost during a write | 21 | `tyr: no answer from the agent; the change may have been applied. Start tyr-agent, run: tyr vault sync, and check before running the command again.` |
@@ -1801,6 +1902,11 @@ or not trashed, unsupported encryption.
 | `item_not_trashed` | `item restore` on an item that is not in the trash | `tyr: the item is not in the trash. Run: tyr item delete <ID>` |
 | `unsupported_encryption` | `item edit` only: any string value of the stored object, at any depth, unmodelled ones included, that has the shape of a cipherstring and is not type 2. `item delete` and `item restore` are exempt: they encrypt nothing | `tyr: the item holds a value in an encryption format tyr does not support. Use another client.` |
 | `folder_exists` | `folder create` or `folder rename` to a name a cached folder already has | `tyr: a folder with that name already exists. Choose another name.` |
+| `key_unsupported` (`v0.6.0`) | `ssh import` of data that is not a private key of a supported type; `ssh public-key` of such an item | `tyr: the key is not a private key of a supported type (Ed25519, or RSA of 2048 to 4096 bits).` |
+| `key_file_unsafe` (`v0.6.0`) | `ssh import` of a file that group or others can read | `tyr: the key file can be read by others. Run: chmod 600 on it.` |
+
+From `v0.6.0` the message of `not_a_login` reads `tyr: the item is not a login or SSH key, or the
+change needs a login. Use another client.`
 
 **The server's answers to a write** (`v0.3.0`, #132). The classification is by status and
 structure, never by message text (`bitwarden-contracts.md` section 8.1); each row of its section 21.8
@@ -2241,6 +2347,10 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | `agent.notifications.min_gap` | duration | `10s` to `1h` | `30s` | none |
 | `agent.notifications.retry.max` | duration | at most `1h`, and not below `retry.min` | `5m` | none |
 | `agent.notifications.retry.min` | duration | at least `1s` | `5s` | none |
+| `agent.ssh.background_dialog` (`v0.6.0`) | string | `confirm`, `all`, `none` | `confirm` | none |
+| `agent.ssh.confirm.fingerprints` (`v0.6.0`) | array of strings | at most 64 `SHA256:` fingerprints | `[]` | none |
+| `agent.ssh.confirm.folders` (`v0.6.0`) | array of strings | at most 64 folder names or ids | `[]` | none |
+| `agent.ssh.enabled` (`v0.6.0`) | boolean | `true`, `false` | `true` | none |
 | `agent.sync.enabled` | boolean | `true`, `false` | `true` | none |
 | `agent.sync.interval` | duration | `5m` to `24h` | `1h` | none |
 | `agent.sync.retry.max` | duration | at most `24h`, and not below `retry.min` | `1h` | none |
@@ -2250,12 +2360,13 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | `cli.log_level` | string | `error`, `warn`, `info`, `debug`, `trace` | `warn` | `TYR_LOG` |
 | `cli.picker` | boolean | `true`, `false` | `false` | none |
 | `pinentry.args` | array of strings | at most 32 strings, none with a NUL byte | `[]` | none |
-| `pinentry.program` | string | an absolute path: starts with `/`, no NUL byte | unset (no pinentry) | none |
+| `pinentry.program` | string, or (`v0.6.0`) a table of `tty` and `gui` | absolute paths: start with `/`, no NUL byte | unset (no pinentry) | none |
 
 - **The `agent` table** (D7 of #44, P5 and P6 of #192) holds the settings of `tyr-agent`:
-  durations and switches only (from `v0.6.0` also the SSH selectors and fingerprints that
-  `TM-DISK-10` admits). No key of it names a program, a file path, a host or a URL
-  (`TM-DISK-10`). In the file the keys are nested tables:
+  durations and switches (from `v0.6.0` also the SSH settings of
+  [`ssh-agent-contract.md`](ssh-agent-contract.md) section 11, which `TM-DISK-10` admits). No key of
+  it names a program, a file path, a host or a URL (`TM-DISK-10`). In the file the keys are nested
+  tables:
 
   ```toml
   [agent]
@@ -2329,6 +2440,24 @@ secret; it is not state ([`local-state.md`](local-state.md)).
   it ([`pinentry-protocol.md`](pinentry-protocol.md) section 3). A value of the wrong type, a
   `pinentry.program` that is not an absolute path, or `pinentry.args` that is not an array of at
   most 32 strings is `config_invalid`.
+
+- **Two pinentry programs** (`v0.6.0`). A string is the program of both situations. A table
+  names them apart:
+
+  ```toml
+  [pinentry.program]
+  tty = "/usr/bin/pinentry-curses"
+  gui = "/usr/bin/pinentry-qt"
+  ```
+
+  `tty` is used when there is a terminal to draw on (the CLI: a controlling terminal can be
+  opened; the agent: `ssh-agent-contract.md` section 10.2), `gui` otherwise. Either may be
+  omitted, and there is no fallback between them: with no program for the situation the CLI
+  behaves as with `pinentry.program` unset (a terminal prompt with a terminal, exit 10 without
+  one), and the agent shows no dialog. `pinentry.args` go to both. Any other key in the table, or a
+  value that is not an absolute path, is `config_invalid`. `config set` and `unset` take
+  `pinentry.program.tty` and `pinentry.program.gui`; setting one while the other form is in the
+  file is exit 2 and writes nothing. An older `tyr` answers `config_invalid` to the table form.
 
 - `config set pinentry.program` rejects a value that is not an absolute path (exit 2) and does not
   look for the file.
@@ -2404,11 +2533,13 @@ D7 of #44, R2 and R3 of #191, `TM-DISK-10`. Delivered by #194 and #197.
   no signal that causes one.
 - **By the read rule of 13.3**, the same code as the CLI's (`tyr-config-file`): the same path
   rule, the same checks of the directory, the file and a followed link, the same 64 KiB.
-- **It uses** the `agent` table and, from #208, the `agent` table of each profile (13.9), and
-  nothing else. Before #208 `profile` was an unknown table for both readers; what the next
-  bullets say of the tables of a profile came with #208.
-  It never uses, type-checks or keeps the `cli` and `pinentry` tables or the `cli` table of a
-  profile: the key that names a program does not reach the process that holds the user key.
+- **It uses** the `agent` table and, from #208, the `agent` table of each profile (13.9), and,
+  from `v0.6.0`, the `pinentry` table, for the dialogs of the SSH sockets, and nothing else. Before
+  #208 `profile` was an unknown table for both readers; what the next bullets say of the tables of a
+  profile came with #208. It never uses, type-checks or keeps the `cli` table or the `cli` table of
+  a profile. Until `v0.5.0` the same held for `pinentry`: the key that names a program did not reach
+  the process that holds the user key. From `v0.6.0` the worker starts that program (`TM-ACTOR-8`).
+  A defect of the `pinentry` table does not stop the agent: it logs a warning and shows no dialog.
 - **What stops it** ([section 4](#4-starting-the-agent), exit 16): a file that is unsafe;
   unreadable, over 64 KiB, not UTF-8 or not TOML; `agent`, `agent.sync`, `agent.sync.retry`,
   `agent.notifications`, `agent.notifications.retry` or a profile's `agent` that is not a table;

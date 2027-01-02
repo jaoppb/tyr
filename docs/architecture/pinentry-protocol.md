@@ -6,7 +6,9 @@ This document defines how `tyr` asks for the master password and the TOTP code t
 `pinentry` program: how the program is chosen and checked, what `tyr` sends, what it accepts, what
 the child process receives, and how each outcome maps to an exit code. It implements `TM-ACTOR-8`
 and the pinentry half of `TM-LEAK-4` and `TM-LEAK-5` of `threat-model.md`, and it is the contract
-that `crates/adapters/prompt` (`tyr-prompt`, module `pinentry`) is written against. The CLI side
+that `crates/adapters/prompt` (`tyr-prompt`, module `pinentry`) is written against. From `v0.6.0`
+the agent's workers ask through the same program, for the SSH sockets
+([section 8](#8-dialogs-of-the-ssh-agent-v060)). The CLI side
 (when pinentry is used, retries, exit 17) is `cli-surface.md` sections 5 and 8. Examples use
 synthetic values only (`TM-LEAK-7`).
 
@@ -31,10 +33,11 @@ the protocol is a change of this document first.
 ## 3. Resolving the program (`TM-ACTOR-8`)
 
 - The program is the value of `pinentry.program` in the configuration file
-  (`cli-surface.md` section 13.2). It MUST be an absolute path, used as written. `PATH` is never
-  consulted, a bare name is not accepted, and no environment variable, flag or other file chooses
-  or overrides the program. The same file therefore runs the same program from a shell, a GUI
-  launcher or an editor plugin.
+  (`cli-surface.md` section 13.2), from `v0.6.0` either one string or the `tty` or `gui` entry
+  that fits the situation, with no fallback between the two. It MUST be an absolute path, used as
+  written. `PATH` is never consulted, a bare name is not accepted, and no environment variable, flag
+  or other file chooses or overrides the program. The same file therefore runs the same program from
+  a shell, a GUI launcher or an editor plugin.
 - `pinentry.args` (an array of strings, default empty) are appended after the program. They are
   the person's own and are not interpreted by `tyr`.
 - Reading the configuration checks only the syntax of these keys (an absolute path, strings
@@ -78,8 +81,9 @@ ownership rules above. A compromised pinentry binary is out of scope (`TM-ACTOR-
 - `tyr` sets no timeout. A person who wants one puts `--timeout <seconds>` in `pinentry.args`.
 - After the answer `tyr` sends `BYE`, closes the pipes and waits for the child. On every error
   path the child is killed and waited for: no zombie and no orphan is left behind.
-- The configured pinentry is the only child process a prompt starts. `tyr-agent` never starts a
-  pinentry. The other child processes of `tyr` are listed by `TM-LEAK-5`.
+- The configured pinentry is the only child process a prompt starts. The supervisor
+  (`tyr-agent`) never starts a pinentry; from `v0.6.0` a worker does, for section 8 only. The other
+  child processes of `tyr` are listed by `TM-LEAK-5`.
 
 ## 5. The conversation
 
@@ -176,4 +180,34 @@ only, without the value, the path or the arguments (`TM-LEAK-1`, `TM-LEAK-2`).
 - Pinentry flavours differ: the curses and tty flavours need the terminal options of section 5.1,
   the graphical ones need the display variables of section 4. Only a scripted fake is tested
   automatically; a real flavour is checked by hand.
-- Windows, a pinentry confirmation or message dialog, a "repeat" field, and any caching.
+- Windows, a pinentry message dialog, a confirmation outside section 8, a "repeat" field, and any caching.
+
+## 8. Dialogs of the SSH agent (`v0.6.0`)
+
+Which request asks, and on which terminal or display, is
+[`ssh-agent-contract.md`](ssh-agent-contract.md) section 10. The program is checked as in section
+3.1 before every start, and the rules of sections 4 and 5 apply, with these differences:
+
+- The `argv` is the same. The environment is that of the worker, unchanged; no variable is set and
+  nothing of the asking process enters it.
+- For a terminal dialog `ttyname` is the terminal of the asking process, and `ttytype` and
+  `lc-ctype` come from its `TERM`, `LC_ALL`, `LC_CTYPE` or `LANG`, not from the worker's
+  environment. A value with CR, LF or NUL is not sent. For a graphical dialog neither `ttyname` nor
+  `ttytype` is sent.
+- A dialog is killed after 60 seconds, and when the client that caused it disconnects.
+- A confirmation is `SETTITLE`, `SETDESC`, then **`CONFIRM`**: `OK` is yes; `ERR` with code 99,
+  198 or 114 (`GPG_ERR_NOT_CONFIRMED`) is no. Any other answer refuses too.
+- A master password is asked with `GETPIN` as in section 5, 3 attempts with `SETERROR`.
+- The dialog names the asking program, and a confirmation or re-prompt also names the key. This is
+  the one exception to the rule of section 5.3 that a dialog carries no item name: without it a
+  person cannot know what they approve. Both texts are PRIVATE, are percent-escaped, have control
+  characters replaced, and are cut to fit the line limit.
+
+| Question | `SETDESC` |
+| :-- | :-- |
+| Unlock | `<program> asks for the SSH keys of the profile <name>. Enter the master password.` |
+| Confirmation | `<program> asks to sign with the SSH key <item> (<fingerprint>) of the profile <name>.` |
+| Re-prompt | the confirmation text, then `Enter the master password to allow it.` |
+
+Every outcome that is not an unlock or a yes refuses the request; there is no exit code, since no
+command takes part. The log holds the reason without the program path or the item name.

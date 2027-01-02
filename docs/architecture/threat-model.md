@@ -111,7 +111,10 @@ and `auth logout --all` end every one. The state files of a named profile are in
   root with no group or other write bit, and MUST start nothing then. A pinentry that cannot be
   used MUST NOT fall back to another prompt. `pinentry-protocol.md` defines the check and the
   dialogue. A same-user process that replaces the program, and a compromised pinentry binary,
-  are out of scope under `TM-ACTOR-5` and `TM-ACTOR-7`.
+  are out of scope under `TM-ACTOR-5` and `TM-ACTOR-7`. From `v0.6.0` the key may name one
+  program for a terminal and one for a display (`pinentry.program.tty` and `.gui`), each under
+  this rule with no fallback between them, and a worker starts it under the same checks for a
+  request on an SSH socket (`TM-SSH-4`).
 
 ### The agent at the network, the disk and the configuration file (`v0.4.0`)
 
@@ -140,8 +143,8 @@ refresh token stops them.
 (`TM-MEM-9`, `TM-MEM-10`); every secret type zeroizes on drop (`TM-MEM-8`); `unsafe` is forbidden
 outside `tyr-hardening` (`crate-layout.md` section 6); the crypto and TLS crates are a closed
 allowlist whose dependents `cargo deny` gates (`TM-CRYPTO-1`); the agent starts no child process
-but its own workers (`TM-LEAK-5`); and the crates that touch the key parse no JSON (`crate-layout.md`
-section 4).
+but its own workers (`TM-LEAK-5`; from `v0.6.0` a worker also starts the pinentry); and the crates
+that touch the key parse no JSON (`crate-layout.md` section 4).
 
 **Accepted risks.** They are recorded, not closed.
 
@@ -427,7 +430,11 @@ supervisor.
   stands.) This
   replaces the rule of #48 that `tyr-agent` never reads the file and never links the crate that
   does; the source of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent
-  starts no child process but the supervisor's workers.
+  starts no child process but the supervisor's workers. **From `v0.6.0`** (#322), while
+  `agent.ssh.enabled` is on, the agent also reads the `pinentry` table, so that a worker can ask
+  for an unlock or a confirmation on an SSH socket: the program path reaches the process that
+  holds the user key, and `TM-ACTOR-8` is what bounds it. A defect of that table still does not
+  stop the agent. The sentence on the `agent` table stands: no key of it names a program.
   From `v0.5.0` "the agent" that reads the file is the supervisor, once, at start; a worker gets the
   resolved settings of its profile as arguments and opens no configuration file, and "starts no
   child process" reads as `TM-LEAK-5` does.
@@ -597,7 +604,8 @@ Three classes. Anything not classified is treated as SECRET.
   pinentry's `argv` is the program and the configured arguments, its environment is inherited
   unchanged, and the secret travels only on the pipe it answers on. `tyr-agent` starts
   `tyr-agent-worker` and nothing else, found only beside it and checked before every start
-  (`ipc-contract.md` section 11.4); a worker starts none. Pinentry is never asked to cache the
+  (`ipc-contract.md` section 11.4); a worker starts none, and from `v0.6.0` only the configured
+  pinentry, for the dialogs of the SSH sockets (#322). Pinentry is never asked to cache the
   password or hand it to a keyring. The "MUST NOT" stands: a worker's arguments (a profile name and
   settings) and environment (inherited unchanged) carry no secret.
 - `TM-LEAK-6` (mandatory, `v0.1.0`, widened in `v0.4.0`): A decrypted value MUST be written to
@@ -947,7 +955,8 @@ requirements, and take effect with the SSH code:
 | :-- | :-- |
 | `TM-DISK-2`, `TM-DISK-12` | decrypted public keys, their file names and the learned fingerprints may reach disk; private keys never |
 | `TM-DISK-3` | the closed list also holds the learned pairs |
-| `TM-DISK-10` | the `agent` table may also hold SSH selectors and fingerprints |
+| `TM-DISK-10` | the `agent` table may also hold SSH selectors and fingerprints; the agent also reads the `pinentry` table |
+| `TM-ACTOR-8` | a worker starts the configured pinentry for the SSH sockets; one program per terminal and display may be named |
 | `TM-LEAK-4` | the passphrase of a key file is not accepted in argv or the environment either |
 | `TM-LEAK-6` | an SSH private key is printed as a password is |
 | `TM-CRYPTO-2` | also the `dalek-cryptography` signature crates and the transitive crates named in section 8 |
@@ -1011,6 +1020,12 @@ same-user processes and for the confirmation option and forwarding.
   restricted at all, and the documentation and the configuration reference MUST say so. A binding
   does not prove that a later signature request belongs to its session; the check of the signed
   data MUST be specified before host restrictions ship (`ssh-agent-contract.md` section 4.3).
+- Dialogs (#322, part of `TM-SSH-3` and `TM-SSH-4`): an unlock or confirmation dialog for an
+  SSH request MUST appear only on the terminal of the asking process while it is in the foreground
+  there, or on a display as `agent.ssh.background_dialog` allows. A connection that declared
+  itself forwarded MUST NOT get a terminal dialog. A dialog names the asking program and, for a
+  signature, the key; neither is authentication (`TM-ACTOR-5`). An agent that cannot show the
+  dialog refuses. A master password typed into a dialog obeys `TM-MEM-12`.
 - `TM-SSH-9` (mandatory, `v0.6.0`): RSA signs and verifies with SHA-2 only (`rsa-sha2-256`,
   `rsa-sha2-512`). A request for an `ssh-rsa` (SHA-1) signature MUST fail, and an `ssh-rsa`
   binding counts as no binding. SHA-1 stays for the two uses of the allowlist only.
@@ -1044,11 +1059,11 @@ amended before the move as it required (#191).
 | `TM-DISK-5` | The modes of the state directory and of every file it creates | Everything |
 | `TM-DISK-6` | Every write of a state file, from a process that now lives for days: what a killed agent leaves is `local-state.md`'s (#193) | Everything for the state. `tyr config set` still writes the configuration file atomically (`TM-DISK-10`) |
 | `TM-DISK-7` | The refusal of a foreign or too open state file, at start and whenever it reads one. An agent that finds one starts, reports the state error to every command and syncs nothing (#193) | Everything |
-| `TM-DISK-10` | Its one read of `config.toml` at start, the `agent` table only (from `v0.6.0` with the SSH selectors and fingerprints) | Nothing: the CLI reads and writes the file as before |
+| `TM-DISK-10` | Its one read of `config.toml` at start, the `agent` table (from `v0.6.0` with the SSH selectors and fingerprints, and the `pinentry` table) | Nothing: the CLI reads and writes the file as before |
 | `TM-DISK-11` | Keeping a logout from being undone, two logins from overwriting each other and a key from being handed over after a logout: inside one agent, and against a second agent on the same directory (#193 decides the mechanism), within `TM-MEM-14` | Everything: the CLI takes no lock |
 | `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-3` | The agent's log, its errors and its panics, with the classes of section 7. The messages of an error it answers with reach the CLI's stderr, so they obey the same rule | Nothing: they bind both |
 | `TM-LEAK-4` | It accepts no secret in its arguments or its environment | Nothing: the CLI still takes secrets by prompt or stdin only |
-| `TM-LEAK-5` | It starts no child process, as before | Nothing: the CLI starts the pinentry only |
+| `TM-LEAK-5` | It starts no child process, as before (from `v0.6.0` a worker starts the pinentry for the SSH sockets) | Nothing: the CLI starts the pinentry only |
 | `TM-LEAK-6` | An answer carries only the decrypted values its command prints | Nothing: stdout and stderr are the CLI's |
 | `TM-LEAK-7` | Unchanged | Unchanged |
 | `TM-NET-1` to `TM-NET-6` | Every request and the notification channel, in `tyr-api` | Everything: the CLI makes no request and links no TLS stack |

@@ -38,6 +38,7 @@
             "216-the-revision-rule",
             "218-classifying-the-answers",
             "233-notification-types",
+            "24-ssh-key-items-v060",
             "9-sync"
           ]
         },
@@ -134,6 +135,7 @@
             "2113-trash-restore-and-purge-d8",
             "214-building-an-update-from-a-sync-cipher-object",
             "217-answers-and-the-sync-shape",
+            "24-ssh-key-items-v060",
             "9-sync"
           ]
         },
@@ -302,9 +304,27 @@
           ]
         },
         {
+          "path": "libs/common/src/vault/enums/cipher-type.ts",
+          "sections": [
+            "24-ssh-key-items-v060"
+          ]
+        },
+        {
+          "path": "libs/common/src/vault/models/api/ssh-key.api.ts",
+          "sections": [
+            "24-ssh-key-items-v060"
+          ]
+        },
+        {
           "path": "libs/common/src/vault/models/domain/cipher.ts",
           "sections": [
             "105-item-key"
+          ]
+        },
+        {
+          "path": "libs/common/src/vault/models/request/cipher.request.ts",
+          "sections": [
+            "24-ssh-key-items-v060"
           ]
         },
         {
@@ -465,6 +485,24 @@
           ]
         },
         {
+          "path": "crates/bitwarden-ssh/src/generator.rs",
+          "sections": [
+            "24-ssh-key-items-v060"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-ssh/src/import.rs",
+          "sections": [
+            "24-ssh-key-items-v060"
+          ]
+        },
+        {
+          "path": "crates/bitwarden-ssh/src/lib.rs",
+          "sections": [
+            "24-ssh-key-items-v060"
+          ]
+        },
+        {
           "path": "crates/bitwarden-vault/src/cipher/blob/encryption.rs",
           "sections": [
             "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
@@ -485,7 +523,8 @@
         {
           "path": "crates/bitwarden-vault/src/cipher/blob/v1.rs",
           "sections": [
-            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380"
+            "22-a-cipher-stored-as-one-encrypted-blob-vaultwarden-1380",
+            "24-ssh-key-items-v060"
           ]
         },
         {
@@ -546,6 +585,12 @@
           ]
         },
         {
+          "path": "crates/bitwarden-vault/src/cipher/ssh_key.rs",
+          "sections": [
+            "24-ssh-key-items-v060"
+          ]
+        },
+        {
           "path": "crates/bitwarden-vault/src/password_history.rs",
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
@@ -580,6 +625,12 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "209-refresh-and-sync"
+          ]
+        },
+        {
+          "path": "src/Api/Vault/Models/CipherSSHKeyModel.cs",
+          "sections": [
+            "24-ssh-key-items-v060"
           ]
         },
         {
@@ -634,6 +685,12 @@
           "sections": [
             "15-drift-sensitive-values-and-the-pin-bump-rule",
             "205-second-factor-and-remember-device"
+          ]
+        },
+        {
+          "path": "src/Core/Vault/Models/Data/CipherSSHKeyData.cs",
+          "sections": [
+            "24-ssh-key-items-v060"
           ]
         },
         {
