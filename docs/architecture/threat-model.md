@@ -972,9 +972,9 @@ the agent logs at start (section 4) states the run-time outcome of `TM-MEM-9` an
 
 ### SSH agent (`v0.6.0`)
 
-In force before any SSH code (`TM-SSH-5`). The design is `ssh-agent-contract.md`'s. [`ssh-agent(1)`][ssh-agent] and
-[`ssh-add(1)`][ssh-add] are the prior art for the stance on same-user processes and for the
-confirmation option and forwarding.
+In force before any SSH code (`TM-SSH-5`). The design is `ssh-agent-contract.md`'s.
+[`ssh-agent(1)`][ssh-agent] and [`ssh-add(1)`][ssh-add] are the prior art for the stance on
+same-user processes and for the confirmation option and forwarding.
 
 - `TM-SSH-1` (mandatory, `v0.6.0`): Every SSH agent socket, the default one of a profile and each
   scoped one, MUST be separate from the `tyr` IPC socket and MUST meet the same permission and
