@@ -2253,7 +2253,8 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 | `pinentry.program` | string | an absolute path: starts with `/`, no NUL byte | unset (no pinentry) | none |
 
 - **The `agent` table** (D7 of #44, P5 and P6 of #192) holds the settings of `tyr-agent`:
-  durations and switches only. No key of it names a program, a file path, a host or a URL
+  durations and switches only (from `v0.6.0` also the SSH selectors and fingerprints that
+  `TM-DISK-10` admits). No key of it names a program, a file path, a host or a URL
   (`TM-DISK-10`). In the file the keys are nested tables:
 
   ```toml

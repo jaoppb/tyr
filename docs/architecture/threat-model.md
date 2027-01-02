@@ -40,6 +40,8 @@ or a crate layout; section 12 lists who owns those.
 | Item secrets typed for a write (password, TOTP secret, notes) and generated values | CLI memory on their way to the agent (a write request) or to stdout; agent memory until they are encrypted | Zeroized after sending or printing, and by the agent after encrypting; never written to disk; never in argv or the environment |
 | TOTP seeds | Agent memory; a seed typed for a write is also in the CLI's memory on its way to the agent | Zeroized after use (the typed one: after sending); never written to disk; a stored seed is never decrypted for, or sent to, the CLI |
 | TOTP codes of an item | Agent memory, the socket, CLI memory | Zeroized after use; never written to disk |
+| SSH private key (of an item, generated or being imported), from `v0.6.0` | Agent memory; CLI memory while an imported file passes through it, or while it is printed as a password is (`TM-SSH-6`) | Zeroized when the request is answered and by the CLI after sending or printing; never written to disk by `tyr`; never sent over an SSH socket |
+| Passphrase of an imported key file, from `v0.6.0` | CLI or pinentry memory on its way to the agent, then agent memory | Used once and zeroized; never written to disk; never in argv or the environment (`TM-SSH-7`) |
 | Access token | Agent memory only. From `v0.4.0` it never exists in the CLI and never crosses the socket (`TM-SOCK-10`) | Until a refresh replaces it, it expires, logout, a rejected refresh token, or agent exit. It survives lock and the idle timeout: a locked agent holds one (D5 of #44) |
 | Refresh token | Disk, in a `tyr`-owned state file, and agent memory while a session exists. It never exists in the CLI and never crosses the socket | On disk until logout. The copy in memory survives lock and the idle timeout and is dropped at logout and at agent exit |
 | Cached vault, with the user id | Disk: the server's own cipher objects, unchanged, and the user's UUID. From `v0.4.0` also agent memory: the same objects, parsed once and held (`state-store.md`), ciphertext only | Until logout. The copy in memory survives lock and the idle timeout and is dropped at logout and at agent exit |
@@ -137,7 +139,7 @@ refresh token stops them.
 `TM-MEM-7`); the key pages are locked and kept out of dumps where the platform allows
 (`TM-MEM-9`, `TM-MEM-10`); every secret type zeroizes on drop (`TM-MEM-8`); `unsafe` is forbidden
 outside `tyr-hardening` (`crate-layout.md` section 6); the crypto and TLS crates are a closed
-allowlist checked by `cargo deny` (`TM-CRYPTO-1`); the agent starts no child process
+allowlist whose dependents `cargo deny` gates (`TM-CRYPTO-1`); the agent starts no child process
 but its own workers (`TM-LEAK-5`); and the crates that touch the key parse no JSON (`crate-layout.md`
 section 4).
 
@@ -356,7 +358,8 @@ supervisor.
   them, and it is written through, so that what a request reads is what the file holds.
 - `TM-DISK-2` (mandatory, `v0.1.0`): No decrypted field MUST reach disk. That rules out a
   plaintext index of names or URIs, temporary files with decrypted content, and a decrypted
-  export.
+  export. From `v0.6.0` there are two exceptions and no other: the public export of `TM-DISK-12`,
+  and the key fingerprints of the learned pairs of `TM-DISK-3`.
 - `TM-DISK-3` (mandatory, `v0.1.0`, restated in `v0.3.0`): Plaintext metadata on disk is a closed
   list: server URL, email, KDF type and parameters, device identifier, state file format version,
   extra CA file path, revision dates, item and folder UUIDs, time of the last sync, the user id (a
@@ -367,6 +370,14 @@ supervisor.
   from the parsed items of `v0.2.0`: which items are cards, identities, secure notes and SSH keys,
   which belong to an organization, which are in the trash and when they were deleted, which have
   a reprompt, and how many of each. Names, usernames, URIs and every secret stay ciphertext.
+  **Learned pairs (`v0.6.0`).** The list also holds, in one state file per profile, which vault SSH
+  key last signed for a server host key: a host key fingerprint and a vault key fingerprint per
+  pair. The values are derived from the vault and from the servers used, and are stored in clear,
+  so someone who obtains the disk learns which servers the person logs in to with which key; this
+  is accepted. The file is class PRIVATE, is under `TM-DISK-5` to `TM-DISK-7`, is bounded (the
+  oldest pairs are dropped), and is cleaned when the profile signs out and when a key is deleted.
+  A pair is recorded only from a signature request on a connection with a verified binding
+  (`TM-SSH-8`). `local-state.md` defines the file before it is written.
 - `TM-DISK-4` (mandatory, `v0.1.0`): The refresh token MUST be stored in a `tyr`-owned state
   file. The access token MUST NOT be written to disk.
 - `TM-DISK-5` (mandatory, `v0.1.0`): Every `tyr` file that holds a token or the cache MUST be
@@ -409,7 +420,11 @@ supervisor.
   of bounds; there is no fallback to the defaults. A defect of the `cli`, `pinentry` or
   `profile.<name>.cli` tables does not stop it: the CLI reports that one on every command. An
   absent file is not an error. The `agent` table, and each `profile.<name>.agent` table, MUST hold
-  durations and switches only: no key of it may name a program, a file path, a host or a URL. This
+  durations and switches only: no key of it may name a program, a file path, a host or a URL. (From
+  `v0.6.0` it MAY also hold the SSH selectors and restrictions: names of scopes and vault folders,
+  folder ids, vault key fingerprints and server host key fingerprints. A fingerprint is not a
+  host: the agent never connects to it and resolves no name from it. The rest of the sentence
+  stands.) This
   replaces the rule of #48 that `tyr-agent` never reads the file and never links the crate that
   does; the source of the change is #191. `TM-ACTOR-8` and `TM-LEAK-5` are unchanged: the agent
   starts no child process but the supervisor's workers.
@@ -446,6 +461,13 @@ supervisor.
   state directory" reads "one supervisor"; a worker takes none. The queue, the commit and the
   stamp live in the worker of the profile, and the profile table in the supervisor
   (`local-state.md` section 6).
+- `TM-DISK-12` (mandatory, `v0.6.0`): The CLI MAY write decrypted SSH **public** keys, and files
+  named after their items, into a directory the person names, and an `ssh_config` fragment. The
+  agent writes none of these. No private key is ever written. These are the only decrypted values
+  `tyr` writes to a file, and the CLI's first writes outside stdout and the configuration file.
+  Item names are sanitised before they name a file, and `tyr` removes only files it wrote for keys
+  that are gone; `cli-surface.md` defines the modes, the names and the deletion rule before the
+  command ships.
 
 The paths and the format of the state files are in `local-state.md`.
 
@@ -533,9 +555,9 @@ Three classes. Anything not classified is treated as SECRET.
 
 | Class | Data | Rule |
 | :-- | :-- | :-- |
-| SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes (the code of the second factor included), decrypted field values, cipherstring bodies, a raw cipher object (it holds cipherstring bodies), item plaintext on its way to the agent (a password, a TOTP secret, notes), generated passwords and passphrases, HTTP `Authorization` headers, HTTP request and response bodies, a line of the agent socket as a whole (a use-case request or its answer), the frames and the payload of a notification as received | Never in a log at any level, an error message, a panic message, or `Debug` output |
-| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder) | Only in logs at debug level. Never in an error shown by default |
-| PUBLIC | The name of a valid profile (#66, #208), server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory, the name of a use-case request and the size of a line, the settings of the `agent` table in effect (durations and switches, after validation), the outcome of a background sync (its trigger, the time of the last success, the time and the kind of the last failure), the state of the notification channel and the time it changed, the type number of a notification | Always allowed |
+| SECRET | Master password, master password hash, all keys, access and refresh tokens, TOTP seeds and codes (the code of the second factor included), decrypted field values, cipherstring bodies, a raw cipher object (it holds cipherstring bodies), item plaintext on its way to the agent (a password, a TOTP secret, notes), generated passwords and passphrases, SSH private keys, a key file being imported and its passphrase, HTTP `Authorization` headers, HTTP request and response bodies, a line of the agent socket as a whole (a use-case request or its answer), the frames and the payload of a notification as received | Never in a log at any level, an error message, a panic message, or `Debug` output |
+| PRIVATE | Email, item and folder names, URIs, usernames, device identifier, state directory and file paths, extra CA file path, the configuration file path and its values as written in the file (the pinentry program and its arguments included; an `agent` value that was refused included), the selector, the filters and the non-secret fields of a use-case request (a name, a username, a URI, a folder), SSH public keys, their fingerprints, the comment of an entry of the SSH identity list, server host key fingerprints, the learned pairs, and the SSH selectors and restrictions of the `agent` table | Only in logs at debug level. Never in an error shown by default |
+| PUBLIC | The name of a valid profile (#66, #208), server host, KDF type and parameters, UUIDs (the user id included), revision dates, the time of the last sync, HTTP status codes, error kinds, counts, timings, the agent socket path and its directory, the name of a use-case request and the size of a line, the settings of the `agent` table in effect (durations and switches, after validation; not its SSH selectors and restrictions, which are PRIVATE), the outcome of a background sync (its trigger, the time of the last success, the time and the kind of the last failure), the state of the notification channel and the time it changed, the type number of a notification | Always allowed |
 
 - `TM-LEAK-1` (mandatory, `v0.1.0`): SECRET data MUST NOT appear in a log at any level, in an
   error message, in a panic message or in `Debug` output.
@@ -581,7 +603,9 @@ Three classes. Anything not classified is treated as SECRET.
 - `TM-LEAK-6` (mandatory, `v0.1.0`, widened in `v0.4.0`): A decrypted value MUST be written to
   stdout only by a command whose purpose is to print it. Nothing SECRET MUST go to stderr. From
   `v0.4.0` the agent decides what is decrypted, so the rule starts there: the answer of a
-  use-case request MUST carry only the decrypted values its command prints.
+  use-case request MUST carry only the decrypted values its command prints. From `v0.6.0` an SSH
+  private key is one of those values under `TM-SSH-6`, and the public export of `TM-DISK-12` writes
+  its values to files instead of stdout.
 - `TM-LEAK-7` (mandatory, `v0.1.0`): Fixtures, tests, docs, issues and PR text MUST use
   synthetic data only: no real credentials, tokens, device identifiers, emails or sync
   payloads. The same rule is #15's for its vectors.
@@ -596,8 +620,13 @@ Three classes. Anything not classified is treated as SECRET.
   `rustls` with the provider chosen below.
 - `TM-CRYPTO-3` (mandatory, `v0.1.0`): No hand-rolled primitives. Block-cipher modes, MACs and
   KDFs MUST be called from one crypto crate only. Which crate that is belongs to #14.
-- `TM-CRYPTO-4` (mandatory, `v0.1.0`): RSA, anything for organisations, and the signature crates
-  the SSH agent needs are **not vetted yet**. They MUST NOT be used before an amendment.
+- `TM-CRYPTO-4` (mandatory, `v0.1.0`, amended in `v0.6.0`): Anything for organisations is **not
+  vetted yet** and MUST NOT be used before an amendment. RSA and the signature crates were in the
+  same state until `v0.6.0`: the crates of "SSH keys and signatures" below are vetted for the SSH
+  agent and for nothing else. This widens `TM-CRYPTO-2` for those crates: Ed25519 comes from the
+  `dalek-cryptography` organisation, and `rsa` and `curve25519-dalek` bring `crypto-primes`
+  (`entropyxyz`) and `fiat-crypto`. The signature of a `session-bind` is verified with these crates
+  only; a host key type none of them covers makes an unverified binding (`TM-SSH-8`).
 - `TM-CRYPTO-5` (mandatory, `v0.1.0`): Pinned versions MUST be the current major (or minor, for
   `0.x` crates) on the table. A new advisory that affects `tyr`'s use is handled under
   `TM-REL-2`.
@@ -682,6 +711,35 @@ From `v0.4.0` every answer of the server is parsed in the process that holds the
   `trace`: `tyr-agent` installs no `log` logger, and the tree gate keeps `tracing-log` out of it.
 - **The configuration file** is the other parsed input: at most 64 KiB of TOML that only the user
   or root could write (`TM-DISK-10`), read once.
+
+### SSH keys and signatures (`v0.6.0`)
+
+Checked on **2027-01-02** against crates.io, each crate's README and the
+[RustSec advisory database][rustsec] (clone at commit `4aa6f0f`, dated 2027-01-01). No code of
+`tyr` uses these crates yet. `TM-CRYPTO-3` binds them: only `tyr-crypto` calls them. The pins are
+the versions an SSH story adds to the workspace (`TM-CRYPTO-5`).
+
+| Crate | Purpose in `tyr` | Pin | Licence | Third-party audit | Open RustSec advisories (2027-01-02) |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| `ssh-key` (with `ssh-encoding`, `ssh-cipher`) | OpenSSH key formats (passphrase included), SSH signatures, key generation | 0.7.1 | Apache-2.0 OR MIT | None found ([repository][rc-ssh]) | None |
+| `pkcs8` (with `pkcs5`, `pkcs1`, `sec1`, `der`, `spki`, `pem-rfc7468`) | PKCS#8 keys, encrypted included | 0.11 | Apache-2.0 OR MIT | None found ([repository][rc-formats]) | None |
+| `ed25519-dalek`, `curve25519-dalek` (with `ed25519`, `fiat-crypto`) | Ed25519 signing, generation and verification | 3, 5 (5.1.1) | BSD-3-Clause; `ed25519` and `fiat-crypto` also MIT or Apache-2.0 | [Quarkslab, 2019][quarkslab], on older versions | None at these versions ([RUSTSEC-2026-0620][ra-curve] is patched in 5.1.0) |
+| `rsa` (with `crypto-bigint`, `crypto-primes`) | RSA signing, generation and verification, SHA-2 only (`TM-SSH-9`) | 0.10 | MIT OR Apache-2.0 | The [`rsa` README][rc-rsa] links a 2019 audit and says the code has diverged significantly since. `crypto-bigint`: NCC Group, on an older version. `crypto-primes`: none found | None at 0.10.0. [RUSTSEC-2023-0071][ra-marvin] (timing, key recovery) is patched in 0.10.0: an older `rsa` MUST NOT be used |
+| `p256`, `p384`, `p521` (with `ecdsa`, `rfc6979`, `elliptic-curve`, `primeorder`, `primefield`) | ECDSA **verification** of server host keys only | 0.14 (`p521` 0.14.1) | Apache-2.0 OR MIT | None: their READMEs say they were never audited ([repository][rc-curves]) | None at these versions (`p521` needs 0.14.1) |
+| `bcrypt-pbkdf`, `blowfish`, `scrypt`, `salsa20`, `poly1305` | Decrypting passphrase-protected key files, inside `ssh-key` and `pkcs5` | As resolved | MIT OR Apache-2.0 | None found for the first four; NCC Group reviewed `poly1305`, before its AVX2 backend | None |
+
+Notes:
+
+- The ciphers and hashes these crates share with `tyr` (`aes`, `aes-gcm`, `cbc`, `hmac`, `pbkdf2`,
+  `sha2`, `chacha20`) are the rows of the allowlist above.
+- The features that stay **off**: `sha1`, `dsa`, `tdes` and `ppk` of `ssh-key`; `3des`,
+  `des-insecure` and `sha1-insecure` of `pkcs8`. A key file that needs one is refused.
+- A verification-only limit on `p256`, `p384` and `p521` is a review item: no tool checks it.
+- `deny.toml` enforces this section and the allowlist by naming, for each gated crate, the crates
+  that may depend on it, and by banning crypto crates that are not vetted. A crate that appears in
+  neither is not caught by `cargo deny`: it stays a review item. `subtle`, `zeroize`, `base64ct`,
+  `getrandom` and `rand_core` are not gated. `just deny` allows `unused-wrapper`, so that these
+  crates can be gated before the code that brings them.
 
 ### rustls provider
 
@@ -859,12 +917,12 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 | `TM-CRYPTO-1` | Closed allowlist of crypto crates | mandatory | all | `v0.1.0`, widened `v0.4.0` |
 | `TM-CRYPTO-2` | Primitives from RustCrypto, plus `subtle` and `getrandom` | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-3` | Primitives called only from `tyr-crypto` (AES-256-GCM of blob ciphers included from `v0.3.0`) | mandatory | all | `v0.1.0` |
-| `TM-CRYPTO-4` | RSA, organisation and SSH signature crates unvetted, not used | mandatory | all | `v0.1.0` |
+| `TM-CRYPTO-4` | Organisation crates unvetted, not used; RSA and signature crates vetted for SSH only | mandatory | all | `v0.1.0`, amended `v0.6.0` |
 | `TM-CRYPTO-5` | Pins on the current major or minor | mandatory | all | `v0.1.0` |
 | `TM-CRYPTO-6` | `rustls` with the `aws-lc-rs` provider, no `ring` | mandatory | all | `v0.1.0` |
 | `TM-REL-5` | Release archives built by the release workflow, with SHA-256 checksums and verified build provenance | mandatory | all | `v0.1.0` |
 | `TM-REL-6` | Release tags cannot be moved or deleted | mandatory | all | `v0.1.0` |
-| `TM-SSH-1` to `TM-SSH-4` | SSH agent constraints (section 11) | mandatory | Linux, macOS | `not yet` |
+| `TM-SSH-1` to `TM-SSH-4`, `TM-SSH-6` to `TM-SSH-9` | SSH agent rules (section 11) | mandatory | Linux, macOS | `not yet` |
 
 **From `v0.5.0`** these rows bind two kinds of process:
 
@@ -881,6 +939,18 @@ The release issue under #4 takes `TM-REL-3` and `TM-REL-4` as acceptance lines.
 **No worker outlives the supervisor** (`ipc-contract.md` section 11.4): on Linux without
 exception; on macOS except a hung worker of a killed supervisor, which is a recorded limit and
 goes under **Security status** with the cells below.
+
+**From `v0.6.0`** the SSH agent changes what these rows promise. The changes are in force as
+requirements, and take effect with the SSH code:
+
+| ID | From `v0.6.0` |
+| :-- | :-- |
+| `TM-DISK-2`, `TM-DISK-12` | decrypted public keys, their file names and the learned fingerprints may reach disk; private keys never |
+| `TM-DISK-3` | the closed list also holds the learned pairs |
+| `TM-DISK-10` | the `agent` table may also hold SSH selectors and fingerprints |
+| `TM-LEAK-4` | the passphrase of a key file is not accepted in argv or the environment either |
+| `TM-LEAK-6` | an SSH private key is printed as a password is |
+| `TM-CRYPTO-2` | also the `dalek-cryptography` signature crates and the transitive crates named in section 8 |
 
 ### Platform status
 
@@ -902,21 +972,48 @@ the agent logs at start (section 4) states the run-time outcome of `TM-MEM-9` an
 
 ### SSH agent (`v0.6.0`)
 
-Recorded as constraints, not as a design. [`ssh-agent(1)`][ssh-agent] and
+In force before any SSH code (`TM-SSH-5`). The design is `ssh-agent-contract.md`'s. [`ssh-agent(1)`][ssh-agent] and
 [`ssh-add(1)`][ssh-add] are the prior art for the stance on same-user processes and for the
 confirmation option and forwarding.
 
-- `TM-SSH-1` (mandatory, `v0.6.0`): The SSH agent socket MUST be separate from the `tyr` IPC
-  socket and MUST meet the same permission and peer-UID rules (`TM-SOCK-1` to `TM-SOCK-6`).
-- `TM-SSH-2` (mandatory, `v0.6.0`): Private keys MUST NOT be exported over the SSH agent socket
-  and MUST NOT be written to disk. Only signatures leave the agent.
-- `TM-SSH-3` (mandatory, `v0.6.0`): A locked vault MUST refuse to sign. The idle-timeout rule
-  `TM-MEM-2` covers SSH keys.
+- `TM-SSH-1` (mandatory, `v0.6.0`): Every SSH agent socket, the default one of a profile and each
+  scoped one, MUST be separate from the `tyr` IPC socket and MUST meet the same permission and
+  peer-UID rules (`TM-SOCK-1` to `TM-SOCK-6`). It speaks the SSH agent protocol only: it lists
+  public keys and signs, and `TM-SOCK-10` stays a rule of the `tyr` socket. A scope narrows what a
+  client is offered. It is **not a boundary** against a process of the same user, which can connect
+  to any socket and get signatures from any key that socket offers (`TM-ACTOR-5`).
+- `TM-SSH-2` (mandatory, `v0.6.0`): Private keys MUST NOT be exported over any SSH agent socket
+  and MUST NOT be written to disk. Only signatures and public data leave the agent on those
+  sockets.
+- `TM-SSH-3` (mandatory, `v0.6.0`): A locked vault MUST refuse to sign, on every SSH socket. The
+  idle-timeout rule `TM-MEM-2` covers SSH keys.
 - `TM-SSH-4` (mandatory, `v0.6.0`): Confirmation before signing MUST be available per key,
   because agent forwarding breaks the assumption that a same-user process is trusted. It MUST
   NOT be on by default.
 - `TM-SSH-5` (mandatory, `v0.6.0`): The `v0.6.0` epic MUST amend this threat model and vet its
   signature crates (`TM-CRYPTO-4`) before any code is written.
+- `TM-SSH-6` (mandatory, `v0.6.0`): On the `tyr` socket and in the CLI a private key follows the
+  leak rules of a password. It is SECRET. The human view of `item get` masks it; an explicit
+  `--field` reveal prints it and `item get --json` includes it; whatever re-prompt rule guards a
+  password guards it too. It MUST NOT appear in `item list`, a log, an error, argv, the
+  environment, an SSH socket or a file `tyr` writes.
+- `TM-SSH-7` (mandatory, `v0.6.0`): Import of a key file. The CLI reads the file or stdin under a
+  size bound and does not parse it; the agent decrypts and parses. A file that group or others can
+  read MUST be refused, checked on the file that was opened. The passphrase comes from pinentry, a
+  terminal with echo off or a stdin flag the person asks for, never from argv or the environment,
+  is used once and is zeroized (`TM-MEM-12`). The source file MUST NOT be changed, copied or
+  deleted. The key is stored in the item without its passphrase, protected by the encryption of the
+  vault.
+- `TM-SSH-8` (mandatory, `v0.6.0`): A `session-bind` counts only when its signature verified
+  (`TM-CRYPTO-4`); an unverified one is **no binding**, and a forwarding one is refused. A key
+  restricted to host keys is `strict` by default: hidden and refused without an allowed binding. A
+  restriction set to `best-effort` **is not a protection**: a client that sends no binding is not
+  restricted at all, and the documentation and the configuration reference MUST say so. A binding
+  does not prove that a later signature request belongs to its session; the check of the signed
+  data MUST be specified before host restrictions ship (`ssh-agent-contract.md` section 4.3).
+- `TM-SSH-9` (mandatory, `v0.6.0`): RSA signs and verifies with SHA-2 only (`rsa-sha2-256`,
+  `rsa-sha2-512`). A request for an `ssh-rsa` (SHA-1) signature MUST fail, and an `ssh-rsa`
+  binding counts as no binding. SHA-1 stays for the two uses of the allowlist only.
 
 ### Sync, tokens and cache in the agent (`v0.4.0`)
 
@@ -941,13 +1038,13 @@ amended before the move as it required (#191).
 | Rule | What it binds in the agent | What it stops binding in the CLI |
 | :-- | :-- | :-- |
 | `TM-DISK-1` | The cache it writes after a sync or a write, and its copy in memory: the server's cipher objects, unchanged | Everything: the CLI holds no cipher object |
-| `TM-DISK-2` | No decrypted field reaches disk: no index, no temporary file, no export. With `TM-MEM-15` nothing decrypted is kept in memory either | Nothing: the CLI still writes no decrypted value to a file of its own |
+| `TM-DISK-2` | No decrypted field reaches disk: no index, no temporary file, no export (from `v0.6.0` except the learned fingerprints of `TM-DISK-3`). With `TM-MEM-15` nothing decrypted is kept in memory either | Nothing: the CLI writes no decrypted value to a file of its own, except the public export of `TM-DISK-12` |
 | `TM-DISK-3` | The closed list of plaintext metadata, for every state file it writes. The list is unchanged: the outcome of the background sync and the state of the notification channel are kept in memory only | Everything: the CLI writes no state |
 | `TM-DISK-4` | The refresh token in its state file; the access token in memory only | Everything: the CLI holds no token |
 | `TM-DISK-5` | The modes of the state directory and of every file it creates | Everything |
 | `TM-DISK-6` | Every write of a state file, from a process that now lives for days: what a killed agent leaves is `local-state.md`'s (#193) | Everything for the state. `tyr config set` still writes the configuration file atomically (`TM-DISK-10`) |
 | `TM-DISK-7` | The refusal of a foreign or too open state file, at start and whenever it reads one. An agent that finds one starts, reports the state error to every command and syncs nothing (#193) | Everything |
-| `TM-DISK-10` | Its one read of `config.toml` at start, the `agent` table only | Nothing: the CLI reads and writes the file as before |
+| `TM-DISK-10` | Its one read of `config.toml` at start, the `agent` table only (from `v0.6.0` with the SSH selectors and fingerprints) | Nothing: the CLI reads and writes the file as before |
 | `TM-DISK-11` | Keeping a logout from being undone, two logins from overwriting each other and a key from being handed over after a logout: inside one agent, and against a second agent on the same directory (#193 decides the mechanism), within `TM-MEM-14` | Everything: the CLI takes no lock |
 | `TM-LEAK-1`, `TM-LEAK-2`, `TM-LEAK-3` | The agent's log, its errors and its panics, with the classes of section 7. The messages of an error it answers with reach the CLI's stderr, so they obey the same rule | Nothing: they bind both |
 | `TM-LEAK-4` | It accepts no secret in its arguments or its environment | Nothing: the CLI still takes secrets by prompt or stdin only |
@@ -1026,6 +1123,13 @@ All links were read on 2026-12-12, except where a version is given.
 [cratesio]: https://crates.io/
 [rustsec]: https://rustsec.org/
 [rc-ph]: https://github.com/RustCrypto/password-hashes
+[rc-ssh]: https://github.com/RustCrypto/SSH
+[rc-formats]: https://github.com/RustCrypto/formats
+[rc-rsa]: https://github.com/RustCrypto/RSA/blob/master/README.md
+[rc-curves]: https://github.com/RustCrypto/elliptic-curves
+[quarkslab]: https://blog.quarkslab.com/security-audit-of-dalek-libraries.html
+[ra-curve]: https://rustsec.org/advisories/RUSTSEC-2026-0620.html
+[ra-marvin]: https://rustsec.org/advisories/RUSTSEC-2023-0071.html
 [rc-kdf]: https://github.com/RustCrypto/KDFs
 [rc-bc]: https://github.com/RustCrypto/block-ciphers
 [rc-bm]: https://github.com/RustCrypto/block-modes
