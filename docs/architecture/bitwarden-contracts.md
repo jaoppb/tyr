@@ -172,9 +172,9 @@ request that re-verifies the floor (section 15.2).
   (no name, no `Device-Type`), both fixture accounts sign in, and the live driver and the
   acceptance scenario pass.
 - `tyr` sends the header on the password grant, including the repeat with the second-factor
-  code, and, from `v0.6.0`, on `GET /api/sync` (section 24.2); on no other request. It sends no `Bitwarden-Client-Name` header: neither server reads
-  it for the grant, and `tyr` never presents itself as another product's client (the exception
-  above is the version only).
+  code, and, from `v0.6.0`, on `GET /api/sync` (section 24.2); on no other request. It sends no
+  `Bitwarden-Client-Name` header: neither server reads it for the grant, and `tyr` never presents
+  itself as another product's client (the exception above is the version only).
 
 Each of the five form fields above produced a `400` ("cannot be blank") when omitted.
 
@@ -402,8 +402,9 @@ and structure, never by message text.
 
 - **Request**: `GET /api/sync?excludeDomains=true`, `Authorization: Bearer <access token>` (the
   header value is built in a zeroizing buffer), the headers of section 8.1, no body and no
-  `Bitwarden-Client-*` header; from `v0.6.0` `Bitwarden-Client-Version` (section 24.2). The client configuration is the one of section 8.1: no redirect, no
-  proxy, 30-second timeout, the account's CA file and then the bundled roots.
+  `Bitwarden-Client-*` header; from `v0.6.0` `Bitwarden-Client-Version` (section 24.2). The client
+  configuration is the one of section 8.1: no redirect, no proxy, 30-second timeout, the account's
+  CA file and then the bundled roots.
 - **Limit**: the answer is read up to 64 MiB; every other answer keeps its 1 MiB limit.
 
 | Answer | Result |

@@ -143,8 +143,8 @@ refresh token stops them.
 (`TM-MEM-9`, `TM-MEM-10`); every secret type zeroizes on drop (`TM-MEM-8`); `unsafe` is forbidden
 outside `tyr-hardening` (`crate-layout.md` section 6); the crypto and TLS crates are a closed
 allowlist whose dependents `cargo deny` gates (`TM-CRYPTO-1`); the agent starts no child process
-but its own workers (`TM-LEAK-5`; from `v0.6.0` a worker also starts the pinentry); and the crates that touch the key parse no JSON (`crate-layout.md`
-section 4).
+but its own workers (`TM-LEAK-5`; from `v0.6.0` a worker also starts the pinentry); and the crates
+that touch the key parse no JSON (`crate-layout.md` section 4).
 
 **Accepted risks.** They are recorded, not closed.
 

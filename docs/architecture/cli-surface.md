@@ -1322,10 +1322,12 @@ tyr ssh import <name> [<file>] [--folder <NAME or ID>] [--passphrase-stdin]
   identity list. `--name` and `--folder` are those of `item list`. SSH key items of an
   unsupported type are left out, with one warning on stderr with their count. An empty result is
   exit 0.
+
 - **`public-key`** prints `<ssh type> <base64> <item name>` and a newline, the line OpenSSH reads
   in a `.pub` file, control characters of the name as `?`. `<item>` is an ID or a name among SSH
   key items (section 6, no URL, no picker). No match is exit 8, several are exit 9. An
   unsupported key type is exit 19 `key_unsupported`.
+
 - **`socket`** prints the SSH socket path of the selected profile
   (`ssh-agent-contract.md` section 8) and a newline. It needs no agent and does not look for one.
   It loads the configuration (exit 16); when `agent.ssh.enabled` is `false` it prints the path
@@ -1336,6 +1338,7 @@ tyr ssh import <name> [<file>] [--folder <NAME or ID>] [--passphrase-stdin]
   ```
 
 - **`generate`** has the agent make the key: `--type ed25519` (default) or `rsa` (4096 bits).
+
 - **`import`** reads an OpenSSH or PKCS#8 private key, encrypted or not, from `<file>`, or from
   stdin when `<file>` is absent or `-`. The CLI reads at most 64 KiB and does not parse it
   (`TM-SSH-7`). A file that is not a regular file is exit 2; one that group or others can read,
@@ -1346,13 +1349,16 @@ tyr ssh import <name> [<file>] [--folder <NAME or ID>] [--passphrase-stdin]
     terminal, up to 3 attempts, or reads line 1 of stdin under `--passphrase-stdin`, which needs a
     `<file>` (else exit 2). A wrong passphrase is exit 5 `wrong_passphrase`; no prompt possible is
     exit 10. It is never taken from argv or the environment.
+
 - **`generate` and `import` are writes** (section 3.18): they need the network and an unlocked
   vault, follow its check order, and create a personal item (`bitwarden-contracts.md` section
   24.4). Names are not unique; a second item of the same name or key is not refused. Output is the
   ID alone (`TM-LEAK-6`): human `created <id>`, JSON `ssh_generate` or `ssh_import`
   (`{"id": "<uuid>"}`, `null` only for an unreadable `2xx`). `tyr ssh public-key <id>` then prints
   the public key.
+
 - Delete, restore, rename, notes and folder moves are the `item` commands (3.21 to 3.23).
+
 - Exit codes: `list` and `public-key` 2, 3, 4, 5, 8, 9, 11, 12, 14, 16, 17, 19, 22, 130, 1;
   `socket` 2, 16, 1; `generate` and `import` also 6, 7, 10, 18, 20, 21. JSON: `ssh_list`,
   `ssh_public_key`, `ssh_socket`, `ssh_generate`, `ssh_import`.
@@ -1490,16 +1496,17 @@ A unit's environment is not the shell's: `tyr agent install` records `XDG_STATE_
 - **Who asks.** For a command, only the CLI prompts. From `v0.6.0` a worker starts pinentry for
   a request on an SSH socket, which no command takes part in
   ([`ssh-agent-contract.md`](ssh-agent-contract.md) section 10). For a command, the agent asks
-  nobody (`TM-LEAK-5`): the CLI asks first and the value travels in the request, base64 and zeroized on
-  both ends (`ipc-contract.md` section 6.2). A dialogue that takes several requests (a login with
+  nobody (`TM-LEAK-5`): the CLI asks first and the value travels in the request, base64 and zeroized
+  on both ends (`ipc-contract.md` section 6.2). A dialogue that takes several requests (a login with
   a second factor, an unlock retry, a write) keeps nothing in the agent between them
   (`ipc-contract.md` section 6.23).
 - **Pinentry is opt-in.** When `pinentry.program` is set ([section 13.2](#132-keys)) the master
   password and the TOTP code are asked through that program, always, with or without a terminal,
   and there is no fallback to the terminal. From `v0.6.0` `pinentry.program` may name one
-  program for a terminal and one for a display (section 13.2). The email is not a secret and is never asked through
-  pinentry: it is asked on the terminal, or comes from `--email`. The protocol, the check of the
-  program and the child process are in [`pinentry-protocol.md`](pinentry-protocol.md).
+  program for a terminal and one for a display (section 13.2). The email is not a secret and is
+  never asked through pinentry: it is asked on the terminal, or comes from `--email`. The protocol,
+  the check of the program and the child process are in
+  [`pinentry-protocol.md`](pinentry-protocol.md).
 - The scripted path is `--password-stdin`, on `auth login` and `vault unlock` only, after the
   precedent of `docker login --password-stdin`. Line 1 of stdin is the master password. On
   `auth login`, line 2 is the TOTP code, read only when the server asks for a second factor. (The
@@ -2357,8 +2364,9 @@ secret; it is not state ([`local-state.md`](local-state.md)).
 
 - **The `agent` table** (D7 of #44, P5 and P6 of #192) holds the settings of `tyr-agent`:
   durations and switches (from `v0.6.0` also the SSH settings of
-  [`ssh-agent-contract.md`](ssh-agent-contract.md) section 11, which `TM-DISK-10` admits). No key of it names a program, a file path, a host or a URL
-  (`TM-DISK-10`). In the file the keys are nested tables:
+  [`ssh-agent-contract.md`](ssh-agent-contract.md) section 11, which `TM-DISK-10` admits). No key of
+  it names a program, a file path, a host or a URL (`TM-DISK-10`). In the file the keys are nested
+  tables:
 
   ```toml
   [agent]
@@ -2526,12 +2534,12 @@ D7 of #44, R2 and R3 of #191, `TM-DISK-10`. Delivered by #194 and #197.
 - **By the read rule of 13.3**, the same code as the CLI's (`tyr-config-file`): the same path
   rule, the same checks of the directory, the file and a followed link, the same 64 KiB.
 - **It uses** the `agent` table and, from #208, the `agent` table of each profile (13.9), and,
-  from `v0.6.0`, the `pinentry` table, for the dialogs of the SSH sockets, and nothing else. Before #208 `profile` was an unknown table for both readers; what the next
-  bullets say of the tables of a profile came with #208.
-  It never uses, type-checks or keeps the `cli` table or the `cli` table of a profile. Until
-  `v0.5.0` the same held for `pinentry`: the key that names a program did not reach the process
-  that holds the user key. From `v0.6.0` the worker starts that program (`TM-ACTOR-8`). A defect
-  of the `pinentry` table does not stop the agent: it logs a warning and shows no dialog.
+  from `v0.6.0`, the `pinentry` table, for the dialogs of the SSH sockets, and nothing else. Before
+  #208 `profile` was an unknown table for both readers; what the next bullets say of the tables of a
+  profile came with #208. It never uses, type-checks or keeps the `cli` table or the `cli` table of
+  a profile. Until `v0.5.0` the same held for `pinentry`: the key that names a program did not reach
+  the process that holds the user key. From `v0.6.0` the worker starts that program (`TM-ACTOR-8`).
+  A defect of the `pinentry` table does not stop the agent: it logs a warning and shows no dialog.
 - **What stops it** ([section 4](#4-starting-the-agent), exit 16): a file that is unsafe;
   unreadable, over 64 KiB, not UTF-8 or not TOML; `agent`, `agent.sync`, `agent.sync.retry`,
   `agent.notifications`, `agent.notifications.retry` or a profile's `agent` that is not a table;

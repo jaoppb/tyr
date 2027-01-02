@@ -34,10 +34,10 @@ the protocol is a change of this document first.
 
 - The program is the value of `pinentry.program` in the configuration file
   (`cli-surface.md` section 13.2), from `v0.6.0` either one string or the `tty` or `gui` entry
-  that fits the situation, with no fallback between the two. It MUST be an absolute path, used as written. `PATH` is never
-  consulted, a bare name is not accepted, and no environment variable, flag or other file chooses
-  or overrides the program. The same file therefore runs the same program from a shell, a GUI
-  launcher or an editor plugin.
+  that fits the situation, with no fallback between the two. It MUST be an absolute path, used as
+  written. `PATH` is never consulted, a bare name is not accepted, and no environment variable, flag
+  or other file chooses or overrides the program. The same file therefore runs the same program from
+  a shell, a GUI launcher or an editor plugin.
 - `pinentry.args` (an array of strings, default empty) are appended after the program. They are
   the person's own and are not interpreted by `tyr`.
 - Reading the configuration checks only the syntax of these keys (an absolute path, strings
@@ -82,7 +82,8 @@ ownership rules above. A compromised pinentry binary is out of scope (`TM-ACTOR-
 - After the answer `tyr` sends `BYE`, closes the pipes and waits for the child. On every error
   path the child is killed and waited for: no zombie and no orphan is left behind.
 - The configured pinentry is the only child process a prompt starts. The supervisor
-  (`tyr-agent`) never starts a pinentry; from `v0.6.0` a worker does, for section 8 only. The other child processes of `tyr` are listed by `TM-LEAK-5`.
+  (`tyr-agent`) never starts a pinentry; from `v0.6.0` a worker does, for section 8 only. The other
+  child processes of `tyr` are listed by `TM-LEAK-5`.
 
 ## 5. The conversation
 
@@ -206,7 +207,7 @@ Which request asks, and on which terminal or display, is
 | :-- | :-- |
 | Unlock | `<program> asks for the SSH keys of the profile <name>. Enter the master password.` |
 | Confirmation | `<program> asks to sign with the SSH key <item> (<fingerprint>) of the profile <name>.` |
-| Re-prompt | the confirmation text and ` Enter the master password to allow it.` |
+| Re-prompt | the confirmation text, then `Enter the master password to allow it.` |
 
 Every outcome that is not an unlock or a yes refuses the request; there is no exit code, since no
 command takes part. The log holds the reason without the program path or the item name.
