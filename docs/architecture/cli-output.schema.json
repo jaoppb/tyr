@@ -21,6 +21,11 @@
     { "$ref": "#/$defs/item_repair" },
     { "$ref": "#/$defs/item_delete" },
     { "$ref": "#/$defs/item_restore" },
+    { "$ref": "#/$defs/ssh_list" },
+    { "$ref": "#/$defs/ssh_public_key" },
+    { "$ref": "#/$defs/ssh_socket" },
+    { "$ref": "#/$defs/ssh_generate" },
+    { "$ref": "#/$defs/ssh_import" },
     { "$ref": "#/$defs/folder_create" },
     { "$ref": "#/$defs/folder_rename" },
     { "$ref": "#/$defs/folder_delete" },
@@ -212,6 +217,7 @@
       "type": "object",
       "required": ["id", "name", "username", "folder"],
       "properties": {
+        "type": { "description": "From v0.6.0.", "enum": ["login", "ssh_key"] },
         "id": { "$ref": "#/$defs/uuid" },
         "name": { "type": "string" },
         "username": { "type": ["string", "null"] },
@@ -229,6 +235,18 @@
       "type": "object",
       "required": ["id", "name", "username", "password", "uris", "folder", "notes", "has_totp"],
       "properties": {
+        "type": { "description": "From v0.6.0.", "enum": ["login", "ssh_key"] },
+        "ssh_key": {
+          "description": "From v0.6.0, only on an SSH key item. private_key is SECRET.",
+          "type": "object",
+          "required": ["private_key", "public_key", "fingerprint"],
+          "properties": {
+            "private_key": { "type": "string" },
+            "public_key": { "type": "string" },
+            "fingerprint": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
         "id": { "$ref": "#/$defs/uuid" },
         "name": { "type": "string" },
         "username": { "type": ["string", "null"] },
@@ -323,6 +341,55 @@
         "id": { "$ref": "#/$defs/uuid" },
         "permanent": { "type": "boolean" }
       },
+      "additionalProperties": false
+    },
+    "ssh_list": {
+      "description": "tyr ssh list (v0.6.0): the keys the agent can serve; [] when none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "folder", "type", "public_key", "fingerprint"],
+        "properties": {
+          "id": { "$ref": "#/$defs/uuid" },
+          "name": { "type": "string" },
+          "folder": { "type": ["string", "null"] },
+          "type": { "enum": ["ed25519", "rsa"] },
+          "public_key": { "type": "string" },
+          "fingerprint": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "ssh_public_key": {
+      "description": "tyr ssh public-key (v0.6.0).",
+      "type": "object",
+      "required": ["id", "public_key", "fingerprint"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "public_key": { "type": "string" },
+        "fingerprint": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "ssh_socket": {
+      "description": "tyr ssh socket (v0.6.0).",
+      "type": "object",
+      "required": ["path", "enabled"],
+      "properties": { "path": { "type": "string" }, "enabled": { "type": "boolean" } },
+      "additionalProperties": false
+    },
+    "ssh_generate": {
+      "description": "tyr ssh generate (v0.6.0).",
+      "type": "object",
+      "required": ["id"],
+      "properties": { "id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] } },
+      "additionalProperties": false
+    },
+    "ssh_import": {
+      "description": "tyr ssh import (v0.6.0).",
+      "type": "object",
+      "required": ["id"],
+      "properties": { "id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] } },
       "additionalProperties": false
     },
     "item_restore": {
@@ -516,7 +583,8 @@
                 "totp_unsupported", "config_unsafe", "config_invalid", "pinentry_unsafe", "pinentry_failed",
                 "state_busy", "organization_item", "not_a_login", "unreadable_format", "read_only_format", "item_trashed",
                 "item_not_trashed", "unsupported_encryption", "folder_exists", "write_rejected",
-                "outcome_unknown", "client_version_refused", "state_unsafe", "state_unreadable"
+                "outcome_unknown", "client_version_refused", "state_unsafe", "state_unreadable",
+                "wrong_passphrase", "key_unsupported", "key_file_unsafe"
               ]
             },
             "message": { "type": "string", "minLength": 1, "pattern": "^[^\\n]+$" },
@@ -538,7 +606,7 @@
             { "properties": { "code": { "enum": ["usage", "already_logged_in"] }, "exit_code": { "const": 2 } } },
             { "properties": { "code": { "const": "not_logged_in" }, "exit_code": { "const": 3 } } },
             { "properties": { "code": { "const": "vault_locked" }, "exit_code": { "const": 4 } } },
-            { "properties": { "code": { "enum": ["wrong_password", "wrong_totp_code", "unsupported_two_factor"] }, "exit_code": { "const": 5 } } },
+            { "properties": { "code": { "enum": ["wrong_password", "wrong_totp_code", "unsupported_two_factor", "wrong_passphrase"] }, "exit_code": { "const": 5 } } },
             { "properties": { "code": { "const": "session_expired" }, "exit_code": { "const": 6 } } },
             { "properties": { "code": { "enum": ["server_unreachable", "rate_limited", "sync_failed"] }, "exit_code": { "const": 7 } } },
             { "properties": { "code": { "const": "no_match" }, "exit_code": { "const": 8 } } },
@@ -552,7 +620,7 @@
             { "properties": { "code": { "enum": ["config_unsafe", "config_invalid"] }, "exit_code": { "const": 16 } } },
             { "properties": { "code": { "enum": ["pinentry_unsafe", "pinentry_failed"] }, "exit_code": { "const": 17 } } },
             { "properties": { "code": { "const": "state_busy" }, "exit_code": { "const": 18 } } },
-            { "properties": { "code": { "enum": ["organization_item", "not_a_login", "unreadable_format", "read_only_format", "item_trashed", "item_not_trashed", "unsupported_encryption", "folder_exists"] }, "exit_code": { "const": 19 } } },
+            { "properties": { "code": { "enum": ["organization_item", "not_a_login", "unreadable_format", "read_only_format", "item_trashed", "item_not_trashed", "unsupported_encryption", "folder_exists", "key_unsupported", "key_file_unsafe"] }, "exit_code": { "const": 19 } } },
             { "properties": { "code": { "const": "write_rejected" }, "exit_code": { "const": 20 } } },
             { "properties": { "code": { "const": "outcome_unknown" }, "exit_code": { "const": 21 } } },
             { "properties": { "code": { "enum": ["state_unsafe", "state_unreadable"] }, "exit_code": { "const": 22 } } },

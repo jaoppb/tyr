@@ -172,7 +172,7 @@ request that re-verifies the floor (section 15.2).
   (no name, no `Device-Type`), both fixture accounts sign in, and the live driver and the
   acceptance scenario pass.
 - `tyr` sends the header on the password grant, including the repeat with the second-factor
-  code, and on no other request. It sends no `Bitwarden-Client-Name` header: neither server reads
+  code, and, from `v0.6.0`, on `GET /api/sync` (section 24.2); on no other request. It sends no `Bitwarden-Client-Name` header: neither server reads
   it for the grant, and `tyr` never presents itself as another product's client (the exception
   above is the version only).
 
@@ -402,7 +402,7 @@ and structure, never by message text.
 
 - **Request**: `GET /api/sync?excludeDomains=true`, `Authorization: Bearer <access token>` (the
   header value is built in a zeroizing buffer), the headers of section 8.1, no body and no
-  `Bitwarden-Client-*` header. The client configuration is the one of section 8.1: no redirect, no
+  `Bitwarden-Client-*` header; from `v0.6.0` `Bitwarden-Client-Version` (section 24.2). The client configuration is the one of section 8.1: no redirect, no
   proxy, 30-second timeout, the account's CA file and then the bundled roots.
 - **Limit**: the answer is read up to 64 MiB; every other answer keeps its 1 MiB limit.
 
@@ -415,7 +415,8 @@ and structure, never by message text.
 | TLS or certificate failure, unusable CA file | certificate not accepted |
 | anything else: 3xx, `400`, `403`, `404`, `5xx`, not JSON, a missing array, a known field of the wrong JSON type, over 64 MiB | not understood |
 
-- **Skip rules** (silent, not counted): a cipher whose `type` is not 1, whose `organizationId` is
+- **Skip rules** (silent, not counted): a cipher whose `type` is not 1 (from `v0.6.0` not 1 and
+  not 5, section 24), whose `organizationId` is
   not `null`, or whose `deletedDate` is not `null`. A skipped cipher's other fields are not
   examined.
 - **Drop rule** (counted): a kept cipher, or a folder, with a field `tyr` cannot hold is left out
@@ -1605,7 +1606,8 @@ whether an item of a new account uses the cipherstring type of section 11 is unk
 
 Read: the server leaves out item types the client's version does not know. With no version
 header, or a low one, SSH key items and the item types added after them are missing from the
-answer. `tyr` reads login items only, so nothing it shows is lost.
+answer. `tyr` read login items only until `v0.5.0`; from `v0.6.0` it sends the header on `/sync`
+to receive SSH key items (section 24.2).
 
 Sources: `BW:src/Identity/IdentityServer/RequestValidators/CustomTokenRequestValidator.cs`,
 `BW:src/Identity/IdentityServer/StaticClientStore.cs`,
@@ -1891,7 +1893,7 @@ reading `/sync`:
 | `lastKnownRevisionDate` | No revision check (21.6) |
 | `login` | `400` "Data missing" |
 | `name`, `type`, `encryptedFor` | `422` |
-| `card`, `identity`, `secureNote`, `sshKey`, `bankAccount`, `driversLicense`, `passport`, `organizationId` (personal item) | No effect |
+| `card`, `identity`, `secureNote`, `sshKey` (on a login; section 24.4 for an SSH key item), `bankAccount`, `driversLicense`, `passport`, `organizationId` (personal item) | No effect |
 
 Inside an entry or an object: an absent `login` key is lost (21.4); an absent `uris[].match` or
 `uriChecksum` is lost with its entry; an absent `fields[].type` becomes `1`; an absent
@@ -2464,7 +2466,8 @@ Decided with the maintainer on 2026-12-21 (#148), for `v0.3.0`:
   a broken container) is left out, counted apart from damaged entries, and reported by
   `vault sync` with its own warning (the count only). A readable blob that then fails to open
   (wrong key, bad tag, bad header, bad CBOR, content `version` other than `"1"`, a `typeData.type`
-  other than `login`) is left out at read time as a legacy item whose name cannot be decrypted is.
+  other than `login`, or from `v0.6.0` `sshKey`, section 24.3)
+  is left out at read time as a legacy item whose name cannot be decrypted is.
   The detection rule is section 22.4. `v0.2.x` and earlier readers see a blob cipher as a dropped
   entry (a `null` name, section 9.1), counted as damaged (read, not run).
 - **Writes (#132)**: a blob cipher is never rewritten by `tyr`. Update, move and anything else
@@ -2858,3 +2861,83 @@ drop was a local relay that stopped forwarding. Accounts, passwords, keys and ce
 generated for the run; the probe, the containers and the accounts were removed afterwards, and
 nothing of them is in the repository (`TM-LEAK-7`). Not observed: organizations, sends, key
 rotation, emergency access, attachments, IPv6, HTTP/2 to a proxy, and macOS.
+
+## 24. SSH key items (`v0.6.0`)
+
+The item type the SSH agent serves ([`ssh-agent-contract.md`](ssh-agent-contract.md)). Targets:
+reading on both servers, writing on Vaultwarden (section 21). Everything here is **Read**, from the
+sources at the pins of section 2; none of it is observed yet. The stories that implement it run it
+against a throwaway Vaultwarden and correct this section where an answer differs.
+
+### 24.1 The wire shape
+
+A cipher of `type` **5** carries the object `sshKey`; `login` is `null`. The other keys are those
+of section 9.
+
+| Key of `sshKey` | Content: a type 2 cipherstring of |
+| :-- | :-- |
+| `privateKey` | the private key, **unencrypted** [OpenSSH private key format](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key), PEM with `\n` line ends |
+| `publicKey` | the public key line of RFC 4253 section 6.6: `ssh-ed25519 AAAA...` or `ssh-rsa AAAA...`, optionally followed by a comment |
+| `keyFingerprint` | `SHA256:` and the unpadded base64 of the SHA-256 of the public key blob |
+
+The strings are encrypted under the item key, or under the user key when `key` is `null`, like
+every other field (section 10.5). The private key has no passphrase of its own: the vault's
+encryption is its protection.
+
+- Vaultwarden answers `sshKey: null` for a stored item whose `privateKey`, `publicKey` or
+  `keyFingerprint` is missing or empty. `tyr` counts such an item as damaged, as section 9.1 does.
+- bitwarden.com bounds the cipherstrings to 5000, 5000 and 1000 characters. Vaultwarden does not
+  bound them. An RSA 4096 private key fits the first.
+- The official SDK treats `publicKey` and `keyFingerprint` as optional and derives them from the
+  private key when absent. `tyr` always derives both from the private key, and needs only
+  `privateKey` of an item; a server's stored public key is never what a signature is matched to.
+
+Sources: `SDK:crates/bitwarden-vault/src/cipher/ssh_key.rs` (the formats and the derivation),
+`SDK:crates/bitwarden-ssh/src/lib.rs` (`ssh_private_key_to_data`),
+`CL:libs/common/src/vault/enums/cipher-type.ts`, `CL:libs/common/src/vault/models/api/ssh-key.api.ts`,
+`VW:src/db/models/cipher.rs` (`to_json`), `BW:src/Api/Vault/Models/CipherSSHKeyModel.cs`,
+`BW:src/Core/Vault/Models/Data/CipherSSHKeyData.cs`.
+
+### 24.2 Receiving them: the version header
+
+Both servers leave SSH key items out of `/sync` for an old client. Vaultwarden drops every cipher
+of type 5 unless the request carries `Bitwarden-Client-Version` of `2024.12.0` or later
+(`VW:src/api/core/ciphers.rs`, `sync`); bitwarden.com does the same (section 20.9). So from
+`v0.6.0` `GET /api/sync` carries the header with the value of section 4. It adds no
+`Bitwarden-Client-Name`. The header may make a server send item types `tyr` does not know; the skip
+rules of section 9.1 pass over them.
+
+### 24.3 In a blob cipher
+
+A blob cipher (section 22) of an SSH key has `typeData` with `type` `"sshKey"` and the keys
+`privateKey`, `publicKey` and **`fingerprint`** (not `keyFingerprint`), plain text like every string
+of a blob. `tyr` reads it and never writes it (section 22.7).
+
+Source: `SDK:crates/bitwarden-vault/src/cipher/blob/v1.rs` (`SshKeyDataV1`).
+
+### 24.4 Writing
+
+The methods and paths are those of section 21.1, and the rules of sections 21.5 to 21.14 apply.
+
+- **Create**: the body of section 21.2 with `type` 5, `sshKey` with all three strings, `name`,
+  `key` (a new item key, 21.14 rule 4), and `folderId` and `notes` when given; `login` is absent.
+  `privateKey` is what `tyr` generated or imported, re-serialised in the OpenSSH format without
+  passphrase; `publicKey` and `keyFingerprint` are derived from it. The comment of a generated key
+  is empty; an imported key keeps its comment.
+- **Update** (name, notes, folder): the body of section 21.4 built from the cached object, with
+  `sshKey` sent back **whole and byte for byte**, in place of `login`. Key material is never
+  replaced or re-encrypted. An item whose `sshKey` is `null` is refused before the request: sending
+  it back would store nothing.
+- **Trash, restore, purge**: section 21.13; they carry no body.
+- A server refuses a create or an update of type 5 with no `sshKey` with `400` "Data missing".
+
+Sources: `VW:src/api/core/ciphers.rs` (`CipherData`, `update_cipher_from_data`),
+`CL:libs/common/src/vault/models/request/cipher.request.ts` (what the official client sends).
+
+### 24.5 Keys
+
+The official clients generate Ed25519, RSA 3072 and 4096, and ECDSA keys, and import OpenSSH and
+PKCS#8 keys. `tyr` generates Ed25519 and RSA 4096 and serves Ed25519 and RSA of 2048 to 4096 bits;
+an item with another key type is listed by `item list` and not served.
+
+Source: `SDK:crates/bitwarden-ssh/src/generator.rs` and `import.rs`.

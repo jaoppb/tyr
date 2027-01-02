@@ -67,7 +67,9 @@ from `v0.4.0` neither does a token, a cipher object or a state file (`TM-DISK-9`
 
 The CLI is flags, prompts and rendering. It checks its command line by syntax; every rule of the
 model is checked by the use case in the agent and comes back as an error of the request
-(`crate-layout.md` section 4). The agent asks nobody and starts no child process (`TM-LEAK-5`):
+(`crate-layout.md` section 4). For a
+request of this protocol the agent asks nobody (`TM-LEAK-5`; from `v0.6.0` a worker starts
+pinentry for the SSH sockets only, `ssh-agent-contract.md` section 10):
 whatever a use case needs from the person arrives in the request.
 
 The split was delivered in three stories; until the last one the CLI still did what had not moved
@@ -1016,6 +1018,36 @@ relayed), then exits as on `SIGTERM`: every worker gets `SIGTERM`, nothing is wa
 status is 0. An agent without the capability answers `unsupported`. A same-user process could
 already kill the agent (`TM-ACTOR-5`).
 
+### 6.27 The SSH requests (`v0.6.0`)
+
+Designed in #322 (`cli-surface.md` section 3.32). They are added requests, so the protocol stays
+`2`; an older agent answers `unsupported`. Byte values are base64 (6.2). The key material of
+`ssh-import` and its passphrase are secrets of section 6.2.
+
+```json
+{"id": 40, "type": "ssh-list"}
+{"id": 40, "ok": {"final": true, "unsupported": 0, "items": [
+  {"id": "3f1c2a54-7b0e-4c1d-9a55-0d6b1e2f3a06", "name": "ZXhhbXBsZQ==", "folder": null,
+   "type": "ed25519", "public_key": "c3NoLWVkMjU1MTkgQUFBQQ==",
+   "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}}
+{"id": 41, "type": "ssh-public-key", "selector": {"item": "example-key", "default_match": 0}}
+{"id": 42, "type": "ssh-generate", "check": true, "name": "ZXhhbXBsZQ==", "algorithm": "ed25519"}
+{"id": 43, "type": "ssh-import", "stamp": "ZXhhbXBsZS1zdGFtcA", "name": "ZXhhbXBsZQ==",
+ "key": "c3ludGhldGljIGtleQ==", "passphrase": null}
+```
+
+- `ssh-list`: `name` and `folder` filters as `item-list`; chunked (4.1). `unsupported` counts the
+  SSH key items left out.
+- `ssh-public-key`: `selector` (6.13) over SSH key items only; answers `id`, `public_key` and
+  `fingerprint`. A key of an unsupported type is `key_unsupported`.
+- `ssh-generate` (`algorithm` `ed25519` or `rsa`) and `ssh-import` are writes (6.17): `check`, then
+  the request with the `stamp`, an optional `folder`, and the answer of `item-create`.
+- `ssh-import` with an encrypted key and no `passphrase` answers `passphrase_required` and sends
+  nothing; the CLI asks and sends the request again. A wrong one is `wrong_passphrase`.
+- `item-get` (6.14) gains the fields `private_key`, `public_key` and `fingerprint`, and answers
+  `type` and, for an SSH key item, `ssh_key`; `item-list` rows gain `type`. `item-edit`,
+  `item-delete` and `item-restore` accept SSH key items.
+
 ## 7. Error codes
 
 An error is `{"code": <string>, "message": <string>}` with, for some codes, more fields. Codes are
@@ -1040,6 +1072,7 @@ the CLI's error document, so the mapping is the identity except for the rows mar
 | `server_unreachable` | The server could not be reached or understood | `detail`: `network`, `certificate` or `not_understood` |
 | `write_rejected` | The server refused the write | `synced`: a boolean |
 | `outcome_unknown` | A write was sent and its outcome is not known | `detail`: `signed_out` when a sign-out interrupted it (8.3), or absent |
+| `passphrase_required`, `wrong_passphrase`, `key_unsupported` (`v0.6.0`) | `ssh-import` (6.27); `key_unsupported` also `ssh-public-key`. The CLI turns `passphrase_required` into a prompt or `prompt_required` | |
 | `already_logged_in`, `wrong_password`, `wrong_totp_code`, `unsupported_two_factor`, `client_version_refused`, `session_expired`, `rate_limited`, `sync_failed`, `not_synced`, `field_absent`, `totp_unsupported`, `state_busy`, `state_unsafe`, `state_unreadable`, `organization_item`, `not_a_login`, `unreadable_format`, `read_only_format`, `item_trashed`, `item_not_trashed`, `unsupported_encryption`, `folder_exists` | As the `code` of the same name in `cli-surface.md` section 8 | |
 
 - A `detail` is a stable string from a closed list per code; a CLI that meets one it does not
@@ -1443,6 +1476,14 @@ start failure 1.
 `internal`, reads nothing and logs one `warn` line: the supervisor routes by name, so it is a
 defect or a direct connection. `hello`, `profiles` and `lock` or `sign-out` with `all` name no
 profile and are answered for the worker's own. It removes no socket file.
+
+**SSH sockets** (`v0.6.0`, `ssh-agent-contract.md` section 8). The command line gains, for a
+profile with `agent.ssh.enabled`, `--ssh-listen-fd <n> --ssh-config-fd <n>`, and else `--no-ssh`.
+The listener is inherited like the private one. The second descriptor is a pipe that holds the
+`confirm` selectors, `background_dialog` and the `pinentry` program and arguments of the profile;
+the worker reads it to the end, up to 64 KiB, before it serves. They are not arguments because
+folder names and program paths are PRIVATE and arguments can be read by other users. The worker
+starts no child process but the pinentry (`TM-LEAK-5`).
 
 **No worker outlives the supervisor.** The kernel does not kill the children of a process that
 dies; without this they would be adopted by `init`.
