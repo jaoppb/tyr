@@ -379,9 +379,12 @@ Non-goals: agent-forwarding features, certificates, and hardware-backed keys.
 
 Children: none yet, apart from the spike on servers that refuse a client offering many keys (#72).
 
-First step: the pin bump, then amend the threat model and vet the signature crates. #72 is answered
-before the contract of the SSH agent is written. Recorded constraints: `TM-SSH-1` to `TM-SSH-5`
-and `TM-CRYPTO-4` (`threat-model.md` section 11).
+First step: the pin bump, then amend the threat model and vet the signature crates. Recorded
+constraints: `TM-SSH-1` to `TM-SSH-5` and `TM-CRYPTO-4` (`threat-model.md` section 11).
+
+The spike #72 is answered: which keys are offered, over which sockets and in which order is decided
+in [ssh-agent-contract.md](ssh-agent-contract.md), which also lists the threat-model amendments it
+needs.
 
 ## 9. `v0.7.0`: more vault content
 
