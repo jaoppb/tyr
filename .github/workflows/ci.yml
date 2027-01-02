@@ -73,24 +73,16 @@ jobs:
       - name: Run just units-lint
         run: nix develop --command just units-lint
 
-  # The audit jobs use the prebuilt tools binary and skip the Nix dev shell.
+  # The shared audit of jaoppb/tools: the full check (settings and rulesets included) runs only
+  # on a push to `main`, with the App token of the `repo-audit` environment; see AGENTS.md.
   repo-audit:
     name: Repo Audit
-    runs-on: ubuntu-latest
+    uses: jaoppb/tools/.github/workflows/audit-repo.yml@ba71923ea32b7854eac5c6c9050a66146c0ccef2 # v0.8.1
     permissions:
       contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      issues: read
 
-      - name: Audit repository configuration
-        uses: jaoppb/tools@5e62774c438a0379d37013fc8e4ae043160cad84 # v0.7.0
-        with:
-          version: v0.7.0
-          check-repo: true
-          # GITHUB_TOKEN cannot read ruleset bypass actors (admin-only); see AGENTS.md.
-          github-token: ${{ secrets.REPO_AUDIT_TOKEN }}
-
+  # The issue audit uses the prebuilt tools binary and skips the Nix dev shell.
   issues-audit:
     name: Audit Issue Workflow Rules
     runs-on: ubuntu-latest
@@ -103,9 +95,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Audit issues
-        uses: jaoppb/tools@5e62774c438a0379d37013fc8e4ae043160cad84 # v0.7.0
+        uses: jaoppb/tools@ba71923ea32b7854eac5c6c9050a66146c0ccef2 # v0.8.1
         with:
-          version: v0.7.0
+          version: v0.8.1
           check-issues: true
 
   rust-lint:

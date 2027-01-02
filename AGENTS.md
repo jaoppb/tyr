@@ -58,8 +58,10 @@ Hooks are offline only: pre-commit runs `just fmt` and `just lint` on matching s
 pre-push runs `just check-offline`.
 
 CI job names are the status check contexts and are frozen: `Markdown Lint`, `Workflow Lint`,
-`CLI Contract`, `Repo Audit`, `Audit Issue Workflow Rules`, `Rust Lint`, `Dependency Audit`,
-`Workspace Check & Test` and `Changelog Entry`. The ruleset requires `Workspace Check & Test`,
+`CLI Contract`, `Repo Audit / Audit Repository Configuration`,
+`Repo Audit / Audit Repository Configuration (without settings/rulesets)`,
+`Audit Issue Workflow Rules`, `Rust Lint`, `Dependency Audit`, `Workspace Check & Test` and
+`Changelog Entry`. The ruleset requires `Workspace Check & Test`,
 `Changelog Entry` and `CLI Acceptance`; renaming a job needs a ruleset update.
 
 The `macOS Hardening` job runs on every pull request on `macos-latest`: the tests of
@@ -88,10 +90,13 @@ The throwaway bitwarden.com accounts behind section 20 of the contracts (#110) a
 address, credential, token or device identifier of theirs goes into the repository, an issue or a
 pull request (`TM-LEAK-7`).
 
-`Repo Audit` reads the ruleset's bypass actors, which `GITHUB_TOKEN` cannot (admin-only), so it
-uses the `REPO_AUDIT_TOKEN` repository secret: a fine-grained PAT owned by jaoppb, limited to
-`jaoppb/tyr`, with Administration (read-only) and Metadata (read-only). Rotate it before it
-expires and re-run `Repo Audit`; the job fails until the secret exists.
+`Repo Audit` calls the shared `audit-repo.yml` workflow of `jaoppb/tools`. On a push to `main` it
+runs the full `tools repo check` with a short-lived token of a GitHub App owned by jaoppb, installed
+only on `jaoppb/tyr`, with Administration (read and write, without which GitHub does not return the
+ruleset bypass actors) and Metadata (read-only). `AUDIT_APP_CLIENT_ID` and `AUDIT_APP_PRIVATE_KEY`
+are secrets of the `repo-audit` environment, which only `main` may deploy to; the job fails until
+both exist. On pull requests it uses `GITHUB_TOKEN` and skips merge settings and rulesets, so drift
+there shows only on `main`; run `just repo-check` to see it earlier.
 
 Upstream reference pins in `docs/architecture/bitwarden-contracts/references.json` move only in a
 PR that re-verifies the contracts and re-runs the known-answer vectors; the vectors are regenerated
