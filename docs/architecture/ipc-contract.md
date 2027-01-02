@@ -1277,8 +1277,9 @@ and carries its `id`. Also not part of it: a reload of the configuration, and th
 the agent, which `v0.5.0` added for `tyr agent` only (#59, section 8.1).
 
 Later: `v0.6.0` puts the SSH agent protocol on its own separate socket (`TM-SSH-1`); the tyr
-socket carries only tyr's protocol. The SSH agent protocol is specified in the IETF draft
-`draft-ietf-sshm-ssh-agent`, which uses its own framing and would not mix with JSON lines.
+socket carries only tyr's protocol. The SSH agent protocol is specified in RFC 9987, which uses its
+own framing and would not mix with JSON lines. Its sockets and keys are in
+[`ssh-agent-contract.md`](ssh-agent-contract.md).
 
 ## 10. Risks and references
 
@@ -1328,7 +1329,7 @@ References:
 - RFC 6238, TOTP: Time-Based One-Time Password Algorithm, and RFC 4226, HOTP.
 - RFC 8259, The JavaScript Object Notation (JSON) Data Interchange Format.
 - JSON Lines (<https://jsonlines.org>) and NDJSON conventions.
-- IETF `draft-ietf-sshm-ssh-agent`, SSH Agent Protocol.
+- RFC 9987, Secure Shell (SSH) Agent Protocol; see [`ssh-agent-contract.md`](ssh-agent-contract.md).
 
 ## 11. The supervisor and the private link (`v0.5.0`)
 
